@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chunks::{drop_assignments, ChunkView};
-use crate::git_engine::{GitFileMode, GitRepository};
+use crate::git_engine::{rel_repo_path, GitFileMode, GitRepository};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
 use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
 use crate::workspace::{default_pending_state, normalize_workspace_path, DEFAULT_CHANGELIST};
@@ -607,6 +607,12 @@ impl WorkspaceStore {
                 let mut original_files = std::collections::BTreeMap::new();
                 for target in &targets {
                     let path = repo_root.join(&target.file.workspace_path);
+                    let recorded_path = Path::new(&target.file.workspace_path);
+                    let repository_path = if recorded_path.is_absolute() {
+                        rel_repo_path(recorded_path, &repo_root)
+                    } else {
+                        target.file.workspace_path.replace('\\', "/")
+                    };
                     if target.file.action == "delete" {
                         let repository = repository.as_ref().ok_or_else(|| {
                             MutationError::Git(
@@ -614,7 +620,7 @@ impl WorkspaceStore {
                             )
                         })?;
                         let recorded_mode = repository
-                            .read_head_file_mode(&target.file.workspace_path)
+                            .read_head_file_mode(&repository_path)
                             .map_err(|error| {
                                 MutationError::Git(format!(
                                     "could not restore {} file mode: {error}",
@@ -630,7 +636,7 @@ impl WorkspaceStore {
                             )));
                         }
                         let worktree_mode = repository
-                            .read_worktree_file_mode(&target.file.workspace_path)
+                            .read_worktree_file_mode(&repository_path)
                             .map_err(|error| {
                                 MutationError::Git(format!(
                                     "could not inspect {} before revert: {error}",
@@ -683,6 +689,12 @@ impl WorkspaceStore {
                 let mut planned_files = original_files.clone();
                 for target in &targets {
                     let path = repo_root.join(&target.file.workspace_path);
+                    let recorded_path = Path::new(&target.file.workspace_path);
+                    let repository_path = if recorded_path.is_absolute() {
+                        rel_repo_path(recorded_path, &repo_root)
+                    } else {
+                        target.file.workspace_path.replace('\\', "/")
+                    };
                     let current = planned_files.get(&path).cloned().flatten();
                     let replacement = if target.file.action == "add" {
                         None
@@ -700,7 +712,7 @@ impl WorkspaceStore {
                             )
                         })?;
                         let head = repository
-                            .read_head_worktree_form(&target.file.workspace_path)
+                            .read_head_worktree_form(&repository_path)
                             .map_err(|error| {
                                 MutationError::Git(format!(
                                     "could not read HEAD for chunked revert of {}: {error}",
@@ -774,7 +786,7 @@ impl WorkspaceStore {
                         })?;
                         Some(
                             repository
-                                .read_blob_worktree_form(revision, &target.file.workspace_path)
+                                .read_blob_worktree_form(revision, &repository_path)
                                 .map_err(|error| {
                                     MutationError::Git(format!(
                                         "could not restore {} from recorded revision {}: {error}",
@@ -1346,6 +1358,27 @@ impl WorkspaceStore {
         source: Option<&str>,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
+        self.assign_files_with_options(workspace_paths, destination, source, None, timestamp)
+    }
+
+    pub fn assign_files_with_description(
+        &self,
+        workspace_paths: &[String],
+        destination: &str,
+        description: Option<&str>,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
+        self.assign_files_with_options(workspace_paths, destination, None, description, timestamp)
+    }
+
+    fn assign_files_with_options(
+        &self,
+        workspace_paths: &[String],
+        destination: &str,
+        source: Option<&str>,
+        description: Option<&str>,
+        timestamp: &str,
+    ) -> Result<(), WorkspaceStoreError> {
         if workspace_paths.is_empty() {
             return Err(WorkspaceStoreError::Workspace(
                 WorkspaceOpError::AssignRequiresFiles,
@@ -1372,8 +1405,25 @@ impl WorkspaceStore {
                     }
                 }
             }
+            let mut assigned_any = false;
             for workspace_path in workspace_paths {
+                let normalized = normalize_workspace_path(workspace_path);
+                let already_targeted =
+                    state
+                        .changelists
+                        .get(destination)
+                        .is_some_and(|changelist| {
+                            changelist.files.iter().any(|file| {
+                                normalize_workspace_path(&file.workspace_path) == normalized
+                            })
+                        });
                 workspace_ops::assign_file(state, workspace_path, destination, timestamp)?;
+                assigned_any |= !already_targeted;
+            }
+            if assigned_any {
+                if let Some(description) = description {
+                    workspace_ops::reword_changelist(state, destination, description, timestamp)?;
+                }
             }
             Ok(())
         })
@@ -1739,6 +1789,28 @@ mod tests {
         assert_eq!(
             store.read("ignored").required("read state after rejection"),
             before_state
+        );
+        let result = store.assign_files_with_description(
+            &paths,
+            "feature",
+            Some("Rejected description"),
+            "rejected-description",
+        );
+        assert!(matches!(
+            result,
+            Err(WorkspaceStoreError::Workspace(
+                WorkspaceOpError::FileNotOpened(path)
+            )) if path == "src/missing.rs"
+        ));
+        assert_eq!(
+            store
+                .read("ignored")
+                .required("read state after description rejection"),
+            before_state
+        );
+        assert_eq!(
+            fs::read(store.pending_path()).required("read pending after description rejection"),
+            before_bytes
         );
         remove_test_workspace(root);
     }

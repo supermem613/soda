@@ -94,6 +94,228 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
     Ok(Value::Array(records))
 }
 
+fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Value, DiffError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DiffError::Failed("system clock is before Unix epoch".to_owned()))?;
+    let timestamp = now.as_millis().to_string();
+    let produced_at = iso_timestamp(now)?;
+    let context = crate::workspace_init::cli_workspace(requested_root, timestamp.clone())
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let path = repository_relative_path(&context.repo_root, argument)?;
+    let state = context
+        .store
+        .read(timestamp)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let opened_file = state
+        .changelists
+        .values()
+        .flat_map(|changelist| changelist.files.iter())
+        .find(|file| {
+            workspace_relative_path(&context.repo_root, &file.workspace_path).as_deref()
+                == Some(path.as_str())
+        })
+        .ok_or_else(|| DiffError::Invalid(format!("no opened files match {path}")))?;
+
+    let head = context
+        .repository
+        .info()
+        .head
+        .as_deref()
+        .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
+    let head_oid = Oid::from_str(head)
+        .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
+    let entries = context
+        .repository
+        .diff_commit_to_worktree(head_oid)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let (record_index, entry) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| normalize_workspace_path(&entry_key(entry)) == path)
+        .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
+
+    let repository = Repository::open(&context.repo_root)
+        .map_err(|error| DiffError::Failed(format!("could not open repository: {error}")))?;
+    let tree = repository
+        .find_commit(head_oid)
+        .and_then(|commit| commit.tree())
+        .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
+    let patches = native_patch_bodies(&repository, &tree)?;
+    let mut file_record = render_file(
+        entry,
+        record_index,
+        &context.repo_root,
+        &repository,
+        &tree,
+        patches.get(&entry_key(entry)).map(String::as_str),
+    )?;
+    render_pending_file_metadata(
+        &mut file_record,
+        opened_file,
+        &path,
+        record_index,
+        &context.repo_root,
+        &produced_at,
+    )?;
+
+    let mut records = vec![json!({ "kind": "meta", "head": head })];
+    records.push(file_record);
+    if opened_file.action == "edit" && opened_file.file_type == "text" {
+        let head_bytes = context
+            .repository
+            .read_head_worktree_form(Path::new(&path))
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        let work_bytes = context
+            .repository
+            .read_worktree_bytes(Path::new(&path))
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        if let (Some(head_bytes), Some(work_bytes)) = (head_bytes, work_bytes) {
+            for view in chunks_for_file(
+                &state,
+                &opened_file.depot_path,
+                &head_bytes,
+                &work_bytes,
+                DEFAULT_CHANGELIST,
+            ) {
+                records.push(chunk_record(&path, &view));
+            }
+        }
+    }
+    Ok(Value::Array(records))
+}
+
+fn render_pending_file_metadata(
+    record: &mut Value,
+    opened_file: &OpenedFile,
+    path: &str,
+    record_index: usize,
+    repo_root: &Path,
+    produced_at: &str,
+) -> Result<(), DiffError> {
+    let file = record
+        .as_object_mut()
+        .ok_or_else(|| DiffError::Failed("diff file record is not an object".to_owned()))?;
+    let workspace_path = repo_root.join(path).to_string_lossy().into_owned();
+    file.insert("action".to_owned(), json!(opened_file.action));
+    file.insert("ocd".to_owned(), json!(""));
+    file.insert("depotSpec".to_owned(), json!(opened_file.depot_path));
+    file.insert("baseRev".to_owned(), Value::Null);
+    file.insert("mappedSpec".to_owned(), json!(workspace_path));
+    file.insert("readOnly".to_owned(), json!(false));
+    file.insert("type".to_owned(), json!(opened_file.file_type));
+    file.remove("cl");
+    let source = file
+        .get_mut("source")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| DiffError::Failed("diff source record is not an object".to_owned()))?;
+    source.insert("origin".to_owned(), json!("pending"));
+    source.insert("producedAt".to_owned(), json!(produced_at));
+    let context = json!({
+        "recordIndex": record_index,
+        "workspacePath": workspace_path,
+        "depotPath": opened_file.depot_path,
+        "action": opened_file.action,
+        "type": opened_file.file_type,
+    });
+    file.insert("context".to_owned(), context);
+    for key in ["orig", "changed"] {
+        if let Some(reference) = file.get_mut(key).and_then(Value::as_object_mut) {
+            reference.insert("path".to_owned(), json!(opened_file.depot_path));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn chunk_record(path: &str, view: &ChunkView) -> Value {
+    json!({
+        "kind": "chunk",
+        "path": path,
+        "index": view.index,
+        "worktreeStart": view.worktree_start,
+        "worktreeLines": view.worktree_lines,
+        "headStart": view.head_start,
+        "headLines": view.head_lines,
+        "cl": view.cl,
+    })
+}
+
+fn repository_relative_path(repo_root: &Path, argument: &str) -> Result<String, DiffError> {
+    if argument.trim().is_empty() {
+        return Err(DiffError::Invalid("file path must not be empty".to_owned()));
+    }
+    let supplied = Path::new(argument);
+    let relative = if supplied.is_absolute() {
+        supplied.strip_prefix(repo_root).map_err(|_| {
+            DiffError::Invalid(format!("path '{argument}' must stay inside the repository"))
+        })?
+    } else {
+        supplied
+    };
+    normalized_relative_path(relative).ok_or_else(|| {
+        DiffError::Invalid(format!("path '{argument}' must stay inside the repository"))
+    })
+}
+
+fn workspace_relative_path(repo_root: &Path, workspace_path: &str) -> Option<String> {
+    let path = Path::new(workspace_path);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(repo_root).ok()?
+    } else {
+        path
+    };
+    normalized_relative_path(relative)
+}
+
+fn normalized_relative_path(path: &Path) -> Option<String> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(value) => normalized.push(value),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return None;
+    }
+    Some(normalize_workspace_path(&normalized.to_string_lossy()))
+}
+
+fn iso_timestamp(timestamp: std::time::Duration) -> Result<String, DiffError> {
+    let seconds = i64::try_from(timestamp.as_secs())
+        .map_err(|_| DiffError::Failed("timestamp is out of range".to_owned()))?;
+    let days = seconds.div_euclid(86_400);
+    let seconds_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_date(days);
+    let hour = seconds_of_day / 3_600;
+    let minute = (seconds_of_day % 3_600) / 60;
+    let second = seconds_of_day % 60;
+    Ok(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+        timestamp.subsec_millis()
+    ))
+}
+
+fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
+    let shifted_days = days_since_epoch + 719_468;
+    let era = (if shifted_days >= 0 {
+        shifted_days
+    } else {
+        shifted_days - 146_096
+    }) / 146_097;
+    let day_of_era = shifted_days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year, month, day)
+}
+
 fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
     let mut dpk_path = None;
     let mut index = 0;

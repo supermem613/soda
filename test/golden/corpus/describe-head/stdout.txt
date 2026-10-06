@@ -1,1 +1,0 @@
-{"ok":true,"command":"describe","schemaVersion":2,"timingMs":<MS>,"data":[{"cl":"<SHA40>","commit":"<SHA40>","body":"commit <SHA40>\nAuthor: tester <t@t>\nDate:   <TS>\n\n    second commit message\n\nM\ta.txt\n"}]}

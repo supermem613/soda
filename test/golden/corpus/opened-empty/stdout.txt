@@ -1,1 +1,0 @@
-{"ok":true,"command":"opened","schemaVersion":2,"timingMs":<MS>,"data":{"changelists":[],"conflicts":[],"diagnostics":[]}}

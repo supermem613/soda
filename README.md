@@ -15,7 +15,7 @@ that fits it, and keeps git underneath as the storage and interop boundary
 and push are guarded so agents get a clear error that points them back to
 `sd submit` or `sd push`.
 
-`soda` is written in TypeScript and released under MIT. The working tree is a
+`soda` is written in Rust and released under MIT. The working tree is a
 normal git repo: `soda` adds one ignored `.sd/` workspace directory and installs
 repo-local managed Git hooks for the raw-Git interlock. `sd uninit` removes the
 managed hooks and repo workspace when you want to return the checkout to plain
@@ -36,10 +36,10 @@ auto-discovers the change into the `default` CL, and `sd chunk` reassigns ranges
 from there.
 
 ```bash
-# edit src/auth.ts — two unrelated changes in one file
-sd chunks src/auth.ts                 # read chunk boundaries + ownership
-sd chunk -c fix-auth src/auth.ts:10-14
-sd chunk -c refactor src/auth.ts:40-58
+# edit src/auth.rs — two unrelated changes in one file
+sd chunks src/auth.rs                 # read chunk boundaries + ownership
+sd chunk -c fix-auth src/auth.rs:10-14
+sd chunk -c refactor src/auth.rs:40-58
 sd submit -c fix-auth -d "tighten auth check"   # land just that CL
 # If that last submit was local only:
 sd unsubmit
@@ -224,7 +224,7 @@ Then in any git repo:
 ```bash
 cd ~/repos/my-git-project
 sd init             # adopt the repo: creates the .sd workspace (one-time)
-# edit src/foo.ts in your editor — soda auto-discovers the change
+# edit src/foo.rs in your editor — soda auto-discovers the change
 sd opened
 sd submit -d "fix foo"
 sd history
@@ -238,11 +238,12 @@ command needs an adopted repo and fails loud with `run \`sd init\`` until
 then. The one exception is `sd status`: on an un-adopted repo it returns a
 git-only snapshot flagged `"initialized": false` and creates nothing. soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files.
 
-Requires Node 22+ and git on PATH.
+Building requires a Rust toolchain. The npm shim requires Node 22+ and launches
+the Rust binary without a TypeScript fallback.
 
 ### Build and install the Rust CLI on Windows
 
-The npm steps above install the TypeScript CLI. To build and install the Rust
+The npm steps above build the Rust CLI and link its launcher. To install
 `sd.exe` from this checkout for the current Windows user, run
 `build-install-sd.cmd` from the repository root. The script also works when
 called by its full path from another directory.
@@ -258,11 +259,9 @@ Rerun it after changing Rust code to rebuild and replace the installed binary.
 Cargo installs executables into its install root's `bin` directory. By default
 on Windows, this is `%USERPROFILE%\.cargo\bin`; that directory must be on the
 current user's `PATH`. If Cargo uses a custom install root, put that root's
-`bin` directory on `PATH` instead. If both `npm link` and the Cargo install
-provide an `sd` command, put Cargo's `bin` directory before npm's global bin
-directory to run the Rust executable. This is a per-user install, not an
-install for every Windows account, and it does not publish or distribute the
-binary.
+`bin` directory on `PATH` instead. Both the npm launcher and Cargo installation execute the Rust implementation.
+This is a per-user install, not an install for every Windows account, and it
+does not publish or distribute the binary.
 
 ### Driving soda from an agent
 
@@ -527,16 +526,12 @@ The normative engineering principles every change must follow live in
 [`docs/PRINCIPLES.md`](./docs/PRINCIPLES.md). The conventions below are the
 day-to-day specifics that flow from them.
 
-- **Lean deps.** Runtime: `commander`, `chalk`, `zod`, `simple-git`,
-  `proper-lockfile`. Adding a runtime dep needs a clear reason.
-- **Concurrent tests.** Overlapping `npm test` runs serialize safely under
-  bounded-wait locks at `test-results/.build-state.lock` and
-  `test-results/.compiled-tests.lock`, so builds and compiled-test refreshes
-  cannot corrupt each other.
-- **No env var reads in product code.** `process.env` reads are restricted
-  to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing).
-- **Registry first.** `src/registry.ts` is the source of truth for `schema`,
-  docs, help examples, and generated skill prompts.
+- **Lean deps.** Add a Rust runtime dependency only with a clear reason.
+- **No ambient configuration.** Product behavior uses explicit configuration,
+  CLI arguments, or constructor inputs instead of new environment-variable
+  contracts.
+- **Catalog first.** The Rust command and schema catalogs are the source of
+  truth for `sd schema`, docs, help examples, and generated integrations.
 - **`schema` lets agents discover the command surface** without scraping help
   text.
 - **JSON only.** Every command emits a JSON envelope; there is no human or
@@ -552,7 +547,6 @@ npm run build
 npm run lint
 npm test
 npm run ci
-npm run clean
 ```
 
 CI runs on Ubuntu + Windows via GitHub Actions
@@ -561,71 +555,16 @@ CI runs on Ubuntu + Windows via GitHub Actions
 ## Project structure
 
 ```
-src/
-  cli.ts                # Entry point: preprocessor + commander wiring
-  registry.ts           # Command catalog for schema/docs/skill parity
-  context.ts            # Per-invocation context: findRepo, reconcile
-  runtime.ts            # runCommand wrapper, formatters, exit codes
-  errors.ts             # SodaError + factory functions
-  domain/               # depotPath, ResultSet, types
-  grammar/preprocess.ts # SD argv normalization (globals, short flags)
-  formatters/           # JSON envelope formatting
-  git/                  # head, plumbing, refs (CAS update-ref)
-  reconcile/            # D8 lazy reconciliation
-  workspace/              # paths, repoMeta, pending, shelves, locks
-  commands/             # one file per `sd` command
-test/
-  run.mjs               # HOME-sandboxed cross-platform test runner
-  unit/                 # fast in-process unit tests
-  component/            # component-style CLI and workspace scenarios
-  contracts/            # contract cards and explicit subprocess contracts
-  golden/               # golden fixtures and deterministic scenario builders
-  fixtures/             # shared test fixtures and support data
-  support/              # shared test harnesses and helpers
+rust/
+  src/main.rs           # Executable entry point
+  src/lib.rs            # Command dispatch and runtime funnel
+  src/                  # Commands, Git engine, workspace, journal, and schemas
+  tests/                # Rust integration and contract tests
+  tools/soda-lints/     # Repository-specific Rust lints
+extensions/
+  obsidian/             # TypeScript Obsidian extension
+  vscode/               # TypeScript VS Code extension
 ```
-
-| Test kind | Folder | Backend | Use when |
-| --- | --- | --- | --- |
-| Unit | `test/unit/` | MemoryPal runner backend | Pure functions, command builders, static guards |
-| Component | `test/component/` | MemoryPal runner backend | `sd` command and workspace behavior through `TestRepo` |
-| Contracts | `test/contracts/` | Production git backend | Minimal real-git primitives MemoryPal must match |
-| Golden | `test/golden/` | MemoryPal runner backend | Stable CLI output snapshots |
-
-MemoryPal models git's end-of-line filters instead of treating them as the
-identity. The in-memory backend wires that through three seams in
-`test/support/memorypal/backend.ts`: `check-attr` answers the `text` and `eol`
-attributes, `hash-object` honours `--path` as the clean direction, and
-`cat-file --filters` applies the smudge direction. The pure transforms live in
-`test/support/memorypal/filters.ts`.
-
-The model covers `core.autocrlf`, `core.eol`, and the `.gitattributes` `text`
-and `eol` attributes only; arbitrary custom filter drivers and LFS are
-deliberately not modelled, and a test that needs them belongs on the production
-backend.
-
-Real git is the oracle, and the in-memory backend is validated against it, never
-the reverse. `test/contracts/memorypal/eol-filter-parity.test.ts` is the card
-that states real git's attribute, clean, and smudge triple as literal data. A
-subtly wrong model would make migrated scenarios pass while the product breaks,
-which is why that card cannot be skipped for speed.
-
-Harness responsibility map:
-
-- `test/support/` contains shared primitives. These are support files, not a third test layer.
-- `test/component/harness.ts` and `test/contracts/git/harness.ts` are fixed layer entry points.
-- `test/support/testRepo.ts` is a shared primitive for repo fixture setup used by component tests.
-- `test/support/testBackend.ts` is a shared primitive for the backend adapter used by the test harness.
-- `test/support/goldenHelpers.ts` is a shared primitive for golden fixtures and snapshot comparisons.
-
-The backend is selected only by `test/run.mjs` from the file path.
-
-If a test needs real git, add the minimal contract card under `test/contracts/`.
-Contracts verify the git input and output of specific commands in specific
-circumstances. They should not reenact full user workflows when a narrower
-command setup proves the same boundary. Keep production contract files small and
-topic-focused. Add separate `*.test.ts` files for unrelated contract areas so
-`npm run test` can run them in parallel. Do not create a new test folder or
-runner mode.
 
 ## Git workflow coverage
 

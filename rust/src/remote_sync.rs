@@ -138,6 +138,19 @@ impl Outcome {
         }
         Value::Array(vec![value])
     }
+
+    fn preview_value(&self, include_counts: bool, status: &str) -> Value {
+        let mut value = json!({
+            "status": status,
+            "branch": self.branch,
+            "upstream": format!("{}/{}", self.remote, self.branch),
+        });
+        if include_counts {
+            value["ahead"] = json!(self.ahead);
+            value["behind"] = json!(self.behind);
+        }
+        Value::Array(vec![value])
+    }
 }
 
 pub fn run(
@@ -180,7 +193,18 @@ fn run_pull(
     timestamp: &str,
     options: PullOptions,
 ) -> Result<Value, RemoteSyncError> {
-    pull_core(context, timestamp, &options).map(|outcome| outcome.value())
+    pull_core(context, timestamp, &options).map(|outcome| {
+        if options.preview {
+            let status = match outcome.action.as_deref() {
+                Some("up-to-date") => "up-to-date",
+                Some("missing") => "preview",
+                _ => outcome.status.as_str(),
+            };
+            outcome.preview_value(false, status)
+        } else {
+            outcome.value()
+        }
+    })
 }
 
 fn run_push(
@@ -189,7 +213,13 @@ fn run_push(
     options: PushOptions,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
-    push_core(context, timestamp, &options, hook_journal).map(|outcome| outcome.value())
+    push_core(context, timestamp, &options, hook_journal).map(|outcome| {
+        if options.preview {
+            outcome.preview_value(true, &outcome.status)
+        } else {
+            outcome.value()
+        }
+    })
 }
 
 fn run_sync(
@@ -217,6 +247,15 @@ fn run_sync(
     };
     let pushed = push_core(context, timestamp, &push_options, hook_journal)?;
     let status = if options.preview { "preview" } else { "synced" };
+    if options.preview {
+        return Ok(json!([{
+            "status": status,
+            "branch": pushed.branch,
+            "upstream": format!("{}/{}", pushed.remote, pushed.branch),
+            "behind": pulled.behind,
+            "ahead": pushed.ahead,
+        }]));
+    }
     Ok(json!([{
         "status": status,
         "stream": pushed.stream,
@@ -414,6 +453,720 @@ fn pull_core(
     };
 
     Ok(outcome)
+}
+
+fn pull_unbound_named_stream(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    binding: &stream::StreamBinding,
+    options: &PullOptions,
+) -> Result<Outcome, RemoteSyncError> {
+    ensure_no_pending_merge(context, options.preview)?;
+    let branch = binding.default_branch.as_deref().ok_or_else(|| {
+        RemoteSyncError::Failed(format!(
+            "stream {} has no recorded local default branch",
+            binding.name
+        ))
+    })?;
+    validate_branch(branch)?;
+    let default_ref = format!("refs/heads/{branch}");
+    let remotes = context.repository.list_remotes().map_err(git_error)?;
+    let remote = options.remote.as_deref().or_else(|| {
+        remotes
+            .iter()
+            .find(|entry| entry.name == "origin")
+            .map(|entry| entry.name.as_str())
+    });
+    let remote_tip = remote
+        .map(|remote| fetch_branch(&context.repository, remote, branch))
+        .transpose()?
+        .flatten();
+    let remote_name = remote.unwrap_or("local").to_owned();
+
+    if options.preview {
+        let local_base = context
+            .repository
+            .resolve_reference(&default_ref)
+            .map_err(git_error)?
+            .target
+            .ok_or_else(|| {
+                RemoteSyncError::Failed(format!(
+                    "local default branch {branch} has no direct commit target"
+                ))
+            })?;
+        let base = preview_default_tip(context, &default_ref, local_base, remote_tip)?;
+        let head = context.repository.head_commit().map_err(git_error)?;
+        let action = unbound_reconcile_action(context, base)?;
+        return unbound_stream_outcome(
+            context,
+            binding,
+            &remote_name,
+            branch,
+            UnboundComparison {
+                base,
+                head,
+                status: "preview",
+                action: Some(action),
+                conflicts: 0,
+            },
+        );
+    }
+
+    context
+        .store
+        .with_submit_lock(timestamp, |pending, _submit| {
+            let current_binding = stream::current_binding(context, timestamp)
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+            if current_binding.name != binding.name
+                || current_binding.default_branch.as_deref() != Some(branch)
+                || current_binding.remote.is_some()
+            {
+                return Err(RemoteSyncError::Failed(format!(
+                    "stream {} changed while its local pull was starting",
+                    binding.name
+                )));
+            }
+
+            let target = stream::submit_target(context, timestamp)
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+            if target.named_stream.as_deref() != Some(binding.name.as_str()) {
+                return Err(RemoteSyncError::Failed(format!(
+                    "stream {} is no longer the active named stream",
+                    binding.name
+                )));
+            }
+            let old_head = context.repository.head_commit().map_err(git_error)?;
+            let current_default = context
+                .repository
+                .resolve_reference(&default_ref)
+                .map_err(git_error)?
+                .target
+                .ok_or_else(|| {
+                    RemoteSyncError::Failed(format!(
+                        "local default branch {branch} has no direct commit target"
+                    ))
+                })?;
+            let base = advance_default_tip(context, &default_ref, current_default, remote_tip)?;
+            let action = unbound_reconcile_action(context, base)?;
+            if action == "up-to-date" || action == "ahead" {
+                return unbound_stream_outcome(
+                    context,
+                    binding,
+                    &remote_name,
+                    branch,
+                    UnboundComparison {
+                        base,
+                        head: old_head,
+                        status: action,
+                        action: None,
+                        conflicts: 0,
+                    },
+                );
+            }
+
+            rebase_unbound_stream(
+                context,
+                timestamp,
+                LocalRebase {
+                    binding,
+                    branch,
+                    remote: &remote_name,
+                    stream_ref: &target.reference,
+                    old_head,
+                    base,
+                    action,
+                },
+                pending,
+            )
+        })
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?
+}
+
+fn preview_default_tip(
+    context: &WorkspaceContext,
+    default_ref: &str,
+    local_tip: Oid,
+    remote_tip: Option<Oid>,
+) -> Result<Oid, RemoteSyncError> {
+    let Some(remote_tip) = remote_tip else {
+        return Ok(local_tip);
+    };
+    if context
+        .repository
+        .is_ancestor(local_tip, remote_tip)
+        .map_err(git_error)?
+    {
+        return Ok(remote_tip);
+    }
+    if context
+        .repository
+        .is_ancestor(remote_tip, local_tip)
+        .map_err(git_error)?
+    {
+        return Ok(local_tip);
+    }
+    Err(RemoteSyncError::Failed(format!(
+        "local default branch {default_ref} has diverged from origin"
+    )))
+}
+
+fn advance_default_tip(
+    context: &WorkspaceContext,
+    default_ref: &str,
+    local_tip: Oid,
+    remote_tip: Option<Oid>,
+) -> Result<Oid, RemoteSyncError> {
+    let base = preview_default_tip(context, default_ref, local_tip, remote_tip)?;
+    if base != local_tip {
+        context
+            .repository
+            .update_reference_cas(default_ref, base, Some(local_tip))
+            .map_err(git_error)?;
+    }
+    Ok(base)
+}
+
+fn unbound_reconcile_action(
+    context: &WorkspaceContext,
+    base: Oid,
+) -> Result<&'static str, RemoteSyncError> {
+    let head = context.repository.head_commit().map_err(git_error)?;
+    if head == base {
+        return Ok("up-to-date");
+    }
+    if context
+        .repository
+        .is_ancestor(head, base)
+        .map_err(git_error)?
+    {
+        return Ok("fast-forward");
+    }
+    if context
+        .repository
+        .is_ancestor(base, head)
+        .map_err(git_error)?
+    {
+        return Ok("ahead");
+    }
+    Ok("rebase")
+}
+
+struct UnboundComparison<'a> {
+    base: Oid,
+    head: Oid,
+    status: &'a str,
+    action: Option<&'a str>,
+    conflicts: usize,
+}
+
+fn unbound_stream_outcome(
+    context: &WorkspaceContext,
+    binding: &stream::StreamBinding,
+    remote: &str,
+    branch: &str,
+    comparison: UnboundComparison<'_>,
+) -> Result<Outcome, RemoteSyncError> {
+    Ok(Outcome {
+        status: comparison.status.to_owned(),
+        stream: binding.name.clone(),
+        remote: remote.to_owned(),
+        branch: branch.to_owned(),
+        target_ref: format!("refs/sd/streams/{}", binding.name),
+        ours: comparison.head,
+        theirs: Some(comparison.base),
+        ahead: context
+            .repository
+            .rev_list_count(comparison.base, comparison.head)
+            .map_err(git_error)?,
+        behind: context
+            .repository
+            .rev_list_count(comparison.head, comparison.base)
+            .map_err(git_error)?,
+        conflicts: comparison.conflicts,
+        action: comparison.action.map(str::to_owned),
+    })
+}
+
+fn rebase_unbound_stream(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    request: LocalRebase<'_>,
+    pending: &mut PendingState,
+) -> Result<Outcome, RemoteSyncError> {
+    let LocalRebase {
+        binding,
+        branch,
+        remote,
+        stream_ref,
+        old_head,
+        base,
+        action,
+    } = request;
+    let carried = capture_carried_worktree(context, pending)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let conflict_path = paths.conflicts_path(&context.worktree);
+    let (previous_conflicts, _) = conflicts::read_conflict_store(&conflict_path)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if !previous_conflicts.conflicts.is_empty() {
+        return Err(RemoteSyncError::Failed(
+            "cannot reconcile a named stream while carried conflicts are unresolved".to_owned(),
+        ));
+    }
+    let previous_conflict_bytes = read_optional_file(&conflict_path)?;
+    let old_base = context
+        .repository
+        .merge_base(old_head, base)
+        .map_err(git_error)?;
+
+    for file in &carried {
+        if let Err(error) = clean_carried_file(context, old_head, file) {
+            let rollback = restore_carried_files(context, &carried);
+            return Err(combine_remote_failure(
+                "could not clean pending work before named-stream rebase",
+                error,
+                rollback,
+            ));
+        }
+    }
+
+    let rebase_result = if action == "fast-forward" {
+        context.repository.checkout_detached(base)
+    } else {
+        context.repository.rebase_onto(base, old_base, "HEAD")
+    };
+    if let Err(error) = rebase_result {
+        let mut rollback = Vec::new();
+        if let Err(abort_error) = context.repository.rebase_abort() {
+            rollback.push(format!("aborting rebase failed: {abort_error}"));
+        }
+        rollback.extend(rollback_unbound_worktree(
+            context,
+            old_head,
+            &carried,
+            &conflict_path,
+            previous_conflict_bytes.as_deref(),
+        ));
+        return Err(combine_remote_failure(
+            "named-stream rebase failed",
+            error.to_string(),
+            rollback,
+        ));
+    }
+
+    let new_head = context.repository.head_commit().map_err(git_error)?;
+    let conflict_count = match reapply_carried_worktree(
+        context,
+        &carried,
+        timestamp,
+        &conflict_path,
+        &previous_conflicts.extra,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            let rollback = rollback_unbound_worktree(
+                context,
+                old_head,
+                &carried,
+                &conflict_path,
+                previous_conflict_bytes.as_deref(),
+            );
+            return Err(combine_remote_failure(
+                "could not carry pending work across named-stream rebase",
+                error.to_string(),
+                rollback,
+            ));
+        }
+    };
+
+    if let Err(error) =
+        context
+            .repository
+            .update_reference_cas(stream_ref, new_head, Some(old_head))
+    {
+        let rollback = rollback_unbound_worktree(
+            context,
+            old_head,
+            &carried,
+            &conflict_path,
+            previous_conflict_bytes.as_deref(),
+        );
+        return Err(combine_remote_failure(
+            "could not update the named-stream reference after rebase",
+            error.to_string(),
+            rollback,
+        ));
+    }
+    if let Err(error) =
+        stream::record_rebased_head(context, timestamp, &binding.name, old_head, new_head)
+    {
+        let mut rollback = Vec::new();
+        if let Err(reference_error) =
+            context
+                .repository
+                .update_reference_cas(stream_ref, old_head, Some(new_head))
+        {
+            rollback.push(format!(
+                "restoring named-stream reference failed: {reference_error}"
+            ));
+        }
+        rollback.extend(rollback_unbound_worktree(
+            context,
+            old_head,
+            &carried,
+            &conflict_path,
+            previous_conflict_bytes.as_deref(),
+        ));
+        return Err(combine_remote_failure(
+            "could not record the rebased named-stream tip",
+            error.to_string(),
+            rollback,
+        ));
+    }
+
+    let status = if action == "fast-forward" {
+        "fast-forward"
+    } else {
+        "rebased"
+    };
+    unbound_stream_outcome(
+        context,
+        binding,
+        remote,
+        branch,
+        UnboundComparison {
+            base,
+            head: new_head,
+            status,
+            action: Some(action),
+            conflicts: conflict_count,
+        },
+    )
+}
+
+fn capture_carried_worktree(
+    context: &WorkspaceContext,
+    pending: &PendingState,
+) -> Result<Vec<CarriedWorktreeFile>, RemoteSyncError> {
+    let mut carried = Vec::new();
+    for entry in context.repository.worktree_status().map_err(git_error)? {
+        if entry.ignored {
+            continue;
+        }
+        if entry.conflicted {
+            return Err(RemoteSyncError::Failed(format!(
+                "cannot rebase with an unresolved Git index conflict at {}",
+                entry.path
+            )));
+        }
+        if !entry.staged.is_empty() {
+            return Err(RemoteSyncError::Failed(format!(
+                "cannot carry staged changes across a named-stream rebase at {}",
+                entry.path
+            )));
+        }
+        if entry.worktree.is_empty() {
+            continue;
+        }
+        if entry
+            .worktree
+            .iter()
+            .any(|kind| matches!(kind, ChangeKind::Renamed | ChangeKind::TypeChanged))
+        {
+            return Err(RemoteSyncError::Failed(format!(
+                "cannot carry renamed or type-changed worktree path {} across a named-stream rebase",
+                entry.path
+            )));
+        }
+
+        let path = Path::new(&entry.path);
+        let base_mode = context
+            .repository
+            .read_head_file_mode(path)
+            .map_err(git_error)?;
+        let ours_mode = context
+            .repository
+            .read_worktree_file_mode(path)
+            .map_err(git_error)?;
+        if base_mode == GitFileMode::Symlink || ours_mode == GitFileMode::Symlink {
+            return Err(RemoteSyncError::Failed(format!(
+                "cannot carry symlink changes across a named-stream rebase at {}",
+                entry.path
+            )));
+        }
+        if base_mode == GitFileMode::Directory || ours_mode == GitFileMode::Directory {
+            return Err(RemoteSyncError::Failed(format!(
+                "cannot carry a directory path across a named-stream rebase at {}",
+                entry.path
+            )));
+        }
+        let base = context
+            .repository
+            .read_head_worktree_form(path)
+            .map_err(git_error)?;
+        let ours = context
+            .repository
+            .read_worktree_bytes(path)
+            .map_err(git_error)?;
+        if base == ours && base_mode == ours_mode {
+            continue;
+        }
+        let mut cls = pending
+            .changelists
+            .iter()
+            .filter(|(_, changelist)| {
+                changelist
+                    .files
+                    .iter()
+                    .any(|file| file.workspace_path == entry.path)
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        if cls.is_empty() {
+            cls.push(crate::workspace::DEFAULT_CHANGELIST.to_owned());
+        }
+        carried.push(CarriedWorktreeFile {
+            path: entry.path,
+            cls,
+            base,
+            ours,
+            base_mode,
+            ours_mode,
+        });
+    }
+    Ok(carried)
+}
+
+fn clean_carried_file(
+    context: &WorkspaceContext,
+    old_head: Oid,
+    file: &CarriedWorktreeFile,
+) -> Result<(), String> {
+    if file.base.is_some() {
+        context
+            .repository
+            .checkout_path(old_head, &file.path)
+            .map_err(|error| error.to_string())
+    } else {
+        merge::materialize_write(&context.repo_root, &file.path, None, None)
+            .map_err(|error| error.to_string())?;
+        context
+            .repository
+            .remove_path(&file.path)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn reapply_carried_worktree(
+    context: &WorkspaceContext,
+    carried: &[CarriedWorktreeFile],
+    timestamp: &str,
+    conflict_path: &Path,
+    extra: &std::collections::BTreeMap<String, Value>,
+) -> Result<usize, RemoteSyncError> {
+    let mut results = Vec::with_capacity(carried.len());
+    let mut conflict_records = Vec::new();
+    for file in carried {
+        let theirs = context
+            .repository
+            .read_head_worktree_form(&file.path)
+            .map_err(git_error)?;
+        let theirs_mode = context
+            .repository
+            .read_head_file_mode(&file.path)
+            .map_err(git_error)?;
+        let (bytes, marker_bytes) = merge_carried_file(file, theirs.as_deref())?;
+        let mode = file_mode_number(if file.ours.is_some() {
+            file.ours_mode
+        } else {
+            theirs_mode
+        });
+        let conflict = marker_bytes.as_deref().map(|markers| {
+            let record = conflicts::CarriedConflict {
+                path: file.path.clone(),
+                current_ref: None,
+                other_ref: None,
+                cls: file.cls.clone(),
+                base: encode_optional_base64(file.base.as_deref()),
+                ours: encode_optional_base64(file.ours.as_deref()),
+                theirs: encode_optional_base64(theirs.as_deref()),
+                base_mode: file_mode_name(file.base_mode),
+                ours_mode: file_mode_name(file.ours_mode),
+                theirs_mode: file_mode_name(theirs_mode),
+                materialized: Some(conflicts::encode_base64(markers)),
+                view_flushed: Some(false),
+                created_at: timestamp.to_owned(),
+                origin: Some("stream-rebase".to_owned()),
+                triple_hash: Some(conflicts::conflict_chunk_id(
+                    file.base.as_deref(),
+                    file.ours.as_deref(),
+                    theirs.as_deref(),
+                )),
+                decisions: None,
+                extra: std::collections::BTreeMap::new(),
+            };
+            record
+        });
+        if let Some(record) = &conflict {
+            conflict_records.push(record.clone());
+        }
+        results.push(CarriedFileResult {
+            path: file.path.clone(),
+            bytes: marker_bytes.or(bytes),
+            mode,
+        });
+    }
+
+    write_carried_conflicts(conflict_path, conflict_records.clone(), extra)?;
+    for result in &results {
+        merge::materialize_write(
+            &context.repo_root,
+            &result.path,
+            result.bytes.as_deref(),
+            result.mode,
+        )
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    }
+    for record in &mut conflict_records {
+        record.view_flushed = Some(true);
+    }
+    write_carried_conflicts(conflict_path, conflict_records.clone(), extra)?;
+    Ok(conflict_records.len())
+}
+
+type CarriedMergeBytes = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn merge_carried_file(
+    file: &CarriedWorktreeFile,
+    theirs: Option<&[u8]>,
+) -> Result<CarriedMergeBytes, RemoteSyncError> {
+    if file.ours.as_deref() == theirs {
+        return Ok((file.ours.clone(), None));
+    }
+    if file.base.as_deref() == theirs {
+        return Ok((file.ours.clone(), None));
+    }
+    let base = file.base.as_deref().unwrap_or_default();
+    let ours = file.ours.as_deref().unwrap_or_default();
+    let theirs = theirs.unwrap_or_default();
+    let mut ancestor = MergeFileInput::new();
+    ancestor.content(base).path(Path::new("base"));
+    let mut ours_input = MergeFileInput::new();
+    ours_input.content(ours).path(Path::new("ours"));
+    let mut theirs_input = MergeFileInput::new();
+    theirs_input.content(theirs).path(Path::new("theirs"));
+    let mut options = git2::MergeFileOptions::new();
+    let result = git2::merge_file(&ancestor, &ours_input, &theirs_input, Some(&mut options))
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let bytes = result.content().to_vec();
+    if result.is_automergeable() {
+        Ok((Some(bytes), None))
+    } else {
+        Ok((None, Some(bytes)))
+    }
+}
+
+fn write_carried_conflicts(
+    path: &Path,
+    conflicts: Vec<conflicts::CarriedConflict>,
+    extra: &std::collections::BTreeMap<String, Value>,
+) -> Result<(), RemoteSyncError> {
+    conflicts::write_conflict_store_state(
+        path,
+        &conflicts::CarriedConflictStore {
+            version: conflicts::CONFLICTS_VERSION,
+            conflicts,
+            extra: extra.clone(),
+        },
+    )
+    .map_err(|error| RemoteSyncError::Failed(error.to_string()))
+}
+
+fn rollback_unbound_worktree(
+    context: &WorkspaceContext,
+    old_head: Oid,
+    carried: &[CarriedWorktreeFile],
+    conflict_path: &Path,
+    previous_conflicts: Option<&[u8]>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Err(error) = context.repository.checkout_detached(old_head) {
+        errors.push(format!("restoring HEAD and index failed: {error}"));
+    }
+    errors.extend(restore_carried_files(context, carried));
+    if let Err(error) = restore_optional_file(conflict_path, previous_conflicts) {
+        errors.push(format!("restoring conflict sidecar failed: {error}"));
+    }
+    errors
+}
+
+fn restore_carried_files(
+    context: &WorkspaceContext,
+    carried: &[CarriedWorktreeFile],
+) -> Vec<String> {
+    carried
+        .iter()
+        .filter_map(|file| {
+            merge::materialize_write(
+                &context.repo_root,
+                &file.path,
+                file.ours.as_deref(),
+                file_mode_number(file.ours_mode),
+            )
+            .err()
+            .map(|error| format!("restoring {} failed: {error}", file.path))
+        })
+        .collect()
+}
+
+fn read_optional_file(path: &Path) -> Result<Option<Vec<u8>>, RemoteSyncError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(RemoteSyncError::Failed(format!(
+            "could not read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn restore_optional_file(path: &Path, bytes: Option<&[u8]>) -> Result<(), String> {
+    match bytes {
+        Some(bytes) => std::fs::write(path, bytes),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+    }
+    .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn combine_remote_failure(label: &str, error: String, rollback: Vec<String>) -> RemoteSyncError {
+    if rollback.is_empty() {
+        RemoteSyncError::Failed(format!("{label}: {error}"))
+    } else {
+        RemoteSyncError::Failed(format!(
+            "{label}: {error}; rollback failed: {}",
+            rollback.join("; ")
+        ))
+    }
+}
+
+fn encode_optional_base64(bytes: Option<&[u8]>) -> Option<String> {
+    bytes.map(conflicts::encode_base64)
+}
+
+fn file_mode_number(mode: GitFileMode) -> Option<i32> {
+    match mode {
+        GitFileMode::Regular => Some(0o100644),
+        GitFileMode::Executable => Some(0o100755),
+        GitFileMode::Symlink => Some(0o120000),
+        GitFileMode::Directory | GitFileMode::Missing => None,
+    }
+}
+
+fn file_mode_name(mode: GitFileMode) -> Option<String> {
+    file_mode_number(mode).map(|mode| format!("{mode:06o}"))
 }
 
 fn push_core(
@@ -1803,6 +2556,126 @@ mod tests {
         assert!(parse_pull(&["-r".to_owned()]).is_err());
         assert!(parse_push(&["-t".to_owned()]).is_err());
         assert!(parse_sync(&["file.txt".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn pull_preview_preserves_preview_for_changed_and_missing_upstream() {
+        let temporary = TempRepository::new();
+        let origin_path = temporary.path().join("origin.git");
+        let missing_path = temporary.path().join("missing.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let origin = Repository::init_bare(&origin_path).expect("initialize origin bare remote");
+        let client = init_repository(&client_path);
+        client
+            .remote("origin", origin_path.to_str().expect("origin remote path"))
+            .expect("configure client origin");
+        commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        origin
+            .set_head("refs/heads/main")
+            .expect("set origin default branch");
+        crate::workspace_init::initialize(&client_path, "pull-preview-test")
+            .expect("initialize soda workspace");
+
+        let equal_tip = super::run("pull", &["-n".to_owned()], &client_path)
+            .expect("preview equal upstream tip");
+        assert_eq!(status(&equal_tip), "up-to-date");
+
+        Repository::clone(
+            origin_path.to_str().expect("origin clone path"),
+            &other_path,
+        )
+        .expect("clone second test client");
+        let other = Repository::open(&other_path).expect("open second test client");
+        commit_file(&other, "remote.txt", "remote\n", "remote ahead");
+        push_branch(&other, "main");
+
+        let before_preview_head = Repository::open(&client_path)
+            .expect("open client before changed preview")
+            .head()
+            .expect("read client HEAD before changed preview")
+            .target();
+        let changed = super::run("pull", &["-n".to_owned()], &client_path)
+            .expect("preview changed upstream tip");
+        assert_eq!(status(&changed), "preview");
+        assert_eq!(
+            Repository::open(&client_path)
+                .expect("open client after changed preview")
+                .head()
+                .expect("read client HEAD after changed preview")
+                .target(),
+            before_preview_head,
+            "fast-forward preview must not change local HEAD"
+        );
+
+        Repository::init_bare(&missing_path).expect("initialize missing bare remote");
+        client
+            .remote(
+                "missing",
+                missing_path.to_str().expect("missing remote path"),
+            )
+            .expect("configure missing remote");
+        let missing = super::run(
+            "pull",
+            &["-n".to_owned(), "-r".to_owned(), "missing".to_owned()],
+            &client_path,
+        )
+        .expect("preview missing upstream branch");
+        assert_eq!(status(&missing), "preview");
+    }
+
+    #[test]
+    fn unbound_named_stream_pull_honors_explicit_remote() {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let bare = Repository::init_bare(&bare_path).expect("initialize bare remote");
+        let client = init_repository(&client_path);
+        client
+            .remote("backup", bare_path.to_str().expect("bare remote path"))
+            .expect("configure client backup");
+        commit_file(&client, "README.md", "base\n", "base");
+        {
+            let mut backup = client.find_remote("backup").expect("find backup remote");
+            backup
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .expect("push initial default branch");
+        }
+        bare.set_head("refs/heads/main")
+            .expect("set bare default branch");
+
+        crate::workspace_init::initialize(&client_path, "test").expect("initialize soda workspace");
+        crate::stream::run(&["create".to_owned(), "feature".to_owned()], &client_path)
+            .expect("create unbound named stream");
+        Repository::clone(bare_path.to_str().expect("bare remote path"), &other_path)
+            .expect("clone second test client");
+        let other = Repository::open(&other_path).expect("open second test client");
+        commit_file(&other, "remote.txt", "remote\n", "advance default");
+        push_branch(&other, "main");
+        let remote_tip = bare
+            .find_reference("refs/heads/main")
+            .expect("read advanced default branch")
+            .target()
+            .expect("advanced default branch tip");
+
+        let _pull = super::run(
+            "pull",
+            &["-r".to_owned(), "backup".to_owned()],
+            &client_path,
+        )
+        .expect("pull explicit backup remote");
+        let refreshed = Repository::open(&client_path).expect("refresh client repository");
+        let local_default_tip = refreshed
+            .find_reference("refs/heads/main")
+            .expect("read local default branch")
+            .target()
+            .expect("local default branch tip");
+        assert_eq!(
+            local_default_tip, remote_tip,
+            "pull must advance the local default from the explicitly selected remote"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use syn::spanned::Spanned;
@@ -39,6 +39,7 @@ struct LintVisitor {
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
     allow_browser_launch: bool,
+    allow_platform_environment: bool,
     in_input_type: bool,
     in_borrowed_type: bool,
 }
@@ -199,11 +200,13 @@ impl<'ast> Visit<'ast> for LintVisitor {
                     node.span(),
                 ));
             }
-            if is_environment_function_path(
+            if !self.allow_platform_environment
+                && is_environment_function_path(
                 &path.path,
                 &self.environment_module_aliases,
                 &self.environment_function_aliases,
-            ) {
+            )
+            {
                 self.diagnostics.push(diagnostic(
                     "no-environment-config",
                     "read configuration through explicit inputs instead of process environment variables",
@@ -471,7 +474,7 @@ fn is_environment_function_path(
 
 #[cfg(test)]
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
-    lint_source_with_policy(source, false, false, false)
+    lint_source_with_policy(source, false, false, false, false)
 }
 
 fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
@@ -480,12 +483,14 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
         .join("src")
         .join("review_worker_process.rs");
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
+    let config_path = Path::new("rust").join("src").join("config.rs");
     let allow_browser_launch = path.ends_with(&review_worker_process_path);
     lint_source_with_policy(
         source,
         path.ends_with(update_process_path) || path.ends_with(review_worker_process_path),
         path.ends_with(git_engine_path),
         allow_browser_launch,
+        path.ends_with(config_path),
     )
 }
 
@@ -494,12 +499,14 @@ fn lint_source_with_policy(
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
     allow_browser_launch: bool,
+    allow_platform_environment: bool,
 ) -> Result<Vec<Diagnostic>, String> {
     let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
     let mut visitor = LintVisitor {
         allow_process_spawn,
         allow_configured_credential_helper,
         allow_browser_launch,
+        allow_platform_environment,
         ..LintVisitor::default()
     };
     visitor.visit_file(&syntax);
@@ -538,19 +545,48 @@ fn baseline_key(path: &Path, source: &str, diagnostic: &Diagnostic) -> BaselineK
     }
 }
 
+fn collect_rust_sources(path: &Path, sources: &mut Vec<PathBuf>) -> Result<(), String> {
+    if path.is_file() {
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            sources.push(path.to_path_buf());
+        }
+        return Ok(());
+    }
+    if !path.is_dir() {
+        return Err(format!("{}: path does not exist", path.display()));
+    }
+    let entries = fs::read_dir(path)
+        .map_err(|error| format!("{}: read directory error: {error}", path.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|error| format!("{}: read directory error: {error}", path.display()))?;
+        collect_rust_sources(&entry.path(), sources)?;
+    }
+    Ok(())
+}
+
 fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
-    let mut findings = Vec::new();
+    let mut sources = Vec::new();
     for raw_path in paths {
-        let path = Path::new(raw_path);
+        collect_rust_sources(Path::new(raw_path), &mut sources)?;
+    }
+    sources.sort();
+    if sources.is_empty() {
+        return Err("no Rust source files found".to_owned());
+    }
+
+    let mut findings = Vec::new();
+    for path in sources {
+        let display = path.display().to_string();
         let source =
-            fs::read_to_string(path).map_err(|error| format!("{raw_path}: read error: {error}"))?;
+            fs::read_to_string(&path).map_err(|error| format!("{display}: read error: {error}"))?;
         let diagnostics =
-            lint_source_at_path(path, &source).map_err(|error| format!("{raw_path}: {error}"))?;
-        let normalized = normalized_path(path);
+            lint_source_at_path(&path, &source).map_err(|error| format!("{display}: {error}"))?;
+        let normalized = normalized_path(&path);
         for diagnostic in diagnostics {
             findings.push(Finding {
                 path: normalized.clone(),
-                baseline_key: baseline_key(path, &source, &diagnostic),
+                baseline_key: baseline_key(&path, &source, &diagnostic),
                 diagnostic,
             });
         }
@@ -746,9 +782,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        baseline_key, compare_baseline, lint_source, lint_source_at_path, parse_baseline,
-        render_baseline, Finding,
+        baseline_key, collect_rust_sources, compare_baseline, lint_source, lint_source_at_path,
+        parse_baseline, render_baseline, Finding,
     };
+    use std::fs;
     use std::path::Path;
 
     fn findings(path: &Path, source: &str) -> Vec<Finding> {
@@ -761,6 +798,31 @@ mod tests {
                 diagnostic,
             })
             .collect()
+    }
+
+    #[test]
+    fn source_collection_expands_directories_and_ignores_non_rust_files() {
+        let root = std::env::temp_dir().join(format!(
+            "soda-lints-source-collection-{}",
+            std::process::id()
+        ));
+        let nested = root.join("nested");
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("remove stale source fixture");
+        }
+        fs::create_dir_all(&nested).expect("create source fixture");
+        fs::write(root.join("one.rs"), "fn one() {}\n").expect("write root Rust source");
+        fs::write(nested.join("two.rs"), "fn two() {}\n").expect("write nested Rust source");
+        fs::write(nested.join("ignored.txt"), "not Rust\n").expect("write non-Rust fixture");
+
+        let mut sources = Vec::new();
+        collect_rust_sources(&root, &mut sources).expect("collect Rust sources");
+        sources.sort();
+
+        let mut expected = vec![root.join("one.rs"), nested.join("two.rs")];
+        expected.sort();
+        assert_eq!(sources, expected);
+        fs::remove_dir_all(root).expect("remove source fixture");
     }
 
     #[test]

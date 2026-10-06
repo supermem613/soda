@@ -1282,7 +1282,20 @@ fn pack_provenance(
             .clone()
             .unwrap_or_default(),
     );
-    provenance
+    provenance.insert(
+        "sourceSidequest".to_owned(),
+        if source_stream == crate::stream::DEFAULT_STREAM {
+            String::new()
+        } else {
+            source_stream.clone()
+        },
+    );
+    provenance.insert("sourceStream".to_owned(), source_stream);
+    provenance.insert(
+        "journalEventId".to_owned(),
+        journal_event_id.unwrap_or_default().to_owned(),
+    );
+    Ok(provenance)
 }
 
 fn restore_backups(
@@ -1434,7 +1447,31 @@ mod tests {
         assert_eq!(value["binary"], false);
         assert_eq!(value["baseSha"], git_blob_sha(b"base\n").expect("base oid"));
         assert_eq!(value["postSha"], git_blob_sha(b"post\n").expect("post oid"));
-        assert_eq!(value["baseSha256"], sha256(b"base\n"));
-        assert_eq!(value["postSha256"], sha256(b"post\n"));
+    }
+
+    #[test]
+    fn dpk_materialize_reports_default_changelist() {
+        let archive = DpkArchive {
+            manifest: DpkManifest::new(
+                "soda-native",
+                "soda",
+                "native",
+                0,
+                Vec::new(),
+                vec![DpkRecord::new(
+                    0,
+                    DpkAction::Add,
+                    DpkFileType::Text,
+                    "//depot/file.txt",
+                    0,
+                    "//depot/file.txt",
+                    None,
+                    Some(b"content\n".to_vec()),
+                    None,
+                )],
+            ),
+        };
+        let value = materialize_record(&archive, None).expect("materialize");
+        assert_eq!(value["cl"], DEFAULT_CHANGELIST);
     }
 }

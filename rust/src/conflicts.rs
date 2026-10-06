@@ -911,6 +911,89 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ConflictsErr
         .map(Value::Array)
 }
 
+fn render_chunk_conflicts(
+    conflicts: &[CarriedConflict],
+    pending: &sidecar::PendingState,
+) -> Result<Vec<Value>, ConflictsError> {
+    let mut records = Vec::new();
+    for conflict in conflicts {
+        let cls = conflict_owners(pending, conflict);
+        let base = decode_conflict_side(conflict.base.as_deref())?;
+        let ours = decode_conflict_side(conflict.ours.as_deref())?;
+        let theirs = decode_conflict_side(conflict.theirs.as_deref())?;
+        let chunks = chunks_of(base.as_deref(), ours.as_deref(), theirs.as_deref())
+            .map_err(ConflictsError::Failed)?;
+        let mut ordinal = 0;
+        for chunk in chunks.chunks {
+            let ConflictChunk::Conflict {
+                id,
+                base,
+                ours,
+                theirs,
+            } = chunk
+            else {
+                continue;
+            };
+            let decision = conflict
+                .decisions
+                .as_ref()
+                .and_then(|decisions| decisions.get(&id));
+            let mut record = json!({
+                "path": conflict.path,
+                "cls": cls,
+                "chunk": id,
+                "ordinal": ordinal,
+                "currentRef": conflict.current_ref.as_ref().map(|side| side.r#ref.clone()),
+                "otherRef": conflict.other_ref.as_ref().map(|side| side.r#ref.clone()),
+                "base": base.as_deref().map(encode_base64),
+                "ours": ours.as_deref().map(encode_base64),
+                "theirs": theirs.as_deref().map(encode_base64),
+                "current": ours.as_deref().map(encode_base64),
+                "incoming": theirs.as_deref().map(encode_base64),
+                "advice": [
+                    format!("Inspect current, incoming, and base before resolving {}.", conflict.path),
+                    format!("Resolve with: sd resolve {} -c {} -u|-i|-b.", conflict.path, id),
+                ],
+                "status": if decision.is_some() { "resolved" } else { "unresolved" },
+            });
+            if let Some(decision) = decision {
+                record["accepted"] = json!(decision.r#ref.clone());
+            }
+            records.push(record);
+            ordinal += 1;
+        }
+    }
+    Ok(records)
+}
+
+fn conflict_owners(pending: &sidecar::PendingState, conflict: &CarriedConflict) -> Vec<String> {
+    let mut owners = Vec::new();
+    for (changelist, pending_changelist) in &pending.changelists {
+        if pending_changelist
+            .files
+            .iter()
+            .any(|file| depot_to_repo_relative(&file.depot_path) == conflict.path)
+        {
+            owners.push(changelist.clone());
+        }
+    }
+    if owners.is_empty() {
+        conflict.cls.clone()
+    } else {
+        owners
+    }
+}
+
+fn decode_conflict_side(encoded: Option<&str>) -> Result<Option<Vec<u8>>, ConflictsError> {
+    encoded
+        .map(|encoded| {
+            crate::resolution_cache::decode_base64(encoded).map_err(|error| {
+                ConflictsError::Failed(format!("invalid carried conflict side encoding: {error}"))
+            })
+        })
+        .transpose()
+}
+
 fn read_side(
     repository: &GitRepository,
     oid: Option<Oid>,
@@ -1460,5 +1543,48 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).required("remove carry journal reader directory");
+    }
+
+    #[test]
+    fn chunk_view_reports_resolved_side_selection() {
+        let id = "2aa5a044316fef5200fea83f8712c2fd358fef2d".to_owned();
+        let conflict = super::CarriedConflict {
+            path: "conf.txt".to_owned(),
+            current_ref: None,
+            other_ref: None,
+            cls: vec!["default".to_owned()],
+            base: Some("T1JJRwo=".to_owned()),
+            ours: Some("QUFBCg==".to_owned()),
+            theirs: Some("QkJCCg==".to_owned()),
+            base_mode: None,
+            ours_mode: None,
+            theirs_mode: None,
+            materialized: None,
+            view_flushed: None,
+            created_at: "test".to_owned(),
+            origin: None,
+            triple_hash: None,
+            decisions: Some(std::collections::BTreeMap::from([(
+                id,
+                super::ChunkDecision {
+                    kind: "take-ref".to_owned(),
+                    r#ref: "theirs".to_owned(),
+                },
+            )])),
+            extra: std::collections::BTreeMap::new(),
+        };
+        let pending = crate::workspace::default_pending_state("test");
+        let records =
+            super::render_chunk_conflicts(&[conflict], &pending).expect("render conflict chunks");
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0]["chunk"],
+            "2aa5a044316fef5200fea83f8712c2fd358fef2d"
+        );
+        assert_eq!(records[0]["current"], "QUFBCg==");
+        assert_eq!(records[0]["incoming"], "QkJCCg==");
+        assert_eq!(records[0]["status"], "resolved");
+        assert_eq!(records[0]["accepted"], "theirs");
     }
 }

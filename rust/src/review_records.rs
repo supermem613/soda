@@ -659,7 +659,7 @@ mod tests {
     fn normalizes_shared_diff_fixture_without_changing_record_shape() {
         let capture: Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../test/fixtures/shared-core/diff-one.capture.json"
+            "/tests/fixtures/shared-core/diff-one.capture.json"
         )))
         .expect("shared diff capture must be valid JSON");
         let records = capture

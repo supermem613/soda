@@ -805,10 +805,44 @@ fn render_plan(plan: &RestorePlan, options: &RestoreOptions) -> Value {
         "id": plan.shelf_id,
         "cl": plan.target_cl,
         "inferred": plan.inferred,
-        "dryRun": dry_run,
-        "kept": keep,
-        "files": plan.files.iter().map(render_file).collect::<Vec<_>>(),
-    })
+        "fileCount": plan.files.len(),
+        "paths": plan.files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+        "plan": plan
+            .files
+            .iter()
+            .map(|file| render_plan_file(file, &plan.target_cl, explain, options.force))
+            .collect::<Vec<_>>(),
+        "conflictCount": plan.files.iter().filter(|file| file.conflict).count(),
+    });
+    if plan.files.is_empty() {
+        preview["reason"] = json!("no files would be restored");
+    }
+    preview
+}
+
+fn render_plan_file(file: &PlannedFile, target_cl: &str, explain: bool, force: bool) -> Value {
+    let outcome = if file.conflict {
+        "conflict"
+    } else if file.action == "delete" {
+        "clean-delete"
+    } else {
+        "clean-write"
+    };
+    let mut entry = json!({
+        "path": file.path,
+        "action": file.action,
+        "outcome": outcome,
+    });
+    if explain {
+        entry["reason"] = json!(format!(
+            "planned {} {} into {}{}",
+            outcome,
+            file.path,
+            target_cl,
+            if force { " (-f whole-file)" } else { "" }
+        ));
+    }
+    entry
 }
 
 fn render_file(file: &PlannedFile) -> Value {
@@ -1159,6 +1193,16 @@ mod tests {
 
         let restored = run(&[], root).required("default restore should succeed");
         assert_eq!(restored[0]["kept"], false);
+        assert_eq!(
+            [
+                restored[0]["files"][0]["outcome"].as_str(),
+                restored[0]["files"][0]["reason"].as_str(),
+            ],
+            [
+                Some("write"),
+                Some("shelved payload already present; existing pending record replaced"),
+            ]
+        );
         assert_eq!(
             fs::read(root.join("file.txt")).required("read file after default restore"),
             b"shelved\n"

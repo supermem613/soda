@@ -1,9 +1,0 @@
-{
-  "comment": "Production interop files require real filesystem, real git, subprocess, or platform semantics that the memory PAL cannot provide. Default mode excludes these files before collection; CI mode routes them to production. No interop lane remains on disk; keep empty arrays so routing stays valid.",
-  "interop": [],
-  "platformExcludes": {
-    "win32": [],
-    "linux": [],
-    "darwin": []
-  }
-}

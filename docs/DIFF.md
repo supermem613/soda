@@ -437,7 +437,7 @@ branch ref; concurrent `sd submit` is handled by soda's compare-and-swap HEAD
 advance.
 
 The only shared source files a new `vdiff` command touches are `src/cli.ts` and
-`src/registry.ts` (one line each to register the command). Keep the renderer in
+the Rust command contract catalog (one entry each to register the command). Keep the renderer in
 a new command file (e.g. `src/commands/vdiff.ts`) plus its own module dir so the
 two worktrees never edit the same region.
 

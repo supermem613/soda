@@ -47,14 +47,14 @@ is `sd help` / `-h` usage text.
 ## Command coverage matrix (generated)
 
 This table is generated from the `gitEquivalence` manifest in
-[`src/registry.ts`](../src/registry.ts) by
+[`rust/src/command_contract_catalog.json`](../rust/src/command_contract_catalog.json) by
 [`scripts/generate-git-coverage.mjs`](../scripts/generate-git-coverage.mjs). It
 is the machine-checked index of the git->sd mapping; the prose sections below
 add workflow detail. Do not edit the region between the markers by hand — run
 the generator instead.
 
 <!-- BEGIN GENERATED git-coverage -->
-<!-- Generated from the src/registry.ts gitEquivalence manifest by scripts/generate-git-coverage.mjs. Do not edit this region by hand. -->
+<!-- Generated from the Rust command contract catalog. Keep this region in parity with sd schema. -->
 
 | Git command | Intent | sd surface | Coverage |
 | --- | --- | --- | --- |

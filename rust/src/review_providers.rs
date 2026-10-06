@@ -7,6 +7,7 @@ use git2::{Delta, ObjectType, Oid};
 use serde_json::{json, Map, Value};
 
 use crate::conflicts::read_carried_conflicts;
+use crate::diff::chunk_record;
 use crate::dpk_diff;
 use crate::git_engine::{rel_repo_path, GitDiffEntry, GitRepository};
 use crate::resolution_cache::decode_base64;
@@ -16,6 +17,7 @@ use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use crate::sidecar::{self, OpenedFile, PendingState};
 use crate::sidequest_registry;
 use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
+use crate::workspace_ops::chunks_for_file;
 use crate::workspace_paths::WorkspacePaths;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -358,7 +360,7 @@ impl ReviewProviders {
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
             )
             .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
-        self.diff_entries(
+        let records = self.diff_entries(
             &repository,
             &entries,
             DiffEntriesOptions {
@@ -368,7 +370,55 @@ impl ReviewProviders {
                 read_only: false,
                 manifest_only,
             },
-        )
+        )?;
+        if source.is_none() && !manifest_only {
+            let mut expanded = Vec::with_capacity(records.len());
+            for file_record in records {
+                let chunk_path = (file_record.get("kind")
+                    == Some(&Value::String("file".to_owned()))
+                    && file_record.get("action") == Some(&Value::String("edit".to_owned()))
+                    && file_record.get("type") == Some(&Value::String("text".to_owned())))
+                .then(|| {
+                    file_record
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .flatten();
+                expanded.push(file_record);
+                let Some(path) = chunk_path else {
+                    continue;
+                };
+                let head_bytes = repository
+                    .read_head_worktree_form(Path::new(&path))
+                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+                let work_bytes = repository
+                    .read_worktree_bytes(Path::new(&path))
+                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+                let (Some(head_bytes), Some(work_bytes)) = (head_bytes, work_bytes) else {
+                    continue;
+                };
+                let depot_path = pending
+                    .changelists
+                    .values()
+                    .flat_map(|changelist| changelist.files.iter())
+                    .find(|file| repo_relative_opened_path(file, &self.options.repo_root) == path)
+                    .map(|file| file.depot_path.clone())
+                    .unwrap_or_else(|| format!("//depot/{path}"));
+                for view in chunks_for_file(
+                    &pending,
+                    &depot_path,
+                    &head_bytes,
+                    &work_bytes,
+                    DEFAULT_CHANGELIST,
+                ) {
+                    expanded.push(record(chunk_record(&path, &view)));
+                }
+            }
+            Ok(expanded)
+        } else {
+            Ok(records)
+        }
     }
 
     fn commit_records(
@@ -1455,6 +1505,7 @@ mod tests {
         index
             .add_path(Path::new("tracked.txt"))
             .expect("stage fixture");
+        index.write().expect("write fixture index");
         let tree_id = index.write_tree().expect("fixture tree");
         let tree = repository.find_tree(tree_id).expect("fixture tree object");
         let signature = Signature::now("Review Test", "review@example.invalid").expect("signature");
@@ -1522,15 +1573,45 @@ mod tests {
             clean_bundle.first().and_then(|record| record.get("head")),
             Some(&json!(fixture.second.to_string()))
         );
+        let worktree_file = OpenedFile {
+            workspace_path: fixture
+                .root
+                .join("tracked.txt")
+                .to_string_lossy()
+                .into_owned(),
+            depot_path: "//depot/tracked.txt".to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "head".to_owned(),
+            opened_at: "0".to_owned(),
+            auto: None,
+        };
+        write_pending(&fixture.root, worktree_file, DEFAULT_CHANGELIST);
         fs::write(fixture.root.join("tracked.txt"), "three\n").expect("write worktree");
         let providers = create_review_providers(fixture.options());
         let bundle = providers.get_bundle().expect("worktree bundle");
-        assert!(bundle
+        let worktree_file_record = bundle
             .iter()
-            .any(|record| record.get("kind") == Some(&json!("file"))));
+            .find(|record| {
+                record.get("kind") == Some(&json!("file"))
+                    && record.get("path") == Some(&json!("tracked.txt"))
+            })
+            .expect("worktree file record");
+        assert_eq!(worktree_file_record.get("action"), Some(&json!("edit")));
+        assert_eq!(worktree_file_record.get("type"), Some(&json!("text")));
         assert!(bundle
             .iter()
             .any(|record| record.get("kind") == Some(&json!("meta"))));
+        let worktree_chunks: Vec<_> = bundle
+            .iter()
+            .filter(|record| record.get("kind") == Some(&json!("chunk")))
+            .collect();
+        assert_eq!(worktree_chunks.len(), 1, "bundle records: {bundle:?}");
+        assert_eq!(worktree_chunks[0].get("path"), Some(&json!("tracked.txt")));
+        assert_eq!(
+            worktree_chunks[0].get("cl"),
+            Some(&json!(DEFAULT_CHANGELIST))
+        );
 
         let file = OpenedFile {
             workspace_path: fixture

@@ -176,8 +176,8 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
     let remote_info = read_remote_info(&repository, &branch)?;
     let files = project_files(&pending, &native_files, &repo_root);
     let conflicts = project_conflicts(&native_files);
-    let case_collisions = case_collisions(&files);
     let initialized = meta.is_some();
+    let case_collisions = case_collisions(&files);
     let default_opened = if initialized {
         files
             .iter()
@@ -299,12 +299,19 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
 
     if summary_only {
         Ok(json!({ "summary": summary }))
-    } else {
+    } else if initialized {
         Ok(json!({
             "summary": summary,
             "files": files,
             "conflicts": conflicts,
             "caseCollisions": case_collisions,
+            "diagnostics": diagnostics,
+        }))
+    } else {
+        Ok(json!({
+            "summary": summary,
+            "files": files,
+            "conflicts": conflicts,
             "diagnostics": diagnostics,
         }))
     }
@@ -658,4 +665,39 @@ fn sha256_serialized<T: Serialize>(value: &T) -> Result<String, StatusError> {
     })?;
     let digest = Sha256::digest(bytes);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_file_types_fixture() -> Value {
+        serde_json::from_str(include_str!("../tests/fixtures/status_file_types.json"))
+            .expect("parse status file-types fixture")
+    }
+
+    #[test]
+    fn status_file_types_native_projection_matches_fixture() {
+        let fixture = status_file_types_fixture();
+        let native = &fixture["native"];
+
+        assert_eq!(
+            project_native_file_type("text"),
+            native["regularText"].as_str().expect("native text fixture")
+        );
+        assert_eq!(
+            project_native_file_type("binary"),
+            native["regularBinary"]
+                .as_str()
+                .expect("native binary fixture")
+        );
+        assert_eq!(
+            project_native_file_type("symlink"),
+            native["symlink"].as_str().expect("native symlink fixture")
+        );
+        assert_eq!(
+            project_native_file_type(""),
+            native["delete"].as_str().expect("native delete fixture")
+        );
+    }
 }

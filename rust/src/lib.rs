@@ -1780,6 +1780,37 @@ fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
     normalize_workspace_path(&git_relative_path(repo_root, workspace_path))
 }
 
+fn repair_index_case_aliases(
+    repo_root: &Path,
+    repository: &crate::git_engine::GitRepository,
+    state: &PendingState,
+    changelist: &str,
+) -> Result<(), CliCommandError> {
+    let entries = repository
+        .list_index_entries()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let Some(files) = state.changelists.get(changelist).map(|value| &value.files) else {
+        return Ok(());
+    };
+    for file in files {
+        let desired = git_relative_path(repo_root, &file.workspace_path);
+        let folded = normalize_workspace_path(&desired);
+        let Some(current) = entries
+            .iter()
+            .find(|entry| normalize_workspace_path(&entry.path) == folded && entry.path != desired)
+        else {
+            continue;
+        };
+        repository
+            .remove_path(Path::new(&current.path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        repository
+            .stage_path(Path::new(&desired))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
+    Ok(())
+}
+
 fn git_relative_path(repo_root: &Path, workspace_path: &str) -> String {
     // Git paths keep the opened path's case. Windows pending identity is
     // case-insensitive, but a lowercased Git path is a different tree entry.
@@ -2721,6 +2752,7 @@ fn run_submit(
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
             };
+            repair_index_case_aliases(repo_root, &context.repository, state, changelist)?;
             let staged = crate::workspace_ops::staged_opened_files_from_repository(
                 state,
                 &context.repository,

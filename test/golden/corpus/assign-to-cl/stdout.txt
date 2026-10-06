@@ -1,1 +1,0 @@
-{"ok":true,"command":"assign","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"a.txt","action":"assigned","cl":"fix-auth","from":"default"}]}

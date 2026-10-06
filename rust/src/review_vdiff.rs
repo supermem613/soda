@@ -157,18 +157,30 @@ pub fn run(
             "soda: the Rust vdiff renderer requires -o for static HTML output.".to_owned(),
         )
     })?;
-    if !source.stdin && source.from_diff.is_none() && target.is_none() {
-        return Err(ReviewVdiffError::Invalid(
-            "soda: static Rust vdiff currently requires -i, -p, or a positional DPK.".to_owned(),
-        ));
-    }
-    let captured =
+    let records = if !source.stdin && source.from_diff.is_none() && target.is_none() {
+        let (provider_options, initialized) = crate::review_tdiff::provider_options(working_dir)
+            .map_err(|error| ReviewVdiffError::Invalid(error.to_string()))?;
+        if !initialized {
+            return Err(ReviewVdiffError::Invalid(
+                "soda: the current repository is not a soda workspace.".to_owned(),
+            ));
+        }
+        crate::review_providers::create_vdiff_providers(provider_options)
+            .get_bundle()
+            .map_err(|error| ReviewVdiffError::Invalid(error.to_string()))?
+            .into_iter()
+            .map(Value::Object)
+            .collect::<Vec<_>>()
+    } else {
         resolve_offline_review_source("vdiff", target.as_deref(), &source, stdin_text, working_dir)
             .map_err(ReviewVdiffError::Captured)?
             .ok_or_else(|| {
                 ReviewVdiffError::Invalid("soda: no captured diff was supplied.".to_owned())
-            })?;
-    let normalized = normalize_vdiff_records(&captured.records, None);
+            })?
+            .records
+    };
+    let record_count = records.len();
+    let normalized = normalize_vdiff_records(&records, None);
     let html = crate::review_html::render_review_html(&normalized, "sd vdiff")
         .map_err(ReviewVdiffError::Html)?;
     let path = PathBuf::from(html_path);
@@ -188,6 +200,6 @@ pub fn run(
         .replace('\\', "/");
     Ok(json!([{
         "path": display,
-        "recordCount": captured.records.len(),
+        "recordCount": record_count,
     }]))
 }

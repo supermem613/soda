@@ -30,9 +30,16 @@ This document is the contributor-facing engineering charter that applies to
 
 5. **One engine, one funnel per concern.** Each mutation has a single writer and every surface routes through it. For example, `applyResolution` is the only path that clears a carried conflict and records the resolution cache; CLI, visual diff, mergetool, and AI surfaces all funnel through it. No second writer for the same concern.
 
-6. **Registry is the source of truth.** `src/registry.ts` drives `sd schema`, docs, help examples, and generated skill prompts. They stay in parity — never  edit one in isolation and let the others drift.
+6. **Catalogs are the source of truth.** The Rust command-contract and schema
+catalogs drive `sd schema`, docs, help examples, and generated integrations.
+They stay in parity. Never edit one surface in isolation and let the others
+drift.
 
-7. **Every command is in the local journal.** New or changed commands route through the `runCommand` funnel and add a coverage sample, or carry a documented exemption in the journal capture contract. Undo/redo coverage is a separate explicit classification: the authoritative manifest is `test/fixtures/undoRedoCoverage.ts`, and the guard is `test/unit/undo-redo-coverage.test.ts`. Commands are classified as `cycle-covered`, `read-preserves-redo`, `explicit-exception`, or `exempt`. A `cycle-covered` command must reference a test that proves a full undo then redo round-trip restores and then re-applies its state. Every `explicit-exception` entry must declare a typed `workflow` from the closed allowlist in `src/journal/undoRedoExemptionWorkflows.ts`, and that workflow must list the command: network reconciliation/publish, bootstrap repo creation/connection/teardown, sidequest orchestration, merge-conflict state transitions, recovery tooling, configuration edits, artifact pack/apply (`.dpk`) workflows, reference-tag mutations, or client self-update. The reason string is documentation only and grants no exemption authority, so a local mutation cannot self-exempt by wording. Keep [`JOURNAL.md`](./JOURNAL.md) and the journal-coverage tests green.
+7. **Every command is in the local journal.** New or changed commands route
+through the Rust runtime funnel and add focused journal and undo/redo coverage,
+or carry a documented exemption in the journal capture contract. An exemption
+is a closed, typed workflow classification. A reason string alone grants no
+authority. Keep [`JOURNAL.md`](./JOURNAL.md) and the Rust journal tests green.
 
 8. **Recovery is journal evidence plus explicit state.** The journal records the
    forensic timeline and compact recovery pointers. It is not the sole backup.
@@ -55,7 +62,10 @@ This document is the contributor-facing engineering charter that applies to
 
 10. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to  green. No fix lands without a test that would have caught the bug.
 
-11. **No env-var reads in product code; lean deps.** `process.env` reads are  restricted to subprocess spawn options (e.g. `GIT_INDEX_FILE` for git plumbing). Use explicit config files, CLI args, or constructor params for everything else. Adding a runtime dependency needs a clear, stated reason.
+11. **No new env-var configuration; lean deps.** Use explicit config files,
+CLI args, or constructor parameters for product configuration. Standard
+platform process contracts are narrow exceptions. Adding a runtime dependency
+needs a clear, stated reason.
 
 12. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
 

@@ -353,6 +353,196 @@ pub fn current_binding(
     })
 }
 
+pub(crate) fn submit_target(
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<SubmitTarget, StreamError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let loaded = load_state(&paths, context, timestamp)?;
+    let name = current_stream(&loaded.state, &context.worktree)?;
+    if name == DEFAULT_STREAM {
+        let reference = context
+            .repository
+            .info()
+            .head_name
+            .clone()
+            .ok_or_else(|| StreamError::Failed("cannot submit on detached HEAD".to_owned()))?;
+        return Ok(SubmitTarget {
+            reference,
+            named_stream: None,
+        });
+    }
+    if context.repository.info().head_name.is_some() {
+        return Err(StreamError::Failed(format!(
+            "current stream {name} requires detached HEAD"
+        )));
+    }
+
+    let head = current_head(&context.repository)?;
+    let entry = loaded
+        .state
+        .streams
+        .get(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    let reference = named_ref(name);
+    let target = reference_target(&named_reference(&context.repository, name)?, name)?;
+    if target != head {
+        return Err(StreamError::Failed(format!(
+            "stream {name} reference does not match HEAD"
+        )));
+    }
+    if let Some(tip) = &entry.tip {
+        let metadata_tip = Oid::from_str(tip).map_err(|error| {
+            StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+        })?;
+        if metadata_tip != target {
+            return Err(StreamError::Failed(format!(
+                "stream {name} metadata tip does not match its Git reference"
+            )));
+        }
+    }
+    Ok(SubmitTarget {
+        reference,
+        named_stream: Some(name.to_owned()),
+    })
+}
+
+pub(crate) fn record_submitted_head(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    name: &str,
+    old_head: Oid,
+    new_head: Oid,
+) -> Result<(), StreamError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, context, timestamp)?;
+    let current = current_stream(&loaded.state, &context.worktree)?;
+    if current != name {
+        return Err(StreamError::Failed(format!(
+            "current stream changed from {name} before submit completed"
+        )));
+    }
+    if context.repository.info().head_name.is_some() {
+        return Err(StreamError::Failed(format!(
+            "current stream {name} no longer has detached HEAD"
+        )));
+    }
+    if current_head(&context.repository)? != old_head {
+        return Err(StreamError::Failed(format!(
+            "HEAD changed before stream {name} submit completed"
+        )));
+    }
+    let reference_target = reference_target(&named_reference(&context.repository, name)?, name)?;
+    if reference_target != new_head {
+        return Err(StreamError::Failed(format!(
+            "stream {name} reference changed before submit state was recorded"
+        )));
+    }
+
+    let previous_state = loaded.state.clone();
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+    if let Some(tip) = &entry.tip {
+        let metadata_tip = Oid::from_str(tip).map_err(|error| {
+            StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+        })?;
+        if metadata_tip != old_head {
+            return Err(StreamError::Failed(format!(
+                "stream {name} metadata tip changed before submit completed"
+            )));
+        }
+    }
+
+    context
+        .repository
+        .set_head_detached(new_head)
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    entry.tip = Some(new_head.to_string());
+    if let Err(write_error) = write_state(&loaded) {
+        let mut rollback_errors = Vec::new();
+        if let Err(error) = context.repository.set_head_detached(old_head) {
+            rollback_errors.push(format!("restoring HEAD failed: {error}"));
+        }
+        loaded.state = previous_state;
+        if let Err(error) = write_state(&loaded) {
+            rollback_errors.push(format!("restoring stream state failed: {error}"));
+        }
+        let rollback = if rollback_errors.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", rollback_errors.join("; "))
+        };
+        return Err(StreamError::Failed(format!(
+            "could not record submitted tip for stream {name}: {write_error}{rollback}"
+        )));
+    }
+    loaded.changed = false;
+    Ok(())
+}
+
+pub(crate) fn record_rebased_head(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    name: &str,
+    old_head: Oid,
+    new_head: Oid,
+) -> Result<(), StreamError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, context, timestamp)?;
+    let current = current_stream(&loaded.state, &context.worktree)?;
+    if current != name {
+        return Err(StreamError::Failed(format!(
+            "current stream changed from {name} before rebase completed"
+        )));
+    }
+    if context.repository.info().head_name.is_some()
+        || current_head(&context.repository)? != new_head
+    {
+        return Err(StreamError::Failed(format!(
+            "HEAD changed before stream {name} rebase state was recorded"
+        )));
+    }
+    let reference_target = reference_target(&named_reference(&context.repository, name)?, name)?;
+    if reference_target != new_head {
+        return Err(StreamError::Failed(format!(
+            "stream {name} reference changed before rebase state was recorded"
+        )));
+    }
+
+    let previous_state = loaded.state.clone();
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+    if let Some(tip) = &entry.tip {
+        let metadata_tip = Oid::from_str(tip).map_err(|error| {
+            StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+        })?;
+        if metadata_tip != old_head {
+            return Err(StreamError::Failed(format!(
+                "stream {name} metadata tip changed before rebase completed"
+            )));
+        }
+    }
+    entry.tip = Some(new_head.to_string());
+    if let Err(write_error) = write_state(&loaded) {
+        loaded.state = previous_state;
+        let rollback = write_state(&loaded)
+            .err()
+            .map(|error| format!("; restoring stream state failed: {error}"))
+            .unwrap_or_default();
+        return Err(StreamError::Failed(format!(
+            "could not record rebased tip for stream {name}: {write_error}{rollback}"
+        )));
+    }
+    loaded.changed = false;
+    Ok(())
+}
+
 pub fn record_published(
     context: &WorkspaceContext,
     timestamp: &str,
@@ -1010,6 +1200,37 @@ mod tests {
         let content =
             fs::read_to_string(path.join(".sd").join("streams.json")).required("read stream state");
         serde_json::from_str(&content).required("parse stream state")
+    }
+
+    #[test]
+    fn current_stream_name_reads_default_without_persisting_missing_state() {
+        let fixture = TestRepository::new();
+        let context = crate::workspace_init::cli_workspace(&fixture.path, "1")
+            .required("initialize stream test workspace");
+        let stream_state_path = fixture.path.join(".sd").join("streams.json");
+        if stream_state_path.exists() {
+            fs::remove_file(&stream_state_path).required("remove stream state for read test");
+        }
+
+        assert_eq!(
+            current_stream_name(&context, "2").required("read current stream"),
+            DEFAULT_STREAM
+        );
+        assert!(!stream_state_path.exists());
+    }
+
+    #[test]
+    fn current_stream_name_reads_nondefault_stream() {
+        let fixture = TestRepository::new();
+        fixture.run(&["create", "feature"]);
+        fixture.run(&["switch", "feature"]);
+        let context = crate::workspace_init::cli_workspace(&fixture.path, "1")
+            .required("initialize stream test workspace");
+
+        assert_eq!(
+            current_stream_name(&context, "2").required("read current stream"),
+            "feature"
+        );
     }
 
     #[test]

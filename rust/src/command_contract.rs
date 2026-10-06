@@ -123,6 +123,9 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     }
 
     fn argument_is_required(argument: &ArgumentContract, help: &str) -> bool {
+        let usage = help
+            .split_once("\n\n")
+            .map_or(help, |(synopsis, _)| synopsis);
         let required = if argument.variadic {
             format!("<{}...>", argument.name)
         } else {
@@ -133,9 +136,9 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
         } else {
             format!("[{}]", argument.name)
         };
-        if help.contains(&required) {
+        if usage.contains(&required) {
             true
-        } else if help.contains(&optional) {
+        } else if usage.contains(&optional) {
             false
         } else {
             argument.required
@@ -192,4 +195,15 @@ fn positional_count(args: &[String], value_flags: Vec<&str>) -> usize {
         index += 1;
     }
     positionals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate;
+
+    #[test]
+    fn push_n_does_not_require_a_positional_branch() {
+        let args = vec!["push".to_owned(), "-n".to_owned()];
+        assert!(validate(&args).is_ok());
+    }
 }

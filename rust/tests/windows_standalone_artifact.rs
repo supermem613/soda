@@ -48,7 +48,10 @@ fn standalone_windows_binary_installs_replaces_and_removes_cleanly() {
 
     let version = run(&installed, &["-V"]);
     assert!(version.status.success(), "installed sd -V should succeed");
-    assert_eq!(version.stdout, b"sd v0.1.0\n");
+    assert_eq!(
+        version.stdout,
+        format!("sd v{}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+    );
     assert!(version.stderr.is_empty(), "installed sd -V should be quiet");
 
     let schema = run(&installed, &["schema"]);
@@ -85,7 +88,10 @@ fn standalone_windows_binary_installs_replaces_and_removes_cleanly() {
         replaced_version.status.success(),
         "replaced sd -V should succeed"
     );
-    assert_eq!(replaced_version.stdout, b"sd v0.1.0\n");
+    assert_eq!(
+        replaced_version.stdout,
+        format!("sd v{}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+    );
     fs::remove_file(&previous).expect("previous sd should be removable after replacement");
     fs::remove_file(&installed).expect("installed sd should be removable after exit");
     assert!(

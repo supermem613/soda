@@ -222,7 +222,7 @@
     }
   },
   "scripts": {
-    "compile": "node ../../scripts/sync-vscode-core.mjs --check && tsc -p ./",
+    "compile": "tsc -p ./",
     "dogfood": "node ./scripts/install-local.mjs",
     "package": "vsce package --out dist/soda.vsix --allow-missing-repository",
     "watch": "tsc -watch -p ./",

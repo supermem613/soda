@@ -1,75 +1,21 @@
 {
-  "name": "soda",
+  "name": "@supermemory/soda",
   "version": "0.50.4",
-  "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
+  "private": true,
+  "description": "Soda workspace orchestration CLI",
+  "license": "MIT",
   "type": "module",
   "bin": {
-    "sd": "./dist/bundle/cli.js"
+    "sd": "./scripts/sd.mjs"
   },
   "scripts": {
-    "build": "npm run lint && npm run build:src && npm run build:bundle",
-    "build:src": "node scripts/build-src.mjs",
-    "build:bundle": "node scripts/bundle.mjs",
-    "refresh:typescript-reference": "npm run build:bundle && node scripts/refresh-typescript-reference.mjs",
-    "check:typescript-reference": "node scripts/refresh-typescript-reference.mjs --check",
-    "prepare-tests": "node scripts/prepare-compiled-tests.mjs",
-    "perf-gate": "node scripts/perf-gate.mjs",
-    "refresh:rust-schema": "npm run build:src && node scripts/refresh-rust-schema-catalog.mjs",
-    "check:rust-schema": "npm run build:src && node scripts/refresh-rust-schema-catalog.mjs --check",
-    "refresh:rust-command-contract": "npm run build:src && npm run build:bundle && node scripts/refresh-rust-command-contract.mjs",
-    "check:rust-command-contract": "npm run build:src && npm run build:bundle && node scripts/refresh-rust-command-contract.mjs --check",
-    "pretest": "npm run build:src",
-    "test": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
-    "test:contracts": "npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled test/contracts/**/*.test.ts",
-    "ci": "npm run build && npm run prepare-tests && node test-results/compiled/test/run.mjs --precompiled",
-    "dogfood:grits:on": "node scripts/dogfood-grits.mjs",
-    "dogfood:grits:off": "node scripts/dogfood-grits.mjs --off",
-    "update-goldens": "tsx scripts/update-goldens.ts",
-    "lint:oxlint": "oxlint -c oxlint.config.ts src/ test/ scripts/",
-    "lint": "npm run lint:oxlint && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
-    "vscode:install": "npm --prefix extensions/vscode install --no-audit --no-fund && npm --prefix extensions/vscode run dogfood --",
-    "obsidian:install": "npm --prefix extensions/obsidian install --no-audit --no-fund && node extensions/obsidian/scripts/install-local.mjs",
-    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "prepack": "npm run clean && npm run build"
+    "build": "cargo build --manifest-path rust/Cargo.toml --release",
+    "test": "cargo test --manifest-path rust/Cargo.toml",
+    "lint": "cargo fmt --manifest-path rust/Cargo.toml --all -- --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings",
+    "ci": "node scripts/run-rust-ci.mjs",
+    "test:extensions": "npm --prefix extensions/obsidian test && npm --prefix extensions/vscode run compile"
   },
-  "keywords": [],
-  "author": "Marcus Markiewicz",
-  "license": "MIT",
   "engines": {
-    "node": ">=22.0.0"
-  },
-  "dependencies": {
-    "chalk": "^5.4.1",
-    "commander": "^13.1.0",
-    "proper-lockfile": "^4.1.2",
-    "terminal-kit": "3.1.4",
-    "yauzl": "^3.3.2",
-    "yazl": "^3.3.1",
-    "zod": "^3.24.4"
-  },
-  "devDependencies": {
-    "@oxlint/plugins": "^1.79.0",
-    "@types/node": "^24.12.0",
-    "@types/proper-lockfile": "^4.1.4",
-    "@types/terminal-kit": "2.5.7",
-    "@types/vscode": "^1.125.0",
-    "@types/yauzl": "^2.10.3",
-    "@types/yazl": "^3.3.1",
-    "c8": "^11.0.0",
-    "esbuild": "^0.28.1",
-    "minimatch": "^10.0.1",
-    "obsidian": "1.7.2",
-    "oxlint": "^1.79.0",
-    "tsx": "^4.21.0",
-    "typescript": "^5.7.0"
-  },
-  "overrides": {
-    "js-yaml": "^5.2.2",
-    "minimatch@3": {
-      "brace-expansion": "^1.1.18"
-    },
-    "minimatch": {
-      "brace-expansion": "^5.0.9"
-    }
+    "node": ">=22"
   }
 }

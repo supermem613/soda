@@ -893,17 +893,10 @@ impl GitRepository {
             }
         }
 
+        // A diff driver selects presentation only. It does not change the blob or the worktree bytes.
         let diff = checkout_form_attribute(&self._repository, path, "diff")?;
         match diff {
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True => {}
-            AttrValue::String(diff) => {
-                return Err(GitRepositoryError::CheckoutForm(
-                    CheckoutFormError::UnsupportedAttribute {
-                        attribute: "diff".to_owned(),
-                        value: diff.to_owned(),
-                    },
-                ));
-            }
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
             AttrValue::Bytes(diff) => {
                 return Err(malformed_checkout_attribute_bytes("diff", diff));
             }
@@ -5482,6 +5475,12 @@ mod tests {
                 .required("read explicit empty local config value"),
             Some(String::new())
         );
+        assert_eq!(
+            discovered
+                .config_value("soda.write.value")
+                .required("read effective config value"),
+            Some("configured".to_owned())
+        );
         drop(repository);
     }
 
@@ -5671,21 +5670,26 @@ mod tests {
                 if filter == "true"
         ));
 
-        for (path, expected_attribute, expected_value) in [
-            ("diff.txt", "diff", "custom"),
-            ("encoded.txt", "working-tree-encoding", "UTF-16"),
-        ] {
-            let error = discovered
-                .checkout_form_policy(Path::new(path))
-                .required_err("unsupported checkout integration must be rejected");
-            assert!(matches!(
-                error,
-                GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
-                    attribute,
-                    value
-                }) if attribute == expected_attribute && value == expected_value
-            ));
-        }
+        let plain = discovered
+            .checkout_form_policy(Path::new("plain.txt"))
+            .required("plain checkout policy");
+        assert_eq!(
+            discovered
+                .checkout_form_policy(Path::new("diff.txt"))
+                .required("diff driver must not change checkout bytes"),
+            plain
+        );
+
+        let encoded = discovered
+            .checkout_form_policy(Path::new("encoded.txt"))
+            .required_err("unsupported checkout integration must be rejected");
+        assert!(matches!(
+            encoded,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
+                attribute,
+                value
+            }) if attribute == "working-tree-encoding" && value == "UTF-16"
+        ));
         drop(repository);
     }
 

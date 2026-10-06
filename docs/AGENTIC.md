@@ -346,28 +346,22 @@ still treat compact as destructive. Prefer `sd doctor` first — the
 
 ## Full green gate (agents)
 
-**`npm run ci` is the only full green gate** and the fastest complete test path in this repo:
+**`npm run ci` is the full local green gate.** It runs the Rust checks once:
 
 ```text
 npm run ci
-= npm run build          # lint + build:src + build:bundle  (once)
-+ npm run prepare-tests  # compile tests once
-+ full suite             # unit + component + contracts once
+= cargo fmt --check
++ cargo clippy -D warnings
++ cargo test
++ soda-lints tests and repository check
 ```
 
 Rules:
 
-1. Finish-ready, release, and “is it green?” mean **one** `npm run ci`. Not a second suite after it.
-2. **Forbidden as proof:** full `test/contracts/**` lane, `npm run test:contracts`, or any contract-only glob, then `npm run ci`. That doubles real-git cost and does not add coverage the full suite already has.
-3. **Allowed while coding:** after build/prepare, focused  
-   `node test-results/compiled/test/run.mjs --precompiled <paths>`  
-   for RED/GREEN on the files you touch.
-4. **Ledger refresh:** use `test-results/soda-tests.json` from that single `npm run ci`, then  
-   `node scripts/refresh-contract-ledger.mjs`.  
-   Do not run a separate contract lane only to refresh the ledger.
-5. Sidequest `finishCheck` already runs `npm run ci`. Do not pre-run another full suite “to be safe.”
-
-`npm test` is not the ship gate: it runs `prepare-tests` then the precompiled suite, and its `pretest` rebuilds src, but it skips full lint and bundle.
+1. Finish-ready, release, and "is it green?" mean one `npm run ci`.
+2. Use focused `cargo test <filter>` commands during RED/GREEN work.
+3. Sidequest `finishCheck` runs `npm run ci`. Do not run the same full gate
+   twice without new evidence.
 
 ## Summary
 

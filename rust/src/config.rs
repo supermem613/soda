@@ -416,7 +416,11 @@ pub struct ResolvedConfig {
 }
 
 pub fn platform_home_dir() -> Result<PathBuf, ConfigError> {
-    dirs::home_dir().ok_or(ConfigError::HomeDirectoryUnavailable)
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .ok_or(ConfigError::HomeDirectoryUnavailable)
 }
 
 pub fn profile_config_path(home_dir: impl AsRef<Path>) -> PathBuf {

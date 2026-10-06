@@ -243,13 +243,14 @@ not a license to flatten agent trees.
 3. If you must emit from a non-`runCommand` path, use `successEnvelope` /
    `formatRawError` (§2). Do not add a 7th bespoke emit site.
 4. Use explicit arrays for repeatable fields (§7).
-5. Add/Update the command's `output.schema` and flags in `src/registry.ts` (§9).
+5. Add or update the command's schema and flags in the Rust catalogs (§9).
 6. Add an exact-stdout golden scenario and any needed normalizer scrub (§10).
 7. If the shape is breaking, bump `SCHEMA_VERSION` and update consumers (§11).
 
 ## 9. The `sd schema` catalog must tell the truth
 
-`src/registry.ts` is the machine-readable catalog (`sd schema`). It is a
+The Rust command-contract and schema catalogs are the machine-readable source
+for `sd schema`. They are a
 contract agents trust, so it must match reality:
 
 - `output.schema` for each command must describe the **real** shape: object vs

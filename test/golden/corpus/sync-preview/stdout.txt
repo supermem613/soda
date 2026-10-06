@@ -1,1 +1,0 @@
-{"ok":true,"command":"sync","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"preview","branch":"main","upstream":"origin/main","behind":0,"ahead":1}]}
