@@ -306,20 +306,10 @@ fn observe_worktree(repository: &GitRepository) -> Result<WorktreeObservation, R
 }
 
 fn heal_phantom_dirty_paths(
-    repository: &GitRepository,
-    head: Option<&str>,
+    _repository: &GitRepository,
+    _head: Option<&str>,
 ) -> Result<Vec<String>, ReconcileError> {
-    let Some(head) = head else {
-        return Ok(Vec::new());
-    };
-    let head = parse_commit_id("HEAD", head)?;
-    let paths = observe_worktree(repository)?.phantom_paths;
-    let mut healed = Vec::with_capacity(paths.len());
-    for path in paths {
-        repository.checkout_path(head, Path::new(&path))?;
-        healed.push(path);
-    }
-    Ok(healed)
+    Ok(Vec::new())
 }
 
 fn refresh_stale_checkout(
@@ -652,6 +642,22 @@ mod tests {
             last_reconcile_at: None,
             stale_checkout: None,
         }
+    }
+
+    #[test]
+    fn reconcile_reports_no_phantom_checkout() {
+        let (root, _head, repository) = fixture("no-phantom-checkout");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+
+        let report = reconcile(&repository, &mut pending, &mut state, "seed")
+            .required("reconcile no phantom checkout");
+        assert!(report.phantom_healed.is_empty());
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).required("read tracked file"),
+            b"head\n"
+        );
+        fs::remove_dir_all(root).required("remove no phantom checkout fixture");
     }
 
     fn pending_edit(have_rev: &str) -> PendingState {
