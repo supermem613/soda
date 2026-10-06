@@ -1,0 +1,13 @@
+{
+  "exitCode": 1,
+  "stderr": "",
+  "envelope": {
+    "ok": false,
+    "command": "assign",
+    "schemaVersion": 2,
+    "error": "soda: missing required argument 'files'",
+    "hint": "Run 'sd help' for usage.",
+    "missingParameter": "files",
+    "schema": "sd schema assign"
+  }
+}
