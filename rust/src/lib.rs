@@ -3349,6 +3349,21 @@ fn chunk_record(path: &str, view: &ChunkView) -> Value {
     })
 }
 
+fn opened_workspace_type(
+    repo_root: &Path,
+    action: &str,
+    path: &str,
+    status_type: &str,
+) -> Result<String, CliCommandError> {
+    if action == "delete" || path.is_empty() {
+        return Ok(status_type.to_owned());
+    }
+    Ok(classify_workspace_file(repo_root.join(path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .as_str()
+        .to_owned())
+}
+
 fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let changelist = match args {
         [] => None,
@@ -3364,8 +3379,17 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         .store
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let opened = crate::workspace_ops::opened_files(&state, changelist)
-        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    if let Some(name) = changelist {
+        if !state.changelists.contains_key(name) {
+            return Err(CliCommandError::Invalid(format!(
+                "changelist '{name}' does not exist"
+            )));
+        }
+    }
+    let status = crate::status::run(&[], repo_root).map_err(|error| match error {
+        crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
+        crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
+    })?;
     let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for view in opened {
         let file = view.file;
@@ -3401,7 +3425,8 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
     Ok(json!({
         "changelists": changelists,
-        "conflicts": [],
+        "conflicts": status["conflicts"],
+        "diagnostics": status["diagnostics"],
     }))
 }
 
