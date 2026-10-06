@@ -3391,14 +3391,44 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
     })?;
     let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for view in opened {
-        let file = view.file;
-        files_by_cl.entry(view.changelist).or_default().push(json!({
-            "path": state_relative_path(repo_root, &file.workspace_path),
-            "rev": if file.have_rev == "0" { "1" } else { "head" },
-            "action": file.action,
-            "type": file.file_type,
-        }));
+    for file in status["files"].as_array().cloned().unwrap_or_default() {
+        let file_changelist = file["cl"].as_str().unwrap_or(DEFAULT_CHANGELIST);
+        if changelist.is_some_and(|name| name != file_changelist) {
+            continue;
+        }
+        let action = file["action"].as_str().unwrap_or_default();
+        let path = file["path"].as_str().unwrap_or("");
+        let file_type = opened_workspace_type(
+            repo_root,
+            action,
+            path,
+            if action == "delete" && !path.is_empty() {
+                state
+                    .changelists
+                    .get(file_changelist)
+                    .and_then(|cl| {
+                        cl.files.iter().find(|f| {
+                            f.action == "delete"
+                                && normalize_workspace_path(&f.workspace_path)
+                                    == normalize_workspace_path(path)
+                        })
+                    })
+                    .map_or(file["type"].as_str().unwrap_or(""), |f| {
+                        f.file_type.as_str()
+                    })
+            } else {
+                file["type"].as_str().unwrap_or("")
+            },
+        )?;
+        files_by_cl
+            .entry(file_changelist.to_owned())
+            .or_default()
+            .push(json!({
+                "path": file["path"],
+                "rev": if action == "add" { "1" } else { "head" },
+                "action": action,
+                "type": file_type,
+            }));
     }
 
     let mut changelists = Vec::new();
