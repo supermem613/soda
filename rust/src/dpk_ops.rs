@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{ObjectType, Oid};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::dpk::{
     read_archive, write_archive, DpkAction, DpkArchive, DpkFileType, DpkManifest, DpkRecord,
@@ -930,6 +929,7 @@ fn materialize_pending_record(
     };
     value["baseSha"] = base_sha.map_or(Value::Null, Value::String);
     value["postSha"] = post_sha.map_or(Value::Null, Value::String);
+    value["cl"] = Value::String(changelist.to_owned());
     Ok(value)
 }
 
@@ -950,13 +950,15 @@ fn materialize_record(archive: &DpkArchive, requested: Option<u32>) -> Result<Va
     };
     let base = record.orig.clone();
     let post = record.changed.clone();
-    materialize_value(
+    let mut value = materialize_value(
         &depot_to_repo_path(&record.depot_path)?,
         record.action.clone(),
         record.file_type.clone(),
         base,
         post,
-    )
+    )?;
+    value["cl"] = Value::String(DEFAULT_CHANGELIST.to_owned());
+    Ok(value)
 }
 
 fn materialize_value(
@@ -983,8 +985,6 @@ fn materialize_value(
         "postSize": post.as_ref().map(Vec::len),
         "baseSha": base.as_deref().map(git_blob_sha).transpose()?,
         "postSha": post.as_deref().map(git_blob_sha).transpose()?,
-        "baseSha256": base.as_deref().map(sha256),
-        "postSha256": post.as_deref().map(sha256),
     }))
 }
 
@@ -1304,13 +1304,6 @@ fn restore_backups(
     Ok(())
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 fn git_blob_sha(bytes: &[u8]) -> Result<String, DpkOpsError> {
     Oid::hash_object(ObjectType::Blob, bytes)
         .map(|oid| oid.to_string())
@@ -1379,7 +1372,6 @@ mod tests {
             value["postSha"],
             git_blob_sha(&[0, 255, 1]).expect("post oid")
         );
-        assert_eq!(value["postSha256"], sha256(&[0, 255, 1]));
     }
 
     #[test]
