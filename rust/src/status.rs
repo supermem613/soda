@@ -155,8 +155,12 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         diagnostics.push(warning);
     }
 
+    // Status paths are normalized. Phantom paths keep the Git path case, so compare the same form.
     let phantom_paths = crate::reconcile::phantom_dirty_paths(&discovered)
-        .map_err(|error| StatusError::Failed(error.to_string()))?;
+        .map_err(|error| StatusError::Failed(error.to_string()))?
+        .into_iter()
+        .map(|path| normalize_workspace_path(&path))
+        .collect::<BTreeSet<_>>();
     let native_files = read_native_files(&repository, &repo_root, &mut diagnostics)?
         .into_iter()
         .filter(|file| !phantom_paths.contains(&file.path))
