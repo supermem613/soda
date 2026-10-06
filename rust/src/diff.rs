@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::{DiffFormat, DiffOptions, ErrorCode, Oid, Repository};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::chunks::ChunkView;
 use crate::dpk_diff;
 use crate::git_engine::{GitDiffEntry, GitRepository};
+use crate::sidecar::OpenedFile;
+use crate::workspace::{normalize_workspace_path, DEFAULT_CHANGELIST};
+use crate::workspace_ops::chunks_for_file;
 
 #[derive(Debug)]
 pub enum DiffError {
@@ -34,8 +38,14 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
             dpk_diff::DpkDiffError::Failed(message) => DiffError::Failed(message),
         });
     }
+    if let [path] = args {
+        if path.starts_with('-') {
+            return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
+        }
+        return render_pending_path_diff(path, requested_root);
+    }
     if !args.is_empty() {
-        return Err(DiffError::Invalid("usage: diff".to_owned()));
+        return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
     }
 
     let discovered = GitRepository::discover(requested_root)
