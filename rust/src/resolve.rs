@@ -934,7 +934,7 @@ fn resolve_carried_whole_locked(
     store.conflicts.remove(index);
     conflicts::write_conflict_store_state(conflict_path, store)
         .map_err(|error| ResolveError::Failed(error.to_string()))?;
-    Ok(json!([{"status": "resolved", "path": relative, "accepted": accepted}]))
+    Ok(json!([{"status": "resolved", "path": relative}]))
 }
 
 #[derive(Debug)]
@@ -1423,8 +1423,7 @@ mod chunk_tests {
             result,
             json!([{
                 "status": "resolved",
-                "path": "tracked.txt",
-                "accepted": "refs/heads/topic"
+                "path": "tracked.txt"
             }])
         );
         assert_eq!(fs::read(root.join("tracked.txt")).unwrap(), b"theirs\n");

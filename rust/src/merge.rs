@@ -464,7 +464,23 @@ fn start_locked(
         "conflicted"
     };
     let _ = force;
-    Ok(status(status_name, current, source, unresolved_count))
+    if unresolved_count == 0 {
+        Ok(status(status_name, current, source, unresolved_count))
+    } else {
+        Ok(conflicted_status(
+            status_name,
+            current,
+            source,
+            &transaction.current_commit,
+            &transaction.incoming_commit,
+            unresolved_count,
+            result
+                .conflicts
+                .iter()
+                .filter(|conflict| unresolved_paths.contains(conflict.path.as_str()))
+                .map(|conflict| &conflict.path),
+        ))
+    }
 }
 
 fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError> {
@@ -1183,6 +1199,35 @@ fn status(status: &str, stream: &str, source: &str, conflicts: usize) -> Value {
         "source": source,
         "conflicts": conflicts,
     }])
+}
+
+fn conflicted_status<'a, I>(
+    status: &str,
+    stream: &str,
+    source: &str,
+    current: &str,
+    incoming: &str,
+    conflicts: usize,
+    unresolved_paths: I,
+) -> Value
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut data = vec![json!({
+        "status": status,
+        "stream": stream,
+        "source": source,
+        "current": current,
+        "incoming": incoming,
+        "conflicts": conflicts,
+    })];
+    data.extend(unresolved_paths.into_iter().map(|path| {
+        json!({
+            "path": path,
+            "status": "unresolved",
+        })
+    }));
+    Value::Array(data)
 }
 
 enum MergeMode {
