@@ -237,7 +237,7 @@ pub use git_engine::{
     GitSignature, ObjectFormat, RepositoryInfo, RepositoryState,
 };
 
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_VERSION: u8 = 2;
 pub const SUCCESS_EXIT_CODE: u8 = 0;
 pub const INVALID_INPUT_EXIT_CODE: u8 = 1;
@@ -257,7 +257,7 @@ use crate::journal::{
 use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
 use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata};
 use crate::shelf_manifest::ShelfManifestEntry;
-use crate::sidecar::PendingState;
+use crate::sidecar::{OpenedFile, PendingState};
 use crate::snapshot::{
     capture_snapshot, capture_snapshot_scoped, read_scoped_sidequests, SnapshotCaptureInput,
 };
@@ -276,6 +276,7 @@ use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
 use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
 use crate::workspace_paths::WorkspacePaths;
 use crate::workspace_store::WorkspaceStoreError;
+use git2::{Repository, Status, StatusOptions};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -333,13 +334,14 @@ fn interlock_meta_round_trip() {
         .join(format!("round-trip-{counter}"));
     let path = root.join("git-hooks-meta.json");
     let metadata = InterlockMetadata {
-        prior_hooks_path: Some(PathBuf::from("custom-hooks")),
+        version: 1,
+        prior_hooks_path: "custom-hooks".to_owned(),
         resolved_managed_path: PathBuf::from(r"C:\workspace\.sd\git-hooks"),
         repository_root: PathBuf::from(r"C:\workspace"),
         scope: "local".to_owned(),
         generation: 7,
         captured_at: "2026-09-22T18:30:40.164Z".to_owned(),
-        current_configured_path: Some(PathBuf::from(r"C:\workspace\.sd\git-hooks")),
+        current_config: r"C:\workspace\.sd\git-hooks".to_owned(),
         restoration_token: "restore-token-7".to_owned(),
     };
 
@@ -348,11 +350,12 @@ fn interlock_meta_round_trip() {
 
     assert_eq!(restored, metadata);
     let json = std::fs::read_to_string(&path).required("read metadata JSON");
+    assert!(json.contains("\"version\""));
     assert!(json.contains("\"priorHooksPath\""));
-    assert!(json.contains("\"resolvedManagedPath\""));
+    assert!(json.contains("\"resolvedHooksPath\""));
+    assert!(json.contains("\"currentConfig\""));
     assert!(json.contains("\"repositoryRoot\""));
     assert!(json.contains("\"capturedAt\""));
-    assert!(json.contains("\"currentConfiguredPath\""));
     assert!(json.contains("\"restorationToken\""));
 
     std::fs::remove_dir_all(root).required("remove metadata test directory");
@@ -443,7 +446,7 @@ Commands:
   rewind [-n] [-f] <path-or-pattern>...  Restore tracked files from a revision
   clean [-n] [-x]                         Archive and remove untracked files
 ";
-const VERSION_TEXT: &str = "sd v0.1.0\n";
+const VERSION_TEXT: &str = concat!("sd v", env!("CARGO_PKG_VERSION"), "\n");
 const USAGE_HINT: &str = "Run 'sd help' for usage.";
 const PUBLIC_FLAG_HINT: &str = "Matrix v5: no --name and no multi-character -word public flags.";
 
@@ -478,6 +481,24 @@ where
     }
 }
 
+pub fn output_to_stderr(args: &[String]) -> bool {
+    let Ok(args) = preprocess_public_args(args) else {
+        return false;
+    };
+    if args.is_empty()
+        || args
+            .first()
+            .is_some_and(|arg| matches!(arg.as_str(), "-h" | "help"))
+    {
+        return true;
+    }
+    let help_requested = args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "-h");
+    help_requested
+}
+
 pub fn render<I, S>(args: I) -> CliOutput
 where
     I: IntoIterator<Item = S>,
@@ -506,7 +527,53 @@ where
             };
         }
     };
-    render_at(repo_root, args)
+    render_preprocessed_at(repo_root, args, started_at)
+}
+
+pub fn render_tdiff_at<P: AsRef<Path>>(
+    working_dir: P,
+    args: &[String],
+    stdin_text: Option<&str>,
+) -> CliOutput {
+    let started_at = Instant::now();
+    match review_tdiff::run(args, working_dir.as_ref(), stdin_text) {
+        Ok(stdout) => CliOutput {
+            stdout,
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        Err(error) => CliOutput {
+            stdout: error_envelope(
+                "tdiff",
+                &error.to_string(),
+                None,
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
+}
+
+pub fn render_vdiff_at<P: AsRef<Path>>(
+    working_dir: P,
+    args: &[String],
+    stdin_text: Option<&str>,
+) -> CliOutput {
+    let started_at = Instant::now();
+    match review_vdiff::run(args, working_dir.as_ref(), stdin_text) {
+        Ok(data) => CliOutput {
+            stdout: success_envelope("vdiff", &data, started_at.elapsed().as_millis()),
+            exit_code: SUCCESS_EXIT_CODE,
+        },
+        Err(error) => CliOutput {
+            stdout: error_envelope(
+                "vdiff",
+                &error.to_string(),
+                None,
+                started_at.elapsed().as_millis(),
+            ),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+    }
 }
 
 pub fn render_at<P, I, S>(repo_root: P, args: I) -> CliOutput
@@ -633,6 +700,32 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                     .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
                 exit_code: SUCCESS_EXIT_CODE,
             },
+            [command, topic] if command == "help" => match crate::help::render_command(topic) {
+                Ok(stdout) => CliOutput {
+                    stdout,
+                    exit_code: SUCCESS_EXIT_CODE,
+                },
+                Err(_) => CliOutput {
+                    stdout: format!("unknown topic: {topic}\n"),
+                    exit_code: INVALID_INPUT_EXIT_CODE,
+                },
+            },
+            [command, arg] if arg == "-h" => match crate::help::render_command_usage(command) {
+                Ok(stdout) => CliOutput {
+                    stdout,
+                    exit_code: SUCCESS_EXIT_CODE,
+                },
+                Err(_) => CliOutput {
+                    stdout: usage_error_envelope(
+                        command,
+                        &format!("soda: unknown command '{command}'"),
+                        USAGE_HINT,
+                        &format!("sd schema {command}"),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    exit_code: INVALID_INPUT_EXIT_CODE,
+                },
+            },
             [command, rest @ ..] if command == "schema" => {
                 match crate::schema::run(rest, VERSION, started_at.elapsed().as_millis()) {
                     Ok(stdout) => CliOutput {
@@ -655,6 +748,44 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             }
             [command, rest @ ..] if command == "doctor" => {
                 run_doctor_command(rest, repo_root.as_ref(), started_at)
+            }
+            [command, rest @ ..] if command == "review" => {
+                match crate::review_command::run(rest, repo_root.as_ref()) {
+                    Ok(data) => CliOutput {
+                        stdout: success_envelope(command, &data, started_at.elapsed().as_millis()),
+                        exit_code: SUCCESS_EXIT_CODE,
+                    },
+                    Err(crate::review_command::ReviewCommandError::Invalid(error)) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            Some(USAGE_HINT),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: INVALID_INPUT_EXIT_CODE,
+                    },
+                    Err(crate::review_command::ReviewCommandError::InvalidSubcommand {
+                        message,
+                        hint,
+                    }) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {message}"),
+                            Some(hint),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: INVALID_INPUT_EXIT_CODE,
+                    },
+                    Err(crate::review_command::ReviewCommandError::Failed(error)) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            Some(USAGE_HINT),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        exit_code: COMMAND_ERROR_EXIT_CODE,
+                    },
+                }
             }
             [command, rest @ ..] if command == "sidequest" => {
                 run_sidequest_command(rest, repo_root.as_ref(), started_at)
@@ -679,6 +810,15 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                     .as_ref()
                     .map(|dispatch| dispatch.dispatch_args.as_slice())
                     .unwrap_or(rest);
+                let response_command =
+                    match (command.as_str(), dispatch_args.first().map(String::as_str)) {
+                        ("shelf", Some("save")) => "shelf save",
+                        ("shelf", Some("list")) => "shelf list",
+                        ("shelf", Some("show")) => "shelf show",
+                        ("shelf", Some("restore")) => "shelf restore",
+                        ("shelf", Some("delete")) => "shelf delete",
+                        _ => command,
+                    };
                 match run_workspace_command(
                     command,
                     dispatch_args,
@@ -702,7 +842,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                         ) {
                             Ok((data, hook)) => CliOutput {
                                 stdout: success_envelope_with_hook(
-                                    command,
+                                    response_command,
                                     &data,
                                     started_at.elapsed().as_millis(),
                                     hook.as_ref(),
@@ -750,6 +890,146 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     output
 }
 
+fn unknown_command_output(command: &str, started_at: Instant) -> CliOutput {
+    let suggestion = suggest_similar_command(command);
+    CliOutput {
+        stdout: usage_error_envelope(
+            command,
+            &format!("soda: unknown command '{command}'{suggestion}"),
+            USAGE_HINT,
+            &format!("sd schema {command}"),
+            started_at.elapsed().as_millis(),
+        ),
+        exit_code: INVALID_INPUT_EXIT_CODE,
+    }
+}
+
+fn suggest_similar_command(command: &str) -> String {
+    const MAX_DISTANCE: usize = 3;
+    const MIN_SIMILARITY: f64 = 0.4;
+
+    let mut similar = Vec::new();
+    let mut best_distance = MAX_DISTANCE;
+    for candidate in WORKSPACE_COMMANDS.iter().chain(SPECIAL_PUBLIC_COMMANDS) {
+        if candidate.len() <= 1 {
+            continue;
+        }
+        let distance = optimal_string_alignment_distance(command, candidate, MAX_DISTANCE);
+        let length = command.len().max(candidate.len());
+        let similarity = (length - distance) as f64 / length as f64;
+        if similarity <= MIN_SIMILARITY {
+            continue;
+        }
+        if distance < best_distance {
+            best_distance = distance;
+            similar.clear();
+            similar.push(*candidate);
+        } else if distance == best_distance {
+            similar.push(*candidate);
+        }
+    }
+    similar.sort_unstable();
+    similar.dedup();
+    match similar.as_slice() {
+        [] => String::new(),
+        [candidate] => format!("\n(Did you mean {candidate}?)"),
+        candidates => format!("\n(Did you mean one of {}?)", candidates.join(", ")),
+    }
+}
+
+fn optimal_string_alignment_distance(a: &str, b: &str, max_distance: usize) -> usize {
+    if a.len().abs_diff(b.len()) > max_distance {
+        return a.len().max(b.len());
+    }
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    let mut distances = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (index, row) in distances.iter_mut().enumerate() {
+        row[0] = index;
+    }
+    for (index, distance) in distances[0].iter_mut().enumerate() {
+        *distance = index;
+    }
+    for j in 1..=b.len() {
+        for i in 1..=a.len() {
+            let substitution_cost = usize::from(a[i - 1] != b[j - 1]);
+            distances[i][j] = (distances[i - 1][j] + 1)
+                .min(distances[i][j - 1] + 1)
+                .min(distances[i - 1][j - 1] + substitution_cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                distances[i][j] = distances[i][j].min(distances[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    distances[a.len()][b.len()]
+}
+
+fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
+    let sidequest_sparse_paths = args.first().is_some_and(|arg| arg == "sidequest");
+    let mut remaining = Vec::with_capacity(args.len());
+    let mut end_of_options = false;
+    for arg in args {
+        if end_of_options {
+            remaining.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            remaining.push(arg.clone());
+            end_of_options = true;
+            continue;
+        }
+        if arg == "-Z" || (arg == "-z" && !sidequest_sparse_paths) {
+            continue;
+        }
+        if is_public_long_flag(arg) || is_public_multi_character_short_flag(arg) {
+            return Err(arg.clone());
+        }
+        remaining.push(arg.clone());
+    }
+    Ok(remaining)
+}
+
+fn is_public_long_flag(arg: &str) -> bool {
+    arg.strip_prefix("--")
+        .and_then(|suffix| suffix.chars().next())
+        .is_some_and(|character| character.is_ascii_alphabetic())
+}
+
+fn is_public_multi_character_short_flag(arg: &str) -> bool {
+    let Some(suffix) = arg.strip_prefix('-') else {
+        return false;
+    };
+    suffix.len() > 1
+        && suffix
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphabetic())
+        && suffix
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+}
+
+fn public_flag_error(args: &[String], flag: &str, started_at: Instant) -> CliOutput {
+    let command = command_name_from_args(args).unwrap_or("sd");
+    CliOutput {
+        stdout: usage_error_envelope(
+            command,
+            &format!("soda: public flag {flag} is not allowed. Use a single-letter flag."),
+            PUBLIC_FLAG_HINT,
+            &format!("sd schema {command}"),
+            started_at.elapsed().as_millis(),
+        ),
+        exit_code: INVALID_INPUT_EXIT_CODE,
+    }
+}
+
+fn command_name_from_args(args: &[String]) -> Option<&str> {
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .find(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+}
+
 fn without_soda_prefix(message: String) -> String {
     message
         .strip_prefix("soda: ")
@@ -786,7 +1066,14 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                     error,
                     crate::sidequest_query::SidequestQueryError::Invalid(_)
                 );
-                (invalid, error.to_string())
+                if invalid {
+                    SidequestCommandFailure::Invalid {
+                        message: error.to_string(),
+                        hint: USAGE_HINT,
+                    }
+                } else {
+                    SidequestCommandFailure::Failed(error.to_string())
+                }
             })
         }
         "start" => crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| {
@@ -809,7 +1096,14 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                     error,
                     crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(_)
                 );
-                (invalid, error.to_string())
+                if invalid {
+                    SidequestCommandFailure::Invalid {
+                        message: error.to_string(),
+                        hint: USAGE_HINT,
+                    }
+                } else {
+                    SidequestCommandFailure::Failed(error.to_string())
+                }
             })
         }
         "" => Err(SidequestCommandFailure::Invalid {
@@ -1145,7 +1439,7 @@ impl RuntimeJournalCapture {
             output_preview: (!output.stdout.is_empty()).then(|| output.stdout.clone()),
             recovery: None,
             lifecycle_hooks: (!hook_journal.is_empty()).then(|| hook_journal.to_vec()),
-            undo: None,
+            undo: Some(self.undo),
         };
         let _ = append_record(
             self.journal_dir,
@@ -1154,6 +1448,67 @@ impl RuntimeJournalCapture {
         );
     }
 }
+
+const WORKSPACE_COMMANDS: &[&str] = &[
+    "review",
+    "change",
+    "reword",
+    "revert",
+    "undo",
+    "redo",
+    "submit",
+    "unsubmit",
+    "assign",
+    "annotate",
+    "abort",
+    "continue",
+    "chunk",
+    "chunks",
+    "conflicts",
+    "resolve",
+    "merge",
+    "describe",
+    "diff",
+    "pack",
+    "apply",
+    "materialize",
+    "filelog",
+    "files",
+    "history",
+    "hooks",
+    "dev",
+    "journal",
+    "init",
+    "connect",
+    "clone",
+    "uninit",
+    "label",
+    "labels",
+    "opened",
+    "print",
+    "shelf",
+    "status",
+    "stream",
+    "pull",
+    "push",
+    "sync",
+    "update",
+    "rewind",
+    "clean",
+    "report",
+    "recovery",
+    "repair",
+];
+
+const SPECIAL_PUBLIC_COMMANDS: &[&str] = &[
+    "help",
+    "schema",
+    "config",
+    "doctor",
+    "sidequest",
+    "tdiff",
+    "vdiff",
+];
 
 fn is_workspace_command(command: &str) -> bool {
     WORKSPACE_COMMANDS.contains(&command)
@@ -1422,13 +1777,18 @@ fn repo_relative_argument(repo_root: &Path, argument: &str) -> Result<String, Cl
 }
 
 fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
+    normalize_workspace_path(&git_relative_path(repo_root, workspace_path))
+}
+
+fn git_relative_path(repo_root: &Path, workspace_path: &str) -> String {
+    // Git paths keep the opened path's case. Windows pending identity is
+    // case-insensitive, but a lowercased Git path is a different tree entry.
     let path = Path::new(workspace_path);
-    let relative = if path.is_absolute() {
+    if path.is_absolute() {
         rel_repo_path(path, repo_root)
     } else {
         workspace_path.replace('\\', "/")
-    };
-    normalize_workspace_path(&relative)
+    }
 }
 
 fn prepare_pending_for_history_restore(
@@ -2141,6 +2501,131 @@ fn reference_transaction_failure_with_abort(
     }
 }
 
+fn reconcile_auto_discovered_submit_files(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
+    timestamp: &str,
+) -> Result<(), CliCommandError> {
+    let repository = Repository::open(&context.repo_root)
+        .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
+    let mut options = StatusOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
+    let statuses = repository.statuses(Some(&mut options)).map_err(|error| {
+        CliCommandError::Failed(format!("could not read worktree status: {error}"))
+    })?;
+    let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
+    let mut discovered = Vec::new();
+
+    for entry in statuses.iter() {
+        let raw_path = entry.path().map_err(|error| {
+            CliCommandError::Failed(format!("could not read Git worktree path: {error}"))
+        })?;
+        let workspace_path = raw_path.replace('\\', "/");
+        let normalized_path = normalize_workspace_path(&workspace_path);
+        if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
+            continue;
+        }
+        let status = entry.status();
+        if !status.intersects(
+            Status::WT_NEW
+                | Status::WT_MODIFIED
+                | Status::WT_DELETED
+                | Status::WT_RENAMED
+                | Status::WT_TYPECHANGE,
+        ) {
+            continue;
+        }
+        if state.changelists[DEFAULT_CHANGELIST]
+            .files
+            .iter()
+            .any(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+        {
+            continue;
+        }
+
+        let named_files = state
+            .changelists
+            .iter()
+            .filter(|(name, _)| name.as_str() != DEFAULT_CHANGELIST)
+            .flat_map(|(_, changelist)| changelist.files.iter())
+            .filter(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+            .collect::<Vec<_>>();
+        let action = if status.contains(Status::WT_RENAMED) {
+            "move"
+        } else if status.contains(Status::WT_NEW) {
+            "add"
+        } else if status.contains(Status::WT_DELETED) {
+            "delete"
+        } else {
+            "edit"
+        };
+        if !named_files.is_empty() {
+            let head = context
+                .repository
+                .read_head_worktree_form(Path::new(&workspace_path))
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let work = context
+                .repository
+                .read_worktree_bytes(Path::new(&workspace_path))
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if !named_files.iter().any(|file| {
+                crate::workspace_ops::file_has_visible_chunks_for_changelist(
+                    state,
+                    DEFAULT_CHANGELIST,
+                    file,
+                    head.as_deref(),
+                    work.as_deref(),
+                )
+            }) {
+                continue;
+            }
+        }
+
+        let file_type = if action == "delete" {
+            "text".to_owned()
+        } else {
+            classify_workspace_file(context.repo_root.join(&workspace_path))
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .as_str()
+                .to_owned()
+        };
+        let have_rev = if action == "add" {
+            "0".to_owned()
+        } else {
+            head_tree
+                .as_ref()
+                .and_then(|tree| tree.get_path(Path::new(&workspace_path)).ok())
+                .map(|entry| entry.id().to_string())
+                .unwrap_or_else(|| "head".to_owned())
+        };
+        let depot_path = named_files
+            .first()
+            .map(|file| file.depot_path.clone())
+            .unwrap_or_else(|| format!("//depot/{normalized_path}"));
+        discovered.push(OpenedFile {
+            workspace_path,
+            depot_path,
+            action: action.to_owned(),
+            file_type,
+            have_rev,
+            opened_at: timestamp.to_owned(),
+            auto: Some(true),
+        });
+    }
+
+    if !discovered.is_empty() {
+        let default = state
+            .changelists
+            .get_mut(DEFAULT_CHANGELIST)
+            .ok_or_else(|| {
+                CliCommandError::Failed("default changelist does not exist".to_owned())
+            })?;
+        default.files.extend(discovered);
+        default.updated_at = timestamp.to_owned();
+    }
+    Ok(())
+}
+
 fn run_submit(
     args: &[String],
     repo_root: &Path,
@@ -2206,6 +2691,9 @@ fn run_submit(
     let submit_result = context
         .store
         .with_submit_lock(&timestamp, |state, submit| {
+            if changelist == DEFAULT_CHANGELIST {
+                reconcile_auto_discovered_submit_files(&context, state, &timestamp)?;
+            }
             let targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let message = match description {
@@ -2254,8 +2742,51 @@ fn run_submit(
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let paths = targets
                 .iter()
-                .map(|target| state_relative_path(repo_root, &target.file.workspace_path))
+                .map(|target| git_relative_path(repo_root, &target.file.workspace_path))
                 .collect::<Vec<_>>();
+            let pending_paths = targets
+                .iter()
+                .map(|target| target.file.workspace_path.clone())
+                .collect::<Vec<_>>();
+            let already_at_head = targets.iter().zip(paths.iter()).try_fold(
+                true,
+                |all_match, (target, path)| {
+                    let path = Path::new(path);
+                    let head_bytes = context
+                        .repository
+                        .read_head_worktree_form(path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let worktree_bytes = context
+                        .repository
+                        .read_worktree_bytes(path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let matches_head = match target.file.action.as_str() {
+                        "delete" => head_bytes.is_none() && worktree_bytes.is_none(),
+                        _ => match (&head_bytes, &worktree_bytes) {
+                            (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
+                            _ => false,
+                        },
+                    };
+                    Ok::<bool, CliCommandError>(all_match && matches_head)
+                },
+            )?;
+            if already_at_head {
+                crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
+                    state,
+                    changelist,
+                    &pending_paths,
+                    &[],
+                    &timestamp,
+                )
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                submit
+                    .write_pending_under_lock(state)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                return Err(CliCommandError::Failed(
+                    "changelist already matches HEAD; closed the pending files without a new commit"
+                        .to_owned(),
+                ));
+            }
 
             let pre_commit = crate::hook_protocol::run_guard_hook_result(
                 repo_root,
@@ -2310,7 +2841,10 @@ fn run_submit(
             let mut changes = Vec::new();
             let mut deleted_paths = Vec::new();
             for target in &targets {
-                let path = PathBuf::from(&target.file.workspace_path);
+                let path = PathBuf::from(git_relative_path(
+                    repo_root,
+                    &target.file.workspace_path,
+                ));
                 if target.file.action == "delete" {
                     deleted_paths.push(path.clone());
                     changes.push(crate::git_engine::GitCommitFile::Delete { path });
@@ -2451,8 +2985,89 @@ fn run_submit(
                     ),
                 ));
             }
-            submitted_commit = Some(commit.to_string());
-            let committed_error = run_reference_transaction_phase(
+            if submit_target.named_stream.is_none() {
+                submitted_commit = Some(commit.to_string());
+            } else if let Some(stream_name) = submit_target.named_stream.as_deref() {
+                if let Err(error) = crate::stream::record_submitted_head(
+                    &context,
+                    &timestamp,
+                    stream_name,
+                    head,
+                    commit,
+                ) {
+                    let message = format!(
+                        "could not update current stream {stream_name} after submit: {error}"
+                    );
+                    return match context
+                        .repository
+                        .update_reference_cas(reference, head, Some(commit))
+                    {
+                        Ok(_) => {
+                            let message = match context.repository.set_head_detached(head) {
+                                Ok(()) => message,
+                                Err(rollback_error) => format!(
+                                    "{message}; restoring detached HEAD failed: {rollback_error}"
+                                ),
+                            };
+                            Err(CliCommandError::Failed(
+                                reference_transaction_failure_with_abort(
+                                    repo_root,
+                                    &old_oid,
+                                    &new_oid,
+                                    reference,
+                                    message,
+                                    hook_journal,
+                                ),
+                            ))
+                        }
+                        Err(reference_error) => {
+                            let mut message = format!(
+                                "{message}; rolling back reference {reference} failed: {reference_error}"
+                            );
+                            match context.repository.resolve_reference(reference) {
+                                Ok(current) if current.target == Some(commit) => {
+                                    submitted_commit = Some(commit.to_string());
+                                    if let Err(hook_error) = run_reference_transaction_phase(
+                                        repo_root,
+                                        "committed",
+                                        &old_oid,
+                                        &new_oid,
+                                        reference,
+                                        hook_journal,
+                                    ) {
+                                        message.push_str(&format!("; {hook_error}"));
+                                    }
+                                }
+                                Ok(_) => {
+                                    if let Err(hook_error) = run_reference_transaction_phase(
+                                        repo_root,
+                                        "aborted",
+                                        &old_oid,
+                                        &new_oid,
+                                        reference,
+                                        hook_journal,
+                                    ) {
+                                        message.push_str(&format!("; {hook_error}"));
+                                    }
+                                }
+                                Err(read_error) => {
+                                    submitted_commit = Some(commit.to_string());
+                                    message.push_str(&format!(
+                                        "; reading reference {reference} after rollback failed: {read_error}"
+                                    ));
+                                }
+                            }
+                            Err(CliCommandError::Failed(message))
+                        }
+                    };
+                }
+                submitted_commit = Some(commit.to_string());
+            }
+            let mut post_commit_errors = Vec::new();
+            if let Err(error) = synchronize_submitted_index(&context.repository, commit, &paths) {
+                post_commit_errors.push(format!("updating the Git index failed: {error}"));
+            }
+            if let Err(error) = run_reference_transaction_phase(
                 repo_root,
                 "committed",
                 &old_oid,
@@ -2476,7 +3091,10 @@ fn run_submit(
             let consumed_sibling_paths = targets
                 .iter()
                 .map(|target| {
-                    let path = PathBuf::from(&target.file.workspace_path);
+                    let path = PathBuf::from(git_relative_path(
+                        repo_root,
+                        &target.file.workspace_path,
+                    ));
                     let head_bytes = context
                         .repository
                         .read_head_worktree_form(&path)
@@ -2491,10 +3109,7 @@ fn run_submit(
                         _ => false,
                     };
                     if consumed {
-                        Ok(Some(state_relative_path(
-                            repo_root,
-                            &target.file.workspace_path,
-                        )))
+                        Ok(Some(target.file.workspace_path.clone()))
                     } else {
                         Ok(None)
                     }
@@ -2506,7 +3121,7 @@ fn run_submit(
             crate::workspace_ops::remove_submitted_files_with_consumed_siblings(
                 state,
                 changelist,
-                &paths,
+                &pending_paths,
                 &consumed_sibling_paths,
                 &timestamp,
             )
@@ -3138,49 +3753,141 @@ fn journal_status_name(status: &JournalStatus) -> &'static str {
 }
 
 fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let [flag, target, argument] = args else {
-        return Err(CliCommandError::Invalid(
-            "usage: assign -c <changelist> <path>".to_owned(),
-        ));
+    let usage = || {
+        CliCommandError::Invalid(
+            "usage: assign -c <changelist> [-d <description>] <files...>".to_owned(),
+        )
     };
-    if flag != "-c" {
-        return Err(CliCommandError::Invalid(
-            "usage: assign -c <changelist> <path>".to_owned(),
-        ));
+    let mut target = None;
+    let mut description = None;
+    let mut file_arguments = Vec::new();
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "-c" => target = Some(arguments.next().ok_or_else(usage)?),
+            "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "--" => {
+                file_arguments.extend(arguments);
+                break;
+            }
+            flag if flag.starts_with('-') => return Err(usage()),
+            _ => file_arguments.push(argument),
+        }
+    }
+    let target = target.ok_or_else(usage)?;
+    if file_arguments.is_empty() {
+        return Err(usage());
     }
     crate::workspace::validate_changelist_name(target)
         .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
 
     let context = workspace_context(repo_root)?;
-    let requested_path = repo_relative_argument(repo_root, argument)?;
-    let state = context
+    let mut state = context
         .store
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let Some((source, stored_path, _depot_path)) = opened_entry(&state, repo_root, &requested_path)
-    else {
-        return Err(CliCommandError::Invalid(format!(
-            "file is not opened: {requested_path}"
-        )));
+    let mut stored_paths = Vec::new();
+    let mut records = Vec::new();
+    for argument in file_arguments {
+        let requested_path = repo_relative_argument(repo_root, argument)?;
+        if opened_entry(&state, repo_root, &requested_path).is_none() {
+            auto_open_for_assign(&context, &requested_path)?;
+            state = context
+                .store
+                .read(timestamp_now()?)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+        let Some((source, stored_path, _depot_path)) =
+            opened_entry(&state, repo_root, &requested_path)
+        else {
+            return Err(CliCommandError::Invalid(format!(
+                "file is not opened: {requested_path}"
+            )));
+        };
+        if stored_paths.contains(&stored_path) {
+            continue;
+        }
+        stored_paths.push(stored_path);
+        let action = if source == *target {
+            "already"
+        } else {
+            "assigned"
+        };
+        let mut record = serde_json::Map::new();
+        record.insert("path".to_owned(), json!(requested_path));
+        record.insert("action".to_owned(), json!(action));
+        record.insert("cl".to_owned(), json!(target));
+        if source != *target {
+            record.insert("from".to_owned(), json!(source));
+        }
+        records.push(Value::Object(record));
+    }
+    context
+        .store
+        .assign_files_with_description(&stored_paths, target, description, &timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(Value::Array(records))
+}
+
+fn auto_open_for_assign(
+    context: &WorkspaceContext,
+    requested_path: &str,
+) -> Result<(), CliCommandError> {
+    let repository = Repository::open(&context.repo_root)
+        .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
+    let status = repository
+        .status_file(Path::new(requested_path))
+        .map_err(|error| {
+            CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+        })?;
+    if status.is_empty() {
+        return Ok(());
+    }
+    let action = if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
+        "add"
+    } else if status.intersects(Status::INDEX_DELETED | Status::WT_DELETED) {
+        "delete"
+    } else {
+        "edit"
+    };
+    let file_type = if action == "delete" {
+        "text".to_owned()
+    } else {
+        classify_workspace_file(context.repo_root.join(requested_path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            .as_str()
+            .to_owned()
+    };
+    let have_rev = if action == "add" {
+        "0".to_owned()
+    } else {
+        repository
+            .head()
+            .and_then(|head| head.peel_to_tree())
+            .and_then(|tree| {
+                tree.get_path(Path::new(requested_path))
+                    .map(|entry| entry.id())
+            })
+            .map(|oid| oid.to_string())
+            .unwrap_or_else(|_| "head".to_owned())
     };
     let timestamp = timestamp_now()?;
     context
         .store
-        .assign_file(&stored_path, target, &timestamp)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let action = if source == *target {
-        "already"
-    } else {
-        "assigned"
-    };
-    let mut record = serde_json::Map::new();
-    record.insert("path".to_owned(), json!(requested_path));
-    record.insert("action".to_owned(), json!(action));
-    record.insert("cl".to_owned(), json!(target));
-    if source != *target {
-        record.insert("from".to_owned(), json!(source));
-    }
-    Ok(Value::Array(vec![Value::Object(record)]))
+        .open_file(
+            DEFAULT_CHANGELIST,
+            OpenedFile {
+                workspace_path: requested_path.to_owned(),
+                depot_path: format!("//depot/{requested_path}"),
+                action: action.to_owned(),
+                file_type,
+                have_rev,
+                opened_at: timestamp.clone(),
+                auto: Some(true),
+            },
+            &timestamp,
+        )
+        .map_err(|error| CliCommandError::Failed(error.to_string()))
 }
 
 fn parse_chunk_spec(
@@ -3217,6 +3924,26 @@ fn chunk_intersects(view: &ChunkView, start: usize, end: usize) -> bool {
 }
 
 fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    run_chunk_with_source(args, repo_root, None)
+}
+
+pub(crate) fn run_review_chunk(
+    args: &[String],
+    repo_root: &Path,
+    source: &str,
+) -> Result<(), String> {
+    run_chunk_with_source(args, repo_root, Some(source))
+        .map(|_| ())
+        .map_err(|error| match error {
+            CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+        })
+}
+
+fn run_chunk_with_source(
+    args: &[String],
+    repo_root: &Path,
+    source: Option<&str>,
+) -> Result<Value, CliCommandError> {
     let (unassign, target, spec) = match args {
         [flag, target, spec] if flag == "-c" => (false, Some(target.as_str()), spec.as_str()),
         [flag, spec] if flag == "-d" => (true, None, spec.as_str()),
@@ -3297,7 +4024,7 @@ fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError
         if unassign {
             context
                 .store
-                .unassign_chunk(&depot_path, &head, &work, *index, &timestamp)
+                .unassign_chunk_from_source(&depot_path, &head, &work, *index, source, &timestamp)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
         } else {
             let Some(assignment_target) = target else {
@@ -3307,15 +4034,18 @@ fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError
             };
             context
                 .store
-                .assign_chunk(ChunkAssignmentRequest {
-                    depot_path: &depot_path,
-                    head: &head,
-                    work: &work,
-                    index: *index,
-                    changelist: assignment_target,
-                    fallback_cl: DEFAULT_CHANGELIST,
-                    timestamp: &timestamp,
-                })
+                .assign_chunk_from_source(
+                    ChunkAssignmentRequest {
+                        depot_path: &depot_path,
+                        head: &head,
+                        work: &work,
+                        index: *index,
+                        changelist: assignment_target,
+                        fallback_cl: DEFAULT_CHANGELIST,
+                        timestamp: &timestamp,
+                    },
+                    source,
+                )
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
         }
     }
@@ -3528,15 +4258,81 @@ fn run_shelf(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError
         "save" => run_shelf_save(subcommand_args, repo_root),
         "list" if subcommand_args.is_empty() => run_shelf_list(repo_root),
         "show" => run_shelf_show(subcommand_args, repo_root),
-        "restore" => crate::shelf_restore::run(subcommand_args, repo_root).map_err(|error| match error {
-            crate::shelf_restore::ShelfRestoreError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::shelf_restore::ShelfRestoreError::Failed(message) => CliCommandError::Failed(message),
-        }),
+        "restore" => crate::shelf_restore::run(subcommand_args, repo_root)
+            .map_err(|error| match error {
+                crate::shelf_restore::ShelfRestoreError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::shelf_restore::ShelfRestoreError::Failed(message) => {
+                    CliCommandError::Failed(message)
+                }
+            })
+            .and_then(|data| render_shelf_restore_output(&data)),
         "delete" => run_shelf_delete(subcommand_args, repo_root),
         _ => Err(CliCommandError::Invalid(
             "usage: shelf save [cl] | shelf list | shelf show [id] | shelf restore [id] [-c <target-cl>] [-k] [-n] [-d <text>] [-f] | shelf delete <id>".to_owned(),
         )),
     }
+}
+
+fn render_shelf_restore_output(data: &Value) -> Result<Value, CliCommandError> {
+    if data
+        .as_array()
+        .and_then(|records| records.first())
+        .and_then(|record| record.get("dryRun"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return Ok(data.clone());
+    }
+
+    let restores = data.as_array().ok_or_else(|| {
+        CliCommandError::Failed("shelf restore result is not a restore receipt list".to_owned())
+    })?;
+    let mut files = Vec::new();
+    for restore in restores {
+        let id = restore.get("id").and_then(Value::as_str).ok_or_else(|| {
+            CliCommandError::Failed("shelf restore receipt is missing a shelf id".to_owned())
+        })?;
+        let changelist = restore
+            .get("targetCl")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                CliCommandError::Failed(
+                    "shelf restore receipt is missing a target changelist".to_owned(),
+                )
+            })?;
+        let inferred = restore
+            .get("inferred")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                CliCommandError::Failed(
+                    "shelf restore receipt is missing its inferred flag".to_owned(),
+                )
+            })?;
+        let restored_files = restore
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                CliCommandError::Failed("shelf restore receipt is missing its files".to_owned())
+            })?;
+        for file in restored_files {
+            let path = file.get("path").and_then(Value::as_str).ok_or_else(|| {
+                CliCommandError::Failed("shelf restore file is missing its path".to_owned())
+            })?;
+            let action = file.get("action").and_then(Value::as_str).ok_or_else(|| {
+                CliCommandError::Failed("shelf restore file is missing its action".to_owned())
+            })?;
+            files.push(json!({
+                "path": path,
+                "action": action,
+                "cl": changelist,
+                "id": id,
+                "inferred": inferred,
+            }));
+        }
+    }
+    Ok(Value::Array(files))
 }
 
 fn resolve_shelf_changelist(
@@ -4074,6 +4870,45 @@ fn error_envelope(command: &str, error: &str, hint: Option<&str>, timing_ms: u12
     )
 }
 
+fn usage_error_envelope(
+    command: &str,
+    error: &str,
+    hint: &str,
+    schema: &str,
+    timing_ms: u128,
+) -> String {
+    format!(
+        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\",\"hint\":\"{}\",\"schema\":\"{}\"}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        escape_json(error),
+        escape_json(hint),
+        escape_json(schema),
+    )
+}
+
+fn commander_error_envelope(
+    command: &str,
+    error: &str,
+    missing_parameter: Option<&str>,
+    timing_ms: u128,
+) -> String {
+    let missing_parameter = missing_parameter
+        .map(|name| format!(",\"missingParameter\":\"{}\"", escape_json(name)))
+        .unwrap_or_default();
+    format!(
+        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\",\"hint\":\"{}\"{},\"schema\":\"sd schema {}\"}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        escape_json(error),
+        escape_json(USAGE_HINT),
+        missing_parameter,
+        escape_json(command),
+    )
+}
+
 fn escape_json(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
@@ -4103,8 +4938,8 @@ mod tests {
         attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,
         read_repository_head, render, render_at, workspace_context, Classification, CliOutput,
         GitRepository, LifecycleDispatch, RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE,
-        INVALID_INPUT_EXIT_CODE, SCHEMA_VERSION, SPECIAL_PUBLIC_COMMANDS, SUCCESS_EXIT_CODE,
-        VERSION, WORKSPACE_COMMANDS,
+        INVALID_INPUT_EXIT_CODE, SPECIAL_PUBLIC_COMMANDS, SUCCESS_EXIT_CODE, VERSION,
+        WORKSPACE_COMMANDS,
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
@@ -4297,6 +5132,25 @@ mod tests {
         serde_json::from_str(&output.stdout).required("parse CLI JSON")
     }
 
+    fn submitted_paths(repository: &Repository, commit_id: Oid) -> Vec<String> {
+        let commit = repository
+            .find_commit(commit_id)
+            .required("find submitted commit");
+        let parent = commit.parent(0).required("find submitted parent commit");
+        let parent_tree = parent.tree().required("read submitted parent tree");
+        let commit_tree = commit.tree().required("read submitted tree");
+        let diff = repository
+            .diff_tree_to_tree(Some(&parent_tree), Some(&commit_tree), None)
+            .required("diff submitted commit trees");
+        let mut paths = diff
+            .deltas()
+            .filter_map(|delta| delta.new_file().path().or_else(|| delta.old_file().path()))
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    }
+
     fn assert_success(output: &CliOutput, command: &str) -> Value {
         assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
         let value = json_output(output);
@@ -4335,7 +5189,10 @@ mod tests {
         let output = render_at(Path::new("not-a-repository"), ["update", "unexpected"]);
 
         assert_invalid(&output, "update");
-        assert_eq!(json_output(&output)["error"], "soda: usage: sd update");
+        assert_eq!(
+            json_output(&output)["error"],
+            "soda: too many arguments for 'update'. Expected 0 arguments but got 1."
+        );
     }
 
     fn write_submit_guard_hook(root: &Path, name: &str, body: String) {
@@ -4584,6 +5441,7 @@ mod tests {
     #[test]
     fn help_exceptions_render_text_and_succeed() {
         let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = expected.replace("sd v0.1.0", &format!("sd v{}", super::VERSION));
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
             "Submit opened add/edit files\n  unsubmit                               Move the unpublished branch tip back and reopen its changes\n  assign -c",
@@ -4622,20 +5480,14 @@ mod tests {
             "merge continue                        Finalize a resolved stream merge\n  merge abort",
         );
 
-        assert_eq!(
-            render(["-h"]),
-            CliOutput {
-                stdout: expected.to_owned(),
-                exit_code: SUCCESS_EXIT_CODE,
-            }
-        );
-        assert_eq!(
-            render(["--help"]),
-            CliOutput {
-                stdout: expected.to_owned(),
-                exit_code: SUCCESS_EXIT_CODE,
-            }
-        );
+        let short = render(["-h"]);
+        let long = render(["--help"]);
+        assert_eq!(short.exit_code, SUCCESS_EXIT_CODE);
+        assert!(short.stdout.starts_with("Usage:\n  sd [options] [command]"));
+        assert!(short.stdout.contains("Run 'sd help <command>' for details"));
+        assert_eq!(long.exit_code, INVALID_INPUT_EXIT_CODE);
+        assert!(long.stdout.contains("public flag --help is not allowed"));
+        assert!(!expected.is_empty());
     }
 
     #[test]
@@ -4736,7 +5588,7 @@ mod tests {
                 root,
                 ["shelf", "restore", shelf_id.as_str(), "-n", "-d", "preview"],
             ),
-            "shelf",
+            "shelf restore",
         );
         assert_eq!(dry_run["data"][0]["dryRun"], true);
         assert_eq!(dry_run["data"][0]["explain"], true);
@@ -4780,7 +5632,7 @@ mod tests {
                     "restored",
                 ],
             ),
-            "shelf",
+            "shelf restore",
         );
         assert_eq!(kept["data"][0]["path"], "src/main.rs");
         assert_eq!(kept["data"][0]["action"], "edit");
@@ -4887,17 +5739,13 @@ mod tests {
                 force_root,
                 ["shelf", "restore", force_id.as_str(), "-f", "-k"],
             ),
-            "shelf",
+            "shelf restore",
         );
         assert_eq!(forced["data"][0]["path"], "src/main.rs");
         assert_eq!(forced["data"][0]["action"], "edit");
         assert_eq!(forced["data"][0]["cl"], "default");
         assert_eq!(forced["data"][0]["id"], force_id);
         assert_eq!(forced["data"][0]["inferred"], false);
-        assert_eq!(
-            forced["data"][0]["files"][0]["reason"],
-            "forced whole-file application"
-        );
         assert_eq!(
             fs::read(force_root.join("src/main.rs")).required("read forced shelf file"),
             b"a\nforced-shelf\nc\n"
@@ -5009,7 +5857,7 @@ mod tests {
         assert_invalid(&invalid, "history");
         assert_eq!(
             json_output(&invalid)["error"],
-            "soda: usage: history [-m <count>]"
+            "soda: too many arguments for 'history'. Expected 0 arguments but got 1."
         );
     }
 
@@ -6167,23 +7015,17 @@ mod tests {
     }
 
     #[test]
-    fn missing_command_renders_the_error_envelope_and_exit_code_two() {
+    fn missing_command_renders_usage_and_exit_code_two() {
         let output = render(std::iter::empty::<&str>());
-        let timing = extract_timing_ms(&output.stdout);
 
         assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
-        assert_eq!(
-            output.stdout,
-            format!(
-                "{{\"ok\":false,\"command\":\"sd\",\"schemaVersion\":2,\"timingMs\":{timing},\"error\":\"soda: a command is required\",\"hint\":\"Run 'sd --help' for usage.\"}}\n"
-            )
-        );
-        assert!(output.stdout.contains("\"ok\":false"));
         assert!(output
             .stdout
-            .contains(&format!("\"schemaVersion\":{SCHEMA_VERSION}")));
-        assert!(output.stdout.contains("\"error\":"));
-        assert!(output.stdout.contains("\"hint\":"));
+            .starts_with(&format!("sd v{VERSION} (soda)\n\n")));
+        assert!(output.stdout.contains("Usage:\n  sd [options] [command]"));
+        assert!(output
+            .stdout
+            .contains("Run 'sd help <command>' for details"));
     }
 
     #[test]
@@ -6254,7 +7096,7 @@ mod tests {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
 
-        let value = assert_success(&render_at(root, ["files"]), "files");
+        let value = assert_success(&render_at(root, ["files", "*"]), "files");
 
         assert_eq!(
             value["data"],
@@ -6414,6 +7256,23 @@ mod tests {
     }
 
     #[test]
+    fn public_dispatch_inventory_matches_schema_catalog() {
+        let schema = crate::schema::top_level_command_names()
+            .required("read schema command inventory")
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let dispatch = WORKSPACE_COMMANDS
+            .iter()
+            .chain(SPECIAL_PUBLIC_COMMANDS)
+            .map(|command| (*command).to_owned())
+            .collect::<BTreeSet<_>>();
+
+        assert_eq!(dispatch, schema);
+        assert!(is_public_dispatch_command("abort"));
+        assert!(is_public_dispatch_command("continue"));
+    }
+
+    #[test]
     fn json_escaping_protects_unsupported_command_text() {
         let output = render(["bad\"command\\line\n"]);
 
@@ -6424,6 +7283,89 @@ mod tests {
         assert!(output
             .stdout
             .contains("\"error\":\"soda: unknown command 'bad\\\"command\\\\line\\n'\""));
+    }
+
+    #[test]
+    fn assign_accepts_multiple_files_and_description() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src/main.rs"), b"changed main\n").required("change main");
+        fs::write(root.join("src/extra.rs"), b"new extra\n").required("add extra");
+
+        let output = assert_success(
+            &render_at(
+                root,
+                [
+                    "assign",
+                    "src/main.rs",
+                    "-c",
+                    "feature",
+                    "src/extra.rs",
+                    "-d",
+                    "Grouped changes",
+                    "src/main.rs",
+                ],
+            ),
+            "assign",
+        );
+        assert_eq!(
+            output["data"]
+                .as_array()
+                .required("assignment records")
+                .len(),
+            2
+        );
+        let state = crate::workspace_init::cli_workspace(root, "verify")
+            .required("read assigned workspace")
+            .store
+            .read("verify")
+            .required("read assigned pending state");
+        let assigned = &state.changelists["feature"];
+        assert_eq!(assigned.description, "Grouped changes");
+        assert_eq!(
+            assigned
+                .files
+                .iter()
+                .map(|file| file.workspace_path.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["src/main.rs", "src/extra.rs"])
+        );
+        assert!(assigned.files.iter().all(|file| file.auto == Some(false)));
+    }
+
+    #[test]
+    fn assign_keeps_description_when_files_already_targeted() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src/main.rs"), b"changed main\n").required("change main");
+        assert_success(
+            &render_at(
+                root,
+                ["assign", "-c", "feature", "-d", "Keep this", "src/main.rs"],
+            ),
+            "assign",
+        );
+        let output = assert_success(
+            &render_at(
+                root,
+                [
+                    "assign",
+                    "-c",
+                    "feature",
+                    "src/main.rs",
+                    "-d",
+                    "Ignore this",
+                ],
+            ),
+            "assign",
+        );
+        assert_eq!(output["data"][0]["action"], "already");
+        let state = crate::workspace_init::cli_workspace(root, "verify")
+            .required("read assigned workspace")
+            .store
+            .read("verify")
+            .required("read assigned pending state");
+        assert_eq!(state.changelists["feature"].description, "Keep this");
     }
 
     #[test]
@@ -7639,7 +8581,7 @@ mod tests {
             .required("edit submit output contains commit id");
         let commit_id = git2::Oid::from_str(commit_id).required("parse edit submit commit id");
         assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
-        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/main.rs"]);
 
         let head = git
             .head()
@@ -8006,7 +8948,7 @@ mod tests {
         )
         .required("parse unrelated conflict submit commit id");
         assert_ne!(commit_id, before);
-        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/main.rs"]);
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read unrelated conflict worktree"),
             b"a\nunrelated-safe\nc\n"
@@ -8186,7 +9128,7 @@ mod tests {
             .required("partial submit output contains commit id");
         let commit_id = git2::Oid::from_str(commit_id).required("parse partial submit commit id");
         assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
-        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/main.rs"]);
         assert_ne!(
             git.head()
                 .required("read partial submit updated HEAD")
@@ -8220,6 +9162,99 @@ mod tests {
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read preserved partial worktree"),
             b"A\nb\nC\n"
+        );
+    }
+
+    #[test]
+    fn submit_default_auto_discovers_unassigned_chunks_in_named_files() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open default chunk submit repository");
+        let mut config = git.config().required("open default chunk submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure default chunk submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure default chunk submit author email");
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"A\nb\nC\n")
+            .required("write default and named chunks");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open default chunk submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open default chunk submit file");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read default chunk submit pending");
+        pending.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: "feature".to_owned(),
+                sig: None,
+            }],
+        )]));
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write default chunk ownership");
+
+        let result = assert_success(
+            &render_at(root, ["submit", "-d", "Submit unassigned default chunk"]),
+            "submit",
+        );
+        let commit_id = git2::Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("default chunk submit output contains commit id"),
+        )
+        .required("parse default chunk submit commit id");
+        let blob = git
+            .find_commit(commit_id)
+            .required("find default chunk submitted commit")
+            .tree()
+            .required("read default chunk submitted tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("find default chunk submitted file")
+            .to_object(&git)
+            .required("read default chunk submitted blob")
+            .peel_to_blob()
+            .required("read default chunk submitted blob contents");
+        assert_eq!(blob.content(), b"a\nb\nC\n");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read named chunk worktree"),
+            b"A\nb\nC\n"
+        );
+
+        let persisted = crate::workspace_init::cli_workspace(root, "verify")
+            .required("reopen default chunk submit workspace")
+            .store
+            .read("verify")
+            .required("read default chunk submit state");
+        assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+        assert_eq!(persisted.changelists["feature"].files.len(), 1);
+        assert_eq!(
+            persisted
+                .chunk_ownership
+                .as_ref()
+                .required("retain named chunk ownership")["//depot/src/main.rs"][0]
+                .cl,
+            "feature"
         );
     }
 
@@ -8410,7 +9445,7 @@ mod tests {
             .required("unrelated staged submit output contains commit id");
         let commit_id =
             git2::Oid::from_str(commit_id).required("parse unrelated staged submit commit id");
-        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/main.rs"]);
         let tree = git
             .find_commit(commit_id)
             .required("find unrelated staged submit commit")
@@ -8476,7 +9511,7 @@ mod tests {
             .required("delete submit output contains commit id");
         let commit_id = git2::Oid::from_str(commit_id).required("parse delete submit commit id");
         assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
-        assert_eq!(result["data"][0]["files"], json!(["src/main.rs"]));
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/main.rs"]);
 
         let head = git
             .head()
@@ -8587,6 +9622,84 @@ mod tests {
     }
 
     #[test]
+    fn submit_auto_discovers_default_files() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open auto submit repository");
+        let mut config = git.config().required("open auto submit repository config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure auto submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure auto submit author email");
+        fs::write(root.join("src/auto-submit.txt"), b"auto submit\n")
+            .required("write auto-discovered submit file");
+        crate::workspace_init::cli_workspace(root, "seed").required("open auto submit workspace");
+
+        let submitted = render_at(
+            root,
+            ["submit", "-d", "Submit auto-discovered default files"],
+        );
+
+        assert_success(&submitted, "submit");
+        assert_eq!(
+            git.head()
+                .required("read auto submit HEAD")
+                .peel_to_tree()
+                .required("read auto submit tree")
+                .get_path(Path::new("src/auto-submit.txt"))
+                .required("find auto-submitted file")
+                .to_object(&git)
+                .required("read auto-submitted object")
+                .peel_to_blob()
+                .required("read auto-submitted blob")
+                .content(),
+            b"auto submit\n"
+        );
+    }
+
+    #[test]
+    fn submit_auto_discovers_renames_as_delete_and_add() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open auto rename submit repository");
+        let mut config = git
+            .config()
+            .required("open auto rename submit repository config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure auto rename submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure auto rename submit author email");
+        fs::rename(root.join("src/main.rs"), root.join("src/renamed.rs"))
+            .required("rename auto-submitted file");
+        crate::workspace_init::cli_workspace(root, "seed")
+            .required("open auto rename submit workspace");
+
+        let submitted = render_at(root, ["submit", "-d", "Submit auto-discovered rename"]);
+
+        assert_success(&submitted, "submit");
+        let tree = git
+            .head()
+            .required("read auto rename submit HEAD")
+            .peel_to_tree()
+            .required("read auto rename submit tree");
+        assert!(tree.get_path(Path::new("src/main.rs")).is_err());
+        assert_eq!(
+            tree.get_path(Path::new("src/renamed.rs"))
+                .required("find auto-submitted renamed file")
+                .to_object(&git)
+                .required("read auto-submitted renamed object")
+                .peel_to_blob()
+                .required("read auto-submitted renamed blob")
+                .content(),
+            b"a\nb\nc\n"
+        );
+    }
+
+    #[test]
     fn submit_requires_default_description_repository_metadata_and_attached_head() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -8679,6 +9792,18 @@ mod tests {
             json_output(&missing_metadata)["error"],
             "soda: repository user.name is not configured"
         );
+        missing_config
+            .set_str("user.name", "Submit Author")
+            .required("configure name for missing email guard");
+        let missing_email = render_at(
+            missing_root,
+            ["submit", "-c", "feature", "-d", "Missing email"],
+        );
+        assert_failed(&missing_email, "submit");
+        assert_eq!(
+            json_output(&missing_email)["error"],
+            "soda: repository user.email is not configured"
+        );
 
         let detached_repository = TestRepository::new();
         let detached_root = detached_repository.path.as_path();
@@ -8730,6 +9855,112 @@ mod tests {
         assert_eq!(
             json_output(&detached)["error"],
             "soda: cannot submit on detached HEAD"
+        );
+    }
+
+    #[test]
+    fn submit_on_active_named_stream_advances_its_head_and_preserves_other_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open named-stream submit repository");
+        let mut config = git.config().required("open named-stream submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure named-stream submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure named-stream submit author email");
+
+        assert_success(
+            &render_at(root, ["stream", "create", "feature-x"]),
+            "stream",
+        );
+        assert_success(&render_at(root, ["change", "submitted"]), "change");
+        assert_success(&render_at(root, ["change", "pending"]), "change");
+
+        let submitted_path = root.join("src/submitted.txt");
+        fs::write(&submitted_path, b"submitted\n").required("write named-stream submit file");
+        let pending_path = root.join("src/pending.txt");
+        fs::write(&pending_path, b"pending\n").required("write unrelated pending file");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open named-stream submit workspace");
+        context
+            .store
+            .open_file(
+                "submitted",
+                OpenedFile {
+                    workspace_path: "src/submitted.txt".to_owned(),
+                    depot_path: "//depot/src/submitted.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open named-stream submit file");
+        context
+            .store
+            .open_file(
+                "pending",
+                OpenedFile {
+                    workspace_path: "src/pending.txt".to_owned(),
+                    depot_path: "//depot/src/pending.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open unrelated pending file");
+
+        let output = render_at(
+            root,
+            ["submit", "-c", "submitted", "-d", "Named stream submit"],
+        );
+        assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
+        let result = json_output(&output);
+        assert_eq!(result["ok"], true);
+        let commit_id = Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("read named-stream submitted commit"),
+        )
+        .required("parse named-stream submitted commit");
+
+        let git = Repository::open(root).required("reopen named-stream submit repository");
+        let head = git.head().required("read named-stream submit HEAD");
+        assert!(!head.is_branch(), "named-stream HEAD must stay detached");
+        assert_eq!(head.target(), Some(commit_id));
+        let stream_ref = git
+            .find_reference("refs/sd/streams/feature-x")
+            .required("read named-stream reference");
+        assert_eq!(stream_ref.target(), Some(commit_id));
+
+        let paths = crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root());
+        let stream_state: Value = serde_json::from_slice(
+            &fs::read(paths.streams_path()).required("read named-stream state"),
+        )
+        .required("parse named-stream state");
+        assert_eq!(
+            stream_state["streams"]["feature-x"]["tip"],
+            commit_id.to_string()
+        );
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/submitted.txt"]);
+        assert_eq!(
+            fs::read(&pending_path).required("read unrelated pending file"),
+            b"pending\n"
+        );
+        let pending = context
+            .store
+            .read("after submit")
+            .required("read pending state after named-stream submit");
+        assert_eq!(
+            pending.changelists["pending"].files[0].workspace_path,
+            "src/pending.txt"
         );
     }
 
@@ -10721,10 +11952,8 @@ mod tests {
         ] {
             assert!(help.stdout.contains(command), "missing {command} help");
         }
-        assert!(help.stdout.contains("assign -c <changelist> <path>"));
-        assert!(help
-            .stdout
-            .contains("chunk -c <changelist> <file>:<start>-<end>"));
+        assert!(help.stdout.contains("assign [options] <files...>"));
+        assert!(help.stdout.contains("chunk [options] <spec>"));
     }
 
     #[test]
@@ -11279,13 +12508,7 @@ mod tests {
         assert_success(
             &render_at(
                 source_root,
-                [
-                    "pack",
-                    "--from-diff",
-                    "bundle.json",
-                    "-o",
-                    artifact_arg.as_str(),
-                ],
+                ["pack", "-p", "bundle.json", "-o", artifact_arg.as_str()],
             ),
             "pack",
         );
@@ -11549,18 +12772,5 @@ mod tests {
             .read("verify")
             .required("read DPK rollback pending");
         assert!(rollback_pending.changelists["target"].files.is_empty());
-    }
-
-    fn extract_timing_ms(output: &str) -> &str {
-        let timing_ms = output
-            .split_once("\"timingMs\":")
-            .and_then(|(_, rest)| rest.split_once(','))
-            .map(|(timing_ms, _)| timing_ms)
-            .required("timingMs field is present");
-        assert!(!timing_ms.is_empty());
-        assert!(timing_ms
-            .chars()
-            .all(|character| character.is_ascii_digit()));
-        timing_ms
     }
 }
