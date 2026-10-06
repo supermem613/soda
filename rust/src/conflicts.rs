@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
 use crate::git_engine::GitRepository;
+use crate::review_conflict_chunks::{chunks_of, ConflictChunk};
 use crate::sidecar::{self, SidecarError};
 use crate::workspace_init::cli_workspace;
 use crate::workspace_paths::WorkspacePaths;
@@ -825,9 +826,11 @@ impl fmt::Display for ConflictsError {
 impl std::error::Error for ConflictsError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ConflictsError> {
-    if !args.is_empty() {
-        return Err(ConflictsError::Invalid("usage: conflicts".to_owned()));
-    }
+    let chunk_view = match args {
+        [] => false,
+        [flag] if flag == "-c" => true,
+        _ => return Err(ConflictsError::Invalid("usage: conflicts".to_owned())),
+    };
 
     let repository = GitRepository::discover(requested_root)
         .map_err(|error| ConflictsError::Failed(error.to_string()))?;
@@ -841,20 +844,28 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ConflictsErr
             .map_err(|_| ConflictsError::Failed("system clock is before Unix epoch".to_owned()))?
             .as_millis()
             .to_string();
-        let context = cli_workspace(requested_root, timestamp)
+        let context = cli_workspace(requested_root, timestamp.clone())
             .map_err(|error| ConflictsError::Failed(error.to_string()))?;
         let paths = WorkspacePaths::new(context.store.workspace_root());
         let conflict_path = paths.conflicts_path(&context.worktree);
         let (store, existed) = read_conflict_store(&conflict_path)
             .map_err(|error| ConflictsError::Failed(error.to_string()))?;
         if existed {
+            let fallback_pending = crate::workspace::default_pending_state(timestamp);
+            let (pending, _) =
+                sidecar::read_pending(&context.store.pending_path(), fallback_pending)
+                    .map_err(|error| ConflictsError::Failed(error.to_string()))?;
+            if chunk_view {
+                return render_chunk_conflicts(&store.conflicts, &pending).map(Value::Array);
+            }
             return store
                 .conflicts
                 .into_iter()
                 .map(|conflict| {
+                    let cls = conflict_owners(&pending, &conflict);
                     Ok(json!({
                         "path": conflict.path,
-                        "cls": conflict.cls,
+                        "cls": cls,
                         "currentRef": conflict.current_ref,
                         "otherRef": conflict.other_ref,
                         "base": conflict.base,
@@ -865,6 +876,10 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ConflictsErr
                 .collect::<Result<Vec<_>, ConflictsError>>()
                 .map(Value::Array);
         }
+    }
+
+    if chunk_view {
+        return Ok(Value::Array(Vec::new()));
     }
 
     let mut entries: BTreeMap<String, [Option<Oid>; 3]> = BTreeMap::new();
