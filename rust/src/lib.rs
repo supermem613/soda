@@ -1793,6 +1793,10 @@ fn repair_index_case_aliases(
         return Ok(());
     };
     for file in files {
+        // A delete must not restage either case. The kept case stays in the parent tree.
+        if file.action == "delete" {
+            continue;
+        }
         let desired = git_relative_path(repo_root, &file.workspace_path);
         let folded = normalize_workspace_path(&desired);
         let Some(current) = entries
@@ -2759,7 +2763,10 @@ fn run_submit(
                 Some(changelist),
             )
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            if let Some(opened) = staged.first() {
+            if let Some(opened) = staged
+                .iter()
+                .find(|opened| opened.file.action != "delete")
+            {
                 return Err(CliCommandError::Failed(format!(
                     "{} - has staged changes in the git index.",
                     opened.file.depot_path
@@ -3096,7 +3103,36 @@ fn run_submit(
                 submitted_commit = Some(commit.to_string());
             }
             let mut post_commit_errors = Vec::new();
-            if let Err(error) = synchronize_submitted_index(&context.repository, commit, &paths) {
+            let mut index_paths = paths.clone();
+            let mut kept_case_paths = Vec::new();
+            for path in &deleted_paths {
+                let folded = normalize_workspace_path(path.to_str().unwrap_or_default());
+                let sibling = context
+                    .repository
+                    .list_tree(commit)
+                    .map_err(|error| error.to_string())
+                    .and_then(|entries| {
+                        Ok(entries.into_iter().find(|entry| {
+                            entry.kind == Some(git2::ObjectType::Blob)
+                                && normalize_workspace_path(&entry.path) == folded
+                                && entry.path != path.to_str().unwrap_or_default()
+                        }))
+                    });
+                match sibling {
+                    Ok(Some(entry)) => {
+                        index_paths.push(entry.path.clone());
+                        kept_case_paths.push(path.clone());
+                    }
+                    Ok(None) => {}
+                    Err(error) => post_commit_errors.push(format!(
+                        "could not check retained case path for {}: {error}",
+                        path.display()
+                    )),
+                }
+            }
+            if let Err(error) =
+                synchronize_submitted_index(&context.repository, commit, &index_paths)
+            {
                 post_commit_errors.push(format!("updating the Git index failed: {error}"));
             }
             if let Err(error) = run_reference_transaction_phase(
@@ -3110,6 +3146,10 @@ fn run_submit(
                 post_commit_errors.push(error);
             }
             for path in deleted_paths {
+                // Windows has one worktree file for both cases. Keep it when the other case remains.
+                if kept_case_paths.iter().any(|kept| kept == &path) {
+                    continue;
+                }
                 let worktree_path = repo_root.join(&path);
                 if worktree_path.exists() {
                     fs::remove_file(&worktree_path).map_err(|error| {
