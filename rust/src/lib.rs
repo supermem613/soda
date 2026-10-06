@@ -3184,10 +3184,17 @@ fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError
 
     let context = workspace_context(repo_root)?;
     let (requested_path, start, end) = parse_chunk_spec(repo_root, spec)?;
-    let state = context
+    let mut state = context
         .store
         .read(timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if source.is_none() && opened_entry(&state, repo_root, &requested_path).is_none() {
+        auto_open_for_assign(&context, &requested_path)?;
+        state = context
+            .store
+            .read(timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
     let Some((_source, _stored_path, depot_path)) =
         opened_entry(&state, repo_root, &requested_path)
     else {
