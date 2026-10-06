@@ -73,6 +73,11 @@ pub struct StreamBinding {
     pub default_branch: Option<String>,
 }
 
+pub(crate) struct SubmitTarget {
+    pub reference: String,
+    pub named_stream: Option<String>,
+}
+
 impl StreamsState {
     fn fresh(worktree: &str, branch: Option<String>, timestamp: &str) -> Self {
         let mut streams = BTreeMap::new();

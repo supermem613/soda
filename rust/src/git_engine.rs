@@ -3111,6 +3111,13 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn set_head_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {
+        self.commit_start(target)?;
+        self._repository
+            .set_head_detached(target)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))
+    }
+
     pub fn checkout_path<P: AsRef<Path>>(
         &self,
         target: Oid,

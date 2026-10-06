@@ -2259,11 +2259,9 @@ fn run_submit(
                 .repository
                 .head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let Some(reference) = context.repository.info().head_name.as_deref() else {
-                return Err(CliCommandError::Failed(
-                    "cannot submit on detached HEAD".to_owned(),
-                ));
-            };
+            let submit_target = crate::stream::submit_target(&context, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let reference = submit_target.reference.as_str();
             let name = context
                 .repository
                 .local_config_value("user.name")
