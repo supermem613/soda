@@ -2569,7 +2569,6 @@ fn run_submit(
             Ok(json!([{
                 "submittedChange": commit.to_string(),
                 "commit": commit.to_string(),
-                "files": paths,
             }]))
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
@@ -6836,7 +6835,7 @@ mod tests {
             .required("submit output contains commit id");
         let commit_id = git2::Oid::from_str(commit_id).required("parse submitted commit id");
         assert_eq!(result["data"][0]["submittedChange"], commit_id.to_string());
-        assert_eq!(result["data"][0]["files"], json!(["src/added.txt"]));
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/added.txt"]);
         assert_eq!(
             fs::read_to_string(&trace_path).required("read submit guard trace"),
             "pre-commit\nreference-transaction:prepared\nreference-transaction:committed\n"
