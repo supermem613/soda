@@ -13,6 +13,7 @@
     "test": "cargo test --manifest-path rust/Cargo.toml",
     "lint": "cargo fmt --manifest-path rust/Cargo.toml --all -- --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings",
     "ci": "node scripts/run-rust-ci.mjs",
+    "ditl": "node scripts/ditl.mjs",
     "test:extensions": "npm --prefix extensions/obsidian test && npm --prefix extensions/vscode run compile"
   },
   "engines": {
