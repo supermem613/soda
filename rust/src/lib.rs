@@ -1599,7 +1599,6 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                     )
                     .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                 return Ok(json!([{
-                    "action": "reverted",
                     "cl": result.changelist,
                     "revertOf": result.target,
                     "paths": result.paths,
@@ -2440,8 +2439,9 @@ fn run_submit(
                 &new_oid,
                 reference,
                 hook_journal,
-            )
-            .err();
+            ) {
+                post_commit_errors.push(error);
+            }
             for path in deleted_paths {
                 let worktree_path = repo_root.join(&path);
                 if worktree_path.exists() {
@@ -2559,9 +2559,10 @@ fn run_submit(
                     "submitted {commit}, but recording undo history failed: {error}"
                 ))
             })?;
-            if let Some(error) = committed_error {
+            if !post_commit_errors.is_empty() {
                 return Err(CliCommandError::Failed(format!(
-                    "submitted {commit}, but {error}"
+                    "submitted {commit}, but {}",
+                    post_commit_errors.join("; ")
                 )));
             }
 
@@ -2573,6 +2574,44 @@ fn run_submit(
         })
         .map_err(|error| map_submit_lock_error(submitted_commit.as_deref(), error))?;
     submit_result
+}
+
+fn synchronize_submitted_index(
+    repository: &crate::git_engine::GitRepository,
+    commit: git2::Oid,
+    paths: &[String],
+) -> Result<(), String> {
+    // Update only submitted paths so unrelated staged index entries are preserved.
+    for path in paths {
+        let path = Path::new(path);
+        let file_mode = repository
+            .read_file_mode_at(commit, path)
+            .map_err(|error| error.to_string())?;
+        let index_mode = match file_mode {
+            crate::git_engine::GitFileMode::Missing => {
+                repository
+                    .remove_path(path)
+                    .map_err(|error| error.to_string())?;
+                continue;
+            }
+            crate::git_engine::GitFileMode::Regular => 0o100644,
+            crate::git_engine::GitFileMode::Executable => 0o100755,
+            mode => {
+                return Err(format!(
+                    "unsupported committed file mode for {}: {mode:?}",
+                    path.display()
+                ));
+            }
+        };
+        let blob = repository
+            .lookup_blob_at(commit, path)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("committed path {} has no blob", path.display()))?;
+        repository
+            .add_cacheinfo(index_mode, blob, path)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn map_submit_lock_error(
