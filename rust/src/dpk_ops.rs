@@ -119,6 +119,7 @@ fn run_pack(
         .store
         .read(timestamp.clone())
         .map_err(store_failed)?;
+    let inferred = options.changelist.is_none();
     let changelist = select_pack_changelist(&pending, options.changelist.as_deref())?;
     let changelist_state = pending
         .changelists
@@ -158,11 +159,11 @@ fn run_pack(
     write_archive(&output, &manifest).map_err(|error| DpkOpsError::Failed(error.to_string()))?;
 
     Ok(json!([{
-        "kind": "pack",
         "cl": changelist,
         "file": output.to_string_lossy(),
         "fileCount": records.len(),
-        "paths": records.iter().map(|record| depot_to_repo_path(&record.depot_path).unwrap_or_default()).collect::<Vec<_>>()
+        "paths": records.iter().map(|record| depot_to_repo_path(&record.depot_path).unwrap_or_default()).collect::<Vec<_>>(),
+        "inferred": inferred
     }]))
 }
 
