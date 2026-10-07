@@ -1961,7 +1961,24 @@ pub fn reclaim_undo_hygiene(
     now_ms: u128,
     grace_ms: u128,
 ) -> Result<UndoHygieneReclaim, UndoHygieneTransactionError> {
-    let mut lock = LockGuard::acquire(lock_dir).map_err(UndoHygieneTransactionError::Acquire)?;
+    reclaim_undo_hygiene_with_lock_options(
+        workspace_root,
+        lock_dir,
+        now_ms,
+        grace_ms,
+        LockOptions::default(),
+    )
+}
+
+fn reclaim_undo_hygiene_with_lock_options(
+    workspace_root: impl AsRef<Path>,
+    lock_dir: impl AsRef<Path>,
+    now_ms: u128,
+    grace_ms: u128,
+    lock_options: impl Into<LockOptions>,
+) -> Result<UndoHygieneReclaim, UndoHygieneTransactionError> {
+    let mut lock = LockGuard::acquire_with_options(lock_dir, lock_options)
+        .map_err(UndoHygieneTransactionError::Acquire)?;
     let operation_result = (|| {
         let inspection = inspect_undo_hygiene(workspace_root.as_ref(), now_ms, grace_ms)?;
         let mut removed_objects = 0;
@@ -4828,8 +4845,14 @@ mod tests {
         write_hygiene_snapshot(&root, "orphan-old", "1");
         let _lock = crate::locks::LockGuard::acquire(&lock_dir).required("hold hygiene lock");
 
-        let error = reclaim_undo_hygiene(&root, &lock_dir, now_ms, 300_000)
-            .required_err("contended hygiene reclaim must fail");
+        let error = reclaim_undo_hygiene_with_lock_options(
+            &root,
+            &lock_dir,
+            now_ms,
+            300_000,
+            LockOptions::default().with_max_retries(0),
+        )
+        .required_err("contended hygiene reclaim must fail");
 
         assert!(matches!(
             error,
