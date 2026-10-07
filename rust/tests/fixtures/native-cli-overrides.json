@@ -1,5 +1,5 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026. The historical TypeScript capture stays unchanged. Only the documented self-update description changes for the Cargo build.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions and the default push.blocked config entry.",
   "replacements": [
     {
       "before": "Self-update: git pull, npm install, and rebuild sd",
@@ -8,6 +8,10 @@
     {
       "before": "Self-update this soda checkout with git pull, npm install, and rebuild.",
       "after": "Self-update this Soda checkout with sd sync and cargo build."
+    },
+    {
+      "before": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"grits.enabled\"",
+      "after": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"push.blocked\",\"value\":\"false\"},{\"key\":\"grits.enabled\""
     }
   ]
 }

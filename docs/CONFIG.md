@@ -36,6 +36,7 @@ sd config list -g
 sd config get user.name
 sd config set user.email me@example.com -p
 sd config set pack.client MY-CLIENT
+sd config set push.blocked true
 sd config get sidequest.enabled
 sd config set sidequest.enabled false
 sd config set sidequest.setup off
@@ -60,6 +61,7 @@ Known keys:
 | `user.name` | User name for pack metadata and Git commit identity. |
 | `user.email` | User email passed to Git commit creation. |
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
+| `push.blocked` | Blocks `sd push`, `sd sync`, and `sd repair -p`, including previews. Default: `false`. The repo value is shared by every linked worktree and sidequest. Pull, local conflict resolution, merge continuation, and local commits remain available. |
 | `sidequest.enabled` | Whether sidequest capabilities are available in the repository. Default: `true`. Set to `false` to block creation and state-advancing commands. Read and cleanup commands remain available and report `enabled: false`, so existing sidequests are not stranded. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `-s`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
@@ -78,6 +80,29 @@ those scripts.
 Every `sd config` command emits the standard JSON envelope. Use `-g`
 to see whether a value came from built-in defaults, profile config, workspace
 config, or Git bootstrap.
+
+## Blocking pushes
+
+```bash
+sd config set push.blocked true
+sd config get push.blocked -g
+sd config set push.blocked false
+```
+
+The workspace value for `push.blocked` lives in the main repository's
+`.sd/config.json`, found through the common Git directory. Reading, listing,
+setting, or unsetting this key from a linked worktree uses that same file.
+Other workspace keys retain their checkout-local scope. Profile defaults
+still apply, and `unset` restores the inherited value.
+
+When blocked, push and sync fail before fetching or reconciling remote work.
+Publishing repair also fails before it changes local or remote state.
+There is no force or hook-skip bypass. The native transport checks the setting
+again before publication. Use `sd pull`, `sd resolve`, `sd continue`, and
+`sd submit` for local work. Ordinary `sd repair` without `-p` remains available.
+
+This is an `sd` guard, not remote access control. The existing managed Git
+interlock is unchanged.
 
 `sd config migrate` copies Git's existing `user.name`, `user.email`, and legacy
 `soda.client` values into soda config for the selected scope.

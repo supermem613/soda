@@ -20,6 +20,10 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     let options = parse_args(args)?;
     let repository = GitRepository::discover(repo_root)
         .map_err(|error| RepairError::Failed(error.to_string()))?;
+    if options.publish {
+        crate::config::require_push_allowed(&repository)
+            .map_err(|error| RepairError::Failed(error.to_string()))?;
+    }
     let branch = current_branch(&repository);
     let ours = match repository.info().head.as_deref() {
         Some(head) => Oid::from_str(head).map_err(|error| {
@@ -171,6 +175,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
 
     let published = options.publish && action == RepairAction::Ahead;
     if published {
+        crate::config::require_push_allowed(&repository)
+            .map_err(|error| RepairError::Failed(error.to_string()))?;
         let refspec = format!("refs/heads/{branch}:refs/heads/{target}");
         repository
             .push_remote(&remote, &[refspec.as_str()])

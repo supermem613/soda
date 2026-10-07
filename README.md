@@ -69,6 +69,11 @@ sd history                 # smartlog: streams + their stacks
 
 See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
 
+Use `sd config set push.blocked true` to block push, sync, and publishing repair
+in every worktree and sidequest of this repo. Pull, local conflict resolution,
+and local commits remain available. There is no force bypass. Set the value to
+`false` to allow pushes again. See [`docs/CONFIG.md`](./docs/CONFIG.md).
+
 On the reserved `default` stream, retarget the soda remote bind, then pull and
 push with no branch argument:
 

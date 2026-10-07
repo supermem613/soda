@@ -181,6 +181,10 @@ pub fn run_with_hook_journal(
     let timestamp = timestamp_now()?;
     let context = cli_workspace_for_transaction_recovery(requested_root, timestamp.clone())
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if matches!(operation, Operation::Push | Operation::Sync) {
+        crate::config::require_push_allowed(&context.repository)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    }
     match operation {
         Operation::Pull => run_pull(&context, &timestamp, parse_pull(args)?),
         Operation::Push => run_push(&context, &timestamp, parse_push(args)?, hook_journal),
@@ -1441,6 +1445,8 @@ fn push_ref(
     target: &StreamTarget,
     force: bool,
 ) -> Result<(), RemoteSyncError> {
+    crate::config::require_push_allowed(&context.repository)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     let prefix = if force { "+" } else { "" };
     let refspec = format!("{prefix}{}:refs/heads/{}", target.source_ref, target.branch);
     context
@@ -1987,6 +1993,202 @@ mod tests {
         remote
             .push(&[refspec.as_str()], None)
             .expect("push test branch");
+    }
+
+    fn push_block_fixture(
+    ) -> Result<(TempRepository, Repository, Repository, PathBuf), Box<dyn std::error::Error>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let bare = Repository::init_bare(&bare_path)?;
+        let client = init_repository(&client_path);
+        client.remote("origin", bare_path.to_str().ok_or("policy remote path")?)?;
+        commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        bare.set_head("refs/heads/main")?;
+        crate::workspace_init::initialize(&client_path, "push-block-test")?;
+        Ok((temporary, bare, client, client_path))
+    }
+
+    fn policy_cli(root: &Path, args: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {
+        let output = crate::render_at(root, args.iter().copied());
+        assert_eq!(output.exit_code, 0, "{}", output.stdout);
+        Ok(serde_json::from_str(&output.stdout)?)
+    }
+
+    fn policy_tip(
+        repository: &Repository,
+        reference: &str,
+    ) -> Result<Oid, Box<dyn std::error::Error>> {
+        Ok(repository
+            .find_reference(reference)?
+            .target()
+            .ok_or("policy ref tip")?)
+    }
+
+    #[test]
+    fn push_block_refuses_all_publishing_commands_before_mutation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for args in [
+            vec!["push"],
+            vec!["push", "-n"],
+            vec!["push", "-k"],
+            vec!["sync"],
+            vec!["sync", "-f"],
+            vec!["sync", "-f", "-k"],
+            vec!["sync", "-n"],
+            vec!["repair", "-p"],
+            vec!["repair", "-p", "-n"],
+        ] {
+            let (temporary, bare, client, root) = push_block_fixture()?;
+            let base = policy_tip(&bare, "refs/heads/main")?;
+            let local = commit_file(&client, "local.txt", "local\n", "local");
+            let remote = if args[0] == "sync" {
+                let other = Repository::clone(
+                    bare.path().to_str().ok_or("clone policy remote")?,
+                    temporary.path().join("other"),
+                )?;
+                let tip = commit_file(&other, "remote.txt", "remote\n", "remote");
+                push_branch(&other, "main");
+                tip
+            } else {
+                base
+            };
+            let tracking = policy_tip(&client, "refs/remotes/origin/main")?;
+            policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
+            let output = crate::render_at(&root, args.iter().copied());
+            assert_eq!(
+                output.exit_code,
+                crate::COMMAND_ERROR_EXIT_CODE,
+                "{args:?}: {}",
+                output.stdout
+            );
+            assert!(
+                output.stdout.contains("push.blocked=true"),
+                "{args:?}: {}",
+                output.stdout
+            );
+            assert_eq!(policy_tip(&bare, "refs/heads/main")?, remote);
+            assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+            assert_eq!(policy_tip(&client, "refs/remotes/origin/main")?, tracking);
+            assert_eq!(fs::read_to_string(root.join("local.txt"))?, "local\n");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn push_block_allows_pull_resolution_local_commits_and_unblocking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (temporary, bare, client, root) = push_block_fixture()?;
+        let other = Repository::clone(
+            bare.path().to_str().ok_or("clone policy remote")?,
+            temporary.path().join("other"),
+        )?;
+        let incoming = commit_file(&other, "README.md", "incoming\n", "incoming");
+        push_branch(&other, "main");
+        policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
+        let pulled = policy_cli(&root, &["pull"])?;
+        assert_eq!(pulled["data"][0]["status"], "fast-forward");
+        assert_eq!(policy_tip(&client, "refs/heads/main")?, incoming);
+        fs::write(root.join("README.md"), "local\n")?;
+        let submitted = policy_cli(&root, &["submit", "-d", "Local work"])?;
+        let local = Oid::from_str(
+            submitted["data"][0]["commit"]
+                .as_str()
+                .ok_or("local commit ID")?,
+        )?;
+        assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+        assert_eq!(policy_tip(&bare, "refs/heads/main")?, incoming);
+        let incoming = commit_file(
+            &other,
+            "README.md",
+            "resolved incoming\n",
+            "remote conflict",
+        );
+        push_branch(&other, "main");
+        let pulled = policy_cli(&root, &["pull"])?;
+        assert_eq!(pulled["data"][0]["status"], "conflicted");
+        policy_cli(&root, &["resolve", "README.md", "-i"])?;
+        policy_cli(&root, &["continue"])?;
+        let merged = client.find_commit(policy_tip(&client, "refs/heads/main")?)?;
+        assert_eq!(merged.parent_count(), 2);
+        assert_eq!(
+            fs::read_to_string(root.join("README.md"))?,
+            "resolved incoming\n"
+        );
+        assert_eq!(policy_tip(&bare, "refs/heads/main")?, incoming);
+        policy_cli(&root, &["config", "set", "push.blocked", "false"])?;
+        policy_cli(&root, &["push"])?;
+        assert_eq!(policy_tip(&bare, "refs/heads/main")?, merged.id());
+        Ok(())
+    }
+
+    #[test]
+    fn push_block_covers_linked_worktrees_and_named_streams(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (temporary, bare, client, root) = push_block_fixture()?;
+        let tip = policy_tip(&bare, "refs/heads/main")?;
+        let linked = temporary.path().join("linked");
+        client.worktree("linked", &linked, None)?;
+        policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
+        let output = crate::render_at(&linked, ["push"]);
+        assert_eq!(
+            output.exit_code,
+            crate::COMMAND_ERROR_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("push.blocked=true"),
+            "{}",
+            output.stdout
+        );
+        policy_cli(&root, &["stream", "create", "feature"])?;
+        let output = crate::render_at(&root, ["push", "feature"]);
+        assert_eq!(
+            output.exit_code,
+            crate::COMMAND_ERROR_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("push.blocked=true"),
+            "{}",
+            output.stdout
+        );
+        assert_eq!(policy_tip(&bare, "refs/heads/main")?, tip);
+        Ok(())
+    }
+
+    #[test]
+    fn push_block_transport_refuses_force_after_policy_changes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_temporary, bare, client, root) = push_block_fixture()?;
+        let remote = policy_tip(&bare, "refs/heads/main")?;
+        let local = commit_file(&client, "local.txt", "local\n", "local");
+        let context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+            &root,
+            "transport-policy",
+        )?;
+        let target = super::StreamTarget {
+            stream: "default".to_owned(),
+            remote: "origin".to_owned(),
+            branch: "main".to_owned(),
+            target_ref: "refs/heads/main".to_owned(),
+            source_ref: "refs/heads/main".to_owned(),
+            ours: local,
+            last_pushed_tip: Some(remote),
+            lease_allowed: true,
+        };
+        policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
+        for force in [false, true] {
+            let error = super::push_ref(&context, &target, force)
+                .expect_err("transport must recheck policy");
+            assert!(error.to_string().contains("push.blocked=true"));
+            assert_eq!(policy_tip(&bare, "refs/heads/main")?, remote);
+            assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+        }
+        Ok(())
     }
 
     fn status(value: &Value) -> &str {

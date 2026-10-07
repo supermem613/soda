@@ -20,6 +20,7 @@ pub enum ConfigKey {
     UserName,
     UserEmail,
     PackClient,
+    PushBlocked,
     GritsEnabled,
     SidequestEnabled,
     SidequestRoot,
@@ -36,10 +37,11 @@ pub enum ConfigKey {
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
+        Self::PushBlocked,
         Self::GritsEnabled,
         Self::SidequestEnabled,
         Self::SidequestRoot,
@@ -60,6 +62,7 @@ impl ConfigKey {
             Self::UserName => "user.name",
             Self::UserEmail => "user.email",
             Self::PackClient => "pack.client",
+            Self::PushBlocked => "push.blocked",
             Self::GritsEnabled => "grits.enabled",
             Self::SidequestEnabled => "sidequest.enabled",
             Self::SidequestRoot => "sidequest.root",
@@ -95,6 +98,9 @@ pub enum ConfigSource {
 #[derive(Debug)]
 pub enum ConfigError {
     HomeDirectoryUnavailable,
+    PushBlocked {
+        path: PathBuf,
+    },
     Read {
         path: PathBuf,
         source: io::Error,
@@ -132,6 +138,11 @@ impl fmt::Display for ConfigError {
             Self::HomeDirectoryUnavailable => {
                 formatter.write_str("could not resolve the platform home directory")
             }
+            Self::PushBlocked { path } => write!(
+                formatter,
+                "pushes are blocked by push.blocked=true in {}. Run `sd config set push.blocked false` to allow pushes.",
+                path.display()
+            ),
             Self::Read { path, source } => {
                 write!(
                     formatter,
@@ -186,6 +197,7 @@ impl std::error::Error for ConfigError {
             Self::Read { source, .. } => Some(source),
             Self::Parse { source, .. } => Some(source),
             Self::HomeDirectoryUnavailable
+            | Self::PushBlocked { .. }
             | Self::MissingVersion { .. }
             | Self::InvalidVersion { .. }
             | Self::UnsupportedVersion { .. }
@@ -211,6 +223,8 @@ pub struct ConfigFile {
     pub user: Option<UserConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<PackConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<PushConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grits: Option<GritsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +288,13 @@ pub struct PackConfig {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct PushConfig {
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct GritsConfig {
     #[serde(default)]
     pub enabled: Option<String>,
@@ -331,6 +352,7 @@ impl ConfigFile {
             ConfigKey::UserName => self.user.as_ref()?.name.as_deref(),
             ConfigKey::UserEmail => self.user.as_ref()?.email.as_deref(),
             ConfigKey::PackClient => self.pack.as_ref()?.client.as_deref(),
+            ConfigKey::PushBlocked => self.push.as_ref()?.blocked.as_deref(),
             ConfigKey::GritsEnabled => self.grits.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestEnabled => self.sidequest.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestRoot => self.sidequest.as_ref()?.root.as_deref(),
@@ -367,6 +389,12 @@ impl UserConfig {
 impl PackConfig {
     fn is_empty(&self) -> bool {
         self.client.is_none()
+    }
+}
+
+impl PushConfig {
+    fn is_empty(&self) -> bool {
+        self.blocked.is_none()
     }
 }
 
@@ -431,9 +459,26 @@ pub fn workspace_config_path(workspace_root: impl AsRef<Path>) -> PathBuf {
     workspace_root.as_ref().join(".sd").join("config.json")
 }
 
+pub fn require_push_allowed(repository: &GitRepository) -> Result<(), ConfigError> {
+    let root = repository.info().common_git_dir.parent().ok_or_else(|| {
+        ConfigError::Git("repository common Git directory has no parent".to_owned())
+    })?;
+    let resolver = ConfigResolver::from_platform(Some(root.to_owned()), BTreeMap::new())?;
+    if let Some(policy) = resolver.resolve(ConfigKey::PushBlocked)? {
+        if policy.value == "true" {
+            let path = policy.source_path.ok_or_else(|| {
+                ConfigError::Git("blocked push policy has no source path".to_owned())
+            })?;
+            return Err(ConfigError::PushBlocked { path });
+        }
+    }
+    Ok(())
+}
+
 pub struct ConfigResolver {
     home_dir: PathBuf,
     workspace_root: Option<PathBuf>,
+    repository_root: Option<PathBuf>,
     git_root: Option<PathBuf>,
     git_system_path: Option<PathBuf>,
     git_global_path: Option<PathBuf>,
@@ -448,6 +493,7 @@ impl ConfigResolver {
     ) -> Self {
         Self {
             home_dir: home_dir.into(),
+            repository_root: workspace_root.clone(),
             workspace_root,
             git_root: None,
             git_system_path: None,
@@ -458,6 +504,13 @@ impl ConfigResolver {
 
     pub fn with_git_root(mut self, git_root: Option<PathBuf>) -> Self {
         self.git_root = git_root;
+        self
+    }
+
+    pub fn with_repository_root(mut self, repository_root: Option<PathBuf>) -> Self {
+        if let Some(root) = repository_root {
+            self.repository_root = Some(root);
+        }
         self
     }
 
@@ -494,10 +547,18 @@ impl ConfigResolver {
         self.workspace_root.as_deref().map(workspace_config_path)
     }
 
+    pub fn repository_path(&self) -> Option<PathBuf> {
+        self.repository_root.as_deref().map(workspace_config_path)
+    }
+
     pub fn resolve(&self, key: ConfigKey) -> Result<Option<ResolvedConfig>, ConfigError> {
         let profile_path = self.profile_path();
         let profile = self.read_config(&profile_path)?;
-        let workspace_path = self.workspace_path();
+        let workspace_path = if key == ConfigKey::PushBlocked {
+            self.repository_path()
+        } else {
+            self.workspace_path()
+        };
         let workspace = match workspace_path.as_deref() {
             Some(path) => self.read_config(path)?,
             None => None,
@@ -1353,6 +1414,7 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
     match key {
         ConfigKey::UserName => Some("soda"),
         ConfigKey::PackClient => Some("SODA-CLIENT"),
+        ConfigKey::PushBlocked => Some("false"),
         ConfigKey::GritsEnabled => Some("false"),
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
@@ -1389,6 +1451,13 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                 .pack
                 .as_ref()
                 .and_then(|value| value.client.as_deref()),
+        ),
+        (
+            ConfigKey::PushBlocked,
+            config
+                .push
+                .as_ref()
+                .and_then(|value| value.blocked.as_deref()),
         ),
         (
             ConfigKey::GritsEnabled,
@@ -1494,8 +1563,10 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                     message: "must not be empty.",
                 });
             }
-            if matches!(key, ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled)
-                && value != "true"
+            if matches!(
+                key,
+                ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled | ConfigKey::PushBlocked
+            ) && value != "true"
                 && value != "false"
             {
                 return Err(ConfigError::InvalidField {
@@ -1578,21 +1649,18 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommand
     let needs_workspace = parsed.operation == "migrate"
         || parsed.scope == Some(ConfigScopeArg::Workspace)
         || (parsed.scope.is_none() && parsed.operation != "path");
-    let workspace_root = if needs_workspace {
-        Some(
-            GitRepository::discover(repo_root)
-                .map_err(|error| ConfigCommandError::Failed(error.to_string()))?
-                .info()
-                .worktree
-                .clone()
-                .ok_or_else(|| {
-                    ConfigCommandError::Failed(
-                        "workspace config requires a repository worktree".to_owned(),
-                    )
-                })?,
-        )
+    let (workspace_root, repository_root) = if needs_workspace {
+        let repository = GitRepository::discover(repo_root)
+            .map_err(|error| ConfigCommandError::Failed(error.to_string()))?;
+        let workspace_root = repository.info().worktree.clone().ok_or_else(|| {
+            ConfigCommandError::Failed("workspace config requires a repository worktree".to_owned())
+        })?;
+        let repository_root = repository.info().common_git_dir.parent().ok_or_else(|| {
+            ConfigCommandError::Failed("repository common Git directory has no parent".to_owned())
+        })?;
+        (Some(workspace_root), Some(repository_root.to_owned()))
     } else {
-        None
+        (None, None)
     };
     run_parsed(
         parsed,
@@ -1604,16 +1672,22 @@ pub fn run_cli(repo_root: &Path, args: &[String]) -> Result<Value, ConfigCommand
             git_system_path: None,
             git_global_path: None,
         },
+        repository_root,
     )
 }
 
 #[cfg(test)]
 fn run_with_paths(paths: ConfigPaths, args: &[String]) -> Result<Value, ConfigCommandError> {
-    run_parsed(parse_args(args)?, paths)
+    run_parsed(parse_args(args)?, paths, None)
 }
 
-fn run_parsed(parsed: ParsedConfigArgs, paths: ConfigPaths) -> Result<Value, ConfigCommandError> {
+fn run_parsed(
+    parsed: ParsedConfigArgs,
+    paths: ConfigPaths,
+    repository_root: Option<PathBuf>,
+) -> Result<Value, ConfigCommandError> {
     let resolver = ConfigResolver::new(paths.home_dir, paths.workspace_root, BTreeMap::new())
+        .with_repository_root(repository_root)
         .with_git_root(paths.git_root)
         .with_git_config_paths(paths.git_system_path, paths.git_global_path);
     let scope = parsed.scope;
@@ -1652,7 +1726,7 @@ fn run_parsed(parsed: ParsedConfigArgs, paths: ConfigPaths) -> Result<Value, Con
             let scope = scope.unwrap_or(ConfigScopeArg::Workspace);
             let key = parse_key(&parsed.operands[0])?;
             validate_set(scope, key, &parsed.operands[1])?;
-            let path = scope_path(&resolver, scope)?;
+            let path = key_scope_path(&resolver, scope, key)?;
             mutate_config(&path, |config| {
                 set_config_value(config, key, &parsed.operands[1]);
                 Ok(())
@@ -1679,7 +1753,7 @@ fn run_parsed(parsed: ParsedConfigArgs, paths: ConfigPaths) -> Result<Value, Con
                     "Pass -p to update ~/.sd/config.json.",
                 ));
             }
-            let path = scope_path(&resolver, scope)?;
+            let path = key_scope_path(&resolver, scope, key)?;
             mutate_config(&path, |config| {
                 unset_config_value(config, key);
                 Ok(())
@@ -1974,8 +2048,10 @@ fn validate_set(
             "Pass -p to update ~/.sd/config.json.",
         ));
     }
-    if matches!(key, ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled)
-        && value != "true"
+    if matches!(
+        key,
+        ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled | ConfigKey::PushBlocked
+    ) && value != "true"
         && value != "false"
     {
         return Err(invalid(
@@ -2000,15 +2076,20 @@ fn list_scope(
             repo_defaults: None,
             user: None,
             pack: None,
+            push: None,
             grits: None,
             sidequest: None,
             journal: None,
             lifecycle_hooks: None,
         });
+    let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
     Ok(ConfigKey::ALL
         .into_iter()
         .filter(|key| !(scope == ConfigScopeArg::Workspace && *key == ConfigKey::GritsEnabled))
         .filter_map(|key| {
+            if key == ConfigKey::PushBlocked {
+                return push.clone().map(|entry| entry_json(entry, show_origin));
+            }
             config.value(key).map(|value| {
                 entry_json(
                     ResolvedConfig {
@@ -2032,7 +2113,7 @@ fn get_scope(
     if scope == ConfigScopeArg::Workspace && key == ConfigKey::GritsEnabled {
         return Ok(None);
     }
-    let path = scope_path(resolver, scope)?;
+    let path = key_scope_path(resolver, scope, key)?;
     Ok(resolver
         .read_config(&path)
         .map_err(config_failure)?
@@ -2171,6 +2252,20 @@ fn scope_path(
     }
 }
 
+fn key_scope_path(
+    resolver: &ConfigResolver,
+    scope: ConfigScopeArg,
+    key: ConfigKey,
+) -> Result<PathBuf, ConfigCommandError> {
+    if scope == ConfigScopeArg::Workspace && key == ConfigKey::PushBlocked {
+        resolver.repository_path().ok_or_else(|| {
+            ConfigCommandError::Failed("repository config requires a git repository.".to_owned())
+        })
+    } else {
+        scope_path(resolver, scope)
+    }
+}
+
 fn mutate_config<F>(path: &Path, mutation: F) -> Result<(), ConfigCommandError>
 where
     F: FnOnce(&mut ConfigFile) -> Result<(), ConfigError>,
@@ -2206,6 +2301,9 @@ fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
         }
         ConfigKey::PackClient => {
             config.pack.get_or_insert_with(PackConfig::default).client = Some(value.to_owned())
+        }
+        ConfigKey::PushBlocked => {
+            config.push.get_or_insert_with(PushConfig::default).blocked = Some(value.to_owned())
         }
         ConfigKey::GritsEnabled => {
             config
@@ -2299,6 +2397,7 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
         ConfigKey::UserName => config.user.as_mut().map(|value| value.name = None),
         ConfigKey::UserEmail => config.user.as_mut().map(|value| value.email = None),
         ConfigKey::PackClient => config.pack.as_mut().map(|value| value.client = None),
+        ConfigKey::PushBlocked => config.push.as_mut().map(|value| value.blocked = None),
         ConfigKey::GritsEnabled => config.grits.as_mut().map(|value| value.enabled = None),
         ConfigKey::SidequestEnabled => config.sidequest.as_mut().map(|value| value.enabled = None),
         ConfigKey::SidequestRoot => config.sidequest.as_mut().map(|value| value.root = None),
@@ -2345,6 +2444,9 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
     }
     if config.pack.as_ref().is_some_and(PackConfig::is_empty) {
         config.pack = None;
+    }
+    if config.push.as_ref().is_some_and(PushConfig::is_empty) {
+        config.push = None;
     }
     if config.grits.as_ref().is_some_and(GritsConfig::is_empty) {
         config.grits = None;
@@ -2427,6 +2529,177 @@ pub(crate) mod tests {
             }
             other => panic!("expected unsupported version, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn push_block_config_round_trip_and_profile_defaults() {
+        let temporary = fixture_root();
+        let home = temporary.join("home");
+        let workspace = temporary.join("repo");
+        let run = |args: &[&str]| {
+            run_with_paths(
+                ConfigPaths {
+                    home_dir: home.clone(),
+                    workspace_root: Some(workspace.clone()),
+                    git_root: None,
+                    git_system_path: None,
+                    git_global_path: None,
+                },
+                &args
+                    .iter()
+                    .map(|argument| (*argument).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            run(&["get", "push.blocked"]).required("default push policy")[0]["value"],
+            "false"
+        );
+        run(&["set", "push.blocked", "true", "-p"]).required("profile push policy");
+        assert_eq!(
+            run(&["get", "push.blocked", "-g"]).required("inherited policy")[0]["scope"],
+            "profile"
+        );
+        run(&["set", "push.blocked", "false"]).required("repo override");
+        let listed = run(&["list", "-e", "-g"]).required("list repo policy");
+        assert_eq!(listed[0]["key"], "push.blocked");
+        assert_eq!(listed[0]["value"], "false");
+        assert_eq!(listed[0]["scope"], "workspace");
+        run(&["unset", "push.blocked"]).required("unset repo override");
+        assert_eq!(
+            run(&["get", "push.blocked"]).required("restored profile policy")[0]["value"],
+            "true"
+        );
+        run(&["unset", "push.blocked", "-p"]).required("unset profile policy");
+        assert_eq!(
+            run(&["get", "push.blocked"]).required("restored default")[0]["value"],
+            "false"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(workspace_config_path(&workspace))
+                    .required("read cleared repo policy")
+            )
+            .required("parse cleared repo policy"),
+            json!({"version": 1})
+        );
+        fs::remove_dir_all(&temporary).required("remove push config fixture");
+    }
+
+    #[test]
+    fn push_block_config_rejects_invalid_cli_and_file_values() {
+        let temporary = fixture_root();
+        let home = temporary.join("home");
+        let workspace = temporary.join("repo");
+        let invalid = run_with_paths(
+            ConfigPaths {
+                home_dir: home.clone(),
+                workspace_root: Some(workspace.clone()),
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &[
+                "set".to_owned(),
+                "push.blocked".to_owned(),
+                "yes".to_owned(),
+            ],
+        )
+        .required_err("reject invalid push value");
+        assert!(matches!(invalid, ConfigCommandError::Invalid { .. }));
+        let path = workspace_config_path(&workspace);
+        write_config(&path, r#"{"version":1,"push":{"blocked":"yes"}}"#);
+        let invalid = ConfigResolver::new(home, Some(workspace), BTreeMap::new())
+            .resolve(ConfigKey::PushBlocked)
+            .required_err("reject invalid stored push value");
+        assert!(matches!(
+            invalid,
+            ConfigError::InvalidField {
+                key: "push.blocked",
+                ..
+            }
+        ));
+        fs::remove_dir_all(&temporary).required("remove invalid push config fixture");
+    }
+
+    #[test]
+    fn push_block_config_is_shared_across_linked_worktrees() {
+        let temporary = fixture_root();
+        let root = temporary.join("repo");
+        let linked = temporary.join("linked");
+        let repository =
+            git2::Repository::init(&root).required("initialize shared policy repository");
+        let tree_id = repository
+            .index()
+            .required("open initial index")
+            .write_tree()
+            .required("initial tree");
+        let tree = repository.find_tree(tree_id).required("read initial tree");
+        let signature = git2::Signature::now("Marcus Markiewicz", "marcusm@example.test")
+            .required("fixture signature");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .required("initial commit");
+        repository
+            .worktree("linked", &linked, None)
+            .required("create linked worktree");
+        let run = |root: &Path, args: &[&str]| {
+            super::run_cli(
+                root,
+                &args
+                    .iter()
+                    .map(|argument| (*argument).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+            .required("shared policy command")
+        };
+        run(&root, &["set", "push.blocked", "true"]);
+        let source =
+            fs::canonicalize(workspace_config_path(&root)).required("canonical shared config path");
+        let source_path = |row: &Value| {
+            fs::canonicalize(Path::new(
+                row["sourcePath"].as_str().required("config source path"),
+            ))
+            .required("canonical config source")
+        };
+        let value = run(&linked, &["get", "push.blocked", "-g"]);
+        assert_eq!(value[0]["value"], "true");
+        assert_eq!(source_path(&value[0]), source);
+        let value = run(&linked, &["set", "push.blocked", "false"]);
+        assert_eq!(source_path(&value[0]), source);
+        assert_eq!(run(&root, &["get", "push.blocked"])[0]["value"], "false");
+        run(&linked, &["set", "pack.client", "LINKED"]);
+        let listed = run(&linked, &["list", "-e", "-g"]);
+        let policy = listed
+            .as_array()
+            .required("shared config list")
+            .iter()
+            .find(|row| row["key"] == "push.blocked")
+            .required("shared push row");
+        assert_eq!(source_path(policy), source);
+        let local = listed
+            .as_array()
+            .required("local config list")
+            .iter()
+            .find(|row| row["key"] == "pack.client")
+            .required("local pack row");
+        assert_eq!(
+            source_path(local),
+            fs::canonicalize(workspace_config_path(&linked))
+                .required("canonical local config path")
+        );
+        run(&linked, &["unset", "push.blocked"]);
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(workspace_config_path(&root))
+                    .required("read cleared shared policy")
+            )
+            .required("parse cleared shared policy"),
+            json!({"version": 1})
+        );
+        drop(tree);
+        drop(repository);
+        fs::remove_dir_all(&temporary).required("remove shared push config fixture");
     }
 
     #[test]
