@@ -168,15 +168,8 @@ pub fn assert_group(group: &str) {
                 .env("GIT_TERMINAL_PROMPT", "0");
             command
         };
-        let init = make_command()
-            .arg("init")
-            .output()
+        soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
             .expect("initialize Rust CLI fixture");
-        assert!(
-            init.status.success(),
-            "Rust CLI init failed: {}",
-            String::from_utf8_lossy(&init.stdout)
-        );
         let actual = make_command()
             .args(&case.args)
             .output()
