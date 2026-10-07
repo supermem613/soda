@@ -39,7 +39,7 @@ A skill that runs in many repos cannot assume soda. Outside an adopted repo only
 `sd status` works; every other verb exits 1. Instead of probing by hand, run:
 
 ```
-node C:/Users/marcusm/.copilot/skills/sd/scripts/vcs-mode.mjs [--cwd <path>]
+soda-vcs-mode [--cwd <path>]
 ```
 
 It prints JSON with `mode` (`soda` or `git`), the repo facts from `sd status`
@@ -58,9 +58,10 @@ Soda has no staging step: changed files are already opened into a changelist, so
 `git credential fill` is authentication, not version control, and has no `sd`
 equivalent; skills keep it as git in both modes.
 
-`scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
-through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
-directory.
+Install the Rust-native resolver from the Soda workspace with
+`cargo install --path xtask --locked --bin soda-vcs-mode`. Run its tests with
+`cargo test --package xtask`. Use `--sd <native-sd>` to select an explicit
+native binary instead of the workspace release or debug binary.
 
 ## Review control plane (`sd review`)
 
@@ -302,9 +303,9 @@ For sidequest discovery and review, use the built-in sidequest workflow:
 - Finish runs from the origin worktree or from inside the sidequest; batch a whole repo with
   `sd sidequest finish -a` or `sd sidequest finish -o <id>` (co-based entries are
   auto-refreshed; a conflicting refresh yields a `needs-refresh` receipt and the batch continues).
-- Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
-  the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
-  records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).
+- Run `cargo xtask ci` manually before a native sidequest fold. The native core cannot
+  launch configured finish-check processes and blocks a required process. `--force`
+  records a bypass, not a passing check. See [Sidequest finish workflow](references/sidequest/finish.md).
 - When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
   created for that sidequest. Never claim a sidequest is finished from an in-flight
   Atrium operation, a submitted sidequest commit, or a clean `sd status` alone. First inspect

@@ -1,0 +1,4 @@
+[workspace]
+members = ["rust", "rust/tools/soda-lints", "xtask"]
+default-members = ["rust"]
+resolver = "2"

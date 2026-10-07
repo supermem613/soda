@@ -1,6 +1,4 @@
-use std::io::Write;
-use std::process::{Command, Stdio};
-
+use boa_engine::{Context, Source};
 use serde_json::json;
 use soda_rs::review_html::{
     render_live_history_review_html_at_revision, render_live_review_html,
@@ -29,7 +27,35 @@ fn run_generated_browser_script(html: &str, assertions: &str) {
     let script = &html[script_start..script_end];
     let program = format!(
         r#"
-const assert = require("node:assert/strict");
+const global = globalThis;
+function failure(actual, expected, message) {{
+  throw new Error("browser assertion failed: " + (message || "") +
+    " actual=" + JSON.stringify(actual) + " expected=" + JSON.stringify(expected));
+}}
+function same(actual, expected) {{
+  if (Object.is(actual, expected)) return true;
+  if (actual === null || expected === null ||
+      typeof actual !== "object" || typeof expected !== "object") return false;
+  if (Object.getPrototypeOf(actual) !== Object.getPrototypeOf(expected)) return false;
+  const keys = Reflect.ownKeys(actual);
+  const expectedKeys = Reflect.ownKeys(expected);
+  return keys.length === expectedKeys.length &&
+    keys.every(key => Object.hasOwn(expected, key) && same(actual[key], expected[key]));
+}}
+const assert = {{
+  equal(actual, expected, message) {{
+    if (!Object.is(actual, expected)) failure(actual, expected, message);
+  }},
+  notEqual(actual, expected, message) {{
+    if (Object.is(actual, expected)) failure(actual, expected, message);
+  }},
+  ok(actual, message) {{
+    if (!actual) failure(actual, true, message);
+  }},
+  deepEqual(actual, expected, message) {{
+    if (!same(actual, expected)) failure(actual, expected, message);
+  }},
+}};
 
 class ClassList {{
   constructor(element) {{ this.element = element; }}
@@ -114,27 +140,30 @@ for (const id of [
 {assertions}
 "#
     );
-    let mut child = Command::new("node")
-        .args(["--input-type=commonjs", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("Node.js should be available for generated browser behavior tests");
-    child
-        .stdin
-        .take()
-        .expect("Node.js stdin should be piped")
-        .write_all(program.as_bytes())
-        .expect("generated browser behavior script should be written");
-    let output = child
-        .wait_with_output()
-        .expect("generated browser behavior script should complete");
-    assert!(
-        output.status.success(),
-        "generated browser behavior failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    Context::default()
+        .eval(Source::from_bytes(&program))
+        .unwrap_or_else(|error| panic!("generated browser behavior failed: {error}"));
+}
+
+#[test]
+fn native_browser_assertions_report_value_and_shape_mismatches() {
+    let html = render_review_html(&[], "assertion fixture").expect("render assertion fixture");
+    run_generated_browser_script(
+        &html,
+        r#"
+function diagnostic(check) {
+  try { check(); } catch (error) { return error.message; }
+  throw new Error("mismatched browser assertion did not report an error");
+}
+assert.equal(diagnostic(() => assert.equal("actual", "expected")),
+  'browser assertion failed:  actual="actual" expected="expected"');
+assert.equal(diagnostic(() => assert.notEqual("same", "same")),
+  'browser assertion failed:  actual="same" expected="same"');
+assert.equal(diagnostic(() => assert.ok(false)),
+  'browser assertion failed:  actual=false expected=true');
+assert.equal(diagnostic(() => assert.deepEqual(["actual"], ["expected"])),
+  'browser assertion failed:  actual=["actual"] expected=["expected"]');
+"#,
     );
 }
 

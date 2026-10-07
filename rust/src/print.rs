@@ -1,8 +1,11 @@
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::files::{
+    expand_tracked_paths_at, repo_relative_literal, resolve_revision, split_path_revision,
+};
 use crate::git_engine::GitRepository;
 
 #[derive(Debug)]
@@ -22,65 +25,50 @@ impl fmt::Display for PrintError {
 impl std::error::Error for PrintError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, PrintError> {
-    let [argument] = args else {
-        return Err(PrintError::Invalid("usage: print <path>".to_owned()));
-    };
-    let path = validate_path(argument)?;
-
-    let repository = GitRepository::discover(requested_root)
-        .map_err(|error| PrintError::Failed(error.to_string()))?;
-    let head = repository
-        .head_commit()
-        .map_err(|error| PrintError::Failed(error.to_string()))?;
-    let Some(blob) = repository
-        .lookup_blob_at(head, Path::new(&path))
-        .map_err(|error| PrintError::Failed(error.to_string()))?
-    else {
-        return Err(PrintError::Invalid(format!(
-            "file not found at HEAD: {path}"
-        )));
-    };
-    let content = repository
-        .read_blob(blob)
-        .map_err(|error| PrintError::Failed(error.to_string()))?;
-    let content = String::from_utf8(content)
-        .map_err(|_| PrintError::Invalid(format!("file is not valid UTF-8: {path}")))?;
-
-    Ok(json!([{ "path": path, "content": content }]))
-}
-
-fn validate_path(argument: &str) -> Result<String, PrintError> {
-    if argument.trim().is_empty() {
+    let arguments: Vec<_> = args
+        .iter()
+        .filter(|argument| argument.as_str() != "-q")
+        .collect();
+    if arguments.is_empty() {
         return Err(PrintError::Invalid(
-            "file path must not be empty".to_owned(),
+            "usage: print [-q] <path>...".to_owned(),
         ));
     }
-
-    let normalized = argument.replace('\\', "/");
-    let path = Path::new(argument);
-    if path.is_absolute()
-        || normalized.starts_with('/')
-        || normalized
-            .as_bytes()
-            .get(1)
-            .is_some_and(|character| *character == b':')
-        || path
-            .components()
-            .any(|component| matches!(component, Component::Prefix(_) | Component::RootDir))
-    {
-        return Err(PrintError::Invalid(format!(
-            "path '{argument}' must be repository-relative"
-        )));
+    let repository = GitRepository::discover(requested_root)
+        .map_err(|error| PrintError::Failed(error.to_string()))?;
+    let mut records = Vec::new();
+    for argument in arguments {
+        let (raw_path, revision) = split_path_revision(argument);
+        let commit = resolve_revision(&repository, revision)
+            .map_err(|error| PrintError::Invalid(error.to_string()))?;
+        let mut paths = expand_tracked_paths_at(raw_path, commit, &repository, requested_root)
+            .map_err(|error| PrintError::Invalid(error.to_string()))?;
+        if paths.is_empty() {
+            paths.push(
+                repo_relative_literal(raw_path, &repository, requested_root)
+                    .map_err(|error| PrintError::Invalid(error.to_string()))?,
+            );
+        }
+        for path in paths {
+            let Some(blob) = repository
+                .lookup_blob_at(commit, Path::new(&path))
+                .map_err(|error| PrintError::Failed(error.to_string()))?
+            else {
+                let at = revision
+                    .map(|revision| format!("@{revision}"))
+                    .unwrap_or_default();
+                records.push(json!({
+                    "error": format!("//depot/{path}{at} - no such file in depot")
+                }));
+                continue;
+            };
+            let content = repository
+                .read_blob(blob)
+                .map_err(|error| PrintError::Failed(error.to_string()))?;
+            let content = String::from_utf8(content)
+                .map_err(|_| PrintError::Invalid(format!("file is not valid UTF-8: {path}")))?;
+            records.push(json!({ "path": path, "content": content }));
+        }
     }
-    if normalized.split('/').any(|component| component == "..")
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        return Err(PrintError::Invalid(format!(
-            "path '{argument}' must stay inside the repository"
-        )));
-    }
-
-    Ok(normalized)
+    Ok(Value::Array(records))
 }

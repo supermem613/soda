@@ -183,14 +183,8 @@ rewrite: `sd doctor` reports them as `sidecar-opened`, and `sd doctor fix` drops
 those pending entries without deleting soda metadata or snapshot trees. Do not
 delete `.sd` to recover from that damage.
 
-For bounded local measurement without changing the workspace, run:
-
-```bash
-node scripts/undo-measure.mjs --max-files 10000 --max-bytes 1073741824 --max-ms 1000 <repo>/.sd/journal/undo
-```
-
-The opt-in command walks iteratively and emits a JSON report with file, byte,
-elapsed-time, RSS, and truncation fields. It is not part of `npm test`.
+Undo behavior is checked by the native journal tests under `cargo xtask ci`.
+The historical TypeScript undo-measure script is not a tool in this workspace.
 
 ## Public commands
 

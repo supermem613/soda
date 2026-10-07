@@ -10,7 +10,7 @@ use crate::git_engine::{
     GitTreeEntry,
 };
 use crate::sidecar::{OpenedFile, PendingState, WorkspaceState};
-use crate::workspace::{normalize_workspace_path, prune_empty_named_changelists};
+use crate::workspace::prune_empty_named_changelists;
 use crate::workspace_repair::{self, MissingWorkspaceOpenedRepairResult, WorkspaceRepairError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,7 +95,7 @@ pub fn reconcile(
     let observation = observe_worktree(repository, false)?;
     let phantom_healed = heal_phantom_dirty_paths(repository, after.as_deref())?;
     let (missing_workspace_opened, _) =
-        workspace_repair::repair_state(pending, repository, timestamp)?;
+        workspace_repair::reconcile_state(pending, repository, timestamp)?;
     let consumed_opened = retire_consumed_opened(pending, repository, after.as_deref(), timestamp)?;
 
     Ok(ReconcileReport {
@@ -554,13 +554,12 @@ fn parse_blob_revision(value: &str) -> Option<Oid> {
 }
 
 fn repository_relative_path(repository: &GitRepository, workspace_path: &str) -> Option<String> {
-    let normalized = normalize_workspace_path(workspace_path);
-    let path = Path::new(&normalized);
+    let path = Path::new(workspace_path);
     let relative = if path.is_absolute() {
         let worktree = repository.info().worktree.as_deref()?;
         crate::git_engine::rel_repo_path(path, worktree)
     } else {
-        normalized
+        workspace_path.replace('\\', "/")
     };
     if relative.is_empty()
         || relative == "."
@@ -741,9 +740,7 @@ mod tests {
 
         let report = reconcile(&repository, &mut pending, &mut state, "seed")
             .required("reconcile real worktree edit");
-        assert!(report
-            .worktree_paths
-            .contains(&"tracked.txt".to_owned()));
+        assert!(report.worktree_paths.contains(&"tracked.txt".to_owned()));
         assert_eq!(
             fs::read(root.join("tracked.txt")).required("read changed file"),
             b"changed\n"

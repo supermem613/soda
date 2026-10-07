@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "native_cli.rs"]
+mod native_cli;
+
 pub struct RunResult {
     pub status: i32,
     pub stdout: String,
@@ -895,7 +898,8 @@ fn json_for_compare(normalized: &str) -> Option<Value> {
 }
 
 fn assert_stream(name: &str, label: &str, actual: &str, expected: &str) {
-    match (json_for_compare(actual), json_for_compare(expected)) {
+    let expected = native_cli::expected(expected);
+    match (json_for_compare(actual), json_for_compare(&expected)) {
         (Some(actual_json), Some(expected_json)) => {
             assert_eq!(
                 actual_json, expected_json,
@@ -1702,6 +1706,88 @@ pub fn assert_remote_preview_scenarios() {
     for name in ["push-preview", "pull-preview", "sync-preview"] {
         execute_named(name);
     }
+}
+
+pub fn assert_opened_deleted_owned_edit() {
+    for path in ["owned.txt", "Owned.txt"] {
+        assert_opened_deleted_edit_path(path);
+    }
+}
+
+fn assert_opened_deleted_edit_path(path: &str) {
+    let repo = GoldenRepo::new(&[(path, "base\n", "first")], true);
+    repo.write_file(path, "edited\n");
+    let assigned = repo.run_sd(&["assign", "-c", "native-tooling", path]);
+    assert_eq!(assigned.status, 0, "assign owned edit\n{}", assigned.stdout);
+    let before = repo.run_sd(&["opened", "-c", "native-tooling"]);
+    let before_payload: Value = serde_json::from_str(&before.stdout).expect("owned edit JSON");
+    assert_eq!(
+        before_payload["data"]["changelists"][0]["files"][0]["action"], "edit",
+        "{}",
+        before.stdout
+    );
+    fs::remove_file(repo.cwd.join(path)).expect("remove previously owned edit");
+    let native_status = repo.run_git(&["status", "--porcelain"]);
+    assert_eq!(native_status.stdout.trim(), format!("D {path}"));
+    let status = repo.run_sd(&["status"]);
+    let status_payload: Value =
+        serde_json::from_str(&status.stdout).expect("owned deletion status");
+    assert_eq!(
+        status_payload["data"]["files"][0]["action"], "delete",
+        "{}",
+        status.stdout
+    );
+    let opened = repo.run_sd(&["opened", "-c", "native-tooling"]);
+    assert_eq!(opened.status, 0, "opened owned delete\n{}", opened.stdout);
+    let payload: Value = serde_json::from_str(&opened.stdout).expect("owned deletion JSON");
+    let file = payload["data"]["changelists"]
+        .as_array()
+        .expect("changelists")
+        .iter()
+        .flat_map(|cl| cl["files"].as_array().expect("opened files"))
+        .find(|file| file["path"] == "owned.txt")
+        .expect("owned deletion record");
+    let after_opened = repo.run_git(&["status", "--porcelain"]);
+    assert_eq!(
+        file["action"], "delete",
+        "status: {}\nopened: {}\ngit after opened: {}",
+        status.stdout, opened.stdout, after_opened.stdout
+    );
+    assert_eq!(file["type"], "text");
+    assert_eq!(file["rev"], "head");
+    assert_eq!(after_opened.stdout.trim(), format!("D {path}"));
+    let reconciled = repo.run_sd(&["status"]);
+    let reconciled_payload: Value =
+        serde_json::from_str(&reconciled.stdout).expect("reconciled deletion status");
+    assert_eq!(reconciled_payload["data"]["summary"]["deleted"], 1);
+    assert_eq!(reconciled_payload["data"]["summary"]["staleOpened"], 0);
+    let reverted = repo.run_sd(&["revert", "-c", "native-tooling", path]);
+    assert_eq!(reverted.status, 0, "explicit restore\n{}", reverted.stdout);
+    assert_eq!(
+        fs::read(repo.cwd.join(path)).expect("restored file"),
+        b"base\n"
+    );
+    let clean = repo.run_sd(&["status"]);
+    let clean_payload: Value = serde_json::from_str(&clean.stdout).expect("restored status");
+    assert_eq!(clean_payload["data"]["summary"]["clean"], true);
+}
+
+pub fn assert_opened_rename_destination() {
+    let repo = GoldenRepo::new(&[("old.txt", "rename content\n", "first")], true);
+    fs::rename(repo.cwd.join("old.txt"), repo.cwd.join("new.txt")).expect("rename tracked file");
+    let status = repo.run_sd(&["status"]);
+    assert_eq!(status.status, 0, "rename status\n{}", status.stdout);
+    let status_payload: Value = serde_json::from_str(&status.stdout).expect("rename status JSON");
+    assert_eq!(status_payload["data"]["files"][0]["path"], "new.txt");
+    assert_eq!(status_payload["data"]["files"][0]["action"], "move");
+    assert_eq!(status_payload["data"]["files"][0]["type"], "unknown");
+    let opened = repo.run_sd(&["opened"]);
+    assert_eq!(opened.status, 0, "opened rename\n{}", opened.stdout);
+    let payload: Value = serde_json::from_str(&opened.stdout).expect("opened rename JSON");
+    let file = &payload["data"]["changelists"][0]["files"][0];
+    assert_eq!(file["path"], "new.txt");
+    assert_eq!(file["action"], "move");
+    assert_eq!(file["type"], "text");
 }
 
 pub fn assert_matching_catalog() {

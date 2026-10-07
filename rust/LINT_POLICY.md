@@ -51,7 +51,8 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --ba
   `src/hook_protocol.rs`. It may invoke only the Git hook selected by the
   existing hook protocol. This does not permit new process paths.
 - The `src/update_process.rs` runner may launch only the commands constructed
-  by the `sd update` implementation: `sd sync` and `npm run build`, both in the
+  by the `sd update` implementation: the current native executable's `sync`
+  command and `cargo build --release --package soda-rs --bin sd`, both in the
   main Soda checkout. The semantic checker scopes direct process APIs to that
   source path and rejects literal executable names there.
 - `src/review_worker_process.rs` may launch the current Rust executable as

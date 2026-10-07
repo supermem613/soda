@@ -780,8 +780,8 @@ mod tests {
     use super::{
         align_lines, base_blob, change_segments, chunk_signature, chunk_views, drop_assignments,
         format_owned_ranges, join_lines, materialize_excluding_ownership,
-        materialize_with_ownership, owned_chunk_ranges, resolve_regions, split_lines, union_blob,
-        ChunkAssignment, ChunkView, DiffSegment, OwnedRange, Region,
+        materialize_with_ownership, owned_chunk_ranges, resolve_regions, split_lines,
+        stale_assignments, union_blob, ChunkAssignment, ChunkView, DiffSegment, OwnedRange, Region,
     };
     use crate::test_support::Required;
     use sha1::{Digest, Sha1};
@@ -922,6 +922,62 @@ mod tests {
         assert_eq!(
             union_blob(&resolve_regions(head, work, &assignments, "default")),
             work
+        );
+    }
+
+    #[test]
+    fn named_whole_file_fallback_materializes_into_its_owner() {
+        let head = b"a\nb\nc\n";
+        let work = b"a\nB\nc\n";
+
+        assert_eq!(
+            materialize_with_ownership(head, work, &[], "feature", "feature"),
+            work
+        );
+        assert_eq!(
+            materialize_with_ownership(head, work, &[], "default", "feature"),
+            head
+        );
+    }
+
+    #[test]
+    fn split_named_file_sends_unassigned_edits_to_default() {
+        let head = b"1\n2\n3\n4\n5\n";
+        let work = b"1\nB\n3\nD\n5\n";
+        let assignments = vec![assignment(1, 1, "feature")];
+
+        assert_eq!(
+            materialize_with_ownership(head, work, &assignments, "feature", "default"),
+            b"1\nB\n3\n4\n5\n"
+        );
+        assert_eq!(
+            materialize_with_ownership(head, work, &assignments, "default", "default"),
+            b"1\n2\n3\nD\n5\n"
+        );
+    }
+
+    #[test]
+    fn stale_assignment_classification_preserves_exact_records() {
+        let head = b"a\nb\nc\n";
+        let work = b"a\nB\nc\n";
+        let live = assignment(1, 1, "feature");
+        let stale = assignment(99, 1, "feature");
+
+        assert_eq!(
+            stale_assignments(head, work, &[live, stale.clone()]),
+            vec![stale]
+        );
+    }
+
+    #[test]
+    fn stale_assignment_classification_detects_changed_span() {
+        let head = b"a\nb\nc\n";
+        let work = b"a\nB\nc\n";
+        let stale = assignment(1, 2, "feature");
+
+        assert_eq!(
+            stale_assignments(head, work, std::slice::from_ref(&stale)),
+            vec![stale]
         );
     }
 

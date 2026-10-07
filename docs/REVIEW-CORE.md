@@ -135,9 +135,10 @@ renderers both depend on this directory; renderer-specific code remains under
 
 Shared index and file-nav cost is measured before hierarchical tree or Live work:
 
-```bash
-node --import tsx scripts/bench-review-file-nav.ts --json
-```
+The measurements below are historical TypeScript reference results. This
+workspace does not ship that benchmark runner. Native navigation behavior is
+checked by `cargo test --test review_file_navigation`; new native performance
+claims require new measurements.
 
 Committed baseline: `test/fixtures/review/file-nav-latency-baseline.json`.
 CI ceilings: `test/fixtures/review/file-nav-latency-budgets.json`.

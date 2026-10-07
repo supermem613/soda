@@ -7,7 +7,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-cargo test --manifest-path rust/Cargo.toml %*
+cargo test --workspace --locked %*
 set "test_exit_code=%ERRORLEVEL%"
 popd >nul
 

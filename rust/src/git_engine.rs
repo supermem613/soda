@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -1227,11 +1228,8 @@ impl GitRepository {
             let ours_identity = ours_map.get(path).map(tree_entry_identity);
             let theirs_identity = theirs_map.get(path).map(tree_entry_identity);
             if base_identity != ours_identity || base_identity != theirs_identity {
-                if directory_only_path(
-                    base_map.get(path),
-                    ours_map.get(path),
-                    theirs_map.get(path),
-                ) {
+                if directory_only_path(base_map.get(path), ours_map.get(path), theirs_map.get(path))
+                {
                     continue;
                 }
                 touched_paths.insert(path.clone());
@@ -2540,6 +2538,31 @@ impl GitRepository {
             .transpose()
     }
 
+    pub fn clean_worktree_form<P: AsRef<Path>>(
+        &self,
+        path: P,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let path = path.as_ref();
+        self.checkout_form_policy(path)?;
+        // The supplied bytes can be a partial submit, not the file currently on disk.
+        // The path hint preserves Git's attribute and automatic binary-detection rules.
+        let mut writer = self
+            ._repository
+            .blob_writer(Some(path))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        writer.write_all(bytes).map_err(|error| {
+            GitRepositoryError::Reference(GitErrorDetails {
+                code: format!("Io({:?})", error.kind()),
+                message: format!("could not clean {}: {error}", path.display()),
+            })
+        })?;
+        let oid = writer
+            .commit()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        self.read_blob(oid)
+    }
+
     pub fn read_blob_worktree_form<P: AsRef<Path>>(
         &self,
         oid: Oid,
@@ -3461,6 +3484,38 @@ impl GitRepository {
         Ok(GitFileMode::Regular)
     }
 
+    pub(crate) fn existing_worktree_names(&self) -> Result<BTreeSet<String>, GitRepositoryError> {
+        let registrations = self
+            ._repository
+            .worktrees()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut names = BTreeSet::new();
+        for name in &registrations {
+            let name = name
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidWorktreeName".to_owned(),
+                        message: "worktree name is missing".to_owned(),
+                    })
+                })?;
+            let worktree = self
+                ._repository
+                .find_worktree(name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            // Missing checkouts must not stop orphan-ledger inspection.
+            match std::fs::metadata(worktree.path()) {
+                Ok(metadata) if metadata.is_dir() => {
+                    names.insert(name.to_owned());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(worktree_path_io_error(worktree.path(), error)),
+            }
+        }
+        Ok(names)
+    }
+
     pub fn list_worktrees(&self) -> Result<Vec<GitWorktreeInfo>, GitRepositoryError> {
         let common_git_dir = self._repository.commondir();
         let main_path = common_git_dir.parent().ok_or_else(|| {
@@ -4024,6 +4079,12 @@ impl GitRepository {
             flags_extended: 0,
             path: path.as_bytes().to_vec(),
         });
+        if entry.id != oid {
+            // A different blob invalidates the cached worktree size and times.
+            entry.ctime = git2::IndexTime::new(0, 0);
+            entry.mtime = git2::IndexTime::new(0, 0);
+            entry.file_size = 0;
+        }
         entry.id = oid;
         entry.mode = mode as u32;
         entry.flags &= !0x3000;
@@ -14899,16 +14960,10 @@ mod tests {
             .required("merge commits with a changed directory tree");
 
         assert!(
-            result
-                .writes
-                .iter()
-                .all(|write| write.path != ".github"),
+            result.writes.iter().all(|write| write.path != ".github"),
             "a changed directory tree must not become a delete write"
         );
-        assert!(result
-            .touched_paths
-            .iter()
-            .all(|path| path != ".github"));
+        assert!(result.touched_paths.iter().all(|path| path != ".github"));
         assert!(result.writes.iter().any(|write| {
             write.path == ".github/keep.txt" && write.bytes.as_deref() == Some(b"ours\n")
         }));

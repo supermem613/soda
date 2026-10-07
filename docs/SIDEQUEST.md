@@ -584,45 +584,25 @@ before merge in unattended, multi-agent operation. The gate is the
 | --- | --- |
 | unset / `off` | No gate. This is the default and matches historical behavior. |
 | `auto` | Run the detected package-manager test script (for example `npm test`). If no real test script is detected, the gate **skips loudly** rather than failing, so a repo with only a placeholder test never blocks finish. |
-| any other value | An explicit command, split on whitespace (for example `npm run ci` or `pytest -q`). |
+| any other value | An explicit command, split on whitespace (for example `cargo xtask ci` or `pytest -q`). |
 
 Set it like any other config:
 
 ```bash
 sd config set sidequest.finishCheck auto
-sd config set sidequest.finishCheck "npm run ci"
-sd config set sidequest.finishCheck "npm run perf-gate"
+sd config set sidequest.finishCheck "cargo xtask ci"
 sd config unset sidequest.finishCheck   # back to off
 ```
 
-### Test performance gate
+### Native check boundary
 
-To opt in to the repository performance gate, set:
+The native core cannot launch finish-check child processes. If a configured
+check requires a process, finish reports an error. Run `cargo xtask ci` manually
+before a fold and record that result separately. An explicit `-f` bypass is
+audited; it is not proof that a check passed.
 
-```bash
-sd config set sidequest.finishCheck "npm run perf-gate"
-```
-
-The runner compares the sidequest candidate to its origin tip on the
-same machine in one execution window. It provisions and cleans a temporary
-baseline worktree, builds each side once, interleaves measurements, uses one
-warmup and three timed runs per side at concurrency 8, compares the
-minimum elapsed time, and blocks when the candidate exceeds 1.05 times
-baseline. Finish gives long-running repository checks a 30-minute timeout
-instead of the normal 10-minute check timeout. That long budget applies to
-`npm run perf-gate` and to `npm run ci`. No timing baseline is stored.
-
-Each `TestRepo` uses an isolated archive path so overlapping `npm test`
-invocations and the concurrent baseline and candidate comparison remain
-hermetic.
-
-CLI-only overrides are:
-
-```bash
-npm run perf-gate -- --base <ref> --tolerance <ratio> --warmups <count> --runs <count> --concurrency <count>
-```
-
-Normal sidequest finish flows auto-resolve the origin tip for the baseline.
+The historical TypeScript performance-gate runner is not shipped in this
+workspace.
 
 Where and when the check runs:
 

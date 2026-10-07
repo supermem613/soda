@@ -115,9 +115,9 @@ struct StatusSnapshotToken<'a> {
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
     let summary_only = match args {
         [] => false,
-        [flag] if flag == "--summary" => true,
+        [flag] if flag == "-s" || flag == "--summary" => true,
         _ => {
-            return Err(StatusError::Invalid("usage: status [--summary]".to_owned()));
+            return Err(StatusError::Invalid("usage: status [-s]".to_owned()));
         }
     };
 
@@ -187,7 +187,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         .flat_map(|changelist| changelist.files.iter())
         .filter(|file| {
             let path = workspace_path(&repo_root, &file.workspace_path);
-            !repo_root.join(path).exists()
+            file.action != "delete" && !repo_root.join(path).exists()
         })
         .count();
     let (added, changed, deleted) = count_actions(&files);
@@ -466,18 +466,34 @@ fn read_native_files(
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
     let mut files = Vec::new();
     for entry in statuses.iter() {
-        let path = match entry.path() {
+        let status = entry.status();
+        let path = if status.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED) {
+            let delta = if status.contains(Status::WT_RENAMED) {
+                entry.index_to_workdir()
+            } else {
+                entry.head_to_index()
+            };
+            delta
+                .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .ok_or_else(|| "Git rename destination is missing or is not UTF-8".to_owned())
+        } else {
+            entry
+                .path()
+                .map(str::to_owned)
+                .map_err(|error| error.to_string())
+        };
+        let path = match path {
             Ok(path) => path,
             Err(error) => {
                 diagnostics.push(format!("could not read Git worktree path: {error}"));
                 continue;
             }
         };
-        let path = normalize_workspace_path(path);
+        let path = normalize_workspace_path(&path);
         if is_workspace_path(&path) {
             continue;
         }
-        let status = entry.status();
         let file_type = if status.intersects(Status::WT_DELETED | Status::INDEX_DELETED) {
             String::new()
         } else {
@@ -533,15 +549,22 @@ fn project_files(
         }
     }
     for file in native_files {
-        files_by_path.entry(file.path.clone()).or_insert_with(|| {
-            json!({
-                "cl": "default",
-                "action": file.action,
-                "path": file.path,
-                "type": project_native_file_type(&file.file_type),
-                "auto": true,
+        files_by_path
+            .entry(file.path.clone())
+            .and_modify(|entry| {
+                if file.action == "delete" {
+                    entry["action"] = json!(file.action);
+                }
             })
-        });
+            .or_insert_with(|| {
+                json!({
+                    "cl": "default",
+                    "action": file.action,
+                    "path": file.path,
+                    "type": project_native_file_type(&file.file_type),
+                    "auto": true,
+                })
+            });
     }
     let mut files: Vec<Value> = files_by_path.into_values().collect();
     files.sort_by(|left, right| {
@@ -665,6 +688,7 @@ fn sha256_serialized<T: Serialize>(value: &T) -> Result<String, StatusError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
 
     fn status_file_types_fixture() -> Value {
         serde_json::from_str(include_str!("../tests/fixtures/status_file_types.json"))
@@ -700,21 +724,21 @@ mod tests {
     fn shelf_count_uses_manifest_not_directory_entries() {
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
+            .required("clock")
             .as_nanos();
         let workspace =
             WorkspacePaths::new(std::env::temp_dir().join(format!("soda-rs-status-shelves-{id}")));
-        fs::create_dir_all(workspace.shelves_root()).expect("shelves root");
+        fs::create_dir_all(workspace.shelves_root()).required("shelves root");
         fs::write(
             workspace.shelf_manifest_path(),
             "{\n  \"formatVersion\": 1,\n  \"shelves\": {}\n}\n",
         )
-        .expect("empty manifest");
-        fs::write(workspace.shelves_root().join("junk.txt"), b"not a shelf").expect("junk entry");
+        .required("empty manifest");
+        fs::write(workspace.shelves_root().join("junk.txt"), b"not a shelf").required("junk entry");
 
-        let count = count_shelves(&workspace).expect("empty manifest counts");
+        let count = count_shelves(&workspace).required("empty manifest counts");
 
         assert_eq!(count, 0);
-        fs::remove_dir_all(workspace.root()).expect("cleanup");
+        fs::remove_dir_all(workspace.root()).required("cleanup");
     }
 }

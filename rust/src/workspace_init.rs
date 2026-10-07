@@ -1178,8 +1178,8 @@ fn clone_prefix(first_commit: Option<git2::Oid>, repo_root: &Path) -> String {
 mod tests {
     use super::{
         cli_workspace, initialize, initialize_or_adopt, read_profile_dir, read_repo_identity,
-        read_repo_meta, try_repo_identity, RepoMeta, SidequestRegistryError,
-        WorkspaceConfigError, WorkspaceInitError,
+        read_repo_meta, try_repo_identity, RepoMeta, SidequestRegistryError, WorkspaceConfigError,
+        WorkspaceInitError,
     };
     use crate::test_support::{Required, RequiredErr};
     use git2::{Repository, Signature};
@@ -1300,10 +1300,12 @@ mod tests {
         );
         assert_eq!(stored.last_used, "2026-02-03T04:05:06.000Z");
 
-        let refreshed =
-            initialize_or_adopt(repository.path(), "2026-03-04T05:06:07.000Z")
-                .required("explicitly refresh first commit");
-        assert_eq!(refreshed.first_commit_sha.as_deref(), Some(live_sha.as_str()));
+        let refreshed = initialize_or_adopt(repository.path(), "2026-03-04T05:06:07.000Z")
+            .required("explicitly refresh first commit");
+        assert_eq!(
+            refreshed.first_commit_sha.as_deref(),
+            Some(live_sha.as_str())
+        );
     }
 
     #[test]

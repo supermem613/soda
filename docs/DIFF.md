@@ -398,9 +398,10 @@ These hold by construction; build on them rather than re-deriving them.
 1. **Union equals the worktree.** The union of every CL's chunks for a file
    reconstructs the working-tree bytes exactly. Nothing is dropped or
    double-counted.
-2. **Each CL is a real git blob.** A CL's view of a file is a byte-exact blob
-   git can commit. `sd submit -c <cl>` and `sd pack <cl>` both materialize that
-   blob. What the visualizer shows for a CL is what will be committed.
+2. **Each CL yields a canonical Git blob.** Chunk selection uses checkout-form
+   bytes. `sd submit -c <cl>` cleans the selected bytes with native Git before
+   creating the commit. `sd pack <cl>` stores blob-form facets. Display line
+   endings can therefore differ from the committed blob.
 3. **Chunk-only diff text.** `diff` starts at the first `@@`; no file headers to
    strip. Binary yields a non-`@@` body.
 4. **Worktree coordinates everywhere.** `sd diff` (+ side), `sd chunks`, and

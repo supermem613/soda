@@ -6,6 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "native_cli.rs"]
+mod native_cli;
+
 #[derive(Deserialize)]
 struct Reference {
     cases: Vec<Case>,
@@ -190,19 +193,21 @@ pub fn assert_group(group: &str) {
         );
         let stdout = String::from_utf8(actual.stdout).expect("CLI stdout must be UTF-8");
         let stderr = String::from_utf8(actual.stderr).expect("CLI stderr must be UTF-8");
+        let expected_stdout = native_cli::expected(&case.stdout);
+        let expected_stderr = native_cli::expected(&case.stderr);
         if group == "help" {
-            assert_eq!(stdout, case.stdout, "stdout for {:?}", case.args);
-            assert_eq!(stderr, case.stderr, "stderr for {:?}", case.args);
+            assert_eq!(stdout, expected_stdout, "stdout for {:?}", case.args);
+            assert_eq!(stderr, expected_stderr, "stderr for {:?}", case.args);
         } else {
             assert_eq!(
                 normalized_stream(&stdout, group == "schema", &actual_paths),
-                normalized_stream(&case.stdout, group == "schema", &case.paths),
+                normalized_stream(&expected_stdout, group == "schema", &case.paths),
                 "stdout for {:?}",
                 case.args
             );
             assert_eq!(
                 normalized_stream(&stderr, false, &actual_paths),
-                normalized_stream(&case.stderr, false, &case.paths),
+                normalized_stream(&expected_stderr, false, &case.paths),
                 "stderr for {:?}",
                 case.args
             );

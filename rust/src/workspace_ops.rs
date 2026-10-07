@@ -703,6 +703,15 @@ pub fn assign_chunk(
         timestamp,
     } = request;
     require_changelist(state, changelist)?;
+    let opened = state
+        .changelists
+        .values()
+        .flat_map(|value| &value.files)
+        .find(|file| file.depot_path == depot_path)
+        .cloned();
+    if opened.is_some() {
+        require_changelist(state, fallback_cl)?;
+    }
     let segments = change_segments(head, work);
     let segment = segments
         .get(index)
@@ -734,6 +743,22 @@ pub fn assign_chunk(
         existing.head_start != assignment.head_start || existing.head_lines != assignment.head_lines
     });
     assignments.push(assignment);
+    if let Some(mut file) = opened {
+        file.auto = Some(false);
+        file.opened_at = timestamp.to_owned();
+        // File membership lets submit and revert reach the chunk ownership.
+        // Keep the fallback entry for changes not owned by the named changelist.
+        for name in [fallback_cl, changelist] {
+            let value = state
+                .changelists
+                .get_mut(name)
+                .ok_or_else(|| WorkspaceOpError::MissingChangelist(name.to_owned()))?;
+            if !value.files.iter().any(|file| file.depot_path == depot_path) {
+                value.files.push(file.clone());
+                value.updated_at = timestamp.to_owned();
+            }
+        }
+    }
     let changelist_state = state
         .changelists
         .get_mut(changelist)
@@ -805,6 +830,14 @@ pub fn unassign_chunk(
         });
     };
     let before = assignments.len();
+    let affected_changelists = assignments
+        .iter()
+        .filter(|assignment| {
+            usize::try_from(assignment.head_start).ok() == Some(segment.head_start)
+                && usize::try_from(assignment.head_lines).ok() == Some(segment.head_lines.len())
+        })
+        .map(|assignment| assignment.cl.clone())
+        .collect::<BTreeSet<_>>();
     assignments.retain(|assignment| {
         usize::try_from(assignment.head_start).ok() != Some(segment.head_start)
             || usize::try_from(assignment.head_lines).ok() != Some(segment.head_lines.len())
@@ -815,13 +848,31 @@ pub fn unassign_chunk(
             index,
         });
     }
+    let remaining_changelists = assignments
+        .iter()
+        .map(|assignment| assignment.cl.clone())
+        .collect::<BTreeSet<_>>();
     if assignments.is_empty() {
         ownership.remove(depot_path);
     }
     if ownership.is_empty() {
         state.chunk_ownership = None;
     }
+    let mut removed_file = false;
+    for name in affected_changelists {
+        if name == DEFAULT_CL || remaining_changelists.contains(&name) {
+            continue;
+        }
+        if let Some(value) = state.changelists.get_mut(&name) {
+            let before = value.files.len();
+            value.files.retain(|file| file.depot_path != depot_path);
+            removed_file |= before != value.files.len();
+        }
+    }
     update_all_changelists(state, timestamp);
+    if removed_file {
+        prune_empty_named_changelists(state);
+    }
     Ok(())
 }
 

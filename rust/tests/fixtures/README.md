@@ -42,9 +42,18 @@ are not excluded.
 An intentional refresh is a reviewed change, not a test setup step:
 
 ```powershell
-node scripts\capture-rust-cli-reference.mjs C:\Users\marcusm\repos\soda\dist\bundle\cli.js --write
-cargo test --manifest-path rust\Cargo.toml --test cli_arity_contract --test cli_global_contract --test cli_help_contract --test cli_inventory_contract --test cli_schema_contract
+cargo xtask capture-cli-reference <external-reference-executable> --write
+cargo test --test cli_arity_contract --test cli_global_contract --test cli_help_contract --test cli_inventory_contract --test cli_schema_contract
 ```
+
+The capture tool is Rust-native. It records executable and explicit argument-file
+hashes before and after capture. `--reference-arg <arg>` supports an explicitly
+selected external oracle launcher, and `--output <path>` captures separate review
+evidence. Never use the implementation under test as its own oracle.
+
+`native-cli-overrides.json` records reviewed native-only wording changes without
+altering the historical reference. The Rust-native self-update migration changes
+only the update descriptions. All other reference comparisons stay unchanged.
 
 Review changes to both the reference responses and its bundle inventory before
 accepting a refresh. Do not regenerate expectations to conceal a Rust failure.

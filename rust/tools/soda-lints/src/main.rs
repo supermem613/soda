@@ -202,10 +202,10 @@ impl<'ast> Visit<'ast> for LintVisitor {
             }
             if !self.allow_platform_environment
                 && is_environment_function_path(
-                &path.path,
-                &self.environment_module_aliases,
-                &self.environment_function_aliases,
-            )
+                    &path.path,
+                    &self.environment_module_aliases,
+                    &self.environment_function_aliases,
+                )
             {
                 self.diagnostics.push(diagnostic(
                     "no-environment-config",

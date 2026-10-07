@@ -1,0 +1,13 @@
+{
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026. The historical TypeScript capture stays unchanged. Only the documented self-update description changes for the Cargo build.",
+  "replacements": [
+    {
+      "before": "Self-update: git pull, npm install, and rebuild sd",
+      "after": "Self-update: sync and rebuild the Rust sd binary"
+    },
+    {
+      "before": "Self-update this soda checkout with git pull, npm install, and rebuild.",
+      "after": "Self-update this Soda checkout with sd sync and cargo build."
+    }
+  ]
+}

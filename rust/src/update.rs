@@ -45,6 +45,11 @@ struct PackageIdentity {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct CargoIdentity {
+    package: PackageIdentity,
+}
+
 pub(crate) fn run(args: &[String], start_dir: &Path) -> Result<Value, UpdateError> {
     let mut runner = SystemUpdateRunner;
     run_with_runner(args, start_dir, &mut runner)
@@ -84,24 +89,24 @@ fn resolve_soda_root(start_dir: &Path) -> Result<PathBuf, UpdateError> {
                 "could not resolve the main Soda repository root: {error}"
             ))
         })?;
-    let package_path = root.join("package.json");
-    let package_bytes = fs::read(&package_path).map_err(|error| {
+    let package_path = root.join("rust").join("Cargo.toml");
+    let package_text = fs::read_to_string(&package_path).map_err(|error| {
         UpdateError::Failed(format!(
-            "could not read Soda package metadata {}: {error}",
+            "could not read Soda Cargo metadata {}: {error}",
             package_path.display()
         ))
     })?;
-    let package: PackageIdentity = serde_json::from_slice(&package_bytes).map_err(|error| {
+    let manifest: CargoIdentity = toml::from_str(&package_text).map_err(|error| {
         UpdateError::Failed(format!(
-            "could not parse Soda package metadata {}: {error}",
+            "could not parse Soda Cargo metadata {}: {error}",
             package_path.display()
         ))
     })?;
-    if package.name != "soda" {
+    if manifest.package.name != "soda-rs" {
         return Err(UpdateError::Failed(format!(
             "sd update must run in the Soda repository; package name at {} is {}",
             root.display(),
-            package.name
+            manifest.package.name
         )));
     }
     Ok(root)
@@ -112,7 +117,7 @@ fn command_invocation(
     soda_root: &Path,
 ) -> Result<CommandInvocation, UpdateError> {
     let (program, args) = match stage {
-        UpdateStage::Sync => sync_command(),
+        UpdateStage::Sync => sync_command()?,
         UpdateStage::Build => build_command(),
     };
     Ok(CommandInvocation {
@@ -123,41 +128,25 @@ fn command_invocation(
     })
 }
 
-#[cfg(windows)]
-fn sync_command() -> (OsString, Vec<OsString>) {
-    (
-        OsString::from("cmd.exe"),
-        ["/D", "/S", "/C", "sd sync"]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
-    )
-}
-
-#[cfg(not(windows))]
-fn sync_command() -> (OsString, Vec<OsString>) {
-    (
-        OsString::from("sd"),
+fn sync_command() -> Result<(OsString, Vec<OsString>), UpdateError> {
+    let executable = std::env::current_exe().map_err(|error| {
+        UpdateError::Failed(format!(
+            "could not locate the native Soda executable: {error}"
+        ))
+    })?;
+    Ok((
+        executable.into_os_string(),
         [OsString::from("sync")].into_iter().collect(),
-    )
+    ))
 }
 
-#[cfg(windows)]
 fn build_command() -> (OsString, Vec<OsString>) {
     (
-        OsString::from("cmd.exe"),
-        ["/D", "/S", "/C", "npm run build"]
+        OsString::from("cargo"),
+        ["build", "--release", "--package", "soda-rs", "--bin", "sd"]
             .into_iter()
             .map(OsString::from)
             .collect(),
-    )
-}
-
-#[cfg(not(windows))]
-fn build_command() -> (OsString, Vec<OsString>) {
-    (
-        OsString::from("npm"),
-        ["run", "build"].into_iter().map(OsString::from).collect(),
     )
 }
 
@@ -173,7 +162,7 @@ fn run_in_soda_root<R: UpdateRunner>(
     let build = command_invocation(UpdateStage::Build, soda_root)?;
     runner
         .run(&build)
-        .map_err(|detail| UpdateError::Failed(format!("npm run build failed: {detail}")))?;
+        .map_err(|detail| UpdateError::Failed(format!("cargo build failed: {detail}")))?;
 
     Ok(json!({
         "repoRoot": soda_root.display().to_string(),
@@ -221,8 +210,12 @@ mod tests {
                 std::env::temp_dir().join(format!("soda-update-test-{}-{id}", std::process::id()));
             fs::create_dir_all(root.join("nested")).required("create test repository directory");
             let _repository = git2::Repository::init(&root).required("initialize test repository");
-            fs::write(root.join("package.json"), br#"{"name":"soda"}"#)
-                .required("write Soda package metadata");
+            fs::create_dir(root.join("rust")).required("create Rust crate directory");
+            fs::write(
+                root.join("rust").join("Cargo.toml"),
+                "[package]\nname = \"soda-rs\"\nversion = \"0.1.0\"\n",
+            )
+            .required("write Soda Cargo metadata");
             Self { root }
         }
     }
@@ -270,10 +263,33 @@ mod tests {
     }
 
     #[test]
+    fn updates_a_native_cargo_checkout() {
+        let repository = TestSodaRepository::new();
+        let mut runner = RecordingRunner::default();
+
+        let result = run_with_runner(&[], &repository.root, &mut runner)
+            .required("update native Cargo checkout");
+
+        assert_eq!(result["synced"], true);
+        assert_eq!(result["built"], true);
+        assert_eq!(runner.calls[1].program, OsString::from("cargo"));
+        assert_eq!(
+            runner.calls[1].args,
+            ["build", "--release", "--package", "soda-rs", "--bin", "sd"]
+                .into_iter()
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn rejects_non_soda_repository_before_running_commands() {
         let repository = TestSodaRepository::new();
-        fs::write(repository.root.join("package.json"), br#"{"name":"other"}"#)
-            .required("write non-Soda package metadata");
+        fs::write(
+            repository.root.join("rust").join("Cargo.toml"),
+            "[package]\nname = \"other\"\n",
+        )
+        .required("write non-Soda Cargo metadata");
         let nested = repository.root.join("nested");
         let mut runner = RecordingRunner::default();
 
@@ -293,65 +309,32 @@ mod tests {
         assert!(runner.calls.is_empty());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn sync_invocation_uses_the_soda_cli_from_path() {
-        let root = Path::new(r"C:\repos\soda");
-        let invocation =
-            command_invocation(UpdateStage::Sync, root).required("create sync invocation");
-
-        assert_eq!(invocation.program, OsString::from("cmd.exe"));
-        assert_eq!(
-            invocation.args,
-            ["/D", "/S", "/C", "sd sync"]
-                .into_iter()
-                .map(OsString::from)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(invocation.cwd, root);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn sync_invocation_uses_the_soda_cli_from_path() {
+    fn sync_invocation_uses_the_current_native_cli() {
         let root = Path::new("/repos/soda");
         let invocation =
             command_invocation(UpdateStage::Sync, root).required("create sync invocation");
 
-        assert_eq!(invocation.program, OsString::from("sd"));
+        assert_eq!(
+            invocation.program,
+            std::env::current_exe()
+                .required("locate native executable")
+                .into_os_string()
+        );
         assert_eq!(invocation.args, vec![OsString::from("sync")]);
         assert_eq!(invocation.cwd, root);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn build_invocation_runs_the_canonical_npm_build_script() {
-        let root = Path::new(r"C:\repos\soda");
-        let invocation =
-            command_invocation(UpdateStage::Build, root).required("create build invocation");
-
-        assert_eq!(invocation.program, OsString::from("cmd.exe"));
-        assert_eq!(
-            invocation.args,
-            ["/D", "/S", "/C", "npm run build"]
-                .into_iter()
-                .map(OsString::from)
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(invocation.cwd, root);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn build_invocation_runs_the_canonical_npm_build_script() {
+    fn build_invocation_runs_the_native_cargo_build() {
         let root = Path::new("/repos/soda");
         let invocation =
             command_invocation(UpdateStage::Build, root).required("create build invocation");
 
-        assert_eq!(invocation.program, OsString::from("npm"));
+        assert_eq!(invocation.program, OsString::from("cargo"));
         assert_eq!(
             invocation.args,
-            ["run", "build"]
+            ["build", "--release", "--package", "soda-rs", "--bin", "sd"]
                 .into_iter()
                 .map(OsString::from)
                 .collect::<Vec<_>>()
@@ -400,7 +383,7 @@ mod tests {
         assert_eq!(
             result,
             Err(super::UpdateError::Failed(
-                "npm run build failed: exit code 7".to_owned()
+                "cargo build failed: exit code 7".to_owned()
             ))
         );
     }

@@ -244,7 +244,7 @@ pub const INVALID_INPUT_EXIT_CODE: u8 = 1;
 pub const COMMAND_ERROR_EXIT_CODE: u8 = 1;
 
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -398,12 +398,12 @@ Commands:
   apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive
   materialize <path> [-c <cl>]            Read base and post images
   filelog <path>                        Read native file revision history
-  files                                 Read tracked HEAD file paths
+  files <pattern>[@<rev>]...            Read tracked file paths at a revision
   history                              Read native submitted commit history
   label <name>                          Create, annotate, or delete a label
   labels [pattern]                      Read native git tag names matching pattern
   opened [-c <changelist>]              Read opened files
-  print <path>                          Read native HEAD file text
+  print [-q] <path>[@<rev>]...          Read tracked file contents at a revision
   reopen -c <changelist> <path>         Move an opened file to a changelist
   shelf save [cl]                       Save a pending changelist as a shelf
   shelf list                            List saved shelves
@@ -1780,37 +1780,74 @@ fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
     normalize_workspace_path(&git_relative_path(repo_root, workspace_path))
 }
 
-fn repair_index_case_aliases(
-    repo_root: &Path,
-    repository: &crate::git_engine::GitRepository,
-    state: &PendingState,
+fn canonicalize_submit_paths(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
     changelist: &str,
 ) -> Result<(), CliCommandError> {
-    let entries = repository
-        .list_index_entries()
+    let head = context
+        .repository
+        .head_commit()
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let Some(files) = state.changelists.get(changelist).map(|value| &value.files) else {
+    let head_paths = context
+        .repository
+        .list_tree(head)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .into_iter()
+        .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+        .map(|entry| entry.path)
+        .collect::<Vec<_>>();
+    let repository = Repository::open(&context.repo_root)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut options = StatusOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
+    let statuses = repository
+        .statuses(Some(&mut options))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let worktree_paths = statuses
+        .iter()
+        .map(|entry| {
+            entry
+                .path()
+                .map(str::to_owned)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(files) = state
+        .changelists
+        .get_mut(changelist)
+        .map(|value| &mut value.files)
+    else {
         return Ok(());
     };
     for file in files {
-        // A delete must not restage either case. The kept case stays in the parent tree.
-        if file.action == "delete" {
+        let path = git_relative_path(&context.repo_root, &file.workspace_path);
+        let folded = normalize_workspace_path(&path);
+        let candidates = if file.action == "add" {
+            &worktree_paths
+        } else {
+            &head_paths
+        };
+        if let Some(exact) = candidates.iter().find(|candidate| **candidate == path) {
+            file.workspace_path = exact.clone();
             continue;
         }
-        let desired = git_relative_path(repo_root, &file.workspace_path);
-        let folded = normalize_workspace_path(&desired);
-        let Some(current) = entries
+        let mut matches = candidates
             .iter()
-            .find(|entry| normalize_workspace_path(&entry.path) == folded && entry.path != desired)
-        else {
-            continue;
+            .chain(worktree_paths.iter())
+            .filter(|candidate| normalize_workspace_path(candidate) == folded)
+            .collect::<std::collections::BTreeSet<_>>();
+        let Some(canonical) = matches.pop_first() else {
+            return Err(CliCommandError::Failed(format!(
+                "Git has no file matching '{path}'"
+            )));
         };
-        repository
-            .remove_path(Path::new(&current.path))
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-        repository
-            .stage_path(Path::new(&desired))
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        if !matches.is_empty() {
+            return Err(CliCommandError::Failed(format!(
+                "multiple Git paths match '{path}'"
+            )));
+        }
+        file.workspace_path = canonical.clone();
     }
     Ok(())
 }
@@ -2729,6 +2766,7 @@ fn run_submit(
             if changelist == DEFAULT_CHANGELIST {
                 reconcile_auto_discovered_submit_files(&context, state, &timestamp)?;
             }
+            canonicalize_submit_paths(&context, state, changelist)?;
             let targets = crate::workspace_ops::select_submit_targets(state, changelist)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let message = match description {
@@ -2756,7 +2794,6 @@ fn run_submit(
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or_else(|| format!("Submitted from soda CL {changelist}")),
             };
-            repair_index_case_aliases(repo_root, &context.repository, state, changelist)?;
             let staged = crate::workspace_ops::staged_opened_files_from_repository(
                 state,
                 &context.repository,
@@ -2962,6 +2999,10 @@ fn run_submit(
                         )));
                     }
                 };
+                let contents = context
+                    .repository
+                    .clean_worktree_form(&path, &contents)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                 changes.push(crate::git_engine::GitCommitFile::Upsert {
                     path,
                     contents,
@@ -3111,12 +3152,12 @@ fn run_submit(
                     .repository
                     .list_tree(commit)
                     .map_err(|error| error.to_string())
-                    .and_then(|entries| {
-                        Ok(entries.into_iter().find(|entry| {
+                    .map(|entries| {
+                        entries.into_iter().find(|entry| {
                             entry.kind == Some(git2::ObjectType::Blob)
                                 && normalize_workspace_path(&entry.path) == folded
                                 && entry.path != path.to_str().unwrap_or_default()
-                        }))
+                        })
                     });
                 match sibling {
                     Ok(Some(entry)) => {
@@ -3930,18 +3971,40 @@ fn auto_open_for_assign(
             .as_str()
             .to_owned()
     };
-    let have_rev = if action == "add" {
-        "0".to_owned()
+    let (workspace_path, have_rev) = if action == "add" {
+        (requested_path.to_owned(), "0".to_owned())
     } else {
-        repository
-            .head()
-            .and_then(|head| head.peel_to_tree())
-            .and_then(|tree| {
-                tree.get_path(Path::new(requested_path))
-                    .map(|entry| entry.id())
-            })
-            .map(|oid| oid.to_string())
-            .unwrap_or_else(|_| "head".to_owned())
+        let head = context.repository.head_commit().map_err(|error| {
+            CliCommandError::Failed(format!("could not read HEAD for {requested_path}: {error}"))
+        })?;
+        match context
+            .repository
+            .lookup_blob_at(head, requested_path)
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "could not read {requested_path} revision: {error}"
+                ))
+            })? {
+            Some(oid) => (requested_path.to_owned(), oid.to_string()),
+            None => {
+                let entries = context.repository.list_tree(head).map_err(|error| {
+                    CliCommandError::Failed(format!("could not resolve {requested_path}: {error}"))
+                })?;
+                let mut matches = entries.into_iter().filter(|entry| {
+                    entry.kind == Some(git2::ObjectType::Blob)
+                        && normalize_workspace_path(&entry.path) == requested_path
+                });
+                let entry = matches.next().ok_or_else(|| {
+                    CliCommandError::Failed(format!("HEAD has no file matching '{requested_path}'"))
+                })?;
+                if matches.next().is_some() {
+                    return Err(CliCommandError::Failed(format!(
+                        "multiple HEAD paths match '{requested_path}'"
+                    )));
+                }
+                (entry.path, entry.oid.to_string())
+            }
+        }
     };
     let timestamp = timestamp_now()?;
     context
@@ -3949,7 +4012,7 @@ fn auto_open_for_assign(
         .open_file(
             DEFAULT_CHANGELIST,
             OpenedFile {
-                workspace_path: requested_path.to_owned(),
+                workspace_path,
                 depot_path: format!("//depot/{requested_path}"),
                 action: action.to_owned(),
                 file_type,
@@ -4251,7 +4314,38 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
     })?;
     let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut pending_paths = BTreeSet::new();
+    for (name, value) in &state.changelists {
+        for file in &value.files {
+            let path = state_relative_path(repo_root, &file.workspace_path);
+            pending_paths.insert(path.clone());
+            if changelist.is_some_and(|requested| requested != name)
+                || !crate::workspace_ops::file_visible_for_changelist_from_repository(
+                    &state,
+                    name,
+                    file,
+                    &context.repository,
+                )
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            {
+                continue;
+            }
+            let file_type = opened_workspace_type(repo_root, &file.action, &path, &file.file_type)?;
+            files_by_cl.entry(name.clone()).or_default().push(json!({
+                "path": path,
+                "rev": if file.action == "add" { "1" } else { "head" },
+                "action": file.action,
+                "type": file_type,
+            }));
+        }
+    }
     for file in status["files"].as_array().cloned().unwrap_or_default() {
+        if file["path"]
+            .as_str()
+            .is_some_and(|path| pending_paths.contains(path))
+        {
+            continue;
+        }
         let file_changelist = file["cl"].as_str().unwrap_or(DEFAULT_CHANGELIST);
         if changelist.is_some_and(|name| name != file_changelist) {
             continue;
@@ -7168,7 +7262,7 @@ mod tests {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
 
-        let value = assert_success(&render_at(root, ["files", "*"]), "files");
+        let value = assert_success(&render_at(root, ["files", "..."]), "files");
 
         assert_eq!(
             value["data"],
@@ -7485,8 +7579,8 @@ mod tests {
         assert_eq!(chunks["data"][0]["path"], "src/main.rs");
         assert_eq!(chunks["data"][0]["cl"], "feature");
 
-        let opened = assert_success(&render_at(root, ["opened", "-c", "other"]), "opened");
-        assert_eq!(opened["data"]["changelists"][0]["cl"], "other");
+        let opened = assert_success(&render_at(root, ["opened", "-c", "feature"]), "opened");
+        assert_eq!(opened["data"]["changelists"][0]["cl"], "feature");
         assert_eq!(
             opened["data"]["changelists"][0]["files"][0]["path"],
             "src/main.rs"
@@ -9400,6 +9494,145 @@ mod tests {
                 .target()
                 .required("sibling cleanup HEAD has an object id"),
             commit_id
+        );
+    }
+
+    #[cfg(windows)]
+    fn legacy_case_submit_repository() -> TestRepository {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open legacy case repository");
+        let mut config = git.config().required("open legacy case config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure legacy case author");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure legacy case email");
+        fs::write(root.join("README.md"), b"original\n").required("write canonical tracked path");
+        let mut index = git.index().required("read legacy case index");
+        index
+            .add_path(Path::new("README.md"))
+            .required("stage canonical tracked path");
+        index.write().required("persist canonical tracked path");
+        repository.commit_current_index("Track canonical path");
+        fs::write(root.join("README.md"), b"edited\n").required("edit canonical tracked path");
+        fs::write(root.join("Cargo.toml"), b"manifest\n").required("write canonical added path");
+        fs::write(root.join("Cargo.lock"), b"lock\n").required("write canonical added lock");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open legacy case workspace");
+        let revision = git
+            .head()
+            .required("read legacy case HEAD")
+            .peel_to_tree()
+            .required("read legacy case tree")
+            .get_path(Path::new("README.md"))
+            .required("read canonical tracked revision")
+            .id()
+            .to_string();
+        for (path, action, have_rev) in [
+            ("readme.md", "edit", revision.as_str()),
+            ("cargo.toml", "add", "0"),
+            ("cargo.lock", "add", "0"),
+        ] {
+            context
+                .store
+                .open_file(
+                    DEFAULT_CHANGELIST,
+                    OpenedFile {
+                        workspace_path: path.to_owned(),
+                        depot_path: format!("//depot/{path}"),
+                        action: action.to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: have_rev.to_owned(),
+                        opened_at: "seed".to_owned(),
+                        auto: None,
+                    },
+                    "seed",
+                )
+                .required("open legacy folded path");
+        }
+        repository
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn submit_preserves_legacy_case_paths() {
+        let repository = legacy_case_submit_repository();
+        let root = repository.path.as_path();
+        let output = render_at(root, ["submit", "-d", "Submit canonical paths"]);
+        let result = assert_success(&output, "submit");
+        let commit = Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("read canonical submit commit"),
+        )
+        .required("parse canonical submit commit");
+        let git = Repository::open(root).required("open canonical submitted repository");
+        assert_eq!(
+            submitted_paths(&git, commit),
+            vec!["Cargo.lock", "Cargo.toml", "README.md"]
+        );
+        let tree = git
+            .find_commit(commit)
+            .required("read canonical submitted commit")
+            .tree()
+            .required("read canonical submitted tree");
+        for (path, bytes) in [
+            ("Cargo.lock", b"lock\n".as_slice()),
+            ("Cargo.toml", b"manifest\n".as_slice()),
+            ("README.md", b"edited\n".as_slice()),
+        ] {
+            let blob = tree
+                .get_path(Path::new(path))
+                .required("find canonical submitted path")
+                .to_object(&git)
+                .required("read canonical submitted object")
+                .peel_to_blob()
+                .required("read canonical submitted blob");
+            assert_eq!(blob.content(), bytes);
+        }
+        let status = json_output(&render_at(root, ["status"]));
+        assert_eq!(status["data"]["summary"]["clean"], true, "{status}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn submit_preserves_legacy_case_index_on_refusal() {
+        let repository = legacy_case_submit_repository();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open canonical staged repository");
+        fs::write(root.join("README.md"), b"staged\n").required("write staged canonical bytes");
+        let mut index = git.index().required("read canonical staging index");
+        index
+            .add_path(Path::new("README.md"))
+            .required("stage canonical bytes");
+        index.write().required("persist canonical staging index");
+        fs::write(root.join("README.md"), b"working\n").required("write separate working bytes");
+        let before = index
+            .iter()
+            .map(|entry| (entry.path, entry.id))
+            .collect::<Vec<_>>();
+        let output = render_at(root, ["submit", "-d", "Reject staged canonical path"]);
+        let mut after_index = git.index().required("read index after canonical refusal");
+        after_index
+            .read(true)
+            .required("reload index after canonical refusal");
+        let after = after_index
+            .iter()
+            .map(|entry| (entry.path, entry.id))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            (
+                output.exit_code,
+                json_output(&output)["error"].clone(),
+                after
+            ),
+            (
+                COMMAND_ERROR_EXIT_CODE,
+                json!("soda: //depot/readme.md - has staged changes in the git index."),
+                before,
+            )
         );
     }
 

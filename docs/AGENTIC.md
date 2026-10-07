@@ -346,10 +346,10 @@ still treat compact as destructive. Prefer `sd doctor` first — the
 
 ## Full green gate (agents)
 
-**`npm run ci` is the full local green gate.** It runs the Rust checks once:
+**`cargo xtask ci` is the full local green gate.** It runs the Rust checks once:
 
 ```text
-npm run ci
+cargo xtask ci
 = cargo fmt --check
 + cargo clippy -D warnings
 + cargo test
@@ -358,10 +358,10 @@ npm run ci
 
 Rules:
 
-1. Finish-ready, release, and "is it green?" mean one `npm run ci`.
+1. Finish-ready, release, and "is it green?" mean one `cargo xtask ci`.
 2. Use focused `cargo test <filter>` commands during RED/GREEN work.
-3. Sidequest `finishCheck` runs `npm run ci`. Do not run the same full gate
-   twice without new evidence.
+3. Run the gate manually before a sidequest fold. The native core cannot launch
+   configured finish-check processes. Do not claim that finish ran this gate.
 
 ## Summary
 

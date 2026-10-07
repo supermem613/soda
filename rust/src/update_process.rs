@@ -65,8 +65,8 @@ mod tests {
     #[test]
     fn build_failure_preserves_plain_output() {
         assert_eq!(
-            process_failure_detail(b"compiler output", b"npm error"),
-            "stdout: compiler output; stderr: npm error"
+            process_failure_detail(b"compiler output", b"cargo error"),
+            "stdout: compiler output; stderr: cargo error"
         );
     }
 }

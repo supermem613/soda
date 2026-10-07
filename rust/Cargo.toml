@@ -32,12 +32,14 @@ sha2 = "0.11.0"
 sys-locale = "=0.3.2"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 tiny_http = "0.12"
+toml = "0.9"
 uuid = { version = "1", features = ["v4"] }
 unicode-normalization = "0.1"
 url = "=2.5.8"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+boa_engine = { version = "0.20", default-features = false }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tiny_http = "0.12"

@@ -270,22 +270,16 @@ These are enforced by tests (§10); a drift is caught, not discovered later.
 
 Output is contract; it is tested as contract.
 
-- **Exact-stdout goldens.** Every feasible command has a scenario in
-  `test/golden/scenarios.ts`; `npm run update-goldens` captures
-  `test/golden/corpus/<name>/`. Non-deterministic fields are scrubbed by
-  `normalize()` in `test/component/harness.ts` (HOME/CWD, SHAs, dates, CL ids,
-  `timingMs`, status tokens, cliVersion, node version). Any **new**
-  non-deterministic field needs a new scrub rule there before its golden is
-  stable. Commands that cannot be made deterministic (`update`, `vdiff` serve)
-  are documented as exceptions; network commands golden their `-n` preview.
-- **Envelope parity.** `test/component/envelope-contract.test.ts` asserts the
-  catalog's declared envelope keys equal a real success and error envelope.
-- **Shape parity.** `test/component/schema-shape.test.ts` asserts each
-  reshaped command's declared `output.schema` container and keys match the actual
-  payload, and that `cls`/`paths` are real arrays.
-- **Universal fields.** `test/component/meta-json.test.ts` asserts every
-  envelope type (success, structured, raw, both error paths) carries
-  `schemaVersion` and `timingMs`.
+- **Frozen CLI reference.** `rust/tests/fixtures/cli-reference.json` preserves
+  external reference responses. Native arity, global, help, inventory, and schema
+  tests compare them through `rust/tests/support/cli_contract.rs`. Reviewed
+  native wording changes live in a separate overrides fixture. Refresh only
+  through a reviewed `cargo xtask capture-cli-reference` invocation against an
+  external oracle. See the fixture README.
+- **Envelope and shape parity.** Native contract tests check declared keys,
+  output containers, and real arrays.
+- **Universal fields.** Native envelope tests check `schemaVersion` and
+  `timingMs`. `cargo xtask ci` runs these tests.
 
 ## 11. Consumers move in lockstep
 
@@ -304,12 +298,14 @@ The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
 `extensions/vscode/src/extension.ts` owns only VS Code UI wiring and imports the
 generated adapter.
 
-The extension can be validated without launching VS Code. Prefer the precompiled
-runner after a one-time compile:
+The extension can be validated without launching VS Code. Its JavaScript tools
+are isolated from core CI:
 
 ```text
-npm run prepare-tests
-node test-results/compiled/test/run.mjs --precompiled --fail-fast test/component/vscode-extension-build.test.ts test/unit/vscode-core.test.ts
+cd extensions/vscode
+npm ci
+npm test
+npm run compile
 ```
 
 The component guard checks that the generated adapter is current and that the

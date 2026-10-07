@@ -25,7 +25,7 @@ before mutation with an explicit diagnostic.
   dependency, and it has no C++ fallback.
 - Product behavior has no general-purpose child-process fallback. Approved
   host boundaries are the existing Git guard and lifecycle hook executor, the
-  `sd update` runner's fixed `sd sync` and `npm run build` commands in the main
+  `sd update` runner's fixed native `sd sync` and Cargo release-build commands in the main
   Soda checkout, configured HTTPS Git credential helpers, the Soda-owned
   `sd vdiff --__vdiff-worker`, and the review browser launcher. The VDiff
   worker starts no descendants. Browser launch is a separate boundary owned by

@@ -250,7 +250,7 @@
       "path": [
         "update"
       ],
-      "summary": "Self-update this soda checkout with git pull, npm install, and rebuild.",
+      "summary": "Self-update this Soda checkout with sd sync and cargo build.",
       "effect": "write",
       "input": {
         "positionals": [],
@@ -263,7 +263,7 @@
       "examples": [
         "update"
       ],
-      "description": "Self-update: git pull, npm install, and rebuild sd",
+      "description": "Self-update: sync and rebuild the Rust sd binary",
       "arguments": [],
       "labeledExamples": [
         {

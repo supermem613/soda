@@ -170,11 +170,7 @@ fn option_value_flags(help: &str) -> Vec<&str> {
             let signature = line.split_once("  ").map_or(line, |(value, _)| value);
             let mut tokens = signature.split_whitespace();
             let first = tokens.next()?;
-            let flag = if first == "-" {
-                tokens.next()?
-            } else {
-                first
-            };
+            let flag = if first == "-" { tokens.next()? } else { first };
             signature.contains('<').then_some(flag)
         })
         .collect()

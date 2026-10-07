@@ -98,6 +98,23 @@ pub(crate) fn repair_state(
     repository: &GitRepository,
     timestamp: &str,
 ) -> Result<(MissingWorkspaceOpenedRepairResult, bool), WorkspaceRepairError> {
+    repair_state_with_restoration(state, repository, timestamp, true)
+}
+
+pub(crate) fn reconcile_state(
+    state: &mut PendingState,
+    repository: &GitRepository,
+    timestamp: &str,
+) -> Result<(MissingWorkspaceOpenedRepairResult, bool), WorkspaceRepairError> {
+    repair_state_with_restoration(state, repository, timestamp, false)
+}
+
+fn repair_state_with_restoration(
+    state: &mut PendingState,
+    repository: &GitRepository,
+    timestamp: &str,
+    restore_missing_edits: bool,
+) -> Result<(MissingWorkspaceOpenedRepairResult, bool), WorkspaceRepairError> {
     let audit = audit_missing_workspace_opened(state, repository)?;
     if audit.records.is_empty() {
         return Ok((MissingWorkspaceOpenedRepairResult::default(), false));
@@ -118,7 +135,7 @@ pub(crate) fn repair_state(
         .collect();
     let head = records
         .values()
-        .any(|record| record.heal == MissingWorkspaceHeal::RestoreHead)
+        .any(|record| restore_missing_edits && record.heal == MissingWorkspaceHeal::RestoreHead)
         .then(|| repository.head_commit())
         .transpose()?;
 
@@ -129,7 +146,7 @@ pub(crate) fn repair_state(
     for (cl_name, changelist) in &mut state.changelists {
         let files = std::mem::take(&mut changelist.files);
         let mut retained_files = Vec::with_capacity(files.len());
-        for file in files {
+        for mut file in files {
             let key = (
                 cl_name.clone(),
                 normalize_workspace_path(&file.workspace_path),
@@ -148,6 +165,14 @@ pub(crate) fn repair_state(
                 MissingWorkspaceHeal::Drop => {
                     assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
                     result.dropped.push(record.clone());
+                    changed = true;
+                }
+                MissingWorkspaceHeal::RestoreHead if !restore_missing_edits => {
+                    // A filesystem deletion is a whole-file change, not a request to restore HEAD.
+                    file.action = "delete".to_owned();
+                    assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
+                    retained_files.push(file);
+                    result.retained.push(record.clone());
                     changed = true;
                 }
                 MissingWorkspaceHeal::RestoreHead => {
@@ -229,8 +254,7 @@ fn repository_relative_path(
     repository: &GitRepository,
     workspace_path: &str,
 ) -> Result<String, WorkspaceRepairError> {
-    let normalized = normalize_workspace_path(workspace_path);
-    let path = Path::new(&normalized);
+    let path = Path::new(workspace_path);
     let relative = if path.is_absolute() {
         let Some(worktree) = repository.info().worktree.as_deref() else {
             return Err(GitRepositoryError::Status(GitErrorDetails {

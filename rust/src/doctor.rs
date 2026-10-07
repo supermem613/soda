@@ -1352,28 +1352,107 @@ fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
         Err(_) => return Check::ok("worktree-ledger", "no soda workspace in scope"),
     };
     let root = context.workspace.worktrees_root();
-    if !root.exists() {
-        return Check::ok("worktree-ledger", "no orphan worktree ledgers");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => match entries.collect::<Result<Vec<_>, _>>() {
+            Ok(entries) => entries,
+            Err(error) => return error_check("worktree-ledger", error),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Check::ok("worktree-ledger", "no orphan worktree ledgers");
+        }
+        Err(error) => return error_check("worktree-ledger", error),
+    };
+    let mut live_names = match context.repository.existing_worktree_names() {
+        Ok(names) => names,
+        Err(error) => return error_check("worktree-ledger", error),
+    };
+    live_names.insert("main".to_owned());
+    live_names.insert(context.worktree.clone());
+    match read_json(&context.workspace.streams_path()) {
+        Ok(Some(streams)) => {
+            if streams["schemaVersion"].as_u64() != Some(STREAMS_SCHEMA_VERSION) {
+                return Check::ok(
+                    "worktree-ledger",
+                    "ledger audit waits for stream schema repair",
+                );
+            }
+            let current = match serde_json::from_value::<BTreeMap<String, String>>(
+                streams["current"].clone(),
+            ) {
+                Ok(current) => current,
+                Err(error) => return error_check("worktree-ledger", error),
+            };
+            live_names.extend(current.into_keys());
+        }
+        Ok(None) => {}
+        Err(error) => return error_check("worktree-ledger", error),
     }
-    let mut records = Vec::new();
-    let mut unresolved = 0;
-    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+    let mut reclaimable = Vec::new();
+    let mut retained = Vec::new();
+    for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == context.worktree || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) => return error_check("worktree-ledger", error),
+        };
+        if live_names.contains(&name) || !kind.is_dir() {
             continue;
         }
         let path = entry.path();
-        let pending = path.join("pending.json");
-        let has_pending = fs::metadata(&pending).is_ok_and(|metadata| metadata.len() > 2);
-        if fix && !has_pending && fs::remove_dir_all(&path).is_ok() {
-            records.push(fixed_record(
-                "worktree-ledger",
-                Some("orphaned-worktree-ledger"),
-                &format!("removed orphan worktree ledger at {}", path.display()),
-                "removed",
-                Some(&path),
-                "removed",
-            ));
+        match sidecar::read_pending(
+            &path.join("pending.json"),
+            crate::workspace::default_pending_state(String::new()),
+        ) {
+            Ok((pending, _)) => {
+                if pending.changelists.values().any(|cl| !cl.files.is_empty()) {
+                    retained.push((
+                        path,
+                        "Pending changelist files remain in this ledger.".to_owned(),
+                    ));
+                } else {
+                    reclaimable.push(path);
+                }
+            }
+            Err(error) => retained.push((
+                path,
+                format!("Unreadable or corrupt pending state: {error}"),
+            )),
+        }
+    }
+    reclaimable.sort();
+    retained.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut records = Vec::new();
+    let mut unresolved = retained.len();
+    for path in reclaimable {
+        if fix {
+            match fs::remove_dir_all(&path) {
+                Ok(()) => records.push(fixed_record(
+                    "worktree-ledger",
+                    Some("orphaned-worktree-ledger"),
+                    &format!("removed orphan worktree ledger at {}", path.display()),
+                    "removed",
+                    Some(&path),
+                    "removed",
+                )),
+                Err(error) => {
+                    unresolved += 1;
+                    let mut failed = record(
+                        "fix",
+                        "worktree-ledger",
+                        false,
+                        Some("orphaned-worktree-ledger"),
+                        &format!(
+                            "failed to remove orphan worktree ledger at {}: {error}",
+                            path.display()
+                        ),
+                        "manual action required",
+                        Some(&path),
+                    );
+                    failed["fixStatus"] = Value::String("failed".to_owned());
+                    failed["error"] = Value::String(error.to_string());
+                    records.push(failed);
+                }
+            }
         } else {
             unresolved += 1;
             records.push(record(
@@ -1381,11 +1460,33 @@ fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
                 "worktree-ledger",
                 false,
                 Some("orphaned-worktree-ledger"),
-                &format!("orphan worktree ledger at {}", path.display()),
-                "inspect and remove manually",
+                &format!(
+                    "reclaimable orphan worktree ledger at {}; remove it with sd doctor fix",
+                    path.display()
+                ),
+                "run sd doctor fix to remove this reclaimable ledger",
                 Some(&path),
             ));
         }
+    }
+    for (path, reason) in retained {
+        let mut retained_record = record(
+            if fix { "fix" } else { "issue" },
+            "worktree-ledger",
+            false,
+            Some("orphaned-worktree-ledger"),
+            &format!(
+                "retained orphan worktree ledger at {}; pending work requires manual inspection",
+                path.display()
+            ),
+            "manual inspection required; retain pending work",
+            Some(&path),
+        );
+        retained_record["hint"] = Value::String(reason);
+        if fix {
+            retained_record["fixStatus"] = Value::String("retained".to_owned());
+        }
+        records.push(retained_record);
     }
     if records.is_empty() {
         Check::ok("worktree-ledger", "no orphan worktree ledgers")
@@ -2154,6 +2255,7 @@ fn oversized_publish_range_check(_repo_root: &Path) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
     use git2::{Repository, Signature};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2206,6 +2308,41 @@ mod tests {
         }
     }
 
+    fn initialized_worktree_ledger_test(label: &str) -> (PathBuf, PathBuf) {
+        let root = test_repo(label);
+        initialize_test_workspace(&root);
+        let workspace = WorkspacePaths::from_repo_root(&root);
+        (root, workspace.worktrees_root().to_path_buf())
+    }
+
+    fn ledger_record_for_path<'a>(check: &'a Check, path: &Path) -> &'a Value {
+        let path = path.to_string_lossy();
+        check
+            .records
+            .iter()
+            .find(|record| record["path"].as_str() == Some(path.as_ref()))
+            .required("doctor record for orphan worktree ledger")
+    }
+
+    fn pending_work_ledger_bytes() -> &'static [u8] {
+        br#"{"version":2,"changelists":{"default":{"description":"wip","createdAt":"2026-10-06T00:00:00.000Z","updatedAt":"2026-10-06T00:00:00.000Z","files":[{"workspacePath":"tracked.txt","depotPath":"//depot/tracked.txt","action":"edit","type":"text","haveRev":"0","openedAt":"2026-10-06T00:00:00.000Z"}]}}}"#
+    }
+
+    fn directory_entry_names(path: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .required("read ledger directory")
+            .map(|entry| {
+                entry
+                    .required("read ledger directory entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn doctor_node_check_is_not_applicable_to_the_standalone_binary() {
         let check = node_check();
@@ -2245,5 +2382,285 @@ mod tests {
             .iter()
             .any(|record| record["ok"] == Value::Bool(false)));
         fs::remove_dir_all(root).expect("remove doctor failure repository");
+    }
+
+    #[test]
+    fn audit_reports_orphan_ledgers_without_rewriting_them() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-audit");
+        let empty = worktrees.join("orphan-empty");
+        let pending = worktrees.join("orphan-pending");
+        let no_pending = worktrees.join("orphan-no-pending");
+        fs::create_dir_all(&empty).required("create empty orphan ledger");
+        fs::write(
+            empty.join("pending.json"),
+            br#"{"version":2,"changelists":{}}"#,
+        )
+        .required("write empty orphan pending state");
+        fs::create_dir_all(&pending).required("create pending orphan ledger");
+        fs::write(pending.join("pending.json"), pending_work_ledger_bytes())
+            .required("write pending orphan ledger");
+        fs::create_dir_all(&no_pending).required("create orphan ledger without pending state");
+        fs::write(no_pending.join("state.json"), b"{}").required("write orphan state");
+
+        let empty_bytes = fs::read(empty.join("pending.json")).required("read empty pending state");
+        let pending_bytes =
+            fs::read(pending.join("pending.json")).required("read pending orphan state");
+        let no_pending_state =
+            fs::read(no_pending.join("state.json")).required("read orphan state file");
+        let main_pending_path = worktrees.join("main").join("pending.json");
+        fs::write(&main_pending_path, pending_work_ledger_bytes())
+            .required("seed current worktree pending state");
+        let main_pending =
+            fs::read(&main_pending_path).required("read current worktree pending state");
+
+        let check = worktree_ledger_check(&root, false);
+
+        assert_eq!(check.name, "worktree-ledger");
+        assert!(!check.ok);
+        assert_eq!(check.records.len(), 3);
+        for path in [&empty, &pending, &no_pending] {
+            let record = ledger_record_for_path(&check, path);
+            assert_eq!(record["name"], "worktree-ledger");
+            assert_eq!(record["issueKind"], "orphaned-worktree-ledger");
+            assert_eq!(record["recordType"], "issue");
+        }
+        assert_eq!(
+            fs::read(empty.join("pending.json")).required("read empty pending state after audit"),
+            empty_bytes
+        );
+        assert_eq!(
+            fs::read(pending.join("pending.json"))
+                .required("read pending orphan state after audit"),
+            pending_bytes
+        );
+        assert_eq!(
+            fs::read(no_pending.join("state.json")).required("read orphan state after audit"),
+            no_pending_state
+        );
+        assert_eq!(directory_entry_names(&no_pending), ["state.json"]);
+        assert_eq!(
+            fs::read(&main_pending_path)
+                .required("read current worktree pending state after audit"),
+            main_pending
+        );
+        fs::remove_dir_all(root).required("remove doctor test repository");
+    }
+
+    #[test]
+    fn fix_reclaims_empty_ledgers_and_preserves_pending_work() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-fix");
+        let empty = worktrees.join("orphan-empty");
+        let pending = worktrees.join("orphan-pending");
+        let no_pending = worktrees.join("orphan-no-pending");
+        fs::create_dir_all(&empty).required("create empty orphan ledger");
+        fs::write(
+            empty.join("pending.json"),
+            br#"{"version":2,"changelists":{}}"#,
+        )
+        .required("write empty orphan pending state");
+        fs::create_dir_all(&pending).required("create pending orphan ledger");
+        fs::write(pending.join("pending.json"), pending_work_ledger_bytes())
+            .required("write pending orphan ledger");
+        fs::create_dir_all(&no_pending).required("create orphan ledger without pending state");
+        fs::write(no_pending.join("state.json"), b"{}").required("write orphan state");
+
+        let pending_bytes =
+            fs::read(pending.join("pending.json")).required("read pending orphan state");
+        let main_pending_path = worktrees.join("main").join("pending.json");
+        fs::write(&main_pending_path, pending_work_ledger_bytes())
+            .required("seed current worktree pending state");
+        let main_pending =
+            fs::read(&main_pending_path).required("read current worktree pending state");
+
+        let check = worktree_ledger_check(&root, true);
+
+        assert_eq!(check.name, "worktree-ledger");
+        assert!(!check.ok);
+        for path in [&empty, &no_pending] {
+            let record = ledger_record_for_path(&check, path);
+            assert_eq!(record["recordType"], "fix");
+            assert_eq!(record["action"], "removed");
+            assert_eq!(record["fixStatus"], "removed");
+        }
+        let pending_record = ledger_record_for_path(&check, &pending);
+        assert_eq!(pending_record["name"], "worktree-ledger");
+        assert_eq!(pending_record["issueKind"], "orphaned-worktree-ledger");
+        assert_eq!(pending_record["recordType"], "fix");
+        assert_eq!(pending_record["fixStatus"], "retained");
+        assert_eq!(pending_record["ok"], false);
+        assert_eq!(
+            fs::read(pending.join("pending.json")).required("read pending orphan state after fix"),
+            pending_bytes
+        );
+        assert_eq!(
+            fs::read(&main_pending_path).required("read current worktree pending state after fix"),
+            main_pending
+        );
+
+        assert_eq!(
+            directory_entry_names(&worktrees),
+            ["main", "orphan-pending"]
+        );
+        fs::remove_dir_all(root).required("remove doctor test repository");
+    }
+
+    #[test]
+    fn fix_keeps_corrupt_pending_evidence() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-corrupt");
+        let corrupt = worktrees.join("orphan-corrupt");
+        let corrupt_pending = corrupt.join("pending.json");
+        fs::create_dir_all(&corrupt).required("create corrupt orphan ledger");
+        fs::write(&corrupt_pending, b"{broken\n").required("write corrupt pending evidence");
+        let corrupt_bytes = fs::read(&corrupt_pending).required("read corrupt pending evidence");
+
+        let check = worktree_ledger_check(&root, true);
+
+        assert_eq!(check.name, "worktree-ledger");
+        assert!(!check.ok);
+        let record = ledger_record_for_path(&check, &corrupt);
+        assert_eq!(record["name"], "worktree-ledger");
+        assert_eq!(record["issueKind"], "orphaned-worktree-ledger");
+        assert_eq!(record["recordType"], "fix");
+        assert_eq!(record["fixStatus"], "retained");
+        assert_eq!(record["ok"], false);
+        assert_eq!(
+            fs::read(&corrupt_pending).required("read corrupt pending evidence after fix"),
+            corrupt_bytes
+        );
+        assert_eq!(
+            directory_entry_names(&worktrees),
+            ["main", "orphan-corrupt"]
+        );
+        fs::remove_dir_all(root).required("remove doctor test repository");
+    }
+
+    #[test]
+    fn fix_preserves_short_corrupt_pending_evidence() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-short-corrupt");
+        let orphan = worktrees.join("orphan");
+        fs::create_dir_all(&orphan).required("create short corrupt ledger");
+        let path = orphan.join("pending.json");
+        fs::write(&path, b"{").required("write short corrupt pending state");
+
+        let check = worktree_ledger_check(&root, true);
+
+        let record = ledger_record_for_path(&check, &orphan);
+        assert_eq!(record["recordType"], "fix");
+        assert_eq!(record["fixStatus"], "retained");
+        assert_eq!(record["ok"], false);
+        assert_eq!(
+            fs::read(&path).required("read retained short corrupt state"),
+            b"{"
+        );
+        assert_eq!(directory_entry_names(&worktrees), ["main", "orphan"]);
+        fs::remove_dir_all(root).required("remove short corrupt ledger fixture");
+    }
+
+    #[test]
+    fn fix_preserves_live_linked_worktree_ledger() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-live-linked");
+        let repository = GitRepository::discover(&root).required("open ledger test repository");
+        let head = repository.head_commit().required("read ledger test HEAD");
+        repository
+            .worktree_add_detached(root.join("linked-worktree"), head)
+            .required("create live linked worktree");
+        let ledger = worktrees.join("linked-worktree");
+        fs::create_dir_all(&ledger).required("create live linked ledger");
+        let state = ledger.join("state.json");
+        fs::write(&state, b"{}\n").required("write live linked ledger evidence");
+
+        let check = worktree_ledger_check(&root, true);
+
+        assert!(check.ok, "{}", check.detail);
+        assert_eq!(
+            fs::read(&state).required("read live linked ledger after fix"),
+            b"{}\n"
+        );
+        assert_eq!(
+            directory_entry_names(&worktrees),
+            ["linked-worktree", "main"]
+        );
+        fs::remove_dir_all(root).required("remove live linked ledger fixture");
+    }
+
+    #[test]
+    fn fix_preserves_stream_referenced_worktree_ledger() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-live-stream");
+        crate::stream::run(&["create".to_owned(), "ledger-fixture".to_owned()], &root)
+            .required("initialize native stream catalog");
+        let streams_path = WorkspacePaths::from_repo_root(&root).streams_path();
+        let mut streams = read_json(&streams_path)
+            .required("read streams for ledger fixture")
+            .required("initialized stream state");
+        streams["current"]["stream-owned"] = Value::String("default".to_owned());
+        write_json(&streams_path, &streams).required("write stream ownership");
+        let ledger = worktrees.join("stream-owned");
+        fs::create_dir_all(&ledger).required("create stream-owned ledger");
+        let state = ledger.join("state.json");
+        fs::write(&state, b"{}\n").required("write stream-owned evidence");
+
+        let check = worktree_ledger_check(&root, true);
+
+        assert!(check.ok, "{}", check.detail);
+        assert_eq!(
+            fs::read(&state).required("read stream-owned ledger after fix"),
+            b"{}\n"
+        );
+        assert_eq!(directory_entry_names(&worktrees), ["main", "stream-owned"]);
+        fs::remove_dir_all(root).required("remove stream-owned ledger fixture");
+    }
+
+    #[test]
+    fn prunable_registration_reports_and_reclaims_orphan_ledger() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-prunable");
+        let repository = GitRepository::discover(&root).required("open prunable ledger repository");
+        let head = repository
+            .head_commit()
+            .required("read prunable ledger HEAD");
+        let checkout = root.join("linked-worktree");
+        repository
+            .worktree_add_detached(&checkout, head)
+            .required("create worktree registration");
+        let ledger = worktrees.join("linked-worktree");
+        fs::create_dir_all(&ledger).required("create registered worktree ledger");
+        fs::remove_dir_all(&checkout).required("remove linked checkout only");
+
+        let audit = worktree_ledger_check(&root, false);
+        let issue = ledger_record_for_path(&audit, &ledger);
+        assert_eq!(issue["recordType"], "issue");
+        assert_eq!(issue["ok"], false);
+        assert_eq!(
+            directory_entry_names(&worktrees),
+            ["linked-worktree", "main"]
+        );
+
+        let fix = worktree_ledger_check(&root, true);
+        let removed = ledger_record_for_path(&fix, &ledger);
+        assert_eq!(removed["recordType"], "fix");
+        assert_eq!(removed["fixStatus"], "removed");
+        assert_eq!(removed["ok"], true);
+        assert_eq!(directory_entry_names(&worktrees), ["main"]);
+        fs::remove_dir_all(root).required("remove prunable ledger fixture");
+    }
+
+    #[test]
+    fn fix_preserves_unreadable_pending_evidence() {
+        let (root, worktrees) = initialized_worktree_ledger_test("ledger-unreadable");
+        let ledger = worktrees.join("unreadable");
+        let pending = ledger.join("pending.json");
+        fs::create_dir_all(&pending).required("create unreadable pending path");
+        fs::write(pending.join("evidence.txt"), b"keep\n").required("write unreadable evidence");
+
+        let check = worktree_ledger_check(&root, true);
+
+        let retained = ledger_record_for_path(&check, &ledger);
+        assert_eq!(retained["recordType"], "fix");
+        assert_eq!(retained["fixStatus"], "retained");
+        assert_eq!(retained["ok"], false);
+        assert_eq!(
+            fs::read(pending.join("evidence.txt")).required("read preserved unreadable evidence"),
+            b"keep\n"
+        );
+        fs::remove_dir_all(root).required("remove unreadable ledger fixture");
     }
 }

@@ -214,9 +214,7 @@ changelists, reconciliation, and streams.
 ```bash
 git clone <this repo> ~/repos/soda
 cd ~/repos/soda
-npm install
-npm run build
-npm link           # makes `sd` available on PATH
+cargo install --path rust --locked --bin sd
 ```
 
 Then in any git repo:
@@ -238,13 +236,12 @@ command needs an adopted repo and fails loud with `run \`sd init\`` until
 then. The one exception is `sd status`: on an un-adopted repo it returns a
 git-only snapshot flagged `"initialized": false` and creates nothing. soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files.
 
-Building requires a Rust toolchain. The npm shim requires Node 22+ and launches
-the Rust binary without a TypeScript fallback.
+Building requires a Rust toolchain and Git. Cargo installs the native binary
+directly.
 
 ### Build and install the Rust CLI on Windows
 
-The npm steps above build the Rust CLI and link its launcher. To install
-`sd.exe` from this checkout for the current Windows user, run
+To install `sd.exe` from this checkout for the current Windows user, run
 `install.cmd` or `build-install-sd.cmd` from the repository root. Both scripts
 also work when called by their full path from another directory. `install.cmd`
 calls `build-install-sd.cmd`.
@@ -260,7 +257,7 @@ Rerun it after changing Rust code to rebuild and replace the installed binary.
 Cargo installs executables into its install root's `bin` directory. By default
 on Windows, this is `%USERPROFILE%\.cargo\bin`; that directory must be on the
 current user's `PATH`. If Cargo uses a custom install root, put that root's
-`bin` directory on `PATH` instead. Both the npm launcher and Cargo installation execute the Rust implementation.
+`bin` directory on `PATH` instead.
 This is a per-user install, not an install for every Windows account, and it
 does not publish or distribute the binary.
 
@@ -387,8 +384,8 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 
 | Command | What it does |
 | --- | --- |
-| `sd files <pattern>[@<rev>]` | Lists tracked files matching `.`, `...`, `dir/...`, `*`, or `?`. `@<rev>` lists the tree at any revision instead of HEAD. |
-| `sd print <pathspec>[@<rev>]` | Prints tracked file contents; `@<rev>` reads any git revision, bare form reads HEAD. Pathspecs may select one or more tracked files. |
+| `sd files <pattern>[@<rev>]...` | Lists tracked files at HEAD or a selected commit, branch, tag, or Git revision expression. One revision on any pattern applies to the whole query; different revision labels are rejected. `.` and `...` select the invocation directory and its descendants. Literal paths and directories resolve from that directory; globs are repo-relative. `*` stays within one path segment; `...` crosses directory boundaries. Legacy `//depot/` prefixes are accepted. |
+| `sd print [-q] <pathspec>[@<rev>]...` | Prints committed contents for one or more tracked selectors, with an independent revision per selector. Bare selectors read HEAD; deleted files can be read at an earlier revision. `-q` leaves the JSON records unchanged. A missing file produces an `error` record alongside valid files; an invalid revision fails the command. |
 | `sd materialize <path> -c <cl>` | Returns the base (HEAD) and changelist-owned post-image content for one concrete file, with split-file ownership reconstructed. Native diff editors render the two sides without reading `.sd` or rebuilding chunk ownership. Binary (or non-UTF-8) files carry no text but report `baseSize`/`postSize` and `baseSha`/`postSha` (git blob ids) for a native binary delta. |
 | `sd describe <cl>` | Shows the full description and file list of a CL. |
 | `sd annotate <path>[@<rev>]` | Return per-line blame records for a tracked file. |
@@ -403,7 +400,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 | `sd clean [-n] [-x]` | Remove untracked files after first writing a recovery archive. `-n` previews; `-x` includes ignored files. |
 | `sd recovery <scan|export|import|fix>` | Inspect, export, import, or repair soda recovery state. |
 | `sd report create` / `sd report inspect <zip>` | Package local diagnostic evidence from the current workspace into a timestamped temp zip, include the latest failed command when available, and inspect an archive summary for processing. |
-| `sd help [<command>]` / `sd schema` / `sd doctor` / `sd uninit` / `sd update` | Help text, machine-readable catalog, environment check and repair, clean repo off-ramp, and self-update via `npm`. |
+| `sd help [<command>]` / `sd schema` / `sd doctor` / `sd uninit` / `sd update` | Help text, machine-readable catalog, environment check and repair, clean repo off-ramp, and native self-update via Cargo. |
 
 ### Packs & shelves
 
@@ -521,6 +518,15 @@ states where pending edits could land on the wrong line of history, so
 they get a one-line `soda:` notice that tells the user what changed and
 to review with `sd opened` before submitting.
 
+Normal commands preserve a removed, owned file as a whole-file deletion. They
+keep its changelist, type, and revision, and clear its old text-chunk assignments.
+`sd opened` does not restore the file. Use `sd revert -c <cl> <path>` to restore
+the file explicitly. Explicit missing-workspace repair retains its HEAD
+restoration behavior for stale edit records.
+
+Submit resolves canonical Git file names before it checks staged changes. A
+refused submit leaves existing staged contents untouched.
+
 ## Conventions
 
 The normative engineering principles every change must follow live in
@@ -544,14 +550,29 @@ day-to-day specifics that flow from them.
 ## Development
 
 ```bash
-npm run build
-npm run lint
-npm test
-npm run ci
+cargo build --release --locked
+cargo test --workspace --locked
+cargo xtask ci
 ```
 
-On Windows, `build.cmd` matches `npm run build`. `test.cmd` matches `npm test`
-and forwards extra arguments to Cargo. `install.cmd` installs `sd.exe`.
+`cargo xtask ci` checks all workspace formatting, Clippy, tests, command
+catalogs, and the native semantic-lint baseline. Core build and test tools need
+Rust and Git, not Node or npm. Generated browser behavior tests use the
+Rust-written Boa engine as a development-only dependency.
+
+On Windows, `build.cmd` builds the release binary. `test.cmd` runs all workspace
+tests and forwards extra arguments to Cargo. `install.cmd` installs `sd.exe`.
+
+Native maintenance commands:
+
+```text
+cargo xtask check-catalogs
+cargo xtask ditl --left <sd-binary> --right <sd-binary>
+cargo install --path xtask --locked --bin soda-vcs-mode
+```
+
+VS Code and Obsidian extensions retain their required JavaScript manifests and
+tools under `extensions/`. They are separate from the native core CI gate.
 
 CI runs on Ubuntu + Windows via GitHub Actions
 (`.github/workflows/ci.yml`).
@@ -559,6 +580,8 @@ CI runs on Ubuntu + Windows via GitHub Actions
 ## Project structure
 
 ```
+Cargo.toml             # Native workspace and shared lockfile
+xtask/                 # Rust CI, DITL, reference capture, and skill resolver
 rust/
   src/main.rs           # Executable entry point
   src/lib.rs            # Command dispatch and runtime funnel

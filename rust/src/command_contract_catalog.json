@@ -31,7 +31,7 @@
       "path": [
         "update"
       ],
-      "help": "Usage: sd update [options]\n\nSelf-update: git pull, npm install, and rebuild sd\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd update [options]\n\nSelf-update: sync and rebuild the Rust sd binary\n\nOptions:\n  -h  display help for command\n",
       "arguments": []
     },
     {

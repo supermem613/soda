@@ -19,12 +19,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust
-      - run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
-      - run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features -- -D warnings
-      - run: cargo test --manifest-path rust/Cargo.toml
-      - run: cargo test --manifest-path rust/tools/soda-lints/Cargo.toml
-      - run: cargo run --quiet --manifest-path rust/tools/soda-lints/Cargo.toml -- check --baseline rust/soda-lints-baseline.tsv rust/src
+          workspaces: ". -> rust/target"
+      - run: cargo xtask ci
 
   extensions:
     name: TypeScript extensions
