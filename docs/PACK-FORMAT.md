@@ -2,6 +2,14 @@
 
 soda uses `.dpk` as a portable single-change package for checkpointing, shipping, and replaying one change outside the current branch. The format is a zip-based archive that carries a manifest and the content facets for each file change. This document describes the archive and manifest contract soda writes and reads.
 
+## Native path alias handling
+
+Windows workspace-path equivalence is separate from exact Git path spelling.
+When packing, soda resolves the canonical HEAD path for a file and uses that
+path for its base and changed facets. Ambiguous exact path keys in HEAD and in
+the index are refused separately. Soda never omits a base facet to bypass an
+alias error.
+
 ## Container
 
 A `.dpk` file is a standard PKZIP archive (magic bytes `50 4B 03 04`). Entries inside use store or deflate compression. Filenames inside the archive are ASCII; UTF-8 is not used.

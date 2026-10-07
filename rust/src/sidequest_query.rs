@@ -285,7 +285,10 @@ fn entry_in_scope(entry: &SidequestEntry, scope: &CallerScope) -> bool {
     match scope {
         CallerScope::Global => true,
         CallerScope::Hidden => false,
-        CallerScope::Repo { identity } => entry.repo_identity.as_deref() == Some(identity.as_str()),
+        CallerScope::Repo { identity } => entry
+            .repo_identity
+            .as_deref()
+            .is_some_and(|stored| crate::workspace_init::same_repo_identity(stored, identity)),
     }
 }
 
@@ -299,7 +302,7 @@ fn list_record(entry: &SidequestEntry, scope: &CallerScope) -> Value {
         "state": entry.state,
         "mergedCommit": entry.merged_commit,
         "repoRoot": entry.repo_root,
-        "scope": if matches!(scope, CallerScope::Repo { identity } if entry.repo_identity.as_deref() == Some(identity.as_str())) {
+        "scope": if matches!(scope, CallerScope::Repo { identity } if entry.repo_identity.as_deref().is_some_and(|stored| crate::workspace_init::same_repo_identity(stored, identity))) {
             "repo-local"
         } else {
             "global"
@@ -546,6 +549,66 @@ mod tests {
         assert_eq!(records[0]["name"], "alpha");
         assert_eq!(records[0]["scope"], "repo-local");
         assert_eq!(records[0]["repoRoot"], "D:\\moved-root");
+    }
+
+    #[test]
+    fn legacy_identity_scope_lists_raw_and_prefixed_entries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("legacy-identity-scope");
+        let result = (|| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            let repo = home.join("repo");
+            fs::create_dir_all(&repo)?;
+            git2::Repository::init(&repo)?;
+            let identity = crate::workspace_init::ensure_repo_identity(&repo)?.into_inner();
+            let repo_root = repo.to_string_lossy().into_owned();
+
+            let mut raw = sample("photon-transport-panel", &repo_root);
+            raw.repo_identity = Some(identity.clone());
+            let mut prefixed = sample("teams-feature-gate", &repo_root);
+            prefixed.repo_identity = Some(format!("repo:{identity}"));
+            let foreign_identity = loop {
+                let candidate = uuid::Uuid::new_v4().to_string();
+                if candidate != identity {
+                    break candidate;
+                }
+            };
+            let mut foreign = sample("foreign-sidequest", &repo_root);
+            foreign.repo_identity = Some(foreign_identity);
+            mutate_global_sidequests(&home, |registry| {
+                registry.sidequests.insert(raw.name.clone(), raw);
+                registry.sidequests.insert(prefixed.name.clone(), prefixed);
+                registry.sidequests.insert(foreign.name.clone(), foreign);
+            })?;
+
+            let output = run(&[String::from("list")], Some(&repo), &home)?;
+            let records = output.as_array().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "expected JSON array")
+            })?;
+            let mut names = records
+                .iter()
+                .map(|record| {
+                    record["name"].as_str().map(str::to_owned).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "expected sidequest name",
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            names.sort();
+            Ok(names)
+        })();
+        fs::remove_dir_all(&home)?;
+        let names = result?;
+        assert_eq!(
+            names,
+            vec![
+                "photon-transport-panel".to_owned(),
+                "teams-feature-gate".to_owned()
+            ],
+            "legacy identity forms must share repository scope"
+        );
+        Ok(())
     }
 
     #[test]

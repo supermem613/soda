@@ -1,26 +1,27 @@
 # Repo identity
 
-soda decides "is this the same repo clone?" in one place: `repoIdentity(repoRoot)`
-in `src/workspace/repoIdentity.ts`. Nothing else may compare repositories.
+The native source of truth is `repo_identity`, `try_repo_identity`, and
+`same_repo_identity` in `rust/src/workspace_init.rs`.
 
 ## Contract
 
-- Identity is a durable per-clone id (`repo:<uuid>`) stored in the clone's shared
-  `.sd` workspace at `.sd/repo-id`.
-- It is minted once, when the `.sd` workspace is first created (see
-  `ensureRepoBootstrapped`). soda never silently backfills an existing workspace.
-- `repoIdentity(repoRoot)` reads the id and FAILS LOUD if it is missing.
-- `tryRepoIdentity(repoRoot)` returns `null` only for a pristine repo with no
-  `.sd` workspace; a workspace that exists but has no id still fails loud (it is
-  stale schema, not pristine). Read-only scoping (list, diagnose, recovery) uses
-  this form.
-- Compare identities only with `sameRepoIdentity(a, b)`.
+- The durable per-clone identity is stored in `.sd/repo-id` as a raw UUID.
+- The legacy `repo:<uuid>` representation remains compatible: UUID values are
+  compared by parsing them, so the raw and prefixed forms identify the same
+  clone. Reading a legacy value does not rewrite it.
+- Values that are not UUIDs are opaque and compare by exact equality.
+- `repo_identity` reads the identity and fails loudly if it is missing.
+  `try_repo_identity` supports read-only callers that may encounter a pristine
+  repo; an existing workspace with no identity is still an error, not pristine.
+- Use `same_repo_identity` for identity comparison. Foreign identities remain
+  isolated; repositories are not unioned on `repoRoot` alone.
 
-The id satisfies four properties at once:
+The id satisfies these properties at once:
 
 | Property | Why it holds |
 | --- | --- |
 | Same repo, different path spelling (casing, short/long, symlink, `.`) → one identity | The id is read by content; any spelling that reaches the same `.sd` returns the same id. |
+| Same clone, including its linked worktrees → one identity | Linked worktrees share the clone's `.sd` workspace and read the same id. |
 | Two clones of the same history → distinct | Each clone has its own working tree and `.sd`; `git clone` never copies the git-excluded `.sd`, so each clone mints its own id. |
 | Independent of history depth (shallow vs full) | The id is not derived from commit history. |
 | Stable across a repo rename/move | `.sd` lives beside the repo and moves with it; the registry also persists the id on each sidequest entry. |
@@ -47,26 +48,18 @@ filesystem invariants and no more:
 
 ## Why not the root-commit SHA or a raw path
 
-An earlier attempt used the root-commit SHA. It wrongly merged two clones of the
-same history and drifted on shallow clones (the shallow boundary is not the true
-root). The original `samePath` used a raw path compare whose `fs.realpathSync.native`
-canonicalization is unreachable through the hostFs proxy (the proxy binds every
-function on access, dropping `.native`), so it silently degraded to
-`path.resolve(a) === path.resolve(b)` and false-negatived on the Windows CI
-runner. A durable per-clone id avoids all of these.
+A root-commit SHA would merge two clones of the same history and is unreliable
+in shallow clones. A raw repository path is not a durable clone identity.
+Identity comes from the stored UUID; matching repository roots alone never
+unions otherwise distinct or foreign identities.
 
 ## Failing loud, not migrating
 
 soda does not write half-working migrations for schema/state changes. A workspace
 created before the identity schema has no `.sd/repo-id`; instead of a silent
-backfill, `repoIdentity` fails loud with a hint to run `sd doctor fix`.
+backfill, `repo_identity` fails loudly. Reading a legacy prefixed UUID also
+leaves the stored representation unchanged.
 
 - `sd doctor` reports a `repo-identity` check failure when `.sd` exists without an
   id.
-- `sd doctor fix` mints the id via `ensureRepoIdentity`.
-
-## Lint rule
-
-The oxlint soda-bans plugin bans `fs.realpathSync.native` and `realpathSync` calls
-across `src/`, with an override only for `src/workspace/repoIdentity.ts`. This
-prevents new code from reintroducing path- or realpath-based identity.
+- `sd doctor fix` is the explicit repair path for a missing id.

@@ -211,6 +211,7 @@ fn map_guarded<T>(
 pub struct WorkspaceStore {
     paths: WorkspacePaths,
     worktree: PathBuf,
+    repository_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -277,7 +278,13 @@ impl WorkspaceStore {
         Self {
             paths,
             worktree: worktree.into(),
+            repository_root: None,
         }
+    }
+
+    pub fn with_repository(mut self, repo_root: impl Into<PathBuf>) -> Self {
+        self.repository_root = Some(repo_root.into());
+        self
     }
 
     pub fn pending_path(&self) -> PathBuf {
@@ -1337,9 +1344,7 @@ impl WorkspaceStore {
         destination: &str,
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
-        self.mutate(timestamp, |state| {
-            workspace_ops::assign_file(state, workspace_path, destination, timestamp)
-        })
+        self.assign_files(&[workspace_path.to_owned()], destination, timestamp)
     }
 
     pub fn assign_files(
@@ -1385,6 +1390,7 @@ impl WorkspaceStore {
             ));
         }
 
+        self.validate_assign_git_paths(workspace_paths)?;
         self.mutate(timestamp, |state| {
             if let Some(source) = source {
                 let selected = state
@@ -1407,18 +1413,13 @@ impl WorkspaceStore {
             }
             let mut assigned_any = false;
             for workspace_path in workspace_paths {
-                let normalized = normalize_workspace_path(workspace_path);
-                let already_targeted =
-                    state
-                        .changelists
-                        .get(destination)
-                        .is_some_and(|changelist| {
-                            changelist.files.iter().any(|file| {
-                                normalize_workspace_path(&file.workspace_path) == normalized
-                            })
-                        });
-                workspace_ops::assign_file(state, workspace_path, destination, timestamp)?;
-                assigned_any |= !already_targeted;
+                assigned_any |= workspace_ops::assign_file_from_source(
+                    state,
+                    workspace_path,
+                    destination,
+                    source,
+                    timestamp,
+                )?;
             }
             if assigned_any {
                 if let Some(description) = description {
@@ -1427,6 +1428,54 @@ impl WorkspaceStore {
             }
             Ok(())
         })
+    }
+
+    fn validate_assign_git_paths(&self, paths: &[String]) -> Result<(), WorkspaceStoreError> {
+        let Some(root) = &self.repository_root else {
+            return Ok(());
+        };
+        let repository = GitRepository::discover(root)
+            .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?;
+        let head_paths = if repository.info().head.is_some() {
+            repository
+                .list_tree(
+                    repository
+                        .head_commit()
+                        .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?,
+                )
+                .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let index_paths = repository
+            .list_index_entries()
+            .map_err(|error| WorkspaceStoreError::Git(error.to_string()))?
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        for path in paths {
+            let relative = if Path::new(path).is_absolute() {
+                rel_repo_path(Path::new(path), root)
+            } else {
+                path.replace('\\', "/")
+            };
+            let folded = normalize_workspace_path(&relative);
+            for candidates in [&head_paths, &index_paths] {
+                let matching = candidates
+                    .iter()
+                    .filter(|candidate| normalize_workspace_path(candidate) == folded)
+                    .collect::<std::collections::BTreeSet<_>>();
+                if matching.len() > 1 {
+                    return Err(WorkspaceStoreError::Git(format!(
+                        "multiple Git paths match '{path}'"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn assign_chunk(
@@ -1813,6 +1862,262 @@ mod tests {
             before_bytes
         );
         remove_test_workspace(root);
+    }
+
+    #[test]
+    fn assign_aliases_source_selection_preserves_other_partial_owner() {
+        let (store, root) = test_store("assign-source-partial");
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened")
+            .required("open partial");
+        let mut state = store.read("seed").required("read pending");
+        workspace_ops::create_changelist(&mut state, "selected", "", "opened")
+            .required("create selected source");
+        state.changelists["selected"].files.push(opened_file());
+        let assignment = crate::chunks::ChunkAssignment {
+            head_start: 0,
+            head_lines: 1,
+            cl: DEFAULT_CHANGELIST.to_owned(),
+            sig: None,
+        };
+        state.chunk_ownership = Some(std::collections::BTreeMap::from([(
+            opened_file().depot_path,
+            vec![assignment.clone()],
+        )]));
+        sidecar::write_pending(&store.pending_path(), &state).required("seed source owners");
+        store
+            .assign_files_from_source(
+                &["src/main.rs".to_owned()],
+                "target",
+                Some("selected"),
+                "assigned",
+            )
+            .required("assign selected source");
+        let after = store.read("read").required("read assigned state");
+        let observed = (
+            after
+                .changelists
+                .iter()
+                .filter(|(_, change)| !change.files.is_empty())
+                .map(|(name, _)| name.clone())
+                .collect::<std::collections::BTreeSet<_>>(),
+            after.chunk_ownership,
+        );
+        remove_test_workspace(root);
+        assert_eq!(
+            observed,
+            (
+                std::collections::BTreeSet::from([
+                    DEFAULT_CHANGELIST.to_owned(),
+                    "target".to_owned()
+                ]),
+                Some(std::collections::BTreeMap::from([(
+                    opened_file().depot_path,
+                    vec![assignment]
+                )])),
+            )
+        );
+    }
+
+    #[test]
+    fn assign_aliases_existing_target_updates_description() {
+        let (store, root) = test_store("assign-alias-description");
+        store
+            .create_changelist("target", "", "opened")
+            .required("create target");
+        store
+            .open_file("target", opened_file(), "opened")
+            .required("open target");
+        let mut pending = store.read("read").required("read pending");
+        workspace_ops::create_changelist(&mut pending, "legacy", "", "opened")
+            .required("create legacy owner");
+        let mut alias = opened_file();
+        alias.workspace_path = r"src\main.rs".to_owned();
+        pending.changelists["legacy"].files.push(alias);
+        sidecar::write_pending(&store.pending_path(), &pending).required("seed legacy pending");
+
+        store
+            .assign_files_with_description(
+                &["src/main.rs".to_owned()],
+                "target",
+                Some("Merged ownership"),
+                "assigned",
+            )
+            .required("assign aliases");
+        let after = store.read("read").required("read assigned state");
+        let observed = (
+            after.changelists["target"].description.clone(),
+            after
+                .changelists
+                .values()
+                .flat_map(|change| change.files.iter())
+                .count(),
+        );
+        remove_test_workspace(root);
+        assert_eq!(observed, ("Merged ownership".to_owned(), 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn assign_aliases_git_collision_reports_error_and_preserves_pending() {
+        let (store, root) = test_store("assign-git-collision");
+        let git_root = root.join("repo");
+        let repository = Repository::init(&git_root).required("initialize Git fixture");
+        let blob = repository.blob(b"same bytes\n").required("write blob");
+        let mut builder = repository.treebuilder(None).required("create tree");
+        builder
+            .insert("Case.txt", blob, 0o100644)
+            .required("insert first exact Git path");
+        builder
+            .insert("case.txt", blob, 0o100644)
+            .required("insert second exact Git path");
+        let tree_id = builder.write().required("write tree");
+        let tree = repository.find_tree(tree_id).required("read tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "case collision",
+                &tree,
+                &[],
+            )
+            .required("commit fixture");
+        let store = store.with_repository(&git_root);
+        let mut file = opened_file();
+        file.workspace_path = "Case.txt".to_owned();
+        file.depot_path = "//depot/Case.txt".to_owned();
+        file.have_rev = blob.to_string();
+        store
+            .open_file(DEFAULT_CHANGELIST, file, "opened")
+            .required("open file");
+        let before = fs::read(store.pending_path()).required("read before");
+
+        let result = store
+            .assign_file("Case.txt", "target", "assigned")
+            .map_err(|e| e.to_string());
+        let after = fs::read(store.pending_path()).required("read after");
+        drop(tree);
+        drop(builder);
+        drop(repository);
+        remove_test_workspace(root);
+        assert_eq!(
+            (result, after),
+            (
+                Err("multiple Git paths match 'Case.txt'".to_owned()),
+                before
+            )
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn assign_git_identity_checks_index_and_accepts_case_only_rename() {
+        let (store, root) = test_store("assign-index-identity");
+        let git_root = root.join("repo");
+        let repository = Repository::init(&git_root).required("initialize Git fixture");
+        let blob = repository.blob(b"same bytes\n").required("write blob");
+        let mut builder = repository.treebuilder(None).required("create tree");
+        builder
+            .insert("Case.txt", blob, 0o100644)
+            .required("insert HEAD path");
+        let head_tree_id = builder.write().required("write HEAD tree");
+        let head_tree = repository
+            .find_tree(head_tree_id)
+            .required("read HEAD tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "index identity",
+                &head_tree,
+                &[],
+            )
+            .required("commit fixture");
+        builder
+            .insert("case.txt", blob, 0o100644)
+            .required("insert colliding index path");
+        let collision_tree_id = builder.write().required("write colliding tree");
+        let collision_tree = repository
+            .find_tree(collision_tree_id)
+            .required("read colliding tree");
+        let mut index = repository.index().required("open index");
+        index
+            .read_tree(&collision_tree)
+            .required("seed colliding index");
+        index.write().required("write colliding index");
+        let store = store.with_repository(&git_root);
+        let mut file = opened_file();
+        file.workspace_path = "Case.txt".to_owned();
+        file.depot_path = "//depot/Case.txt".to_owned();
+        file.have_rev = blob.to_string();
+        store
+            .open_file(DEFAULT_CHANGELIST, file, "opened")
+            .required("open file");
+        let before = fs::read(store.pending_path()).required("read before");
+        let rejected = store
+            .assign_files(&["Case.txt".to_owned()], "target", "assigned")
+            .map_err(|error| error.to_string());
+        let after_rejection = fs::read(store.pending_path()).required("read rejected pending");
+        builder
+            .remove("Case.txt")
+            .required("create case-only rename");
+        let renamed_tree_id = builder.write().required("write renamed tree");
+        let renamed_tree = repository
+            .find_tree(renamed_tree_id)
+            .required("read renamed tree");
+        index
+            .read_tree(&renamed_tree)
+            .required("seed renamed index");
+        index.write().required("write renamed index");
+        store
+            .assign_file("Case.txt", "target", "assigned")
+            .required("assign renamed file");
+        let assigned = store.read("read").required("read assigned file");
+        let observed = (
+            rejected,
+            after_rejection,
+            assigned.changelists["target"].files[0].auto,
+        );
+        drop(index);
+        drop(renamed_tree);
+        drop(collision_tree);
+        drop(head_tree);
+        drop(builder);
+        drop(repository);
+        remove_test_workspace(root);
+        assert_eq!(
+            observed,
+            (
+                Err("multiple Git paths match 'Case.txt'".to_owned()),
+                before,
+                Some(false),
+            )
+        );
+    }
+
+    #[test]
+    fn assign_git_identity_accepts_unborn_repository() {
+        let (store, root) = test_store("assign-unborn-identity");
+        let git_root = root.join("repo");
+        let repository = Repository::init(&git_root).required("initialize unborn Git fixture");
+        let store = store.with_repository(&git_root);
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened")
+            .required("open file");
+        store
+            .assign_file("src/main.rs", "target", "assigned")
+            .required("assign unborn file");
+        let assigned = store.read("read").required("read assigned file");
+        let observed = assigned.changelists["target"].files[0].auto;
+        drop(repository);
+        remove_test_workspace(root);
+        assert_eq!(observed, Some(false));
     }
 
     #[test]

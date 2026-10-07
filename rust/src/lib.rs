@@ -252,7 +252,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::chunks::ChunkView;
 use crate::dpk::DpkAction;
 use crate::journal::{
-    append_record, JournalLifecycleHook, JournalRecord, JournalStatus, UndoMetadata,
+    append_record, JournalLifecycleHook, JournalRecord, JournalStatus, RecoveryMetadata,
+    UndoMetadata,
 };
 use crate::restore::{restore_history_transaction_with_options, SnapshotRestoreInput};
 use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, ShelfMetadata};
@@ -461,6 +462,8 @@ pub enum Classification {
 #[derive(Debug, Eq, PartialEq)]
 pub struct CliOutput {
     pub stdout: String,
+    /// Supplemental diagnostics that do not replace stdout or the command exit status.
+    pub stderr: String,
     pub exit_code: u8,
 }
 
@@ -523,6 +526,7 @@ where
                     Some(USAGE_HINT),
                     started_at.elapsed().as_millis(),
                 ),
+                stderr: String::new(),
                 exit_code: COMMAND_ERROR_EXIT_CODE,
             };
         }
@@ -539,6 +543,7 @@ pub fn render_tdiff_at<P: AsRef<Path>>(
     match review_tdiff::run(args, working_dir.as_ref(), stdin_text) {
         Ok(stdout) => CliOutput {
             stdout,
+            stderr: String::new(),
             exit_code: SUCCESS_EXIT_CODE,
         },
         Err(error) => CliOutput {
@@ -548,6 +553,7 @@ pub fn render_tdiff_at<P: AsRef<Path>>(
                 None,
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
     }
@@ -562,6 +568,7 @@ pub fn render_vdiff_at<P: AsRef<Path>>(
     match review_vdiff::run(args, working_dir.as_ref(), stdin_text) {
         Ok(data) => CliOutput {
             stdout: success_envelope("vdiff", &data, started_at.elapsed().as_millis()),
+            stderr: String::new(),
             exit_code: SUCCESS_EXIT_CODE,
         },
         Err(error) => CliOutput {
@@ -571,6 +578,7 @@ pub fn render_vdiff_at<P: AsRef<Path>>(
                 None,
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
     }
@@ -610,6 +618,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                 return CliOutput {
                     stdout: crate::help::render_top_level()
                         .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
+                    stderr: String::new(),
                     exit_code: SUCCESS_EXIT_CODE,
                 };
             }
@@ -619,6 +628,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     if let Some(help) = crate::command_contract::render_help(&args) {
         return CliOutput {
             stdout: help.to_owned(),
+            stderr: String::new(),
             exit_code: SUCCESS_EXIT_CODE,
         };
     }
@@ -630,6 +640,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                 error.missing_parameter.as_deref(),
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: INVALID_INPUT_EXIT_CODE,
         };
     }
@@ -651,6 +662,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                         Some("Run sd init to initialize soda in this repository."),
                         started_at.elapsed().as_millis(),
                     ),
+                    stderr: String::new(),
                     exit_code: COMMAND_ERROR_EXIT_CODE,
                 };
             }
@@ -663,20 +675,27 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                         Some(USAGE_HINT),
                         started_at.elapsed().as_millis(),
                     ),
+                    stderr: String::new(),
                     exit_code: COMMAND_ERROR_EXIT_CODE,
                 };
             }
         }
     }
     let mut hook_journal = Vec::new();
+    let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
         is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
     }) {
-        RuntimeJournalCapture::start(repo_root.as_ref(), &args, started_at)
+        RuntimeJournalCapture::start(
+            repo_root.as_ref(),
+            &args,
+            started_at,
+            &mut start_diagnostics,
+        )
     } else {
         None
     };
-    let output = (|| -> CliOutput {
+    let mut output = (|| -> CliOutput {
         match args.as_slice() {
             [] => CliOutput {
                 stdout: format!(
@@ -684,35 +703,42 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                     crate::help::render_top_level()
                         .unwrap_or_else(|error| format!("soda: internal error: {error}\n"))
                 ),
+                stderr: String::new(),
                 exit_code: INVALID_INPUT_EXIT_CODE,
             },
             [arg] if arg == "-h" => CliOutput {
                 stdout: crate::help::render_top_level()
                     .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
+                stderr: String::new(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             [arg] if arg == "-V" => CliOutput {
                 stdout: VERSION_TEXT.to_owned(),
+                stderr: String::new(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             [command] if command == "help" => CliOutput {
                 stdout: crate::help::render_top_level()
                     .unwrap_or_else(|error| format!("soda: internal error: {error}\n")),
+                stderr: String::new(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             [command, topic] if command == "help" => match crate::help::render_command(topic) {
                 Ok(stdout) => CliOutput {
                     stdout,
+                    stderr: String::new(),
                     exit_code: SUCCESS_EXIT_CODE,
                 },
                 Err(_) => CliOutput {
                     stdout: format!("unknown topic: {topic}\n"),
+                    stderr: String::new(),
                     exit_code: INVALID_INPUT_EXIT_CODE,
                 },
             },
             [command, arg] if arg == "-h" => match crate::help::render_command_usage(command) {
                 Ok(stdout) => CliOutput {
                     stdout,
+                    stderr: String::new(),
                     exit_code: SUCCESS_EXIT_CODE,
                 },
                 Err(_) => CliOutput {
@@ -723,6 +749,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                         &format!("sd schema {command}"),
                         started_at.elapsed().as_millis(),
                     ),
+                    stderr: String::new(),
                     exit_code: INVALID_INPUT_EXIT_CODE,
                 },
             },
@@ -730,6 +757,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                 match crate::schema::run(rest, VERSION, started_at.elapsed().as_millis()) {
                     Ok(stdout) => CliOutput {
                         stdout,
+                        stderr: String::new(),
                         exit_code: SUCCESS_EXIT_CODE,
                     },
                     Err(crate::schema::SchemaError::Invalid(message)) => CliOutput {
@@ -739,6 +767,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
+                        stderr: String::new(),
                         exit_code: INVALID_INPUT_EXIT_CODE,
                     },
                 }
@@ -753,6 +782,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                 match crate::review_command::run(rest, repo_root.as_ref()) {
                     Ok(data) => CliOutput {
                         stdout: success_envelope(command, &data, started_at.elapsed().as_millis()),
+                        stderr: String::new(),
                         exit_code: SUCCESS_EXIT_CODE,
                     },
                     Err(crate::review_command::ReviewCommandError::Invalid(error)) => CliOutput {
@@ -762,6 +792,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
+                        stderr: String::new(),
                         exit_code: INVALID_INPUT_EXIT_CODE,
                     },
                     Err(crate::review_command::ReviewCommandError::InvalidSubcommand {
@@ -774,6 +805,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             Some(hint),
                             started_at.elapsed().as_millis(),
                         ),
+                        stderr: String::new(),
                         exit_code: INVALID_INPUT_EXIT_CODE,
                     },
                     Err(crate::review_command::ReviewCommandError::Failed(error)) => CliOutput {
@@ -783,6 +815,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
+                        stderr: String::new(),
                         exit_code: COMMAND_ERROR_EXIT_CODE,
                     },
                 }
@@ -802,6 +835,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                                 Some(USAGE_HINT),
                                 started_at.elapsed().as_millis(),
                             ),
+                            stderr: String::new(),
                             exit_code: COMMAND_ERROR_EXIT_CODE,
                         }
                     }
@@ -847,6 +881,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                                     started_at.elapsed().as_millis(),
                                     hook.as_ref(),
                                 ),
+                                stderr: String::new(),
                                 exit_code: SUCCESS_EXIT_CODE,
                             },
                             Err(error) => CliOutput {
@@ -856,6 +891,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                                     Some(USAGE_HINT),
                                     started_at.elapsed().as_millis(),
                                 ),
+                                stderr: String::new(),
                                 exit_code: COMMAND_ERROR_EXIT_CODE,
                             },
                         }
@@ -867,6 +903,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
+                        stderr: String::new(),
                         exit_code: INVALID_INPUT_EXIT_CODE,
                     },
                     Err(CliCommandError::Failed(error)) => CliOutput {
@@ -876,6 +913,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             Some(USAGE_HINT),
                             started_at.elapsed().as_millis(),
                         ),
+                        stderr: String::new(),
                         exit_code: COMMAND_ERROR_EXIT_CODE,
                     },
                 }
@@ -885,7 +923,13 @@ fn render_preprocessed_at<P: AsRef<Path>>(
         }
     })();
     if let Some(runtime_journal) = runtime_journal.take() {
-        runtime_journal.finish(&output, &hook_journal);
+        let journal_write_errors = runtime_journal.finish(&output, &hook_journal);
+        surface_journal_write_errors(&mut output, journal_write_errors);
+    }
+    for diagnostic in start_diagnostics {
+        output.stderr.push_str("soda: ");
+        output.stderr.push_str(&diagnostic);
+        output.stderr.push('\n');
     }
     output
 }
@@ -900,6 +944,7 @@ fn unknown_command_output(command: &str, started_at: Instant) -> CliOutput {
             &format!("sd schema {command}"),
             started_at.elapsed().as_millis(),
         ),
+        stderr: String::new(),
         exit_code: INVALID_INPUT_EXIT_CODE,
     }
 }
@@ -1019,6 +1064,7 @@ fn public_flag_error(args: &[String], flag: &str, started_at: Instant) -> CliOut
             &format!("sd schema {command}"),
             started_at.elapsed().as_millis(),
         ),
+        stderr: String::new(),
         exit_code: INVALID_INPUT_EXIT_CODE,
     }
 }
@@ -1054,6 +1100,7 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                     Some(USAGE_HINT),
                     started_at.elapsed().as_millis(),
                 ),
+                stderr: String::new(),
                 exit_code: COMMAND_ERROR_EXIT_CODE,
             }
         }
@@ -1118,6 +1165,7 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
     match result {
         Ok(data) => CliOutput {
             stdout: success_envelope("sidequest", &data, started_at.elapsed().as_millis()),
+            stderr: String::new(),
             exit_code: SUCCESS_EXIT_CODE,
         },
         Err(SidequestCommandFailure::Invalid { message, hint }) => CliOutput {
@@ -1127,6 +1175,7 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                 Some(hint),
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
         Err(SidequestCommandFailure::Failed(message)) => CliOutput {
@@ -1136,6 +1185,7 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                 Some(USAGE_HINT),
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
     }
@@ -1145,6 +1195,7 @@ fn run_doctor_command(args: &[String], repo_root: &Path, started_at: Instant) ->
     match crate::doctor::run(args, repo_root) {
         Ok(result) => CliOutput {
             stdout: success_envelope("doctor", &result.data, started_at.elapsed().as_millis()),
+            stderr: String::new(),
             exit_code: if result.failed { 1 } else { SUCCESS_EXIT_CODE },
         },
         Err(crate::doctor::DoctorError::Invalid(message)) => CliOutput {
@@ -1154,6 +1205,7 @@ fn run_doctor_command(args: &[String], repo_root: &Path, started_at: Instant) ->
                 Some(USAGE_HINT),
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
         Err(crate::doctor::DoctorError::Failed(message)) => CliOutput {
@@ -1163,6 +1215,7 @@ fn run_doctor_command(args: &[String], repo_root: &Path, started_at: Instant) ->
                 Some(USAGE_HINT),
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
     }
@@ -1172,6 +1225,7 @@ fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) ->
     match crate::config::run_cli(repo_root, args) {
         Ok(data) => CliOutput {
             stdout: success_envelope("config", &data, started_at.elapsed().as_millis()),
+            stderr: String::new(),
             exit_code: SUCCESS_EXIT_CODE,
         },
         Err(crate::config::ConfigCommandError::Invalid { message, hint }) => {
@@ -1192,6 +1246,7 @@ fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) ->
                     hint.as_deref(),
                     started_at.elapsed().as_millis(),
                 ),
+                stderr: String::new(),
                 exit_code: INVALID_INPUT_EXIT_CODE,
             }
         }
@@ -1202,6 +1257,7 @@ fn run_config_command(args: &[String], repo_root: &Path, started_at: Instant) ->
                 Some(USAGE_HINT),
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
     }
@@ -1353,24 +1409,60 @@ struct RuntimeJournalCapture {
     started_at: Instant,
     started_ts: String,
     undo: UndoMetadata,
+    journal_write_errors: Vec<String>,
 }
 
 impl RuntimeJournalCapture {
-    fn start(repo_root: &Path, args: &[String], started_at: Instant) -> Option<Self> {
-        let paths = WorkspacePaths::from_repo_root(repo_root);
-        let journal_dir = if paths.meta_path().is_file() {
-            paths.journal_dir()
+    fn start(
+        repo_root: &Path,
+        args: &[String],
+        started_at: Instant,
+        diagnostics: &mut Vec<String>,
+    ) -> Option<Self> {
+        let adopted_context =
+            match crate::workspace_init::resolve_diagnostic_repository_context(repo_root) {
+                Ok(Some(context)) if context.paths.meta_path().is_file() => Some(context),
+                Ok(_) => None,
+                Err(error) => {
+                    diagnostics.push(format!(
+                        "could not resolve diagnostic repository context: {error}"
+                    ));
+                    return None;
+                }
+            };
+        let (journal_dir, worktree, recovery) = if let Some(context) = adopted_context {
+            let recovery = runtime_recovery_metadata(
+                repo_root,
+                &context.worktree,
+                context.head.as_deref(),
+                context.reference.as_deref(),
+            );
+            (
+                context.paths.journal_dir(),
+                Some(context.worktree),
+                Some(recovery),
+            )
         } else {
-            crate::config::platform_home_dir()
-                .ok()?
-                .join(".sd")
-                .join("journal")
+            let paths = WorkspacePaths::from_repo_root(repo_root);
+            let journal_dir = if paths.meta_path().is_file() {
+                paths.journal_dir()
+            } else {
+                crate::config::platform_home_dir()
+                    .ok()?
+                    .join(".sd")
+                    .join("journal")
+            };
+            (journal_dir, None, None)
         };
         let started_ts = timestamp_now().ok()?;
         let event_id = Uuid::new_v4().to_string();
         let undo = UndoMetadata {
             eligible: Some(false),
-            reason: Some("no worktree context".to_owned()),
+            reason: Some(if worktree.is_some() {
+                "no supported undo snapshot is available".to_owned()
+            } else {
+                "no worktree context".to_owned()
+            }),
             extra: BTreeMap::from([
                 ("command".to_owned(), Value::String(args[0].clone())),
                 ("eventId".to_owned(), Value::String(event_id.clone())),
@@ -1388,27 +1480,40 @@ impl RuntimeJournalCapture {
             command: args.first().cloned().unwrap_or_default(),
             argv: args.to_vec(),
             cwd,
-            worktree: None,
+            worktree: worktree.clone(),
             pid: std::process::id(),
-            sd_version: None,
-            recovery: None,
+            sd_version: Some(VERSION.to_owned()),
+            recovery,
             undo: Some(undo.clone()),
         };
-        let _ = append_record(
+        let begin_outcome = append_record(
             &journal_dir,
             &record,
             crate::journal::JournalLimits::default(),
         );
+        let mut journal_write_errors = Vec::new();
+        if let Some(error) = begin_outcome.error.as_deref() {
+            let disposition = if begin_outcome.persisted {
+                "reported"
+            } else {
+                "failed"
+            };
+            journal_write_errors.push(format!("Begin journal write {disposition}: {error}"));
+        } else if !begin_outcome.persisted {
+            journal_write_errors
+                .push("Begin journal write failed: record was not persisted".into());
+        }
         Some(Self {
             journal_dir,
             event_id,
             started_at,
             started_ts,
             undo,
+            journal_write_errors,
         })
     }
 
-    fn finish(self, output: &CliOutput, hook_journal: &[JournalLifecycleHook]) {
+    fn finish(mut self, output: &CliOutput, hook_journal: &[JournalLifecycleHook]) -> Vec<String> {
         let status = if output.exit_code == SUCCESS_EXIT_CODE {
             JournalStatus::Ok
         } else {
@@ -1441,12 +1546,107 @@ impl RuntimeJournalCapture {
             lifecycle_hooks: (!hook_journal.is_empty()).then(|| hook_journal.to_vec()),
             undo: Some(self.undo),
         };
-        let _ = append_record(
+        let end_outcome = append_record(
             self.journal_dir,
             &record,
             crate::journal::JournalLimits::default(),
         );
+        if let Some(error) = end_outcome.error.as_deref() {
+            let disposition = if end_outcome.persisted {
+                "reported"
+            } else {
+                "failed"
+            };
+            self.journal_write_errors
+                .push(format!("End journal write {disposition}: {error}"));
+        } else if !end_outcome.persisted {
+            self.journal_write_errors
+                .push("End journal write failed: record was not persisted".into());
+        }
+        self.journal_write_errors
     }
+}
+
+fn runtime_recovery_metadata(
+    repo_root: &Path,
+    worktree: &str,
+    head: Option<&str>,
+    reference: Option<&str>,
+) -> RecoveryMetadata {
+    let mut extra = BTreeMap::from([
+        (
+            "repoRoot".to_owned(),
+            Value::String(repo_root.to_string_lossy().into_owned()),
+        ),
+        ("worktree".to_owned(), Value::String(worktree.to_owned())),
+    ]);
+    if let Some(head) = head {
+        extra.insert("head".to_owned(), Value::String(head.to_owned()));
+    }
+    if let Some(reference) = reference {
+        extra.insert("ref".to_owned(), Value::String(reference.to_owned()));
+    }
+    RecoveryMetadata {
+        attempted: Some(false),
+        reason: Some("read-only diagnostic context; no recovery was attempted".to_owned()),
+        extra,
+    }
+}
+
+fn surface_journal_write_errors(output: &mut CliOutput, errors: Vec<String>) {
+    if errors.is_empty() {
+        return;
+    }
+
+    let had_trailing_newline = output.stdout.ends_with('\n');
+    let Ok(Value::Object(mut envelope)) = serde_json::from_str(&output.stdout) else {
+        output.stderr.push_str("soda: ");
+        output.stderr.push_str(&errors.join("; "));
+        output.stderr.push('\n');
+        return;
+    };
+    let mut reported_errors = envelope
+        .remove("journalWriteErrors")
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    reported_errors.extend(errors.iter().cloned().map(Value::String));
+    envelope.insert(
+        "journalWriteErrors".to_owned(),
+        Value::Array(reported_errors),
+    );
+    match serde_json::to_string(&Value::Object(envelope)) {
+        Ok(mut serialized) => {
+            if had_trailing_newline {
+                serialized.push('\n');
+            }
+            output.stdout = serialized;
+        }
+        Err(error) => {
+            output
+                .stderr
+                .push_str("soda: could not serialize journal write diagnostics: ");
+            output.stderr.push_str(&error.to_string());
+            output.stderr.push_str("; ");
+            output.stderr.push_str(&errors.join("; "));
+            output.stderr.push('\n');
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_journal_write_errors_preserve_plain_output_and_return_stderr() {
+    let mut output = CliOutput {
+        stdout: "plain stdout\n".to_owned(),
+        stderr: String::new(),
+        exit_code: SUCCESS_EXIT_CODE,
+    };
+
+    surface_journal_write_errors(&mut output, vec!["ERROR".to_owned()]);
+
+    assert_eq!(output.stdout, "plain stdout\n");
+    assert_eq!(output.exit_code, SUCCESS_EXIT_CODE);
+    assert_eq!(output.stderr, "soda: ERROR\n");
 }
 
 const WORKSPACE_COMMANDS: &[&str] = &[
@@ -1780,6 +1980,38 @@ fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
     normalize_workspace_path(&git_relative_path(repo_root, workspace_path))
 }
 
+fn collect_git_tree_path_keys(
+    repository: &Repository,
+    tree: &git2::Tree<'_>,
+    prefix: &[u8],
+    keys: &mut BTreeSet<Vec<u8>>,
+) -> Result<(), git2::Error> {
+    for entry in tree.iter() {
+        let mut path = prefix.to_vec();
+        if !path.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(entry.name_bytes());
+        keys.insert(path.clone());
+        if entry.kind() == Some(git2::ObjectType::Tree) {
+            let subtree = repository.find_tree(entry.id())?;
+            collect_git_tree_path_keys(repository, &subtree, &path, keys)?;
+        }
+    }
+    Ok(())
+}
+
+fn matching_git_path_keys(keys: &BTreeSet<Vec<u8>>, folded: &str) -> Vec<Vec<u8>> {
+    keys.iter()
+        .filter_map(|key| {
+            std::str::from_utf8(key)
+                .ok()
+                .filter(|path| normalize_workspace_path(path) == folded)
+                .map(|_| key.clone())
+        })
+        .collect()
+}
+
 fn canonicalize_submit_paths(
     context: &WorkspaceContext,
     state: &mut PendingState,
@@ -1799,6 +2031,8 @@ fn canonicalize_submit_paths(
         .collect::<Vec<_>>();
     let repository = Repository::open(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut head_keys = None;
+    let mut index_keys = None;
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
     let statuses = repository
@@ -1838,6 +2072,89 @@ fn canonicalize_submit_paths(
             .filter(|candidate| normalize_workspace_path(candidate) == folded)
             .collect::<std::collections::BTreeSet<_>>();
         let Some(canonical) = matches.pop_first() else {
+            if file.action == "add" {
+                if head_keys.is_none() {
+                    let head_tree = repository
+                        .find_commit(head)
+                        .and_then(|commit| commit.tree())
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    let mut keys = BTreeSet::new();
+                    collect_git_tree_path_keys(&repository, &head_tree, &[], &mut keys)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    head_keys = Some(keys);
+                }
+                let matching_head_keys = matching_git_path_keys(
+                    head_keys.as_ref().ok_or_else(|| {
+                        CliCommandError::Failed(
+                            "Git HEAD path identities were not loaded".to_owned(),
+                        )
+                    })?,
+                    &folded,
+                );
+                if matching_head_keys.len() > 1 {
+                    return Err(CliCommandError::Failed(format!(
+                        "multiple Git HEAD paths match '{path}'"
+                    )));
+                }
+                if matching_head_keys.len() == 1 {
+                    if index_keys.is_none() {
+                        let index = repository
+                            .index()
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        index_keys = Some(
+                            index
+                                .iter()
+                                .map(|entry| entry.path)
+                                .collect::<BTreeSet<_>>(),
+                        );
+                    }
+                    let matching_index_keys = matching_git_path_keys(
+                        index_keys.as_ref().ok_or_else(|| {
+                            CliCommandError::Failed(
+                                "Git index path identities were not loaded".to_owned(),
+                            )
+                        })?,
+                        &folded,
+                    );
+                    if matching_index_keys.len() > 1 {
+                        return Err(CliCommandError::Failed(format!(
+                            "multiple Git index paths match '{path}'"
+                        )));
+                    }
+                    if matching_index_keys
+                        .first()
+                        .is_some_and(|index_key| *index_key != matching_head_keys[0])
+                    {
+                        return Err(CliCommandError::Failed(format!(
+                            "multiple Git paths match '{path}'"
+                        )));
+                    }
+                    let head_files = head_paths
+                        .iter()
+                        .filter(|candidate| normalize_workspace_path(candidate) == folded)
+                        .collect::<std::collections::BTreeSet<_>>();
+                    if head_files.len() == 1 {
+                        let canonical = *head_files.first().ok_or_else(|| {
+                            CliCommandError::Failed(
+                                "Git HEAD file identity was not resolved".to_owned(),
+                            )
+                        })?;
+                        let head_bytes = context
+                            .repository
+                            .read_head_worktree_form(Path::new(canonical))
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        let worktree_bytes = context
+                            .repository
+                            .read_worktree_bytes(Path::new(canonical))
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        if matches!((head_bytes, worktree_bytes), (Some(head), Some(work)) if head == work)
+                        {
+                            file.workspace_path = canonical.clone();
+                            continue;
+                        }
+                    }
+                }
+            }
             return Err(CliCommandError::Failed(format!(
                 "Git has no file matching '{path}'"
             )));
@@ -2851,7 +3168,7 @@ fn run_submit(
                     state,
                     changelist,
                     &pending_paths,
-                    &[],
+                    &pending_paths,
                     &timestamp,
                 )
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -3910,7 +4227,7 @@ fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .read(timestamp_now()?)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
         }
-        let Some((source, stored_path, _depot_path)) =
+        let Some((mut source, stored_path, _depot_path)) =
             opened_entry(&state, repo_root, &requested_path)
         else {
             return Err(CliCommandError::Invalid(format!(
@@ -3921,7 +4238,31 @@ fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             continue;
         }
         stored_paths.push(stored_path);
-        let action = if source == *target {
+        if source == *target {
+            if let Some((name, _)) = state.changelists.iter().find(|(name, change)| {
+                *name != target
+                    && change.files.iter().any(|file| {
+                        state_relative_path(repo_root, &file.workspace_path) == requested_path
+                            && !crate::workspace_ops::has_explicit_chunk_owner(
+                                &state,
+                                &file.depot_path,
+                                name,
+                            )
+                    })
+            }) {
+                source = name.clone();
+            }
+        }
+        let target_rows = state.changelists.get(target).map_or(0, |change| {
+            change
+                .files
+                .iter()
+                .filter(|file| {
+                    state_relative_path(repo_root, &file.workspace_path) == requested_path
+                })
+                .count()
+        });
+        let action = if source == *target && target_rows == 1 {
             "already"
         } else {
             "assigned"
@@ -7175,6 +7516,7 @@ mod tests {
             render(["-V"]),
             CliOutput {
                 stdout: format!("sd v{VERSION}\n"),
+                stderr: String::new(),
                 exit_code: SUCCESS_EXIT_CODE,
             }
         );
@@ -7497,6 +7839,38 @@ mod tests {
             BTreeSet::from(["src/main.rs", "src/extra.rs"])
         );
         assert!(assigned.files.iter().all(|file| file.auto == Some(false)));
+    }
+
+    #[test]
+    fn assign_aliases_reports_transfer_from_legacy_owner() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src/main.rs"), b"changed main\n").required("change main");
+        assert_success(
+            &render_at(root, ["assign", "-c", "feature", "src/main.rs"]),
+            "assign",
+        );
+        let context = crate::workspace_init::cli_workspace(root, "seed").required("open workspace");
+        let mut state = context.store.read("seed").required("read pending");
+        crate::workspace_ops::create_changelist(&mut state, "legacy", "", "seed")
+            .required("create legacy owner");
+        let mut alias = state.changelists["feature"].files[0].clone();
+        alias.workspace_path = r"src\main.rs".to_owned();
+        state.changelists["legacy"].files.push(alias);
+        crate::sidecar::write_pending(&context.store.pending_path(), &state)
+            .required("seed legacy alias");
+
+        let output = assert_success(
+            &render_at(
+                root,
+                ["assign", "-c", "feature", "-d", "Merged", "src/main.rs"],
+            ),
+            "assign",
+        );
+        assert_eq!(
+            output["data"],
+            json!([{"path": "src/main.rs", "action": "assigned", "cl": "feature", "from": "legacy"}]),
+        );
     }
 
     #[test]
@@ -8429,8 +8803,9 @@ mod tests {
             before_head: Some(first_before.clone()),
         };
         let first_args = vec!["stream".to_owned()];
-        let first_capture = RuntimeJournalCapture::start(root, &first_args, Instant::now())
-            .required("start first lifecycle journal");
+        let first_capture =
+            RuntimeJournalCapture::start(root, &first_args, Instant::now(), &mut Vec::new())
+                .required("start first lifecycle journal");
         let mut first_journal = Vec::new();
         let (_, failed_hook) = attach_lifecycle_hook(
             "stream",
@@ -8451,6 +8826,7 @@ mod tests {
         first_capture.finish(
             &CliOutput {
                 stdout: "{}".to_owned(),
+                stderr: String::new(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             &first_journal,
@@ -8469,8 +8845,9 @@ mod tests {
             ..first_dispatch
         };
         let second_args = vec!["stream".to_owned()];
-        let second_capture = RuntimeJournalCapture::start(root, &second_args, Instant::now())
-            .required("start second lifecycle journal");
+        let second_capture =
+            RuntimeJournalCapture::start(root, &second_args, Instant::now(), &mut Vec::new())
+                .required("start second lifecycle journal");
         let mut second_journal = Vec::new();
         let (_, recovered_hook) = attach_lifecycle_hook(
             "stream",
@@ -8490,6 +8867,7 @@ mod tests {
         second_capture.finish(
             &CliOutput {
                 stdout: "{}".to_owned(),
+                stderr: String::new(),
                 exit_code: SUCCESS_EXIT_CODE,
             },
             &second_journal,
@@ -13077,5 +13455,123 @@ mod tests {
             .read("verify")
             .required("read DPK rollback pending");
         assert!(rollback_pending.changelists["target"].files.is_empty());
+    }
+
+    #[test]
+    fn legacy_linked_workspace_journal_records_shared_context() {
+        use crate::workspace_paths::WorkspacePaths;
+        use git2::WorktreeAddOptions;
+
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        crate::workspace_init::initialize(root, "linked-journal-main")
+            .required("initialize linked journal main workspace");
+        let _discovered =
+            GitRepository::discover(root).required("discover linked journal main repository");
+        let git = Repository::open(root).required("open linked journal main repository");
+        let head = git
+            .head()
+            .required("read linked journal main HEAD")
+            .peel_to_commit()
+            .required("read linked journal main HEAD commit");
+        let branch = git
+            .branch("photon-transport-panel", &head, false)
+            .required("create linked journal worktree branch");
+        let branch_reference = branch.into_reference();
+        let linked_path = repository.path.join("photon-transport-panel");
+        let mut worktree_options = WorktreeAddOptions::new();
+        worktree_options.reference(Some(&branch_reference));
+        let _linked_worktree = git
+            .worktree(
+                "photon-transport-panel",
+                &linked_path,
+                Some(&worktree_options),
+            )
+            .required("create linked journal worktree");
+
+        crate::workspace_init::initialize(&linked_path, "linked-journal-linked")
+            .required("initialize linked journal shared workspace");
+        let shared_meta = WorkspacePaths::from_repo_root(root).meta_path();
+        let local_metadata_dir = linked_path.join(".sd");
+        fs::create_dir_all(&local_metadata_dir).required("create linked legacy metadata directory");
+        fs::copy(shared_meta, local_metadata_dir.join("meta.json"))
+            .required("copy shared metadata to linked legacy marker");
+
+        let status = render_at(&linked_path, ["status"]);
+        if status.exit_code != SUCCESS_EXIT_CODE {
+            return Err(std::io::Error::other(format!(
+                "status command setup failure: {}",
+                status.stdout
+            )))
+            .required("linked status command succeeds");
+        }
+
+        let authoritative_journal = WorkspacePaths::from_repo_root(root).journal_dir();
+        let journal = crate::journal::read_records(&authoritative_journal, isize::MAX);
+        if let Some(error) = journal.io_error {
+            return Err(std::io::Error::other(format!(
+                "authoritative fixture journal read failed: {error}"
+            )))
+            .required("read authoritative linked journal");
+        }
+        let observed = journal.records.iter().find_map(|record| match record {
+            JournalRecord::Begin {
+                command,
+                worktree,
+                sd_version,
+                ..
+            } if command == "status" => {
+                Some((command.clone(), worktree.clone(), sd_version.clone()))
+            }
+            _ => None,
+        });
+
+        assert_eq!(
+            observed,
+            Some((
+                "status".to_owned(),
+                Some("photon-transport-panel".to_owned()),
+                Some(env!("CARGO_PKG_VERSION").to_owned()),
+            )),
+            "linked commands must record shared workspace and worktree context"
+        );
+    }
+
+    #[test]
+    fn runtime_journal_append_failures_are_surfaced_without_replacing_command_result() {
+        use crate::workspace_paths::WorkspacePaths;
+
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        crate::workspace_init::initialize(root, "journal-write-failure")
+            .required("initialize journal failure repository");
+        let journal_dir = WorkspacePaths::from_repo_root(root).journal_dir();
+        fs::write(&journal_dir, b"fixture-owned invalid journal directory")
+            .required("create fixture-owned invalid journal directory");
+
+        let output = render_at(root, ["status"]);
+        assert_eq!(
+            output.exit_code, SUCCESS_EXIT_CODE,
+            "journal append failures must not replace the successful command result"
+        );
+        let response: Value =
+            serde_json::from_str(&output.stdout).required("parse retained status command result");
+        assert_eq!(response["ok"], Value::Bool(true));
+        let errors = response["journalWriteErrors"]
+            .as_array()
+            .required("surface journal append failures in the command output");
+        assert_eq!(
+            errors.len(),
+            2,
+            "both journal record writes must be reported"
+        );
+        assert!(errors[0]
+            .as_str()
+            .required("read Begin journal write error")
+            .contains("Begin"));
+        assert!(errors[1]
+            .as_str()
+            .required("read End journal write error")
+            .contains("End"));
     }
 }

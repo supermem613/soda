@@ -377,6 +377,15 @@ impl RepoIdentity {
     }
 }
 
+pub(crate) fn same_repo_identity(left: &str, right: &str) -> bool {
+    let left_uuid = left.strip_prefix("repo:").unwrap_or(left);
+    let right_uuid = right.strip_prefix("repo:").unwrap_or(right);
+    match (Uuid::parse_str(left_uuid), Uuid::parse_str(right_uuid)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
 impl AsRef<str> for RepoIdentity {
     fn as_ref(&self) -> &str {
         self.as_str()
@@ -571,7 +580,7 @@ fn cli_workspace_impl(
     let paths = paths_for_repository(&repository)?;
     let identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     let worktree = worktree_name(&repository)?;
-    let store = WorkspaceStore::new(paths, &worktree);
+    let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
     let profile_dir = read_optional_profile_dir(store.workspace_root());
     if let Ok(Some(profile_dir)) = profile_dir.as_ref() {
         repair_profile_sidequest_identities(profile_dir, &identity)?;
@@ -664,7 +673,7 @@ fn repair_profile_sidequest_identities_locked(
         let Ok(Some(entry_identity)) = read_repo_identity(repo_root) else {
             continue;
         };
-        if entry_identity.as_str() == current_identity.as_str() {
+        if same_repo_identity(entry_identity.as_str(), current_identity.as_str()) {
             entry.insert(
                 "repoIdentity".to_owned(),
                 Value::String(format!("repo:{}", entry_identity.as_str())),
@@ -909,6 +918,41 @@ fn worktree_name(repository: &GitRepository) -> Result<String, WorkspaceInitErro
                 ),
             })
         })
+}
+
+pub(crate) struct DiagnosticRepositoryContext {
+    pub paths: WorkspacePaths,
+    pub worktree: String,
+    pub head: Option<String>,
+    pub reference: Option<String>,
+}
+
+pub(crate) fn resolve_diagnostic_repository_context(
+    repo_root: &Path,
+) -> Result<Option<DiagnosticRepositoryContext>, WorkspaceInitError> {
+    let repository = match GitRepository::discover(repo_root) {
+        Ok(repository) => repository,
+        Err(error)
+            if matches!(
+                &error,
+                GitRepositoryError::Discover(details) if details.code == "NotFound"
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(WorkspaceInitError::Discovery(error)),
+    };
+    let info = repository.info();
+    let head = info.head.clone();
+    let reference = info.head_name.clone();
+    let paths = paths_for_repository(&repository)?;
+    let worktree = worktree_name(&repository)?;
+    Ok(Some(DiagnosticRepositoryContext {
+        paths,
+        worktree,
+        head,
+        reference,
+    }))
 }
 
 fn create_layout(paths: &WorkspacePaths, worktree_name: &str) -> Result<(), WorkspaceInitError> {

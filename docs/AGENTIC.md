@@ -321,6 +321,15 @@ sd pack <cl> -o "$STEPS/NN-slug.dpk"
 
 A bare directory argument is rejected with a hint pointing at `dir/...`; `dir/...` selects the opened files under it.
 
+Whole-file assignment moves compatible legacy aliases together into one owner.
+Other explicit chunk owners remain separate. Conflicting alias metadata or
+multiple exact Git paths with the same workspace identity cause an error before
+the pending assignment is written.
+
+An already-HEAD submit closes only verified consumed whole-file rows and does
+not create a commit. It preserves explicit owners for other chunks and
+unrelated changes, and returns the explicit already-HEAD result.
+
 This costs more bookkeeping and works against auto-discovery, so prefer the
 cumulative-snapshot loop unless you specifically need per-step isolation.
 

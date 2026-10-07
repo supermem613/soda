@@ -274,9 +274,14 @@ fn abandon_owner(
         .values()
         .filter(|entry| entry.owner.as_deref() == Some(owner))
         .filter(|entry| {
-            identity
-                .as_deref()
-                .is_none_or(|identity| entry.repo_identity.as_deref() == Some(identity))
+            identity.as_deref().is_none_or(|identity| {
+                entry
+                    .repo_identity
+                    .as_deref()
+                    .is_some_and(|entry_identity| {
+                        crate::workspace_init::same_repo_identity(entry_identity, identity)
+                    })
+            })
         })
         .map(|entry| entry.name.clone())
         .collect::<Vec<_>>();

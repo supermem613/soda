@@ -1,14 +1,24 @@
 # Journal: local event journal and recovery evidence
 
-soda records local command and recovery activity in `<repo>/.sd/journal`.
+In native workspaces, soda records local command and recovery activity in the
+main repository's `.sd/journal`. Linked checkouts route to that shared main
+workspace for both journal and report operations; resolving the route is
+read-only and does not initialize or repair workspace state.
 `sd journal` is the public inspection surface for that append-only event stream.
 The journal is local-only and never transmitted or collected. Treat it like any
 other local developer data.
+
+Journal context records the actual worktree and compiled soda version, together
+with the repository's actual HEAD and ref context. Git discovery or configuration
+errors are explicit errors, never a fallback to treating the directory as a
+non-Git workspace.
 
 `sd history` is the public history surface: the stream-first view of submitted
 work and current workspace state. `sd journal` is the lower-level view on the raw
 event timeline. Undo and redo target explicitly identified journal events; they do
 not fall back to an implicit "last event" or stack pointer.
+An event is not necessarily eligible for undo: do not promise supported undo
+without a corresponding recovery snapshot.
 
 ## Diagnostic report bundles
 
@@ -39,6 +49,13 @@ Initialized Rust workspace commands persist one begin/end pair at the public
 including failed hook outcomes, in `lifecycleHooks`. Pairing is exact once per
 captured command. Journal append failures are forensic-only and never replace
 the command output, exit code, or original error.
+
+When a journal append fails, a JSON-object command result may include an
+optional top-level `journalWriteErrors` array. For non-object output, soda emits
+the append diagnostic explicitly on stderr. The library result carries these
+supplemental diagnostics separately from stdout and the command exit status; the
+executable emits them on stderr at its IO boundary. Either path retains the
+original command result and exit status.
 
 `sd journal <event-id>` derives event detail from the command's JSON output
 preview. If a command refuses to act, the command record should emit structured

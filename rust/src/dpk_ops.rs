@@ -365,12 +365,13 @@ fn run_materialize(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsErr
         .get(changelist)
         .ok_or_else(|| DpkOpsError::Invalid(format!("changelist {changelist} is unknown")))?;
     let requested = repo_relative_path(repo_root, &options.operand)?;
+    let requested_identity = normalize_workspace_path(&requested);
     let file = changelist_state
         .files
         .iter()
         .find(|file| {
             repo_relative_path(repo_root, &file.workspace_path)
-                .map(|path| path == requested)
+                .map(|path| normalize_workspace_path(&path) == requested_identity)
                 .unwrap_or(false)
         })
         .ok_or_else(|| {
@@ -622,7 +623,8 @@ fn pack_record(
 ) -> Result<DpkRecord, DpkOpsError> {
     let action = parse_action(&file.action)?;
     let file_type = parse_file_type(&file.file_type)?;
-    let rel_path = repo_relative_path(&context.repo_root, &file.workspace_path)?;
+    let requested_path = repo_relative_path(&context.repo_root, &file.workspace_path)?;
+    let rel_path = resolve_pack_path(context, &requested_path)?;
     let depot_path = validate_depot_path(&file.depot_path)?;
     let checkout_policy = context
         .repository
@@ -719,6 +721,65 @@ fn pack_record(
     ))
 }
 
+fn resolve_pack_path(
+    context: &WorkspaceContext,
+    requested_path: &str,
+) -> Result<String, DpkOpsError> {
+    let identity = normalize_workspace_path(requested_path);
+    let repository = git2::Repository::discover(&context.repo_root)
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+
+    let head_tree = match repository.head() {
+        Ok(head) => Some(
+            head.peel_to_commit()
+                .and_then(|commit| commit.tree())
+                .map_err(|error| DpkOpsError::Failed(error.to_string()))?,
+        ),
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) => return Err(DpkOpsError::Failed(error.to_string())),
+    };
+    let mut head_matches = BTreeSet::new();
+    if let Some(tree) = head_tree {
+        tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+            if let Ok(name) = entry.name() {
+                let path = format!("{root}{name}");
+                if normalize_workspace_path(&path) == identity {
+                    head_matches.insert(path);
+                }
+            }
+            git2::TreeWalkResult::Ok
+        })
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+    }
+
+    let mut index_matches = BTreeSet::new();
+    let index = repository
+        .index()
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+    for entry in index.iter() {
+        if let Ok(path) = String::from_utf8(entry.path) {
+            if normalize_workspace_path(&path) == identity {
+                index_matches.insert(path);
+            }
+        }
+    }
+
+    if head_matches.len() > 1 {
+        return Err(DpkOpsError::Invalid(format!(
+            "ambiguous HEAD paths match {requested_path}"
+        )));
+    }
+    if index_matches.len() > 1 {
+        return Err(DpkOpsError::Invalid(format!(
+            "ambiguous index paths match {requested_path}"
+        )));
+    }
+    Ok(head_matches
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| requested_path.to_owned()))
+}
+
 fn preflight_apply(
     context: &WorkspaceContext,
     pending: &PendingState,
@@ -746,7 +807,7 @@ fn preflight_apply(
         let rel_path =
             validate_depot_path(&record.depot_path).and_then(|path| depot_to_repo_path(&path))?;
         validate_mapped_path(&record.mapped_path)?;
-        if !targets.insert(rel_path.clone()) {
+        if !targets.insert(normalize_workspace_path(&rel_path)) {
             return Err(DpkOpsError::Invalid(format!(
                 "duplicate DPK target {rel_path}"
             )));
@@ -1098,7 +1159,9 @@ fn pending_owner(pending: &PendingState, repo_root: &Path, rel_path: &str) -> Op
             .iter()
             .any(|file| {
                 repo_relative_path(repo_root, &file.workspace_path)
-                    .map(|path| path == rel_path)
+                    .map(|path| {
+                        normalize_workspace_path(&path) == normalize_workspace_path(rel_path)
+                    })
                     .unwrap_or(false)
             })
             .then(|| name.clone())
@@ -1117,7 +1180,7 @@ fn repo_relative_path(repo_root: &Path, value: &str) -> Result<String, DpkOpsErr
     } else {
         value.replace('\\', "/")
     };
-    safe_relative_path(&normalize_workspace_path(&relative))
+    safe_relative_path(&relative)
 }
 
 fn validate_depot_path(value: &str) -> Result<String, DpkOpsError> {
@@ -1360,6 +1423,236 @@ impl IntoStoreError for DpkOpsError {
 mod tests {
     use super::*;
     use crate::dpk::{decode_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+    #[cfg(windows)]
+    use crate::test_support::Required;
+
+    #[cfg(windows)]
+    struct LegacyAliasPackFixture {
+        root: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl LegacyAliasPackFixture {
+        fn new() -> std::io::Result<Self> {
+            let root = std::env::temp_dir()
+                .join(format!("soda-legacy-alias-pack-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root)?;
+            Ok(Self { root })
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for LegacyAliasPackFixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).required("remove legacy alias pack fixture");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pack_refuses_case_equivalent_head_file_and_directory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = LegacyAliasPackFixture::new()?;
+        let canonical_relative = Path::new("Case.txt");
+        let canonical_absolute = fixture.root.join(canonical_relative);
+        std::fs::write(&canonical_absolute, b"original\n")?;
+
+        let git = git2::Repository::init(&fixture.root)?;
+        let mut index = git.index()?;
+        index.add_path(canonical_relative)?;
+        index.write()?;
+        let base_tree_id = index.write_tree()?;
+        let base_tree = git.find_tree(base_tree_id)?;
+        let signature =
+            git2::Signature::now("Soda fixture", "case-equivalent-pack@example.invalid")?;
+        let original_commit_id = git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Synthetic Case.txt base",
+            &base_tree,
+            &[],
+        )?;
+        let original_blob_id = git
+            .find_commit(original_commit_id)?
+            .tree()?
+            .get_path(canonical_relative)?
+            .id();
+        drop(index);
+        drop(base_tree);
+        drop(git);
+
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .to_string();
+        crate::workspace_init::initialize(&fixture.root, timestamp.clone())?;
+        let context = crate::workspace_init::cli_workspace(&fixture.root, timestamp)?;
+
+        let git = git2::Repository::open(&fixture.root)?;
+        let inside_blob_id = git.blob(b"directory child\n")?;
+        let mut directory_builder = git.treebuilder(None)?;
+        directory_builder.insert("inside.txt", inside_blob_id, 0o100644)?;
+        let directory_tree_id = directory_builder.write()?;
+        let mut collision_builder = git.treebuilder(None)?;
+        collision_builder.insert("Case.txt", original_blob_id, 0o100644)?;
+        collision_builder.insert("case.txt", directory_tree_id, 0o040000)?;
+        let collision_tree_id = collision_builder.write()?;
+        let collision_tree = git.find_tree(collision_tree_id)?;
+        let original_commit = git.find_commit(original_commit_id)?;
+        let collision_commit_id = git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Synthetic case-equivalent file and directory",
+            &collision_tree,
+            &[&original_commit],
+        )?;
+
+        let resolved = resolve_pack_path(&context, "case.txt").map_err(|error| error.to_string());
+        let head_commit_id = git.head()?.peel_to_commit()?.id();
+        let filesystem_bytes = std::fs::read(&canonical_absolute)?;
+        assert_eq!(
+            (resolved, head_commit_id, filesystem_bytes,),
+            (
+                Err("ambiguous HEAD paths match case.txt".to_owned()),
+                collision_commit_id,
+                b"original\n".to_vec(),
+            ),
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_alias_pack_preserves_canonical_head_and_worktree(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const CANONICAL_PATH: &str = "src/features/integrations/IntegrationsContent.tsx";
+        const LOWERCASE_PATH: &str = "src/features/integrations/integrationscontent.tsx";
+        const CHANGE: &str = "photon-manual-verified";
+
+        let fixture = LegacyAliasPackFixture::new()?;
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .to_string();
+        let canonical_relative = Path::new(CANONICAL_PATH);
+        let lowercase_relative = Path::new(LOWERCASE_PATH);
+        let canonical_absolute = fixture.root.join(canonical_relative);
+        std::fs::create_dir_all(
+            canonical_absolute
+                .parent()
+                .ok_or("canonical fixture path has no parent")?,
+        )?;
+        std::fs::write(&canonical_absolute, b"base\n")?;
+
+        let git = git2::Repository::init(&fixture.root)?;
+        let mut index = git.index()?;
+        index.add_path(canonical_relative)?;
+        index.write()?;
+        let tree_id = index.write_tree()?;
+        let tree = git.find_tree(tree_id)?;
+        let signature = git2::Signature::now("Soda fixture", "legacy-alias-pack@example.invalid")?;
+        let commit_id = git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Synthetic canonical base",
+            &tree,
+            &[],
+        )?;
+        let original_blob_id = git
+            .find_commit(commit_id)?
+            .tree()?
+            .get_path(canonical_relative)?
+            .id();
+        drop(index);
+        drop(tree);
+        drop(git);
+
+        crate::workspace_init::initialize(&fixture.root, timestamp.clone())?;
+        let context = crate::workspace_init::cli_workspace(&fixture.root, timestamp.clone())?;
+
+        let lowercase_absolute = fixture.root.join(lowercase_relative);
+        std::fs::write(&lowercase_absolute, b"edited\n")?;
+        let opened_file = OpenedFile {
+            workspace_path: LOWERCASE_PATH.to_owned(),
+            depot_path: "//depot/src/features/integrations/integrationscontent.tsx".to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: original_blob_id.to_string(),
+            opened_at: timestamp.clone(),
+            auto: None,
+        };
+        let changelist = PendingChangelist {
+            description: "Legacy lowercase path fixture".to_owned(),
+            files: vec![opened_file],
+            created_at: timestamp.clone(),
+            updated_at: timestamp.clone(),
+            blocks: None,
+        };
+        context
+            .store
+            .with_pending_lock(&timestamp, move |pending| {
+                pending.changelists.insert(CHANGE.to_owned(), changelist);
+                pending.chunk_ownership = None;
+                Ok(())
+            })?;
+
+        let filesystem_bytes = std::fs::read(&lowercase_absolute)?;
+        let worktree_lowercase = context
+            .repository
+            .read_worktree_file_mode(lowercase_relative)?;
+        let worktree_canonical = context
+            .repository
+            .read_worktree_file_mode(canonical_relative)?;
+        let head_lowercase = context.repository.read_head_file_mode(lowercase_relative)?;
+        let head_canonical = context.repository.read_head_file_mode(canonical_relative)?;
+        if filesystem_bytes.as_slice() != b"edited\n" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("lowercase fixture probe did not read edited bytes: {filesystem_bytes:?}"),
+            )
+            .into());
+        }
+        if !matches!(head_canonical, GitFileMode::Regular) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("canonical HEAD probe was not regular: {head_canonical:?}"),
+            )
+            .into());
+        }
+
+        let archive_path = fixture.root.join("photon-manual-verified.dpk");
+        let arguments = vec![
+            CHANGE.to_owned(),
+            "-o".to_owned(),
+            archive_path.to_string_lossy().into_owned(),
+        ];
+        let pack_result = run("pack", &arguments, &fixture.root, None);
+        let projected_facets = match pack_result {
+            Ok(_) => {
+                let archive_bytes = std::fs::read(&archive_path)?;
+                let archive = decode_archive(&archive_bytes).map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+                })?;
+                let record = archive.manifest.records.first().ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "decoded pack archive contains no records",
+                    )
+                })?;
+                Ok((record.orig.clone(), record.changed.clone()))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        assert_eq!(
+            projected_facets,
+            Ok((Some(b"base\n".to_vec()), Some(b"edited\n".to_vec()))),
+            "legacy pack must preserve canonical HEAD and edited worktree facets; filesystem bytes via lowercase={filesystem_bytes:?}; worktree modes lowercase={worktree_lowercase:?}, canonical={worktree_canonical:?}; HEAD modes lowercase={head_lowercase:?}, canonical={head_canonical:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn path_policy_rejects_traversal_and_absolute_paths() {

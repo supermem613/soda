@@ -289,19 +289,21 @@ fn review_option_value(value: &Value) -> String {
 }
 
 fn write_output(output: soda_rs::CliOutput) -> ExitCode {
-    let exit_code = output.exit_code;
-    match io::stdout().lock().write_all(output.stdout.as_bytes()) {
-        Ok(()) => ExitCode::from(exit_code),
-        Err(_) => ExitCode::from(1),
-    }
+    write_cli_output(output, false)
 }
 
 fn write_cli_output(output: soda_rs::CliOutput, write_to_stderr: bool) -> ExitCode {
-    if !write_to_stderr {
-        return write_output(output);
-    }
     let exit_code = output.exit_code;
-    match io::stderr().lock().write_all(output.stdout.as_bytes()) {
+    let mut stderr = io::stderr().lock();
+    if stderr.write_all(output.stderr.as_bytes()).is_err() {
+        return ExitCode::from(1);
+    }
+    let stdout_write = if write_to_stderr {
+        stderr.write_all(output.stdout.as_bytes())
+    } else {
+        io::stdout().lock().write_all(output.stdout.as_bytes())
+    };
+    match stdout_write {
         Ok(()) => ExitCode::from(exit_code),
         Err(_) => ExitCode::from(1),
     }

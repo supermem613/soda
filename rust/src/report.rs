@@ -56,19 +56,35 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ReportError> {
 }
 
 fn create_report(repo_root: &Path) -> Result<Value, ReportError> {
-    let paths = WorkspacePaths::from_repo_root(repo_root);
-    let journal_dir = paths.journal_dir();
-    let journal_entries = collect_journal_entries(&journal_dir)?;
-    let last_error = derive_last_error(&journal_dir);
-    let exported_at = report_timestamp()?;
-    let repository = repo_root.to_string_lossy().into_owned();
-    let workspace_dir = paths.root().to_string_lossy().into_owned();
-    let wt_name = repo_root
+    let archive_name = repo_root
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .unwrap_or("workspace")
         .to_owned();
+    let (paths, wt_name) = match crate::workspace_init::resolve_diagnostic_repository_context(
+        repo_root,
+    )
+    .map_err(|error| {
+        ReportError::Failed(format!(
+            "report repository context discovery failed: {error}"
+        ))
+    })? {
+        Some(context) => (context.paths, context.worktree),
+        None => (
+            WorkspacePaths::from_repo_root(repo_root),
+            archive_name.clone(),
+        ),
+    };
+    let journal_dir = paths.journal_dir();
+    let journal_entries = collect_journal_entries(&journal_dir)?;
+    let last_error = derive_last_error(&journal_dir);
+    let exported_at = report_timestamp()?;
+    let repository = repo_root.to_string_lossy().into_owned();
+    let workspace_dir = paths
+        .root()
+        .to_string_lossy()
+        .replace('/', std::path::MAIN_SEPARATOR_STR);
     let manifest = report_manifest(
         &repository,
         &wt_name,
@@ -79,7 +95,7 @@ fn create_report(repo_root: &Path) -> Result<Value, ReportError> {
     );
     let output_path = std::env::temp_dir().join(format!(
         "soda-report-{}-{}.zip",
-        safe_report_name_part(&wt_name),
+        safe_report_name_part(&archive_name),
         Uuid::new_v4()
     ));
 
@@ -501,6 +517,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
 
     fn temp_repo(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("soda-rs-report-{name}-{}", Uuid::new_v4()));
@@ -572,5 +589,166 @@ mod tests {
                 if message == "report inspect requires a zip archive path"
         ));
         fs::remove_dir_all(repo_root).expect("temporary report repository can be removed");
+    }
+
+    #[test]
+    fn report_create_propagates_corrupt_git_config() -> Result<(), Box<dyn std::error::Error>> {
+        use git2::Repository;
+
+        let repo_root = temp_repo("corrupt-git-config");
+        let mut cleanup = FixtureCleanup {
+            root: repo_root.clone(),
+            archive: None,
+        };
+        drop(Repository::init(&repo_root)?);
+        fs::write(
+            repo_root.join(".git").join("config"),
+            b"not a valid Git configuration",
+        )?;
+
+        let result = run(&[String::from("create")], &repo_root);
+        if let Ok(created) = &result {
+            cleanup.archive = created
+                .get("path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+        }
+        assert!(
+            matches!(result, Err(ReportError::Failed(message)) if message.contains("config")),
+            "report creation must expose malformed Git configuration discovery errors"
+        );
+        Ok(())
+    }
+
+    struct FixtureCleanup {
+        root: PathBuf,
+        archive: Option<PathBuf>,
+    }
+
+    impl Drop for FixtureCleanup {
+        fn drop(&mut self) {
+            if let Some(archive) = &self.archive {
+                fs::remove_file(archive).required("remove report archive");
+            }
+            fs::remove_dir_all(&self.root).required("remove report fixture");
+        }
+    }
+
+    #[test]
+    fn legacy_linked_workspace_report_includes_shared_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::journal::{append_record, JournalLimits};
+        use git2::{Repository, Signature, WorktreeAddOptions};
+        use std::io;
+
+        let fixture_root = temp_repo("linked-workspace-report");
+        let mut cleanup = FixtureCleanup {
+            root: fixture_root.clone(),
+            archive: None,
+        };
+        let main_path = fixture_root.join("main");
+        fs::create_dir_all(&main_path)?;
+        let linked_path = fixture_root.join("photon-transport-panel");
+
+        let repository = Repository::init(&main_path)?;
+        let mut index = repository.index()?;
+        let tree_id = index.write_tree()?;
+        let tree = repository.find_tree(tree_id)?;
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+        repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "empty fixture",
+            &tree,
+            &[],
+        )?;
+        crate::workspace_init::initialize(&main_path, "report-fixture")?;
+
+        let head = repository.head()?.peel_to_commit()?;
+        let branch = repository.branch("photon-transport-panel", &head, false)?;
+        let branch_reference = branch.into_reference();
+        let mut worktree_options = WorktreeAddOptions::new();
+        worktree_options.reference(Some(&branch_reference));
+        let _linked_worktree = repository.worktree(
+            "photon-transport-panel",
+            &linked_path,
+            Some(&worktree_options),
+        )?;
+
+        let paths = WorkspacePaths::from_repo_root(&main_path);
+        let journal_dir = paths.journal_dir();
+        let begin = JournalRecord::Begin {
+            v: 1,
+            event_id: "legacy-pack-error".to_owned(),
+            ts: "2026-01-02T03:04:05.000Z".to_owned(),
+            command: "pack".to_owned(),
+            argv: vec!["pack".to_owned(), "photon-manual-verified".to_owned()],
+            cwd: linked_path.to_string_lossy().into_owned(),
+            worktree: Some("photon-transport-panel".to_owned()),
+            pid: std::process::id(),
+            sd_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            recovery: None,
+            undo: None,
+        };
+        let begin_outcome = append_record(&journal_dir, &begin, JournalLimits::default());
+        if !begin_outcome.persisted {
+            return Err(io::Error::other(format!(
+                "fixture journal write failed for Begin: {:?}",
+                begin_outcome.error
+            ))
+            .into());
+        }
+        let end = JournalRecord::End {
+            v: 1,
+            event_id: "legacy-pack-error".to_owned(),
+            ts: "2026-01-02T03:04:06.000Z".to_owned(),
+            status: JournalStatus::Error,
+            exit_code: Some(1),
+            duration_ms: 1000,
+            error_message: Some(
+                "src/features/integrations/integrationscontent.tsx is missing from the worktree"
+                    .to_owned(),
+            ),
+            error: None,
+            output_preview: None,
+            recovery: None,
+            lifecycle_hooks: None,
+            undo: None,
+        };
+        let end_outcome = append_record(&journal_dir, &end, JournalLimits::default());
+        if !end_outcome.persisted {
+            return Err(io::Error::other(format!(
+                "fixture journal write failed for End: {:?}",
+                end_outcome.error
+            ))
+            .into());
+        }
+
+        let created = run(&[String::from("create")], &linked_path)
+            .map_err(|error| io::Error::other(format!("report create setup failed: {error:?}")))?;
+        let archive_path = created["path"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("report create did not return an archive path"))?
+            .to_owned();
+        cleanup.archive = Some(PathBuf::from(&archive_path));
+        let inspected = run(&[String::from("inspect"), archive_path], &linked_path)
+            .map_err(|error| io::Error::other(format!("report inspect setup failed: {error:?}")))?;
+
+        let observed_workspace = created["manifest"]["workspaceDir"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("created report has no manifest.workspaceDir"))?;
+        let observed_records = created["records"]
+            .as_u64()
+            .ok_or_else(|| io::Error::other("created report has no record count"))?;
+        let observed_event = inspected["lastError"]["eventId"].as_str();
+        let expected_workspace = paths.root().to_string_lossy().into_owned();
+
+        assert_eq!(
+            (observed_workspace, observed_records, observed_event,),
+            (expected_workspace.as_str(), 1, Some("legacy-pack-error"),),
+            "linked report must include the shared journal error"
+        );
+        Ok(())
     }
 }

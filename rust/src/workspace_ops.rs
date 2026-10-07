@@ -20,6 +20,7 @@ pub enum WorkspaceOpError {
     MissingChangelist(String),
     AlreadyOpened(String),
     FileNotOpened(String),
+    ConflictingOpenedAliases(String),
     FileNotInSourceChangelist { path: String, source: String },
     AssignRequiresFiles,
     AlreadyInChangelist(String),
@@ -48,6 +49,9 @@ impl fmt::Display for WorkspaceOpError {
             }
             Self::AlreadyOpened(path) => write!(formatter, "file is already opened: {path}"),
             Self::FileNotOpened(path) => write!(formatter, "file is not opened: {path}"),
+            Self::ConflictingOpenedAliases(path) => {
+                write!(formatter, "conflicting opened aliases for '{path}'")
+            }
             Self::FileNotInSourceChangelist { path, source } => {
                 write!(
                     formatter,
@@ -363,6 +367,25 @@ pub fn remove_submitted_files_with_consumed_siblings(
         }
     }
     if !normalized_consumed_sibling_paths.is_empty() {
+        let mut protected_sibling_files = BTreeSet::new();
+        for (name, sibling) in &state.changelists {
+            if name == changelist {
+                continue;
+            }
+            for file in &sibling.files {
+                let normalized_path = normalize_workspace_path(&file.workspace_path);
+                if normalized_consumed_sibling_paths.contains(&normalized_path)
+                    && (has_explicit_chunk_owner(state, &file.depot_path, name)
+                        || has_explicit_chunk_owner(state, &file.workspace_path, name))
+                {
+                    protected_sibling_files.insert((
+                        name.clone(),
+                        normalized_path,
+                        normalize_workspace_path(&file.depot_path),
+                    ));
+                }
+            }
+        }
         let mut consumed_sibling_depot_paths = Vec::new();
         for (name, sibling) in &mut state.changelists {
             if name == changelist {
@@ -370,8 +393,14 @@ pub fn remove_submitted_files_with_consumed_siblings(
             }
             let mut removed_from_sibling = false;
             sibling.files.retain(|file| {
-                let remove = normalized_consumed_sibling_paths
-                    .contains(&normalize_workspace_path(&file.workspace_path));
+                let normalized_path = normalize_workspace_path(&file.workspace_path);
+                let protected = protected_sibling_files.contains(&(
+                    name.clone(),
+                    normalized_path.clone(),
+                    normalize_workspace_path(&file.depot_path),
+                ));
+                let remove =
+                    normalized_consumed_sibling_paths.contains(&normalized_path) && !protected;
                 if remove {
                     removed_from_sibling = true;
                     consumed_sibling_depot_paths.push((name.clone(), file.depot_path.clone()));
@@ -529,8 +558,38 @@ pub fn assign_file(
     destination: &str,
     timestamp: &str,
 ) -> Result<(), WorkspaceOpError> {
+    assign_file_from_source(state, workspace_path, destination, None, timestamp).map(|_| ())
+}
+
+pub(crate) fn has_explicit_chunk_owner(
+    state: &PendingState,
+    depot_path: &str,
+    owner: &str,
+) -> bool {
+    assignments_for(state, depot_path)
+        .iter()
+        .any(|assignment| assignment.cl == owner)
+        || state.chunk_ownership.as_ref().is_some_and(|ownership| {
+            let normalized_path = normalize_workspace_path(depot_path);
+            ownership.iter().any(|(path, assignments)| {
+                normalize_workspace_path(path) == normalized_path
+                    && assignments.iter().any(|assignment| assignment.cl == owner)
+            })
+        })
+}
+
+pub(crate) fn assign_file_from_source(
+    state: &mut PendingState,
+    workspace_path: &str,
+    destination: &str,
+    selected_source: Option<&str>,
+    timestamp: &str,
+) -> Result<bool, WorkspaceOpError> {
     let normalized_path = normalize_workspace_path(workspace_path);
     let source = state.changelists.iter().find_map(|(name, changelist)| {
+        if selected_source.is_some_and(|source| source != name) {
+            return None;
+        }
         changelist
             .files
             .iter()
@@ -540,53 +599,116 @@ pub fn assign_file(
     let Some(source) = source else {
         return Err(WorkspaceOpError::FileNotOpened(workspace_path.to_owned()));
     };
-    if source == destination {
-        return Ok(());
-    }
-
-    if !state.changelists.contains_key(destination) {
-        create_workspace_changelist(state, destination, "", timestamp)?;
-    }
-
     let file = state
         .changelists
-        .get_mut(&source)
+        .get(&source)
         .and_then(|changelist| {
             changelist
                 .files
                 .iter()
-                .position(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
-                .map(|index| changelist.files.remove(index))
+                .find(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
         })
+        .cloned()
         .ok_or_else(|| WorkspaceOpError::FileNotOpened(workspace_path.to_owned()))?;
-
-    if let Some(ownership) = state.chunk_ownership.as_mut() {
-        drop_assignments(ownership, &file.depot_path, &source);
-        if ownership.is_empty() {
-            state.chunk_ownership = None;
+    let matches_path = |candidate: &OpenedFile| {
+        normalize_workspace_path(&candidate.workspace_path) == normalized_path
+    };
+    for candidate in state
+        .changelists
+        .values()
+        .flat_map(|change| &change.files)
+        .filter(|candidate| matches_path(candidate))
+    {
+        if candidate.action != file.action
+            || candidate.file_type != file.file_type
+            || candidate.have_rev != file.have_rev
+            || normalize_workspace_path(&candidate.depot_path)
+                != normalize_workspace_path(&file.depot_path)
+        {
+            return Err(WorkspaceOpError::ConflictingOpenedAliases(
+                workspace_path.to_owned(),
+            ));
         }
     }
-
-    let mut file = file;
-    file.auto = Some(false);
-    state
+    // Explicit chunk owners are intentional, not stale whole-file aliases.
+    // Moving the selected source retains the existing assign contract.
+    let owners = state
         .changelists
-        .get_mut(&source)
-        .ok_or_else(|| WorkspaceOpError::MissingChangelist(source.clone()))?
-        .updated_at = timestamp.to_owned();
+        .iter()
+        .filter(|(name, change)| {
+            change.files.iter().any(|candidate| {
+                matches_path(candidate)
+                    && (*name == &source
+                        || *name == destination
+                        || !has_explicit_chunk_owner(state, &candidate.depot_path, name))
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect::<BTreeSet<_>>();
+    let rows = owners
+        .iter()
+        .map(|name| {
+            state.changelists[name]
+                .files
+                .iter()
+                .filter(|candidate| matches_path(candidate))
+                .count()
+        })
+        .sum::<usize>();
+    if source == destination && rows == 1 {
+        return Ok(false);
+    }
+    if !state.changelists.contains_key(destination) {
+        create_workspace_changelist(state, destination, "", timestamp)?;
+    }
+    let mut selected = state.changelists[destination]
+        .files
+        .iter()
+        .find(|candidate| matches_path(candidate))
+        .cloned()
+        .unwrap_or(file);
+    for name in &owners {
+        let change = state
+            .changelists
+            .get_mut(name)
+            .ok_or_else(|| WorkspaceOpError::MissingChangelist(name.clone()))?;
+        let removed = change
+            .files
+            .iter()
+            .filter(|candidate| matches_path(candidate))
+            .map(|candidate| candidate.depot_path.clone())
+            .collect::<Vec<_>>();
+        change.files.retain(|candidate| !matches_path(candidate));
+        change.updated_at = timestamp.to_owned();
+        if name != destination {
+            if let Some(ownership) = state.chunk_ownership.as_mut() {
+                for depot in removed {
+                    drop_assignments(ownership, &depot, name);
+                }
+            }
+        }
+    }
+    if state
+        .chunk_ownership
+        .as_ref()
+        .is_some_and(BTreeMap::is_empty)
+    {
+        state.chunk_ownership = None;
+    }
+    selected.auto = Some(false);
     state
         .changelists
         .get_mut(destination)
         .ok_or_else(|| WorkspaceOpError::MissingChangelist(destination.to_owned()))?
         .files
-        .push(file);
+        .push(selected);
     state
         .changelists
         .get_mut(destination)
         .ok_or_else(|| WorkspaceOpError::MissingChangelist(destination.to_owned()))?
         .updated_at = timestamp.to_owned();
     prune_empty_named_changelists(state);
-    Ok(())
+    Ok(true)
 }
 
 pub fn chunks_for_file(
@@ -1334,6 +1456,80 @@ mod tests {
         assert_eq!(state.changelists[DEFAULT_CHANGELIST].updated_at, "assigned");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn legacy_alias_assign_transfers_all_physical_file_owners() {
+        let (_test_repository, repository) = committed_test_repository("legacy-alias-assign");
+        let canonical_path = "src/features/integrations/IntegrationsContent.tsx";
+        let legacy_path = "src/features/integrations/integrationscontent.tsx";
+        let base_bytes = b"synthetic base content\n";
+        commit_file(&repository, canonical_path, base_bytes);
+        let worktree = repository
+            .workdir()
+            .required("test repository has a worktree");
+        let _base_bytes_through_legacy_spelling = fs::read(worktree.join(legacy_path))
+            .required("read base bytes through lowercase filesystem spelling");
+        let head = repository.head().required("read tracked blob HEAD");
+        let commit = head.peel_to_commit().required("find tracked blob commit");
+        let tree = commit.tree().required("read tracked blob tree");
+        let tracked_blob = tree
+            .get_path(Path::new(canonical_path))
+            .required("find tracked file blob")
+            .id()
+            .to_string();
+
+        let mut state = default_pending_state("opened");
+        create_changelist(
+            &mut state,
+            "photon-manual-verified",
+            "Verified manually",
+            "opened",
+        )
+        .required("create photon manual verified changelist");
+
+        let mut canonical_file = file(canonical_path, &format!("//depot/{canonical_path}"));
+        canonical_file.have_rev = tracked_blob.clone();
+        state
+            .changelists
+            .get_mut(DEFAULT_CHANGELIST)
+            .required("default changelist")
+            .files
+            .push(canonical_file);
+
+        let mut legacy_file = file(legacy_path, &format!("//depot/{legacy_path}"));
+        legacy_file.have_rev = tracked_blob;
+        state
+            .changelists
+            .get_mut("photon-manual-verified")
+            .required("photon manual verified changelist")
+            .files
+            .push(legacy_file);
+
+        assign_file(
+            &mut state,
+            canonical_path,
+            "imessage-owner-controls-verified",
+            "assigned",
+        )
+        .required("assign canonical file");
+
+        let owners = state
+            .changelists
+            .iter()
+            .filter(|(_, changelist)| {
+                changelist.files.iter().any(|opened| {
+                    opened.workspace_path == canonical_path || opened.workspace_path == legacy_path
+                })
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            owners,
+            BTreeSet::from(["imessage-owner-controls-verified".to_owned()]),
+            "legacy physical file must have one whole-file owner"
+        );
+    }
+
     #[test]
     fn assign_file_same_changelist_is_a_no_op() {
         let mut state = state();
@@ -1350,6 +1546,110 @@ mod tests {
             .required("assign already placed file");
 
         assert_eq!(state, before);
+    }
+
+    #[test]
+    fn assign_aliases_already_targeted_converges_to_one_manual_owner() {
+        let mut state = state();
+        create_changelist(&mut state, "target", "", "opened").required("create target");
+        open_file(
+            &mut state,
+            "target",
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open target");
+        create_changelist(&mut state, "legacy", "", "opened").required("create legacy owner");
+        state.changelists["legacy"]
+            .files
+            .push(file(r"src\main.rs", "//depot/src/main.rs"));
+
+        assign_file(&mut state, "src/main.rs", "target", "assigned").required("assign aliases");
+        let rows = state
+            .changelists
+            .iter()
+            .flat_map(|(name, change)| {
+                change
+                    .files
+                    .iter()
+                    .map(move |file| (name.clone(), file.clone()))
+            })
+            .collect::<Vec<_>>();
+        let mut expected = file("src/main.rs", "//depot/src/main.rs");
+        expected.auto = Some(false);
+        assert_eq!(rows, vec![("target".to_owned(), expected)]);
+    }
+
+    #[test]
+    fn assign_aliases_preserves_other_explicit_chunk_owner() {
+        let mut state = state();
+        let opened = file("src/main.rs", "//depot/src/main.rs");
+        open_file(&mut state, DEFAULT_CHANGELIST, opened.clone(), "opened")
+            .required("open default");
+        create_changelist(&mut state, "legacy", "", "opened").required("create legacy owner");
+        state.changelists["legacy"]
+            .files
+            .push(file(r"src\main.rs", "//depot/src/main.rs"));
+        create_changelist(&mut state, "partial", "", "opened").required("create partial owner");
+        state.changelists["partial"].files.push(opened.clone());
+        let assignments = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 0,
+                head_lines: 1,
+                cl: "partial".to_owned(),
+                sig: None,
+            }],
+        )]));
+        state.chunk_ownership = assignments.clone();
+
+        assign_file(&mut state, "src/main.rs", "target", "assigned").required("assign aliases");
+        let owners = state
+            .changelists
+            .iter()
+            .filter(|(_, change)| !change.files.is_empty())
+            .map(|(name, _)| name.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            (
+                owners,
+                state.chunk_ownership,
+                state.changelists["partial"].files.clone()
+            ),
+            (
+                BTreeSet::from(["partial".to_owned(), "target".to_owned()]),
+                assignments,
+                vec![opened]
+            ),
+        );
+    }
+
+    #[test]
+    fn assign_aliases_conflicting_metadata_reports_error_and_preserves_state() {
+        let mut state = state();
+        open_file(
+            &mut state,
+            DEFAULT_CHANGELIST,
+            file("src/main.rs", "//depot/src/main.rs"),
+            "opened",
+        )
+        .required("open default");
+        create_changelist(&mut state, "legacy", "", "opened").required("create legacy owner");
+        let mut legacy = file(r"src\main.rs", "//depot/src/main.rs");
+        legacy.have_rev = "different-base".to_owned();
+        state.changelists["legacy"].files.push(legacy);
+        let before = state.clone();
+
+        let result = assign_file(&mut state, "src/main.rs", "target", "assigned")
+            .map_err(|error| error.to_string());
+        // Conflicting base metadata must be reported before ownership is changed.
+        assert_eq!(
+            (result, state),
+            (
+                Err("conflicting opened aliases for 'src/main.rs'".to_owned()),
+                before
+            ),
+        );
     }
 
     #[test]

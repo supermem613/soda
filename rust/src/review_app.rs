@@ -188,6 +188,7 @@ impl ReviewApp {
             WorkspacePaths::new(&self.options.workspace_dir),
             &self.options.wt_name,
         )
+        .with_repository(&self.options.repo_root)
     }
 
     fn authorize(&self, store: &WorkspaceStore) -> Result<(), String> {

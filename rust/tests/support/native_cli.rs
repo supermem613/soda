@@ -21,4 +21,5 @@ pub(super) fn expected(text: &str) -> String {
         .fold(text.to_owned(), |text, change| {
             text.replace(&change.before, &change.after)
         })
+        .replace("0.50.4", env!("CARGO_PKG_VERSION"))
 }

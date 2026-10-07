@@ -212,7 +212,14 @@ fn finish(
         let matches = crate::workspace_init::try_repo_identity(caller)
             .ok()
             .flatten()
-            .is_some_and(|identity| entry.repo_identity.as_deref() == Some(identity.as_str()));
+            .is_some_and(|identity| {
+                entry
+                    .repo_identity
+                    .as_deref()
+                    .is_some_and(|entry_identity| {
+                        crate::workspace_init::same_repo_identity(entry_identity, identity.as_str())
+                    })
+            });
         if !matches {
             return Err(no_such_sidequest(&name));
         }
@@ -630,7 +637,14 @@ fn finish_batch(
     let mut names = registry
         .sidequests
         .values()
-        .filter(|entry| entry.repo_identity.as_deref() == Some(identity.as_str()))
+        .filter(|entry| {
+            entry
+                .repo_identity
+                .as_deref()
+                .is_some_and(|entry_identity| {
+                    crate::workspace_init::same_repo_identity(entry_identity, identity.as_str())
+                })
+        })
         .filter(|entry| {
             options
                 .owner
