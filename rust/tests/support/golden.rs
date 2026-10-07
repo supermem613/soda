@@ -218,12 +218,7 @@ impl GoldenRepo {
         if self.cwd.join(".sd").join("meta.json").is_file() {
             return;
         }
-        let init = self.invoke(&["init"]);
-        assert_eq!(
-            init.status, 0,
-            "golden auto-init failed\nstdout:\n{}\nstderr:\n{}",
-            init.stdout, init.stderr
-        );
+        soda_rs::lifecycle::init(&self.cwd, &[]).expect("initialize golden fixture");
     }
 
     fn invoke(&self, args: &[&str]) -> RunResult {
