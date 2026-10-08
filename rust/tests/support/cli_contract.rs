@@ -34,7 +34,7 @@ struct ReferencePaths {
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(requires_repo: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!(
             "soda-cli-contract-{}-{}",
@@ -46,43 +46,45 @@ impl Fixture {
         fs::create_dir(base.join("repo")).expect("create isolated CLI cwd");
         fs::write(base.join("home").join("empty.gitconfig"), "")
             .expect("write isolated Git config");
-        let repository = Repository::init_opts(
-            base.join("repo"),
-            RepositoryInitOptions::new().initial_head("main"),
-        )
-        .expect("initialize CLI fixture repository");
-        let mut config = repository.config().expect("open CLI fixture configuration");
-        config
-            .set_str("user.name", "Soda Contract")
-            .expect("set fixture name");
-        config
-            .set_str("user.email", "soda-contract@example.invalid")
-            .expect("set fixture email");
-        config
-            .set_str("core.autocrlf", "false")
-            .expect("set fixture checkout form");
-        let tree_id = repository
-            .index()
-            .expect("open fixture index")
-            .write_tree()
-            .expect("write fixture tree");
-        let tree = repository.find_tree(tree_id).expect("open fixture tree");
-        let signature = Signature::new(
-            "Soda Contract",
-            "soda-contract@example.invalid",
-            &Time::new(1_700_000_000, 0),
-        )
-        .expect("create fixture signature");
-        repository
-            .commit(
-                Some("HEAD"),
-                &signature,
-                &signature,
-                "CLI contract base",
-                &tree,
-                &[],
+        if requires_repo {
+            let repository = Repository::init_opts(
+                base.join("repo"),
+                RepositoryInitOptions::new().initial_head("main"),
             )
-            .expect("commit fixture base");
+            .expect("initialize CLI fixture repository");
+            let mut config = repository.config().expect("open CLI fixture configuration");
+            config
+                .set_str("user.name", "Soda Contract")
+                .expect("set fixture name");
+            config
+                .set_str("user.email", "soda-contract@example.invalid")
+                .expect("set fixture email");
+            config
+                .set_str("core.autocrlf", "false")
+                .expect("set fixture checkout form");
+            let tree_id = repository
+                .index()
+                .expect("open fixture index")
+                .write_tree()
+                .expect("write fixture tree");
+            let tree = repository.find_tree(tree_id).expect("open fixture tree");
+            let signature = Signature::new(
+                "Soda Contract",
+                "soda-contract@example.invalid",
+                &Time::new(1_700_000_000, 0),
+            )
+            .expect("create fixture signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "CLI contract base",
+                    &tree,
+                    &[],
+                )
+                .expect("commit fixture base");
+        }
         Self(base)
     }
 }
@@ -151,8 +153,9 @@ pub fn assert_group(group: &str) {
         !cases.is_empty(),
         "reference must execute the {group} corpus"
     );
+    let requires_repo = group != "help";
     for case in cases {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new(requires_repo);
         let home = fixture.0.join("home");
         let config = home.join("empty.gitconfig");
         let make_command = || {
@@ -168,8 +171,10 @@ pub fn assert_group(group: &str) {
                 .env("GIT_TERMINAL_PROMPT", "0");
             command
         };
-        soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
-            .expect("initialize Rust CLI fixture");
+        if requires_repo {
+            soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
+                .expect("initialize Rust CLI fixture");
+        }
         let actual = make_command()
             .args(&case.args)
             .output()

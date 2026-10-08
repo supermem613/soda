@@ -564,8 +564,9 @@ cargo xtask ci
 catalogs, and the native semantic-lint baseline. Core build and test tools need
 Rust and Git, not Node or npm. Generated browser behavior tests use the
 Rust-written Boa engine as a development-only dependency.
-Golden and CLI-contract fixture setup use the native initialization service; each
-command under test still runs through the executable.
+Golden and repository-dependent CLI-contract fixture setup use the native
+initialization service. Help cases use isolated directories without Git or Soda
+initialization. Each command under test still runs through the executable.
 
 On Windows, `build.cmd` builds the release binary. `test.cmd` runs all workspace
 tests and forwards extra arguments to Cargo. `install.cmd` installs `sd.exe`.
