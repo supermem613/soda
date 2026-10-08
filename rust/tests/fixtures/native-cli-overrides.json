@@ -1,6 +1,14 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, the default push.blocked config entry, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, the default push.blocked config entry, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard.",
   "replacements": [
+    {
+      "before": "Usage: sd doctor [options] [command]",
+      "after": "Usage: sd doctor [options] [fix]"
+    },
+    {
+      "before": "\"error\":\"soda: too many arguments for 'doctor'. Expected 0 arguments but got 1.\",\"hint\":\"Run 'sd help' for usage.\",\"schema\":\"sd schema doctor\"",
+      "after": "\"error\":\"soda: usage: sd doctor [fix]\",\"hint\":\"Run 'sd help' for usage.\""
+    },
     {
       "before": "Self-update: git pull, npm install, and rebuild sd",
       "after": "Self-update: sync and rebuild the Rust sd binary"

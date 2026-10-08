@@ -1067,7 +1067,7 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
     let exclude = context
         .repository
         .info()
-        .git_dir
+        .common_git_dir
         .join("info")
         .join("exclude");
     let contents = fs::read_to_string(&exclude).unwrap_or_default();
@@ -1871,7 +1871,7 @@ fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
             name: "phantom-dirty",
             ok: false,
             detail: format!("{} phantom-dirty working-tree path(s)", paths.len()),
-            hint: Some("run `sd doctor fix` to restore them from HEAD".to_owned()),
+            hint: Some("run `sd doctor fix` to refresh their index stat data".to_owned()),
             records: paths
                 .iter()
                 .map(|path| {
@@ -1897,11 +1897,14 @@ fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
     let mut records = Vec::new();
     let mut unresolved = 0;
     for path in paths {
-        match context.repository.checkout_path(head, Path::new(&path)) {
+        match context
+            .repository
+            .refresh_phantom_path(head, Path::new(&path))
+        {
             Ok(()) => records.push(fixed_record(
                 "phantom-dirty",
                 Some("phantom-dirty"),
-                "restored a phantom-dirty working-tree file from HEAD",
+                "refreshed phantom index stat data and verified clean working-tree status",
                 "restored",
                 Some(Path::new(&path)),
                 "restored",

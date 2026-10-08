@@ -4,8 +4,14 @@
       "path": [
         "doctor"
       ],
-      "help": "Usage: sd doctor [options] [command]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -h   display help for command\n\nCommands:\n  fix  Repair safe workspace issues, including stale unreachable undo residue\n",
-      "arguments": []
+      "help": "Usage: sd doctor [options] [fix]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -h   display help for command\n\nCommands:\n  fix  Repair safe workspace issues, including stale unreachable undo residue\n",
+      "arguments": [
+        {
+          "name": "fix",
+          "required": false,
+          "variadic": false
+        }
+      ]
     },
     {
       "path": [

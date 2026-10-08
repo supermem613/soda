@@ -3287,6 +3287,125 @@ impl GitRepository {
         Ok(())
     }
 
+    pub(crate) fn refresh_phantom_path(
+        &self,
+        target: Oid,
+        path: &Path,
+    ) -> Result<(), GitRepositoryError> {
+        validate_repository_relative_path(path)?;
+        let index_path = self._repository.path().join("index");
+        let lock_path = self._repository.path().join("index.lock");
+        // Hold Git's writer lock from the initial read through atomic publication.
+        let mut lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|error| index_file_error(&lock_path, error))?;
+        let publish = (|| {
+            let bytes =
+                std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
+            lock.write_all(&bytes)
+                .map_err(|error| index_file_error(&lock_path, error))?;
+            drop(lock);
+            self.refresh_locked_phantom_index(target, path, &lock_path)?;
+            std::fs::rename(&lock_path, &index_path)
+                .map_err(|error| index_file_error(&index_path, error))
+        })();
+        if let Err(error) = publish {
+            std::fs::remove_file(&lock_path).map_err(|cleanup| {
+                GitRepositoryError::Index(GitErrorDetails {
+                    code: "PhantomRefreshCleanup".to_owned(),
+                    message: format!(
+                        "{error}; could not remove owned index lock {}: {cleanup}",
+                        lock_path.display()
+                    ),
+                })
+            })?;
+            return Err(error);
+        }
+        let persisted = Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if persisted
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+            .id()
+            != target
+        {
+            return Err(index_input_error("HEAD changed during phantom repair"));
+        }
+        if persisted
+            .status_file(path)
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?
+            != LibgitStatus::CURRENT
+        {
+            return Err(index_input_error(
+                "phantom path remains modified after stat refresh",
+            ));
+        }
+        Ok(())
+    }
+
+    fn refresh_locked_phantom_index(
+        &self,
+        target: Oid,
+        path: &Path,
+        lock_path: &Path,
+    ) -> Result<(), GitRepositoryError> {
+        // Keep a rejected refresh out of the caller's shared in-memory index.
+        let repository = Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let head = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        if head.id() != target {
+            return Err(index_input_error("HEAD changed before phantom repair"));
+        }
+        let tree = head
+            .tree()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let tree_entry = tree
+            .get_path(path)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index = git2::Index::open(lock_path)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        repository
+            .set_index(&mut index)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let original = index
+            .get_path(path, 0)
+            .ok_or_else(|| index_input_error("phantom path has no stage-zero index entry"))?;
+        if (1..=3).any(|stage| index.get_path(path, stage).is_some())
+            || original.id != tree_entry.id()
+            || original.mode != tree_entry.filemode() as u32
+        {
+            return Err(index_input_error("phantom path index differs from HEAD"));
+        }
+        index
+            .add_path(path)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut refreshed = index
+            .get_path(path, 0)
+            .ok_or_else(|| index_input_error("phantom refresh produced no index entry"))?;
+        if refreshed.id != original.id
+            || refreshed.mode != original.mode
+            || refreshed.path != original.path
+        {
+            return Err(index_input_error(
+                "phantom path changed during stat refresh",
+            ));
+        }
+        refreshed.flags = original.flags;
+        refreshed.flags_extended = original.flags_extended;
+        index
+            .add(&refreshed)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
     pub fn restore_head(
         &self,
         head: &str,
@@ -5019,6 +5138,17 @@ fn index_input_error(message: &str) -> GitRepositoryError {
     GitRepositoryError::Index(GitErrorDetails {
         code: "InvalidPath".to_owned(),
         message: message.to_owned(),
+    })
+}
+
+fn index_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
+    GitRepositoryError::Index(GitErrorDetails {
+        code: if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "Locked".to_owned()
+        } else {
+            format!("{:?}", error.kind())
+        },
+        message: format!("{}: {error}", path.display()),
     })
 }
 
@@ -13266,6 +13396,111 @@ mod tests {
             fs::read_to_string(test_repository.path().join("tracked.txt"))
                 .required("read worktree after missing checkout target"),
             before_contents
+        );
+    }
+
+    #[test]
+    fn refresh_phantom_path_preserves_real_and_staged_changes_on_rejection() {
+        let (test_repository, repository) = committed_test_repository("phantom-refresh-edits");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read phantom HEAD")
+            .target()
+            .required("phantom HEAD has a target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let index_path = repository.path().join("index");
+        let before_index = fs::read(&index_path).required("read initial index bytes");
+        fs::write(test_repository.path().join("tracked.txt"), "real edit")
+            .required("write real edit");
+
+        let error = discovered
+            .refresh_phantom_path(target, Path::new("tracked.txt"))
+            .required_err("real edit must be rejected");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Index(details)
+                if details.message == "phantom path changed during stat refresh"
+        ));
+        assert_eq!(
+            fs::read(&index_path).required("read index after rejected real edit"),
+            before_index
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read retained real edit"),
+            "real edit"
+        );
+        let repository = Repository::open(test_repository.path()).required("reopen repository");
+        let mut index = repository.index().required("read staged edit index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage real edit");
+        index.write().required("persist staged edit");
+        let staged_index = fs::read(&index_path).required("read staged index bytes");
+        fs::write(test_repository.path().join("tracked.txt"), "later edit")
+            .required("write later edit");
+
+        let error = discovered
+            .refresh_phantom_path(target, Path::new("tracked.txt"))
+            .required_err("staged edit must be rejected");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Index(details)
+                if details.message == "phantom path index differs from HEAD"
+        ));
+        assert_eq!(
+            fs::read(&index_path).required("read retained staged index bytes"),
+            staged_index
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read retained later edit"),
+            "later edit"
+        );
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen rejected repository")
+                .status_file(Path::new("tracked.txt"))
+                .required("read retained edit status"),
+            git2::Status::INDEX_MODIFIED | git2::Status::WT_MODIFIED
+        );
+    }
+
+    #[test]
+    fn refresh_phantom_path_preserves_index_when_write_is_locked() {
+        let (test_repository, repository) = committed_test_repository("phantom-refresh-lock");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read locked refresh HEAD")
+            .target()
+            .required("locked refresh HEAD has a target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let index_path = repository.path().join("index");
+        let before_index = fs::read(&index_path).required("read locked refresh index bytes");
+        let lock_path = repository.path().join("index.lock");
+        fs::write(&lock_path, "test owns this lock").required("create index writer lock");
+
+        let error = discovered
+            .refresh_phantom_path(target, Path::new("tracked.txt"))
+            .required_err("locked index must report refresh failure");
+        assert!(matches!(
+            error,
+            GitRepositoryError::Index(details) if details.code == "Locked"
+        ));
+        assert_eq!(
+            fs::read(&index_path).required("read unchanged locked index"),
+            before_index
+        );
+        assert_eq!(
+            fs::read_to_string(&lock_path).required("read retained writer lock"),
+            "test owns this lock"
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("tracked.txt"))
+                .required("read retained locked refresh file"),
+            "committed"
         );
     }
 

@@ -617,6 +617,101 @@ fn invalid_assign_fails_before_durable_state_mutation() {
 }
 
 #[test]
+fn invalid_doctor_inputs_preserve_worktree_and_workspace() {
+    let repo = StateRepo::new();
+    require_ok(repo.run_sd(&["init"]), "init");
+    repo.write("tracked.txt", "keep this edit\n");
+    let before = repo.durable_state();
+    for (args, error) in [
+        (vec!["doctor", "bogus"], "soda: usage: sd doctor [fix]"),
+        (
+            vec!["doctor", "fix", "extra"],
+            "soda: too many arguments for 'doctor'. Expected 1 arguments but got 2.",
+        ),
+    ] {
+        let result = repo.run_sd(&args);
+        let envelope = parse_json(&result.stdout);
+        assert_eq!(result.status, 1, "invalid doctor input must fail");
+        assert_eq!(envelope["ok"], false, "invalid input must report failure");
+        assert_eq!(envelope["error"], error, "invalid input diagnostic");
+        assert_eq!(
+            repo.durable_state(),
+            before,
+            "invalid doctor input must preserve workspace state and HEAD"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.cwd.join("tracked.txt")).expect("read retained doctor edit"),
+            "keep this edit\n",
+            "invalid doctor input must preserve worktree content"
+        );
+    }
+}
+
+#[test]
+fn doctor_fix_executes_recommended_repairs_and_preserves_real_edits() {
+    let repo = StateRepo::new();
+    let repository = Repository::open(&repo.cwd).expect("open doctor repair repository");
+    commit_path(
+        &repository,
+        "real-edit.txt",
+        "original\n",
+        "doctor repair base\n",
+    );
+    require_ok(repo.run_sd(&["init"]), "init");
+    // A metadata repair also restores excludes, hiding this fixture's targeted repair record.
+    let meta_path = repo.cwd.join(".sd").join("meta.json");
+    let mut meta =
+        parse_json(&fs::read_to_string(&meta_path).expect("read doctor fixture metadata"));
+    meta["repoPath"] = json!(repo.cwd);
+    fs::write(
+        meta_path,
+        serde_json::to_vec(&meta).expect("serialize doctor fixture metadata"),
+    )
+    .expect("keep doctor fixture metadata consistent with its repository path");
+    let exclude = repository.path().join("info").join("exclude");
+    fs::write(&exclude, "# retained exclude comment\n")
+        .expect("remove the workspace exclude to reproduce a recorded doctor finding");
+    repo.write("real-edit.txt", "keep this edit\n");
+    let head = repo.head();
+
+    let diagnosis = parse_json(&repo.run_sd(&["doctor"]).stdout);
+    let issues = diagnosis["data"]
+        .as_array()
+        .expect("doctor diagnosis must contain health records");
+    assert!(
+        issues.iter().any(|record| {
+            record["issueKind"] == "workspace-exclude" && record["action"] == "run `sd doctor fix`"
+        }),
+        "fixture must reproduce the recorded workspace-exclude diagnosis\n{diagnosis}"
+    );
+
+    let repair = require_ok(repo.run_sd(&["doctor", "fix"]), "doctor fix");
+    let repaired = parse_json(&repair.stdout);
+    let records = repaired["data"]
+        .as_array()
+        .expect("doctor fix must contain repair records");
+    assert!(
+        records.iter().any(|record| {
+            record["recordType"] == "fix"
+                && record["issueKind"] == "workspace-exclude"
+                && record["ok"] == true
+        }),
+        "the recommended command must report the workspace repair\n{repaired}"
+    );
+    assert_eq!(
+        fs::read_to_string(exclude).expect("read repaired workspace exclude"),
+        "# retained exclude comment\n/.sd/\n",
+        "doctor fix must restore the workspace exclude and retain existing content"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.cwd.join("real-edit.txt")).expect("read retained real edit"),
+        "keep this edit\n",
+        "doctor fix must preserve real content changes"
+    );
+    assert_eq!(repo.head(), head, "doctor fix must preserve HEAD");
+}
+
+#[test]
 fn status_file_types_preserve_opened_types_from_fixture() {
     let repo = StateRepo::new();
     require_ok(repo.run_sd(&["init"]), "init");

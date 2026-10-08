@@ -36,6 +36,8 @@ filesystem invariants and no more:
 
 1. **Local git exclude** — `/.sd/` is listed in the clone's `.git/info/exclude`
    (not the shared `.gitignore`), so collaborators are not forced to adopt soda.
+   Linked worktrees use the common Git directory's `info/exclude`, including
+   doctor audit and repair, rather than private worktree metadata.
 2. **Windows Hidden on the root only** — on Windows, the real `.sd` directory
    gets `FILE_ATTRIBUTE_HIDDEN`, matching git's top-level `.git` hide behavior.
    Contents are not recursively marked; SYSTEM is never set; Hidden is never

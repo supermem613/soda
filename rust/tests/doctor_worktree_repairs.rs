@@ -1,0 +1,340 @@
+use git2::{IndexAddOption, Oid, Repository, RepositoryInitOptions, Signature, Status};
+use serde_json::{json, Value};
+use soda_rs::git_engine::GitRepository;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use uuid::Uuid;
+
+const TRACKED: &str = "tracked.json";
+const CONTENT: &[u8] = b"{\n  \"setting\": true\n}\n";
+
+struct DoctorRepo {
+    root: PathBuf,
+    main: PathBuf,
+    home: PathBuf,
+}
+
+impl DoctorRepo {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("soda-doctor-repairs-{}", Uuid::new_v4()));
+        let main = root.join("main");
+        let home = root.join("home");
+        fs::create_dir_all(&home).expect("create isolated doctor home");
+        fs::write(home.join("empty.gitconfig"), "").expect("write isolated Git config");
+        let repository =
+            Repository::init_opts(&main, RepositoryInitOptions::new().initial_head("main"))
+                .expect("initialize doctor repository");
+        repository
+            .config()
+            .expect("open doctor Git config")
+            .set_bool("core.autocrlf", true)
+            .expect("set measured autocrlf policy");
+        fs::write(main.join(".gitattributes"), "* text=auto eol=lf\n")
+            .expect("write measured text attributes");
+        fs::write(main.join(TRACKED), CONTENT).expect("write tracked fixture");
+        fs::write(main.join("real-edit.txt"), "original\n").expect("write real-edit fixture");
+        let mut index = repository.index().expect("open fixture index");
+        index
+            .add_all(["*"], IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        index.write().expect("persist fixture index");
+        let tree = repository
+            .find_tree(index.write_tree().expect("write fixture tree"))
+            .expect("read fixture tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").expect("fixture signature");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
+            .expect("commit fixture");
+        let fixture = Self { root, main, home };
+        fixture.adopt(&fixture.main);
+        fixture
+    }
+
+    fn run_sd(&self, cwd: &Path, args: &[&str]) -> Output {
+        let config = self.home.join("empty.gitconfig");
+        Command::new(env!("CARGO_BIN_EXE_sd"))
+            .current_dir(cwd)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("LOCALAPPDATA", &self.home)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_SYSTEM", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()
+            .expect("invoke doctor fixture CLI")
+    }
+
+    fn adopt(&self, cwd: &Path) {
+        require_ok(self.run_sd(cwd, &["init"]));
+        // Keep metadata spelling consistent so unrelated repair cannot consume the exclude finding.
+        let meta_path = self.main.join(".sd").join("meta.json");
+        let mut meta: Value =
+            serde_json::from_slice(&fs::read(&meta_path).expect("read fixture metadata"))
+                .expect("parse fixture metadata");
+        meta["repoPath"] = json!(cwd);
+        fs::write(
+            meta_path,
+            serde_json::to_vec(&meta).expect("serialize fixture metadata"),
+        )
+        .expect("write consistent fixture metadata");
+    }
+
+    fn linked_worktree(&self) -> PathBuf {
+        let linked = self.root.join("linked");
+        let repository = GitRepository::discover(&self.main).expect("discover fixture repository");
+        repository
+            .worktree_add_detached(&linked, head(&self.main))
+            .expect("create disposable linked worktree");
+        self.adopt(&linked);
+        linked
+    }
+
+    fn seed_phantom(&self) {
+        let repository = Repository::open(&self.main).expect("open phantom repository");
+        let crlf = std::str::from_utf8(CONTENT)
+            .expect("fixture is UTF-8")
+            .replace('\n', "\r\n");
+        fs::write(self.main.join(TRACKED), &crlf).expect("write CRLF checkout form");
+        let mut index = repository.index().expect("open phantom index");
+        index
+            .add_path(Path::new(TRACKED))
+            .expect("cache CRLF worktree stat with normalized blob");
+        index.write().expect("persist CRLF index stat");
+        let entry = index
+            .get_path(Path::new(TRACKED), 0)
+            .expect("read cached phantom entry");
+        assert_eq!(entry.file_size as usize, crlf.len());
+        assert_eq!(
+            entry.id,
+            repository
+                .head()
+                .expect("fixture HEAD")
+                .peel_to_tree()
+                .expect("fixture HEAD tree")
+                .get_path(Path::new(TRACKED))
+                .expect("tracked HEAD entry")
+                .id(),
+            "CRLF indexing must preserve the HEAD blob"
+        );
+        fs::write(self.main.join(TRACKED), CONTENT)
+            .expect("restore byte-identical LF HEAD content");
+        assert_eq!(
+            repository
+                .status_file(Path::new(TRACKED))
+                .expect("read seeded phantom status"),
+            Status::WT_MODIFIED,
+            "fixture must reproduce stale CRLF-sized index stats"
+        );
+    }
+}
+
+impl Drop for DoctorRepo {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            eprintln!(
+                "doctor fixture cleanup failed at {}: {error}",
+                self.root.display()
+            );
+        }
+    }
+}
+
+fn envelope(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "parse fixture CLI JSON: {error}\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn require_ok(output: Output) -> Value {
+    let result = envelope(&output);
+    assert!(
+        output.status.success(),
+        "CLI command must succeed: {result}"
+    );
+    assert_eq!(result["ok"], true, "CLI must report success: {result}");
+    result
+}
+
+fn head(path: &Path) -> Oid {
+    Repository::open(path)
+        .expect("open HEAD repository")
+        .head()
+        .expect("read HEAD")
+        .target()
+        .expect("HEAD target")
+}
+
+#[test]
+fn doctor_fix_preserves_healthy_shared_excludes_in_linked_worktrees() {
+    let fixture = DoctorRepo::new();
+    let linked = fixture.linked_worktree();
+    let repository = Repository::open(&linked).expect("open linked repository");
+    let exclude = repository.commondir().join("info").join("exclude");
+    let contents = "# retained shared exclude\n/.sd/\n";
+    fs::write(&exclude, contents).expect("seed healthy shared exclude");
+    let before_head = head(&linked);
+
+    require_ok(fixture.run_sd(&linked, &["doctor", "fix"]));
+
+    assert_eq!(
+        fs::read_to_string(exclude).expect("shared exclude"),
+        contents
+    );
+    assert_eq!(
+        head(&linked),
+        before_head,
+        "doctor must preserve linked HEAD"
+    );
+    assert_eq!(
+        fs::read(linked.join(TRACKED)).expect("tracked bytes"),
+        CONTENT
+    );
+}
+
+#[test]
+fn doctor_fix_repairs_shared_excludes_in_linked_worktrees() {
+    let fixture = DoctorRepo::new();
+    let linked = fixture.linked_worktree();
+    let repository = Repository::open(&linked).expect("open linked repository");
+    let exclude = repository.commondir().join("info").join("exclude");
+    fs::write(&exclude, "# retained shared exclude\n").expect("damage shared workspace exclude");
+    let diagnosis = envelope(&fixture.run_sd(&linked, &["doctor"]));
+    assert!(
+        diagnosis["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["issueKind"] == "workspace-exclude"
+                    && record["action"] == "run `sd doctor fix`"
+            }),
+        "fixture must reproduce the recommended repair: {diagnosis}"
+    );
+    let before_head = head(&linked);
+
+    let repaired = require_ok(fixture.run_sd(&linked, &["doctor", "fix"]));
+
+    assert!(
+        repaired["data"]
+            .as_array()
+            .expect("repair records")
+            .iter()
+            .any(|record| {
+                record["recordType"] == "fix"
+                    && record["issueKind"] == "workspace-exclude"
+                    && record["path"] == json!(exclude)
+                    && record["ok"] == true
+            }),
+        "repair must name the shared exclude: {repaired}"
+    );
+    assert_eq!(
+        fs::read_to_string(exclude).expect("repaired shared exclude"),
+        "# retained shared exclude\n/.sd/\n"
+    );
+    assert_eq!(
+        head(&linked),
+        before_head,
+        "doctor must preserve linked HEAD"
+    );
+    assert_eq!(
+        fs::read(linked.join(TRACKED)).expect("tracked bytes"),
+        CONTENT
+    );
+}
+
+#[test]
+fn doctor_fix_clears_phantom_status_and_preserves_real_edits() {
+    let fixture = DoctorRepo::new();
+    fixture.seed_phantom();
+    fs::write(fixture.main.join("real-edit.txt"), "keep this edit\n").expect("seed real edit");
+    let repository = Repository::open(&fixture.main).expect("open phantom repository");
+    let before_head = head(&fixture.main);
+    let before_index = repository
+        .index()
+        .expect("read index")
+        .iter()
+        .map(|entry| (entry.path, entry.id, entry.mode))
+        .collect::<Vec<_>>();
+    let diagnosis = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(
+        diagnosis["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["issueKind"] == "phantom-dirty"
+                    && record["path"]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with(TRACKED))
+            }),
+        "fixture must reproduce the recorded phantom diagnosis: {diagnosis}"
+    );
+
+    let repaired = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        repaired["data"]
+            .as_array()
+            .expect("repair records")
+            .iter()
+            .any(|record| {
+                record["recordType"] == "fix"
+                    && record["issueKind"] == "phantom-dirty"
+                    && record["ok"] == true
+            }),
+        "doctor must report the recommended repair: {repaired}"
+    );
+    let repository =
+        Repository::open(&fixture.main).expect("reopen repository after the repair process");
+    assert_eq!(
+        fs::read(fixture.main.join(TRACKED)).expect("tracked bytes"),
+        CONTENT
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.main.join("real-edit.txt")).expect("real edit"),
+        "keep this edit\n"
+    );
+    assert_eq!(
+        repository
+            .status_file(Path::new("real-edit.txt"))
+            .expect("real edit status"),
+        Status::WT_MODIFIED
+    );
+    assert_eq!(
+        head(&fixture.main),
+        before_head,
+        "doctor must preserve HEAD"
+    );
+    assert_eq!(
+        Repository::open(&fixture.main)
+            .expect("reopen repaired repository")
+            .index()
+            .expect("read repaired index")
+            .iter()
+            .map(|entry| (entry.path, entry.id, entry.mode))
+            .collect::<Vec<_>>(),
+        before_index,
+        "repair must preserve every staged blob and mode"
+    );
+    let cached_size = repository
+        .index()
+        .expect("read repaired stat cache")
+        .get_path(Path::new(TRACKED), 0)
+        .expect("read repaired tracked entry")
+        .file_size;
+    assert_eq!(
+        repository
+            .status_file(Path::new(TRACKED))
+            .expect("read persisted repaired phantom status"),
+        Status::CURRENT,
+        "a reported phantom repair must leave the tracked path clean; cached index size={cached_size}, actual size={}: {repaired}",
+        CONTENT.len()
+    );
+}

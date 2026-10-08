@@ -425,7 +425,12 @@ with an empty `git diff HEAD` are ever touched, so a genuine local edit is never
 discarded and a real obstruction still fails loudly with git's own message.
 
 `sd doctor` reports phantom-dirty paths as a `phantom-dirty` check, and
-`sd doctor fix` restores them from HEAD. See the doctor record shape in
+`sd doctor fix` refreshes their cached index stat data without rewriting file
+bytes. It verifies that the refreshed blob and mode still match HEAD and the
+index, then reopens the repository to confirm persisted clean status before
+reporting a repair. Real edits, staged content, and HEAD remain unchanged.
+Failed validation or an index write error produces an issue instead of a
+successful repair record. See the doctor record shape in
 [`OUTPUT.md`](./OUTPUT.md).
 
 ## Case-only path collisions
