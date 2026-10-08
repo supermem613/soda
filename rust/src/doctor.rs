@@ -440,24 +440,12 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             ),
         ));
     }
-    if context.repository.info().detached {
-        checks.push(Check::issue(
-            "streams-detached-head",
-            "HEAD is detached while a stream workspace is active",
-            "run `sd doctor fix` to repair the stream binding",
-            record(
-                "issue",
-                "streams-detached-head",
-                false,
-                Some("detached-head"),
-                "HEAD is detached while a stream workspace is active",
-                "run `sd doctor fix`",
-                Some(&path),
-            ),
-        ));
-    } else if current_name
-        .as_deref()
-        .is_some_and(|name| name != "default")
+    if context.repository.info().detached && current_name.as_deref() == Some("default") {
+        checks.push(detached_default_head_check(&context, &state, &path, fix));
+    } else if !context.repository.info().detached
+        && current_name
+            .as_deref()
+            .is_some_and(|name| name != "default")
     {
         checks.push(Check::issue(
             "streams-named-attached-head",
@@ -475,6 +463,65 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         ));
     }
     checks
+}
+
+fn detached_default_head_check(
+    context: &RepoContext,
+    state: &Value,
+    path: &Path,
+    fix: bool,
+) -> Check {
+    let branch = state.get("defaultBranch").and_then(Value::as_str);
+    let detail = if fix {
+        let repair = branch
+            .ok_or_else(|| "no recorded default local branch; attachment is unchanged".to_owned())
+            .and_then(|branch| {
+                let head = context
+                    .repository
+                    .head_commit()
+                    .map_err(|error| error.to_string())?;
+                context
+                    .repository
+                    .attach_branch(branch, head)
+                    .map_err(|error| error.to_string())?;
+                Ok(format!("reattached default HEAD to local branch {branch}"))
+            });
+        match repair {
+            Ok(detail) => {
+                return Check {
+                    name: "streams-detached-head",
+                    ok: true,
+                    detail: detail.clone(),
+                    hint: None,
+                    records: vec![fixed_record(
+                        "streams-detached-head",
+                        Some("detached-head"),
+                        &detail,
+                        "repaired",
+                        Some(path),
+                        "fixed",
+                    )],
+                };
+            }
+            Err(error) => format!("cannot repair detached default HEAD: {error}"),
+        }
+    } else {
+        "default stream HEAD is detached from its local branch".to_owned()
+    };
+    Check::issue(
+        "streams-detached-head",
+        &detail,
+        "run `sd doctor fix` to reattach the recorded local branch when its tip matches HEAD",
+        record(
+            "issue",
+            "streams-detached-head",
+            false,
+            Some("detached-head"),
+            &detail,
+            "run `sd doctor fix`",
+            Some(path),
+        ),
+    )
 }
 
 fn profile_sd_structure_check(_repo_root: &Path, _fix: bool) -> Check {

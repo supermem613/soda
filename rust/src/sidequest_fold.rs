@@ -324,6 +324,9 @@ fn finish(
         }
         repository.set_head_detached(merged_commit)?;
     }
+    if let Some(branch) = entry.origin_ref.strip_prefix("refs/heads/") {
+        repository.attach_branch(branch, merged_commit)?;
+    }
     record_finish_bypass(home_dir, &name, bypass.as_deref())?;
     let status = prune_sidequest(PruneSidequestInput {
         repository: &repository,
@@ -1351,6 +1354,97 @@ mod tests {
             .sidequests
             .is_empty());
         assert!(!fixture.sidequest.exists());
+    }
+
+    #[test]
+    fn finished_default_stream_can_push() {
+        finished_default_stream_can_publish("push", false);
+    }
+
+    #[test]
+    fn finished_default_stream_can_sync() {
+        finished_default_stream_can_publish("sync", false);
+    }
+
+    #[test]
+    fn finished_default_stream_can_push_from_inside() {
+        finished_default_stream_can_publish("push", true);
+    }
+
+    #[test]
+    fn finished_default_stream_can_sync_from_inside() {
+        finished_default_stream_can_publish("sync", true);
+    }
+
+    fn finished_default_stream_can_publish(command: &str, from_inside: bool) {
+        let fixture = Fixture::new(&format!("{command}-{from_inside}"));
+        let repository = Repository::open(&fixture.repo).required("open origin");
+        repository
+            .set_head("refs/heads/main")
+            .required("attach origin");
+        repository
+            .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .required("materialize clean attached origin");
+        let remote_path = fixture.root.join("remote.git");
+        let remote_repository = Repository::init_bare(&remote_path).required("create remote");
+        remote_repository
+            .set_head("refs/heads/main")
+            .required("set remote branch");
+        repository
+            .remote("origin", remote_path.to_str().required("remote path"))
+            .required("configure origin");
+        repository
+            .find_remote("origin")
+            .required("origin")
+            .push(&["refs/heads/main:refs/heads/main"], None)
+            .required("publish base");
+        crate::workspace_init::initialize(&fixture.repo, "fold-publish-test")
+            .required("initialize workspace");
+        mutate_global_sidequests(&fixture.home, |registry| {
+            let entry = registry
+                .sidequests
+                .get_mut(&fixture.name)
+                .required("sidequest");
+            entry.origin_wt_name = "main".to_owned();
+            entry.origin_stream = "default".to_owned();
+        })
+        .required("record default origin");
+        crate::remote_sync::run(command, &["-n".to_owned()], &fixture.repo)
+            .required("attached origin can preview publication before finish");
+        let stream_tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
+        fixture.set_stream_tip(stream_tip);
+
+        let result = run(
+            &args("finish", &fixture.name),
+            Some(if from_inside {
+                &fixture.sidequest
+            } else {
+                &fixture.repo
+            }),
+            &fixture.home,
+        )
+        .required("finish into default branch");
+        let merged = Oid::from_str(result["mergedCommit"].as_str().required("merged commit"))
+            .required("merged oid");
+
+        crate::remote_sync::run(command, &[], &fixture.repo)
+            .required("finished default stream can publish");
+
+        assert_eq!(
+            remote_repository
+                .find_reference("refs/heads/main")
+                .required("published main")
+                .target(),
+            Some(merged)
+        );
+        assert_eq!(
+            repository
+                .head()
+                .required("origin HEAD")
+                .name()
+                .required("HEAD name"),
+            "refs/heads/main"
+        );
     }
 
     #[test]

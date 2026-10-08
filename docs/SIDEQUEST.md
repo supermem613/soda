@@ -23,6 +23,9 @@ are resolved there, `sd sidequest finish feature-x`, run from the origin
 worktree, merges the sidequest stream back into its origin stream or the default
 branch as a **2-parent merge commit**, then removes the worktree, the stream ref,
 and the sidequest's workspace state. Nothing touches a remote.
+Finishing into a local default branch keeps the origin HEAD attached to that
+branch, so `sd push` and `sd sync` can publish the folded work. Named-stream
+origins remain detached.
 
 ---
 

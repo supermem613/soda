@@ -34,6 +34,11 @@ worktree. `sd stream switch default` returns to the base stream.
   and `sd pull <branch>` on `default` refuse and point at bind.
 - `sd doctor` does not treat a valid soda bind that differs from the attached
   branch as a defect, and `sd doctor fix` does not rewrite it.
+- `sd doctor` reports a detached `default` HEAD. `sd doctor fix` reattaches
+  it to the recorded default local branch only when that branch points to the
+  same commit. It preserves staged, unstaged, and untracked files and the remote
+  binding. A missing branch or a different branch tip remains an explicit issue.
+  Healthy named streams remain detached and need no attachment repair.
 - `sd sync` reconciles and publishes the current stream. On the attached
   `default` stream it uses the soda bind, not a positional branch name. A bound named stream
   uses ordinary `sd sync` from any worktree, including the main worktree, to pull

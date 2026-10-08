@@ -15,6 +15,16 @@ the safe metadata drift that would otherwise make `sd push` disagree with
 `sd status`. Run `sd uninit` to remove the managed hooks and repo `.sd/`
 workspace when you want the checkout to return to plain Git.
 
+Native HTTPS fetch and push use the configured Git credential helper. On Windows,
+if WinHTTP cannot parse an enterprise authentication challenge, soda makes one
+authenticated compatibility request using credentials from that same provider.
+This path requires a remote URL without a username or password. The credentials
+stay in an operation-scoped Basic authentication header, not in the remote URL
+or configuration. Soda does not disable TLS verification for this request. The
+authenticated compatibility request refuses redirects, including redirects to
+another host. Use the final HTTPS remote URL if the server redirects. Missing or
+rejected credentials remain errors.
+
 The hooks relationship is a coexistence model rather than a hard replacement.
 soda installs a managed dispatcher under `.sd/git-hooks` and points
 `core.hooksPath` at that dispatcher. Original hook files stay in place. The

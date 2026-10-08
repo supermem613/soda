@@ -3209,6 +3209,42 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Head(error_details(error)))
     }
 
+    pub fn attach_branch(&self, name: &str, expected: Oid) -> Result<(), GitRepositoryError> {
+        let reference_name = local_branch_reference_name(name)?;
+        let mut transaction = self
+            ._repository
+            .transaction()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        transaction
+            .lock_ref("HEAD")
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        transaction
+            .lock_ref(&reference_name)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let reference = self
+            ._repository
+            .find_reference(&reference_name)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if reference.target() != Some(expected) {
+            return Err(GitRepositoryError::Head(GitErrorDetails {
+                code: "BranchTipMismatch".to_owned(),
+                message: format!("local branch {name} does not point to {expected}"),
+            }));
+        }
+        if self.head_commit()? != expected {
+            return Err(GitRepositoryError::Head(GitErrorDetails {
+                code: "HeadTipMismatch".to_owned(),
+                message: format!("HEAD no longer points to {expected}"),
+            }));
+        }
+        transaction
+            .set_symbolic_target("HEAD", &reference_name, None, "reattach local branch")
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        transaction
+            .commit()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))
+    }
+
     pub fn checkout_path<P: AsRef<Path>>(
         &self,
         target: Oid,
@@ -4917,13 +4953,13 @@ fn test_https_certificate_pin_is_active() -> bool {
 }
 
 fn authentication_callbacks(
-    provider: GitCredentialProvider,
+    provider: Rc<RefCell<GitCredentialProvider>>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
 ) -> RemoteCallbacks<'static> {
-    let mut provider = provider;
     let mut callbacks = RemoteCallbacks::new();
     callbacks.credentials(move |url, username, allowed_types| {
         let credential = provider
+            .borrow_mut()
             .provide_details(url, username, allowed_types)
             .and_then(|credential| credential.to_libgit_credential_details());
         match credential {
@@ -5005,6 +5041,80 @@ fn map_authentication_result(
     }
 }
 
+#[cfg(windows)]
+fn map_winhttp_compatibility_result(
+    result: Result<(), git2::Error>,
+    failure: Rc<RefCell<Option<GitErrorDetails>>>,
+) -> Result<(), GitRepositoryError> {
+    match map_authentication_result(result, failure) {
+        Err(GitRepositoryError::Remote(details))
+            if details
+                .message
+                .starts_with("failed to parse supported auth schemes:") =>
+        {
+            Err(GitRepositoryError::Authentication(GitErrorDetails {
+                code: "WinHttpAuthentication".to_owned(),
+                message: "HTTPS authentication compatibility request was not accepted".to_owned(),
+            }))
+        }
+        result => result,
+    }
+}
+
+#[cfg(windows)]
+fn winhttp_compatibility_header(
+    result: &Result<(), git2::Error>,
+    remote_url: Option<&str>,
+    provider: &Rc<RefCell<GitCredentialProvider>>,
+    failure: &Rc<RefCell<Option<GitErrorDetails>>>,
+) -> Result<Option<String>, GitRepositoryError> {
+    let Err(error) = result else {
+        return Ok(None);
+    };
+    if error.class() != git2::ErrorClass::Os
+        || !error
+            .message()
+            .starts_with("failed to parse supported auth schemes:")
+        || failure.borrow().is_some()
+    {
+        return Ok(None);
+    }
+    let Some(remote_url) = remote_url.filter(|url| is_https_remote_url(url)) else {
+        return Ok(None);
+    };
+    let authentication_error = |message: &str| {
+        GitRepositoryError::Authentication(GitErrorDetails {
+            code: "WinHttpAuthentication".to_owned(),
+            message: message.to_owned(),
+        })
+    };
+    let url = url::Url::parse(remote_url)
+        .map_err(|_| authentication_error("HTTPS authentication requires a valid remote URL"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(authentication_error(
+            "HTTPS authentication compatibility requires credentials from a credential provider, not the remote URL",
+        ));
+    }
+    let credential = provider
+        .borrow_mut()
+        .provide_details(remote_url, None, CredentialType::USER_PASS_PLAINTEXT)
+        .map_err(GitRepositoryError::Authentication)?;
+    let GitCredential::UsernamePassword { username, password } = credential else {
+        return Err(authentication_error(
+            "HTTPS authentication compatibility requires username/password credentials",
+        ));
+    };
+    if username.contains(':') {
+        return Err(authentication_error(
+            "Basic authentication requires a username without a colon",
+        ));
+    }
+    // WinHTTP rejects some enterprise Basic challenges before calling the provider.
+    // This header must remain operation-scoped and must never follow a redirect.
+    let encoded = crate::conflicts::encode_base64(format!("{username}:{password}").as_bytes());
+    Ok(Some(format!("Authorization: Basic {encoded}")))
+}
+
 fn fetch_remote_with_provider(
     remote: &mut git2::Remote<'_>,
     refspecs: &[&str],
@@ -5017,10 +5127,32 @@ fn fetch_remote_with_provider(
     };
 
     let failure = Rc::new(RefCell::new(None));
-    let callbacks = authentication_callbacks(provider, Rc::clone(&failure));
+    let provider = Rc::new(RefCell::new(provider));
+    let callbacks = authentication_callbacks(Rc::clone(&provider), Rc::clone(&failure));
     let mut options = FetchOptions::new();
     options.remote_callbacks(callbacks);
     let result = remote.fetch(refspecs, Some(&mut options), None);
+    #[cfg(windows)]
+    if let Some(header) = winhttp_compatibility_header(
+        &result,
+        remote
+            .url()
+            .map(Some)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
+        &provider,
+        &failure,
+    )? {
+        remote
+            .disconnect()
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        options
+            .custom_headers(&[header.as_str()])
+            .follow_redirects(git2::RemoteRedirect::None);
+        return map_winhttp_compatibility_result(
+            remote.fetch(refspecs, Some(&mut options), None),
+            failure,
+        );
+    }
     map_authentication_result(result, failure)
 }
 
@@ -5036,10 +5168,35 @@ fn push_remote_with_provider(
     };
 
     let failure = Rc::new(RefCell::new(None));
-    let callbacks = authentication_callbacks(provider, Rc::clone(&failure));
+    let provider = Rc::new(RefCell::new(provider));
+    let callbacks = authentication_callbacks(Rc::clone(&provider), Rc::clone(&failure));
     let mut options = PushOptions::new();
     options.remote_callbacks(callbacks);
     let result = remote.push(refspecs, Some(&mut options));
+    #[cfg(windows)]
+    if let Some(header) = winhttp_compatibility_header(
+        &result,
+        remote
+            .pushurl()
+            .and_then(|push_url| match push_url {
+                Some(url) => Ok(Some(url)),
+                None => remote.url().map(Some),
+            })
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
+        &provider,
+        &failure,
+    )? {
+        remote
+            .disconnect()
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        options
+            .custom_headers(&[header.as_str()])
+            .follow_redirects(git2::RemoteRedirect::None);
+        return map_winhttp_compatibility_result(
+            remote.push(refspecs, Some(&mut options)),
+            failure,
+        );
+    }
     map_authentication_result(result, failure)
 }
 

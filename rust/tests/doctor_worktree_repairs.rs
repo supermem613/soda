@@ -173,6 +173,201 @@ fn head(path: &Path) -> Oid {
 }
 
 #[test]
+fn doctor_fix_reattaches_default_head_without_changing_local_work() {
+    let fixture = DoctorRepo::new();
+    require_ok(fixture.run_sd(&fixture.main, &["stream"]));
+    fixture.adopt(&fixture.main);
+    let repository = Repository::open(&fixture.main).expect("open default repository");
+    let before_head = head(&fixture.main);
+    repository
+        .set_head_detached(before_head)
+        .expect("reproduce detached default HEAD");
+    fs::write(fixture.main.join("real-edit.txt"), "staged\n").expect("write staged change");
+    let mut index = repository.index().expect("open staged index");
+    index
+        .add_path(Path::new("real-edit.txt"))
+        .expect("stage local change");
+    index.write().expect("persist staged change");
+    let staged_blob = index
+        .get_path(Path::new("real-edit.txt"), 0)
+        .expect("staged entry")
+        .id;
+    fs::write(fixture.main.join("real-edit.txt"), "local work\n").expect("write unstaged change");
+    fs::write(fixture.main.join("untracked.txt"), "untracked work\n")
+        .expect("write untracked file");
+    let diagnosis = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(
+        diagnosis["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["issueKind"] == "detached-head" && record["action"] == "run `sd doctor fix`"
+            }),
+        "doctor must detect the detached default branch: {diagnosis}"
+    );
+
+    let repaired = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+
+    assert!(
+        repaired["data"]
+            .as_array()
+            .expect("repair records")
+            .iter()
+            .any(|record| {
+                record["recordType"] == "fix"
+                    && record["issueKind"] == "detached-head"
+                    && record["ok"] == true
+            }),
+        "doctor must report the attachment repair: {repaired}"
+    );
+    assert_eq!(
+        repository
+            .head()
+            .expect("repaired HEAD")
+            .name()
+            .expect("HEAD name"),
+        "refs/heads/main"
+    );
+    assert_eq!(head(&fixture.main), before_head);
+    assert_eq!(
+        fs::read_to_string(fixture.main.join("real-edit.txt")).expect("local work"),
+        "local work\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.main.join("untracked.txt")).expect("untracked work"),
+        "untracked work\n"
+    );
+    assert_eq!(
+        repository
+            .index()
+            .expect("repaired index")
+            .get_path(Path::new("real-edit.txt"), 0)
+            .expect("preserved staged entry")
+            .id,
+        staged_blob
+    );
+}
+
+#[test]
+fn doctor_accepts_a_healthy_detached_named_stream() {
+    let fixture = DoctorRepo::new();
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "create", "feature"]));
+    fixture.adopt(&fixture.main);
+
+    require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+
+    let repository = Repository::open(&fixture.main).expect("open named stream");
+    assert!(repository.head_detached().expect("named stream attachment"));
+    let status = require_ok(fixture.run_sd(&fixture.main, &["status"]));
+    assert_eq!(status["data"]["summary"]["stream"], "feature");
+}
+
+#[test]
+fn doctor_fix_preserves_detached_commits_when_the_default_branch_tip_differs() {
+    let fixture = DoctorRepo::new();
+    require_ok(fixture.run_sd(&fixture.main, &["stream"]));
+    fixture.adopt(&fixture.main);
+    let repository = Repository::open(&fixture.main).expect("open default repository");
+    let branch_tip = head(&fixture.main);
+    let parent = repository.find_commit(branch_tip).expect("branch commit");
+    let tree = parent.tree().expect("branch tree");
+    let signature = Signature::now("Soda Test", "soda-test@example.invalid").expect("signature");
+    let detached_tip = repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "detached work",
+            &tree,
+            &[&parent],
+        )
+        .expect("create detached commit");
+    repository
+        .set_head_detached(detached_tip)
+        .expect("detach at different commit");
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let result = envelope(&output);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "unsafe repair must refuse: {result}"
+    );
+    assert!(
+        result["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["issueKind"] == "detached-head"
+                    && record["detail"]
+                        .as_str()
+                        .expect("repair detail")
+                        .contains("does not point to")
+            }),
+        "doctor must explain the branch-tip mismatch: {result}"
+    );
+    assert_eq!(head(&fixture.main), detached_tip);
+    assert!(repository.head_detached().expect("preserved detached HEAD"));
+    assert_eq!(
+        repository
+            .find_reference("refs/heads/main")
+            .expect("main")
+            .target(),
+        Some(branch_tip)
+    );
+}
+
+#[test]
+fn doctor_fix_preserves_head_when_the_recorded_default_branch_is_missing() {
+    let fixture = DoctorRepo::new();
+    require_ok(fixture.run_sd(&fixture.main, &["stream"]));
+    fixture.adopt(&fixture.main);
+    let repository = Repository::open(&fixture.main).expect("open default repository");
+    let before_head = head(&fixture.main);
+    repository
+        .set_head_detached(before_head)
+        .expect("detach HEAD");
+    repository
+        .find_reference("refs/heads/main")
+        .expect("recorded branch")
+        .delete()
+        .expect("remove recorded branch");
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let result = envelope(&output);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "missing branch must refuse: {result}"
+    );
+    assert!(
+        result["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["issueKind"] == "detached-head"
+                    && record["detail"]
+                        .as_str()
+                        .expect("repair detail")
+                        .contains("cannot repair detached default HEAD")
+            }),
+        "doctor must report failed safe repair: {result}"
+    );
+    assert_eq!(head(&fixture.main), before_head);
+    assert!(repository.head_detached().expect("preserved detached HEAD"));
+    assert_eq!(
+        fs::read(fixture.main.join(TRACKED)).expect("local bytes"),
+        CONTENT
+    );
+}
+
+#[test]
 fn doctor_fix_preserves_healthy_shared_excludes_in_linked_worktrees() {
     let fixture = DoctorRepo::new();
     let linked = fixture.linked_worktree();

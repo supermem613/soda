@@ -2204,6 +2204,7 @@ mod tests {
     struct RequestCounts {
         accepted_requests: usize,
         responded_requests: usize,
+        authenticated_requests: usize,
         upload_advertisement: usize,
         upload_pack: usize,
         receive_advertisement: usize,
@@ -2221,8 +2222,30 @@ mod tests {
         thread: Option<JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>>,
     }
 
+    #[derive(Clone, Copy)]
+    enum HttpsAuthBehavior {
+        Accept,
+        Reject,
+        Redirect,
+    }
+
     impl HttpsGitServer {
         fn new(bare_path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+            Self::with_challenge(bare_path, None)
+        }
+
+        fn with_challenge(
+            bare_path: &Path,
+            challenge: Option<&'static str>,
+        ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+            Self::with_auth_behavior(bare_path, challenge, HttpsAuthBehavior::Accept)
+        }
+
+        fn with_auth_behavior(
+            bare_path: &Path,
+            challenge: Option<&'static str>,
+            auth_behavior: HttpsAuthBehavior,
+        ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
             let mut ca_params = CertificateParams::default();
             ca_params
                 .distinguished_name
@@ -2263,6 +2286,8 @@ mod tests {
                             &mut stream,
                             &worker_bare_path,
                             worker_counts.as_ref(),
+                            challenge,
+                            auth_behavior,
                         ) {
                             let mut counts = worker_counts.lock().map_err(|error| {
                                 std::io::Error::other(format!("record HTTPS server error: {error}"))
@@ -2344,6 +2369,8 @@ mod tests {
         stream: &mut StreamOwned<ServerConnection, TcpStream>,
         bare_path: &Path,
         counts: &Mutex<RequestCounts>,
+        challenge: Option<&str>,
+        auth_behavior: HttpsAuthBehavior,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut reader = BufReader::new(&mut *stream);
         let mut request_line = String::new();
@@ -2363,6 +2390,7 @@ mod tests {
 
         let mut content_length = 0;
         let mut chunked = false;
+        let mut authenticated = false;
         loop {
             let mut header = String::new();
             if reader.read_line(&mut header)? == 0 {
@@ -2380,6 +2408,8 @@ mod tests {
             })?;
             if name.eq_ignore_ascii_case("content-length") {
                 content_length = value.trim().parse::<usize>()?;
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authenticated = value.trim() == "Basic c29kYTpmaXh0dXJl";
             } else if name.eq_ignore_ascii_case("transfer-encoding") {
                 if !value.trim().eq_ignore_ascii_case("chunked") {
                     return Err(std::io::Error::new(
@@ -2408,6 +2438,9 @@ mod tests {
             })?;
             counts.accepted_requests += 1;
             counts.tls_requests += 1;
+            if authenticated {
+                counts.authenticated_requests += 1;
+            }
             match (method, path, query) {
                 ("GET", "/remote.git/info/refs", "service=git-upload-pack") => {
                     counts.upload_advertisement += 1;
@@ -2419,6 +2452,39 @@ mod tests {
                 ("POST", "/remote.git/git-receive-pack", "") => counts.receive_pack += 1,
                 _ => {}
             }
+        }
+
+        if let Some(challenge) = challenge
+            .filter(|_| !authenticated || matches!(auth_behavior, HttpsAuthBehavior::Reject))
+        {
+            write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            stream.flush()?;
+            counts
+                .lock()
+                .map_err(|error| {
+                    std::io::Error::other(format!("lock HTTPS challenge response count: {error}"))
+                })?
+                .responded_requests += 1;
+            return Ok(());
+        }
+
+        if authenticated && matches!(auth_behavior, HttpsAuthBehavior::Redirect) {
+            let port = stream.sock.local_addr()?.port();
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}/remote.git/info/refs\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            stream.flush()?;
+            counts
+                .lock()
+                .map_err(|error| {
+                    std::io::Error::other(format!("lock HTTPS redirect response count: {error}"))
+                })?
+                .responded_requests += 1;
+            return Ok(());
         }
 
         let repository = Repository::open_bare(bare_path)?;
@@ -2652,6 +2718,224 @@ mod tests {
             git2::Indexer::new(Some(&odb), &pack_path, 0, true).expect("create HTTPS pack indexer");
         indexer.write_all(pack).expect("ingest HTTPS receive pack");
         indexer.commit().expect("commit HTTPS receive pack");
+    }
+
+    #[test]
+    fn native_https_fetch_accepts_github_enterprise_auth_challenge(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        authenticated_https_transfer(
+            false,
+            "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+        )
+    }
+
+    #[test]
+    fn native_https_push_accepts_github_enterprise_auth_challenge(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        authenticated_https_transfer(
+            true,
+            "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+        )
+    }
+
+    #[test]
+    fn native_https_fetch_accepts_basic_auth_challenge(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        authenticated_https_transfer(false, "Basic realm=\"GitHub\"")
+    }
+
+    #[test]
+    fn native_https_push_accepts_basic_auth_challenge(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        authenticated_https_transfer(true, "Basic realm=\"GitHub\"")
+    }
+
+    fn authenticated_https_transfer(
+        push: bool,
+        challenge: &'static str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        authenticated_https_transfer_case(
+            push,
+            challenge,
+            HttpsAuthBehavior::Accept,
+            true,
+            true,
+            None,
+        )
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_https_reports_rejected_compatibility_credentials(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for push in [false, true] {
+            authenticated_https_transfer_case(
+                push,
+                "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+                HttpsAuthBehavior::Reject,
+                true,
+                true,
+                Some("authentication compatibility request was not accepted"),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_https_reports_credential_provider_failure(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for push in [false, true] {
+            authenticated_https_transfer_case(
+                push,
+                "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+                HttpsAuthBehavior::Accept,
+                false,
+                true,
+                Some("credential provider rejected the request"),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_https_refuses_authenticated_compatibility_redirects(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for push in [false, true] {
+            authenticated_https_transfer_case(
+                push,
+                "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+                HttpsAuthBehavior::Redirect,
+                true,
+                true,
+                Some("redirect"),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_https_reports_certificate_rejection(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for push in [false, true] {
+            authenticated_https_transfer_case(
+                push,
+                "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+                HttpsAuthBehavior::Accept,
+                true,
+                false,
+                Some("user cancelled certificate check"),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn authenticated_https_transfer_case(
+        push: bool,
+        challenge: &'static str,
+        auth_behavior: HttpsAuthBehavior,
+        supply_credentials: bool,
+        valid_certificate: bool,
+        expected_error: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let seed_path = temporary.path().join("seed");
+        let client_path = temporary.path().join("client");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed = init_repository(&seed_path);
+        seed.remote("origin", bare_path.to_str().ok_or("auth remote path")?)?;
+        let base = commit_file(&seed, "README.md", "base\n", "base");
+        push_branch(&seed, "main");
+        bare.set_head("refs/heads/main")?;
+        let client = Repository::clone(
+            bare_path.to_str().ok_or("auth clone source path")?,
+            &client_path,
+        )?;
+        let expected = if push {
+            commit_file(&client, "local.txt", "local\n", "local ahead")
+        } else {
+            let incoming = commit_file(&seed, "remote.txt", "remote\n", "remote ahead");
+            push_branch(&seed, "main");
+            incoming
+        };
+        assert_ne!(base, expected);
+        let server =
+            HttpsGitServer::with_auth_behavior(&bare_path, Some(challenge), auth_behavior)?;
+        if push {
+            client.remote_set_pushurl("origin", Some(&server.url))?;
+        } else {
+            client.remote_set_url("origin", &server.url)?;
+        }
+        client.config()?.set_bool("http.sslVerify", true)?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            if valid_certificate {
+                &server.certificate_der
+            } else {
+                b"rejected test certificate"
+            },
+        );
+        let repository = crate::git_engine::GitRepository::discover(&client_path)?;
+        let credential_url = server.url.clone();
+        let provider = crate::git_engine::GitCredentialProvider::new(move |url, _, allowed| {
+            assert_eq!(url, credential_url);
+            if supply_credentials && allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
+                Ok(crate::git_engine::GitCredential::UsernamePassword {
+                    username: "soda".to_owned(),
+                    password: "fixture".to_owned(),
+                })
+            } else {
+                Err(crate::git_engine::GitAuthenticationError::Provider)
+            }
+        });
+        let result = if push {
+            repository.push_remote_authenticated(
+                "origin",
+                &["refs/heads/main:refs/heads/main"],
+                Some(provider),
+            )
+        } else {
+            repository
+                .fetch_remote_authenticated(
+                    "origin",
+                    &["+refs/heads/main:refs/remotes/origin/main"],
+                    Some(provider),
+                )
+                .map(|_| ())
+        };
+        let counts = server.stop_with_counts()?;
+        if let Some(expected_error) = expected_error {
+            let error = result
+                .err()
+                .ok_or("authenticated HTTPS failure was required")?;
+            assert!(
+                error.to_string().contains(expected_error),
+                "expected {expected_error}: {error}; counts: {counts:?}"
+            );
+            if valid_certificate && supply_credentials {
+                assert_eq!(counts.authenticated_requests, 1);
+            }
+            let unchanged = if push {
+                bare.find_reference("refs/heads/main")?.target()
+            } else {
+                client.find_reference("refs/remotes/origin/main")?.target()
+            };
+            assert_eq!(unchanged, Some(base));
+            return Ok(());
+        }
+        assert!(
+            result.is_ok(),
+            "authenticated HTTPS transfer must succeed: {result:?}; counts: {counts:?}"
+        );
+        assert!(counts.authenticated_requests > 0);
+        let target = if push {
+            bare.find_reference("refs/heads/main")?.target()
+        } else {
+            client.find_reference("refs/remotes/origin/main")?.target()
+        };
+        assert_eq!(target, Some(expected));
+        Ok(())
     }
 
     #[test]
