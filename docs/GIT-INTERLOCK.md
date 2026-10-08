@@ -75,6 +75,44 @@ Install writes a small provenance sidecar in the repo workspace: prior hooks pat
 - The sidecar is the source of truth for `sd uninit` restore.
 - If the live hooks path no longer matches the recorded generation, uninit retains the current config rather than overwriting a newer choice.
 
+The native core accepts both native provenance and the legacy version-1 capture
+format. It validates the format-specific restoration token and the recorded
+prior and managed paths against the current repository. It preserves valid
+legacy metadata bytes and tokens rather than rewriting them. Legacy path
+strings retain meaningful spaces.
+
+A record with `repositoryRoot` uses the native format, even if that field is
+invalid. Invalid provenance cannot fall back to legacy parsing or to default
+Git hooks. Restoration retains the configured managed path. Guard hooks report
+an error before the guarded operation; lifecycle hooks report the error in the
+hook result.
+
+## Explicit recovery after a checkout copy
+
+Normal commands reject provenance bound to another repository, even when its
+token is valid. To recover an adopted checkout with copied metadata, run:
+
+```text
+sd hooks rebind -o <external-backup-file>
+```
+
+The command requires valid native or legacy provenance, healthy enabled managed
+hooks in the current checkout, and a prior pointer consistent with the captured
+record. It validates the old binding before creating a native record for the
+current checkout with the next generation. A configured prior directory keeps
+its original absolute location. An empty prior setting retains the current
+checkout's default Git hook policy.
+
+The backup parent must exist. The destination must be new and outside both
+checkouts and the current Git metadata directories. The command saves and syncs
+the exact original metadata bytes before atomic replacement. It leaves hook
+scripts, `prior.path`, Git config, refs, index, pending state, and product files
+unchanged. It does not run hooks or write to the original repository.
+
+Missing, tampered, ambiguous, already-current, or disabled state is refused.
+Normal commands keep their strict provenance checks. If replacement fails,
+inspect the explicit error and retained backup before any further recovery.
+
 ## Doctor and unprotected state
 
 `sd doctor` checks the live Git config against the managed hooks and the repo workspace.

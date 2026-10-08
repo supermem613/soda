@@ -1,5 +1,5 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions and the default push.blocked config entry.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, the default push.blocked config entry, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery.",
   "replacements": [
     {
       "before": "Self-update: git pull, npm install, and rebuild sd",
@@ -12,6 +12,42 @@
     {
       "before": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"grits.enabled\"",
       "after": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"push.blocked\",\"value\":\"false\"},{\"key\":\"grits.enabled\""
+    },
+    {
+      "before": "\"files\":[{\"path\":\"a.txt\",\"rev\":\"head\",\"action\":\"edit\",\"type\":\"text\"}]",
+      "after": "\"files\":[{\"path\":\"a.txt\",\"rev\":\"head\",\"action\":\"edit\",\"type\":\"text\",\"cl\":\"default\"}]"
+    },
+    {
+      "before": "    Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.",
+      "after": "    Inspect managed hooks or explicitly rebind authenticated copied provenance with an external\n    backup."
+    },
+    {
+      "before": "Inspect soda-managed git hooks state. Adoption is automatic on the next sd\ncommand.",
+      "after": "Inspect managed hooks or explicitly rebind authenticated copied provenance."
+    },
+    {
+      "before": "  status          Report live managed-hooks state without auto-reconcile\n  help [command]",
+      "after": "  status          Report live managed-hooks state without auto-reconcile\n  rebind -o <backup>  Back up and rebind valid copied provenance\n  help [command]"
+    },
+    {
+      "before": "\"summary\":\"Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.\"",
+      "after": "\"summary\":\"Inspect managed hooks or explicitly rebind authenticated copied provenance with an external backup.\""
+    },
+    {
+      "before": "\"description\":\"Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.\"",
+      "after": "\"description\":\"Inspect managed hooks or explicitly rebind authenticated copied provenance with an external backup.\""
+    },
+    {
+      "before": "{\"path\":[\"dev\"],",
+      "after": "{\"path\":[\"hooks\",\"rebind\"],\"summary\":\"Back up and rebind valid copied hook provenance to the protected current checkout.\",\"effect\":\"local\",\"input\":{\"positionals\":[],\"flags\":[{\"name\":\"-o\",\"type\":\"string\",\"value\":\"<backup>\",\"summary\":\"Create a new backup file outside both repositories and Git metadata.\"}]},\"output\":{\"documented\":true,\"schema\":\"{ action, repoRoot, previousRepositoryRoot, metadataPath, backup, generation, protected }\"},\"examples\":[\"hooks rebind -o ../original-hooks.json\"],\"aliases\":[],\"description\":\"Require valid native or legacy provenance and healthy enabled current managed hooks. Preserve the configured prior-hook location. Save exact original bytes without overwriting a backup before atomically replacing the repository binding.\",\"labeledExamples\":[{\"label\":\"Recover copied provenance\",\"command\":\"hooks rebind -o ../original-hooks.json\",\"explanation\":\"Keep the original record outside the checkout before rebinding.\"}],\"criticalCases\":[\"Normal commands still reject foreign or invalid provenance.\",\"The original record, prior pointer, and current managed hook protection must be valid.\",\"An empty prior setting retains the current checkout's default Git hook policy.\"],\"pitfalls\":[\"Missing, tampered, ambiguous, already-current, or disabled provenance is not rebound.\",\"The backup parent must exist and the destination must be new.\"],\"seeAlso\":[{\"label\":\"Inspect protection\",\"command\":\"sd hooks status\"}],\"exitCodes\":[{\"code\":0,\"summary\":\"Backed up and rebound the provenance.\"},{\"code\":1,\"summary\":\"Recovery refused or failed. Inspect the error and retained backup.\"}]},{\"path\":[\"dev\"],"
+    },
+    {
+      "before": "\"commandCount\":82,",
+      "after": "\"commandCount\":83,"
+    },
+    {
+      "before": "[\"hooks\",\"status\"],[\"dev\"]",
+      "after": "[\"hooks\",\"status\"],[\"hooks\",\"rebind\"],[\"dev\"]"
     }
   ]
 }

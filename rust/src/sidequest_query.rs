@@ -326,12 +326,13 @@ fn status_record(entry: &SidequestEntry) -> Value {
 }
 
 fn diagnose_record(entry: &SidequestEntry) -> Value {
-    json!({
+    let worktree_exists = Path::new(&entry.path).is_dir();
+    let mut record = json!({
         "name": entry.name,
         "stream": entry.stream,
         "state": entry.state,
         "path": entry.path,
-        "worktreeExists": Path::new(&entry.path).exists(),
+        "worktreeExists": worktree_exists,
         "repoRoot": entry.repo_root,
         "originStream": entry.origin_stream,
         "originRef": entry.origin_ref,
@@ -339,12 +340,77 @@ fn diagnose_record(entry: &SidequestEntry) -> Value {
         "streamTip": Value::Null,
         "originTip": Value::Null,
         "mergeBase": Value::Null,
-        "staleBase": false,
-        "originAhead": false,
+        "staleBase": Value::Null,
+        "originAhead": Value::Null,
+        "evidenceStatus": "unavailable",
+        "evidenceError": Value::Null,
         "lastPullEventId": Value::Null,
         "lastPullAt": Value::Null,
         "tipHistory": [],
-        "recommendation": "No semantic sidequest corruption detected.",
+        "recommendation": "Git evidence is unavailable. Inspect the repository and recorded refs before finish.",
+    });
+    match diagnose_git_evidence(entry) {
+        Ok(evidence) => {
+            record["streamTip"] = json!(evidence.stream_tip.to_string());
+            record["originTip"] = json!(evidence.origin_tip.to_string());
+            record["mergeBase"] = json!(evidence.merge_base.to_string());
+            record["staleBase"] = json!(evidence.stale_base);
+            record["originAhead"] = json!(evidence.origin_ahead);
+            record["evidenceStatus"] = json!("available");
+            record["recommendation"] = json!(if evidence.base_mismatch {
+                format!("Recorded base differs from the merge base. Select a known-good commit, then run sd sidequest recover {} -t <sha>.", entry.name)
+            } else if evidence.stale_base {
+                format!("Origin changed after the recorded base. Run sd sidequest refresh {} before finish.", entry.name)
+            } else if !worktree_exists {
+                format!(
+                    "The sidequest worktree is missing. Run sd sidequest recover {} -t {}.",
+                    entry.name, evidence.stream_tip
+                )
+            } else {
+                "No semantic sidequest corruption detected.".to_owned()
+            });
+        }
+        Err(error) => record["evidenceError"] = json!(error),
+    }
+    record
+}
+
+struct DiagnoseGitEvidence {
+    stream_tip: git2::Oid,
+    origin_tip: git2::Oid,
+    merge_base: git2::Oid,
+    base_mismatch: bool,
+    stale_base: bool,
+    origin_ahead: bool,
+}
+
+fn diagnose_git_evidence(entry: &SidequestEntry) -> Result<DiagnoseGitEvidence, String> {
+    let repository = crate::git_engine::GitRepository::discover(&entry.repo_root)
+        .map_err(|error| format!("could not read repository {}: {error}", entry.repo_root))?;
+    let stream_ref = format!("refs/sd/streams/{}", entry.stream);
+    let stream_tip = repository
+        .resolve_commitish(&stream_ref)
+        .map_err(|error| format!("could not read stream ref {stream_ref}: {error}"))?;
+    let origin_tip = repository
+        .resolve_commitish(&entry.origin_ref)
+        .map_err(|error| format!("could not read origin ref {}: {error}", entry.origin_ref))?;
+    let base = git2::Oid::from_str(&entry.base_sha)
+        .map_err(|error| format!("invalid recorded base {}: {error}", entry.base_sha))?;
+    let merge_base = repository
+        .merge_base(stream_tip, origin_tip)
+        .map_err(|error| format!("could not read stream/origin merge base: {error}"))?;
+    let origin_ahead = repository
+        .rev_list_count(base, origin_tip)
+        .map_err(|error| format!("could not measure origin commits from recorded base: {error}"))?
+        > 0;
+    let base_mismatch = merge_base != base;
+    Ok(DiagnoseGitEvidence {
+        stream_tip,
+        origin_tip,
+        merge_base,
+        base_mismatch,
+        stale_base: origin_tip != base || base_mismatch,
+        origin_ahead,
     })
 }
 
@@ -464,6 +530,7 @@ fn metadata_value(metadata: &BTreeMap<String, String>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -513,6 +580,24 @@ mod tests {
                 .insert("other".to_owned(), sample("other", "C:\\other"));
         })
         .expect("write registry");
+    }
+
+    #[test]
+    fn diagnose_reports_unavailable_git_evidence() {
+        let home = temp_home("diagnose-unavailable");
+        let entry = sample(
+            "unavailable",
+            &home.join("missing-repository").to_string_lossy(),
+        );
+        let record = diagnose_record(&entry);
+        fs::remove_dir_all(&home).required("remove diagnostic fixture");
+        assert_eq!(record["evidenceStatus"], "unavailable");
+        assert!(record["evidenceError"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()));
+        assert!(record["recommendation"]
+            .as_str()
+            .is_some_and(|message| message.contains("Git evidence is unavailable")));
     }
 
     #[test]

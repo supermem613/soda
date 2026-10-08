@@ -215,6 +215,12 @@ pub struct ConfigFile {
     pub version: u64,
     #[serde(
         default,
+        rename = "profileDir",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub profile_dir: Option<String>,
+    #[serde(
+        default,
         rename = "repoDefaults",
         skip_serializing_if = "Option::is_none"
     )]
@@ -760,6 +766,18 @@ fn parse_config_file(contents: &str, path: &Path) -> Result<ConfigFile, ConfigEr
         path: path.to_owned(),
         source,
     })?;
+    if raw.get("version").is_none() && raw.get("profileDir").is_some() {
+        let routing: LegacyWorkspaceRouting =
+            serde_json::from_value(raw).map_err(|source| ConfigError::Parse {
+                path: path.to_owned(),
+                source,
+            })?;
+        return Ok(ConfigFile {
+            version: CONFIG_VERSION,
+            profile_dir: Some(routing.profile_dir),
+            ..ConfigFile::default()
+        });
+    }
     let version = raw
         .get("version")
         .ok_or_else(|| ConfigError::MissingVersion {
@@ -780,6 +798,13 @@ fn parse_config_file(contents: &str, path: &Path) -> Result<ConfigFile, ConfigEr
         source,
     })?;
     Ok(config)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyWorkspaceRouting {
+    #[serde(rename = "profileDir")]
+    profile_dir: String,
 }
 
 #[derive(Debug)]
@@ -1433,6 +1458,17 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
 }
 
 fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigError> {
+    if config
+        .profile_dir
+        .as_deref()
+        .is_some_and(|value| value.trim().is_empty() || value.contains('\0'))
+    {
+        return Err(ConfigError::InvalidField {
+            path: path.to_owned(),
+            key: "profileDir",
+            message: "must be a non-empty path without NUL bytes",
+        });
+    }
     let fields = [
         (
             ConfigKey::UserName,
@@ -2073,6 +2109,7 @@ fn list_scope(
         .map_err(config_failure)?
         .unwrap_or(ConfigFile {
             version: CONFIG_VERSION,
+            profile_dir: None,
             repo_defaults: None,
             user: None,
             pack: None,
@@ -2505,6 +2542,49 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn legacy_workspace_routing_survives_native_setting_updates() {
+        let path = Path::new("config.json");
+        let mut config = super::parse_config_file(r#"{"profileDir":"fixture-profile"}"#, path)
+            .required("read legacy routing");
+        super::validate_config_file(&config, path).required("validate legacy routing");
+        super::set_config_value(&mut config, ConfigKey::PushBlocked, "true");
+        let serialized = serde_json::to_string(&config).required("serialize native settings");
+        let value: Value = serde_json::from_str(&serialized).required("inspect native settings");
+        assert_eq!(value["version"], super::CONFIG_VERSION);
+        assert_eq!(value["profileDir"], "fixture-profile");
+        let restored =
+            super::parse_config_file(&serialized, path).required("read updated settings");
+        assert_eq!(restored.value(ConfigKey::PushBlocked), Some("true"));
+        assert_eq!(restored.profile_dir.as_deref(), Some("fixture-profile"));
+    }
+
+    #[test]
+    fn legacy_workspace_routing_refuses_mixed_settings_and_invalid_versions() {
+        let path = Path::new("config.json");
+        let mixed = super::parse_config_file(
+            r#"{"profileDir":"fixture-profile","push":{"blocked":true}}"#,
+            path,
+        )
+        .required_err("unversioned settings must retain strict validation");
+        assert!(matches!(mixed, ConfigError::Parse { .. }));
+        let native =
+            super::parse_config_file(r#"{"version":null,"profileDir":"fixture-profile"}"#, path)
+                .required_err("native version must not fall back to routing");
+        assert!(matches!(native, ConfigError::InvalidVersion { .. }));
+        let invalid = super::parse_config_file(r#"{"profileDir":""}"#, path)
+            .required("parse invalid routing shape");
+        let error =
+            super::validate_config_file(&invalid, path).required_err("reject empty routing path");
+        assert!(matches!(
+            error,
+            ConfigError::InvalidField {
+                key: "profileDir",
+                ..
+            }
+        ));
+    }
 
     fn write_config(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().required("config parent")).required("config directory");

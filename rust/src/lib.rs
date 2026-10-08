@@ -1353,7 +1353,10 @@ fn attach_lifecycle_hook(
         _ => return Ok((data.clone(), None)),
     };
 
-    if crate::hook_protocol::lifecycle_hook_path(repo_root, hook_name).is_none() {
+    if matches!(
+        crate::hook_protocol::lifecycle_hook_path(repo_root, hook_name),
+        Ok(None)
+    ) {
         return Ok((data.clone(), None));
     }
     let Some(result) = crate::hook_protocol::run_lifecycle_hook(
@@ -1725,38 +1728,33 @@ fn run_workspace_command(
     journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
-    let offline_dpk_diff = command == "diff"
-        && args
-            .iter()
-            .any(|argument| matches!(argument.as_str(), "-p" | "--from-dpk"));
-    if !offline_dpk_diff
-        && !matches!(
-            command,
-            "merge"
-                | "abort"
-                | "continue"
-                | "unsubmit"
-                | "submit"
-                | "conflicts"
-                | "resolve"
-                | "init"
-                | "connect"
-                | "clone"
-                | "uninit"
-                | "describe"
-                | "files"
-                | "history"
-                | "hooks"
-                | "dev"
-                | "report"
-                | "recovery"
-                | "repair"
-                | "labels"
-                | "print"
-                | "status"
-                | "update"
-        )
-    {
+    if !matches!(
+        command,
+        "merge"
+            | "abort"
+            | "continue"
+            | "unsubmit"
+            | "submit"
+            | "conflicts"
+            | "resolve"
+            | "init"
+            | "connect"
+            | "clone"
+            | "uninit"
+            | "describe"
+            | "diff"
+            | "files"
+            | "history"
+            | "hooks"
+            | "dev"
+            | "report"
+            | "recovery"
+            | "repair"
+            | "labels"
+            | "print"
+            | "status"
+            | "update"
+    ) {
         crate::workspace_init::transaction_barrier(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     }
@@ -4674,6 +4672,7 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             let file_type = opened_workspace_type(repo_root, &file.action, &path, &file.file_type)?;
             files_by_cl.entry(name.clone()).or_default().push(json!({
                 "path": path,
+                "cl": name,
                 "rev": if file.action == "add" { "1" } else { "head" },
                 "action": file.action,
                 "type": file_type,
@@ -4720,6 +4719,7 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             .or_default()
             .push(json!({
                 "path": file["path"],
+                "cl": file_changelist,
                 "rev": if action == "add" { "1" } else { "head" },
                 "action": action,
                 "type": file_type,
@@ -13155,12 +13155,14 @@ mod tests {
             json!([
                 {
                     "path": "assets/blob.bin",
+                    "cl": "target",
                     "rev": "1",
                     "action": "add",
                     "type": "binary",
                 },
                 {
                     "path": "src/main.rs",
+                    "cl": "target",
                     "rev": "head",
                     "action": "edit",
                     "type": "text",
@@ -13375,6 +13377,7 @@ mod tests {
             opened["data"]["changelists"][0]["files"],
             json!([{
                 "path": "src/main.rs",
+                "cl": "target",
                 "rev": "head",
                 "action": "delete",
                 "type": "text",

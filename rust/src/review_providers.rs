@@ -428,30 +428,9 @@ impl ReviewProviders {
         requested_path: Option<&str>,
         manifest_only: bool,
     ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
-        let parent = repository
-            .commit_parents(commit)
-            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-            .into_iter()
-            .next();
-        let entries = if let Some(parent) = parent {
-            repository
-                .diff_commits(parent, commit)
-                .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-        } else {
-            repository
-                .list_tree(commit)
-                .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-                .into_iter()
-                .filter(|entry| entry.kind == Some(ObjectType::Blob))
-                .map(|entry| GitDiffEntry {
-                    status: Delta::Added,
-                    old_path: None,
-                    new_path: Some(entry.path),
-                    old_oid: None,
-                    new_oid: Some(entry.oid),
-                })
-                .collect()
-        };
+        let entries = repository
+            .diff_commit_from_first_parent(commit)
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
         let changelist = commit.to_string();
         self.diff_entries(
             repository,
@@ -559,11 +538,18 @@ impl ReviewProviders {
                 continue;
             }
             let old_bytes = match (revision, entry.old_path.as_deref()) {
-                (Some(revision), Some(path)) => repository
-                    .read_blobs_at_batch(revision, &[PathBuf::from(path)])
-                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-                    .remove(Path::new(path))
-                    .flatten(),
+                (Some(_), Some(path)) => {
+                    let oid = entry.old_oid.ok_or_else(|| {
+                        ReviewProviderError::Failed(format!(
+                            "committed delta has no old blob for {path}"
+                        ))
+                    })?;
+                    Some(
+                        repository
+                            .read_blob(oid)
+                            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
+                    )
+                }
                 (None, Some(path)) => repository
                     .read_blob_at_head(path)
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,

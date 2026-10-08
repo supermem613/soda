@@ -22,6 +22,14 @@ the prior hooks path when the live generation still matches, otherwise retains
 the current path, and removes the repo `.sd/` workspace so the checkout returns
 to plain Git.
 
+If copied hook provenance names another repository, normal commands reject it.
+Use `sd hooks rebind -o <external-backup-file>` only after checking the recorded
+repository and prior hooks. It requires authenticated native or legacy metadata,
+healthy enabled current managed hooks, and a consistent prior pointer. It saves
+exact original bytes to a new file outside both repositories and Git metadata
+before rebinding. It preserves hook protection and the configured prior-hook
+location. Do not disable hooks or edit restoration tokens to get past admission.
+
 The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
 `sd init`, `sd clone`, and `sd connect` (or `sd doctor fix`), which all route
 through the shared `initializeOrAdopt` primitive. Every other command requires an

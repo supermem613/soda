@@ -218,7 +218,7 @@ One `file` record per file (per CL in grouped output), carrying `kind` plus:
 | --- | --- | --- |
 | `path` | string | Repo-relative POSIX path. |
 | `action` | string | `edit` \| `add` \| `delete`. |
-| `cl` | string | Owning changelist. **Present only in grouped output.** |
+| `cl` | string | Owning changelist. Present in grouped output and native read-only automatic-file output. |
 | `oldPath` | string | Pre-image path (same as `path` today; rename is delete+add). |
 | `newPath` | string | Post-image path. |
 | `format` | string | Always the literal `"unified"`. |
@@ -228,8 +228,30 @@ One `file` record per file (per CL in grouped output), carrying `kind` plus:
 
 The `kind` discriminator plus these nine fields are **locked** by
 `test/component/diff-contract.test.ts` across edit / add / delete / binary /
-multi-CL. Explicit-file output (`sd diff <file>`) omits `cl`; the other eight
-fields are identical.
+multi-CL. Explicit-file output (`sd diff <file>`) for a persisted opened file
+omits file-level `cl`. Its chunk records retain their actual changelist owners,
+using the file's owner for chunks without an explicit assignment.
+
+Native selected-path diff also accepts automatic Git changes shown by
+`sd status`, without adding them to pending state. Those file records use
+`cl: "default"` and `readOnly: true`. Plain native diff reports persisted named
+owners rather than assigning every file to `default`, including Windows case
+aliases and mixed-case Git paths.
+
+Native `sd diff -c <cl>` selects an existing pending changelist before trying
+the same name as a committed revision. The flag can precede or follow the path.
+With `-c`, `.` selects the whole checkout, `<dir>/...` selects a subtree, and an
+explicit file selects that file. Text edits are projected through the selected
+changelist's chunk ownership. Their `changed.content` and patch contain only
+that changelist's edits, and chunk records retain the original worktree
+coordinates. Automatic files remain virtual members of `default`.
+
+All native diff sources preserve pending state, worktree files, refs, and the
+Git index. Diff does not reconcile HEAD changes or run transaction recovery.
+A malformed pending sidecar is an error, not an empty ownership map.
+
+Native `sd opened` file rows also include `cl`, consistent with their containing
+changelist and the ownership reported by status and diff.
 
 ### Notes per action
 
@@ -239,9 +261,12 @@ fields are identical.
 - **delete** — `additions` = 0, `deletions` ≥ 1.
 - **binary** — `additions` = `deletions` = 0; `diff` announces a binary
   difference and has no `@@` chunks. Render as an opaque "binary changed" tile.
-- **submitted CL** — `sd diff -c <commit-sha>` is a *different* shape: a single
-  record `{ cl, commit, diff }` carrying the whole `git show` patch. Use it for
-  history views, not for the live editing surface.
+- **submitted CL** — `sd diff -c <commit-sha>` emits a canonical `meta` / `file`
+  bundle. The meta anchor and file-level `cl` identify the selected commit.
+  `orig.content` comes from its first parent and `changed.content` comes from
+  the selected commit, not the current worktree. A root commit compares
+  against an empty tree. The records are read-only and support the same path
+  filters as pending changelists.
 
 ### `diff` text and worktree lines
 

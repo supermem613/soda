@@ -5875,7 +5875,7 @@
       "path": [
         "hooks"
       ],
-      "summary": "Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.",
+      "summary": "Inspect managed hooks or explicitly rebind authenticated copied provenance with an external backup.",
       "effect": "local",
       "input": {
         "positionals": [],
@@ -5889,7 +5889,7 @@
         "hooks status"
       ],
       "aliases": [],
-      "description": "Inspect soda-managed git hooks state. Adoption is automatic on the next sd command.",
+      "description": "Inspect managed hooks or explicitly rebind authenticated copied provenance with an external backup.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -5968,6 +5968,50 @@
           "code": 1,
           "summary": "The command failed."
         }
+      ]
+    },
+    {
+      "path": ["hooks", "rebind"],
+      "summary": "Back up and rebind valid copied hook provenance to the protected current checkout.",
+      "effect": "local",
+      "input": {
+        "positionals": [],
+        "flags": [
+          {
+            "name": "-o",
+            "type": "string",
+            "value": "<backup>",
+            "summary": "Create a new backup file outside both repositories and Git metadata."
+          }
+        ]
+      },
+      "output": {
+        "documented": true,
+        "schema": "{ action, repoRoot, previousRepositoryRoot, metadataPath, backup, generation, protected }"
+      },
+      "examples": ["hooks rebind -o ../original-hooks.json"],
+      "aliases": [],
+      "description": "Require valid native or legacy provenance and healthy enabled current managed hooks. Preserve the configured prior-hook location. Save exact original bytes without overwriting a backup before atomically replacing the repository binding.",
+      "labeledExamples": [
+        {
+          "label": "Recover copied provenance",
+          "command": "hooks rebind -o ../original-hooks.json",
+          "explanation": "Keep the original record outside the checkout before rebinding."
+        }
+      ],
+      "criticalCases": [
+        "Normal commands still reject foreign or invalid provenance.",
+        "The original record, prior pointer, and current managed hook protection must be valid.",
+        "An empty prior setting retains the current checkout's default Git hook policy."
+      ],
+      "pitfalls": [
+        "Missing, tampered, ambiguous, already-current, or disabled provenance is not rebound.",
+        "The backup parent must exist and the destination must be new."
+      ],
+      "seeAlso": [{"label": "Inspect protection", "command": "sd hooks status"}],
+      "exitCodes": [
+        {"code": 0, "summary": "Backed up and rebound the provenance."},
+        {"code": 1, "summary": "Recovery refused or failed. Inspect the error and retained backup."}
       ]
     },
     {

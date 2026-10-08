@@ -518,6 +518,11 @@ finish it.
 worktree** or from **inside the sidequest** itself. Any other worktree is
 refused, so a sidequest never folds into the wrong line of work.
 
+The recorded origin selects the destination. A nested sidequest folds into its
+recorded parent, not into the main checkout. A registered linked origin takes
+priority over a main-branch name alias. If its registered checkout is missing,
+finish refuses instead of selecting another checkout.
+
 - With no name, it finishes the **lone sidequest of the current worktree**; name
   the sidequest when more than one exists.
 - **From the origin worktree** the fold writes into the checked-out tree. It
@@ -533,7 +538,11 @@ refused, so a sidequest never folds into the wrong line of work.
   to preserve unrelated changes.
 - `-n` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
-  (`configured`, `mode`, `command`, `cwd`).
+  (`configured`, `mode`, `command`, `cwd`). Native preview also reports
+  `processSupported: false` and whether the check requires a process. It does not
+  run the check, refresh a stale batch, or change files, refs, indexes, or
+  registry state. Named and batch previews include review commands and a `next`
+  argument array.
 - Bare finish refuses stale sidequests before writing to the origin. This is the
   main safety rule: upfront conflicts belong in the sidequest via
   `sd sidequest refresh`, not in the origin checkout.
@@ -697,6 +706,23 @@ reports `orphaned`, and the directory can be reclaimed later with
 `sd sidequest reclaim` or the next `sd sidequest start`.
 
 ---
+
+## Native diagnostic evidence
+
+`sd sidequest diagnose [<name>]` reads the actual stream tip, recorded origin
+ref, and Git merge base from the shared repository. It does not require a
+parent sidequest registry entry or change repository state.
+
+In native diagnostic output, `originAhead` is a boolean: the origin has commits
+that are not reachable from the recorded base. `staleBase` is true when the
+origin tip moved or the actual merge base differs from the recorded base.
+This readiness rule is broader than the legacy Node merge-base-only flag
+because native finish requires the origin to match the recorded base.
+The recommendation distinguishes refresh from recovery.
+
+`evidenceStatus: "unavailable"` and `evidenceError` report missing or invalid Git
+evidence. In that case, tips and readiness flags are unknown (`null`), not
+healthy `false` defaults. Check the error before finish or recovery.
 
 ## Reviewing and inspecting finished sidequests
 

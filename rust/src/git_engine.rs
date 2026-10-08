@@ -2328,6 +2328,27 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub(crate) fn diff_commit_from_first_parent(
+        &self,
+        commit: Oid,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        if let Some(parent) = self.commit_parents(commit)?.into_iter().next() {
+            return self.diff_commits(parent, commit);
+        }
+        Ok(self
+            .list_tree(commit)?
+            .into_iter()
+            .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+            .map(|entry| GitDiffEntry {
+                status: git2::Delta::Added,
+                old_path: None,
+                new_path: Some(entry.path),
+                old_oid: None,
+                new_oid: Some(entry.oid),
+            })
+            .collect())
+    }
+
     pub fn commit_name_status(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
         let commit = self.commit_start(oid)?;
         let new_tree = commit
@@ -3514,6 +3535,34 @@ impl GitRepository {
             }
         }
         Ok(names)
+    }
+
+    pub(crate) fn registered_worktree_path(
+        &self,
+        name: &str,
+    ) -> Result<Option<PathBuf>, GitRepositoryError> {
+        let registrations = self
+            ._repository
+            .worktrees()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for registered in &registrations {
+            let registered = registered
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidWorktreeName".to_owned(),
+                        message: "worktree name is missing".to_owned(),
+                    })
+                })?;
+            if registered == name {
+                let worktree = self
+                    ._repository
+                    .find_worktree(name)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                return Ok(Some(worktree.path().to_path_buf()));
+            }
+        }
+        Ok(None)
     }
 
     pub fn list_worktrees(&self) -> Result<Vec<GitWorktreeInfo>, GitRepositoryError> {

@@ -898,7 +898,7 @@ fn paths_for_repository(repository: &GitRepository) -> Result<WorkspacePaths, Wo
     })
 }
 
-fn worktree_name(repository: &GitRepository) -> Result<String, WorkspaceInitError> {
+pub(crate) fn worktree_name(repository: &GitRepository) -> Result<String, WorkspaceInitError> {
     let info = repository.info();
     if info.git_dir == info.common_git_dir {
         return Ok("main".to_owned());

@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use crate::config::{ConfigKey, ConfigResolver};
 use crate::git_engine::{GitRepository, GitRepositoryError, GitSignature, WorktreeEntry};
 use crate::sidequest_registry::{
-    mutate_global_sidequests, read_global_sidequests, SidequestStoreError,
+    mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestRegistry,
+    SidequestStoreError,
 };
 
 #[derive(Debug)]
@@ -224,19 +225,25 @@ fn finish(
             return Err(no_such_sidequest(&name));
         }
     }
+
     let caller = repo_root.ok_or_else(|| {
         SidequestFoldError::InvalidInput(
             "sidequest finish must run from the origin worktree or from inside the sidequest"
                 .to_owned(),
         )
     })?;
+    let recorded_repository = GitRepository::discover(&entry.repo_root)?;
+    let origin_path = resolve_origin_path(&entry, &registry, &recorded_repository)?;
     let from_inside = same_path(caller, Path::new(&entry.path));
-    let from_origin = same_path(caller, Path::new(&entry.repo_root));
+    let from_origin = same_path(caller, &origin_path);
     if !from_inside && !from_origin {
         return Err(SidequestFoldError::InvalidInput(
             "sidequest finish must run from the origin worktree or from inside the sidequest"
                 .to_owned(),
         ));
+    }
+    if options.dry_run {
+        return preview_finish(&entry, &origin_path, home_dir);
     }
 
     let bypass = finish_check_bypass(
@@ -245,7 +252,7 @@ fn finish(
         Path::new(&entry.path),
         options.force,
     )?;
-    let repository = GitRepository::discover(&entry.repo_root)?;
+    let repository = GitRepository::discover(&origin_path)?;
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
     let stream_tip = reference_target(&repository, &stream_ref)?;
@@ -309,7 +316,14 @@ fn finish(
         &signature,
     )?;
     repository.update_reference_cas(&entry.origin_ref, merged_commit, Some(origin_tip))?;
-    repository.checkout_detached(merged_commit)?;
+    if from_inside {
+        repository.checkout_detached(merged_commit)?;
+    } else {
+        for path in &merge.touched_paths {
+            repository.checkout_path_at(merged_commit, path)?;
+        }
+        repository.set_head_detached(merged_commit)?;
+    }
     record_finish_bypass(home_dir, &name, bypass.as_deref())?;
     let status = prune_sidequest(PruneSidequestInput {
         repository: &repository,
@@ -329,6 +343,170 @@ fn finish(
         status,
         bypass.as_deref(),
     ))
+}
+
+fn preview_finish(
+    entry: &SidequestEntry,
+    origin_path: &Path,
+    home_dir: &Path,
+) -> Result<Value, SidequestFoldError> {
+    let repository = GitRepository::discover(origin_path)?;
+    let current = reference_target(&repository, &entry.origin_ref)?;
+    let incoming = reference_target(&repository, &stream_reference(&entry.stream))?;
+    parse_commit(&entry.base_sha, "baseSha")?;
+    if path_exists(Path::new(&entry.path))? {
+        ensure_clean(&GitRepository::discover(&entry.path)?, &entry.name)?;
+    }
+    let stale = current.to_string() != entry.base_sha;
+    let resolved = ConfigResolver::new(
+        home_dir,
+        Some(PathBuf::from(&entry.repo_root)),
+        BTreeMap::new(),
+    )
+    .resolve(ConfigKey::SidequestFinishCheck)
+    .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    let configured = resolved
+        .as_ref()
+        .map(|item| item.value.as_str())
+        .filter(|value| !value.is_empty() && *value != "off");
+    let mode = match configured {
+        None => "off",
+        Some("auto") => "auto",
+        Some(_) => "explicit",
+    };
+    Ok(json!({
+        "status": "planned",
+        "name": entry.name,
+        "stream": entry.stream,
+        "stale": stale,
+        "current": current.to_string(),
+        "incoming": incoming.to_string(),
+        "base": entry.base_sha,
+        "tip": incoming.to_string(),
+        "finishCheck": {
+            "configured": configured.is_some(),
+            "mode": mode,
+            "command": configured.filter(|value| *value != "auto"),
+            "cwd": entry.path,
+            "processSupported": false,
+            "requiresProcess": configured.is_some_and(|value| {
+                value != "auto" || has_test_script(Path::new(&entry.path))
+            }),
+        },
+        "review": {
+            "diffCommand": format!("sd diff -s {}", entry.name),
+            "vdiffCommand": format!("sd vdiff -s {}", entry.name),
+        },
+        "next": ["sd", "sidequest", if stale { "refresh" } else { "finish" }, &entry.name],
+    }))
+}
+
+fn resolve_origin_path(
+    entry: &SidequestEntry,
+    registry: &SidequestRegistry,
+    recorded_repository: &GitRepository,
+) -> Result<PathBuf, SidequestFoldError> {
+    let root_path = Path::new(&entry.repo_root);
+    if native_worktree_name(recorded_repository)? == entry.origin_wt_name {
+        return validate_origin_path(entry, root_path, recorded_repository, false);
+    }
+
+    let mut parent_paths = Vec::new();
+    for candidate in registry.sidequests.values() {
+        if candidate.name != entry.name
+            && candidate.wt_name == entry.origin_wt_name
+            && registry_entries_share_repository(entry, candidate)
+        {
+            push_unique_path(&mut parent_paths, Path::new(&candidate.path));
+        }
+    }
+    if parent_paths.len() > 1 {
+        return Err(SidequestFoldError::InvalidInput(format!(
+            "sidequest {} has multiple registered origin worktrees named {}",
+            entry.name, entry.origin_wt_name
+        )));
+    }
+    if let Some(path) = parent_paths.first() {
+        return validate_origin_path(entry, path, recorded_repository, false);
+    }
+
+    if let Some(path) = recorded_repository.registered_worktree_path(&entry.origin_wt_name)? {
+        return validate_origin_path(entry, &path, recorded_repository, false);
+    }
+    if is_legacy_native_origin(entry, recorded_repository) {
+        return validate_origin_path(entry, root_path, recorded_repository, true);
+    }
+
+    Err(SidequestFoldError::Missing(format!(
+        "origin worktree {} for sidequest {} is missing",
+        entry.origin_wt_name, entry.name
+    )))
+}
+
+fn registry_entries_share_repository(left: &SidequestEntry, right: &SidequestEntry) -> bool {
+    match (
+        left.repo_identity.as_deref(),
+        right.repo_identity.as_deref(),
+    ) {
+        (Some(left), Some(right)) => crate::workspace_init::same_repo_identity(left, right),
+        _ => same_path(Path::new(&left.repo_root), Path::new(&right.repo_root)),
+    }
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, path: &Path) {
+    if !paths.iter().any(|existing| same_path(existing, path)) {
+        paths.push(path.to_path_buf());
+    }
+}
+
+fn native_worktree_name(repository: &GitRepository) -> Result<String, SidequestFoldError> {
+    crate::workspace_init::worktree_name(repository)
+        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))
+}
+
+fn validate_origin_path(
+    entry: &SidequestEntry,
+    path: &Path,
+    recorded_repository: &GitRepository,
+    legacy_alias: bool,
+) -> Result<PathBuf, SidequestFoldError> {
+    if !path_exists(path)? {
+        return Err(SidequestFoldError::Missing(format!(
+            "origin worktree {} for sidequest {} is missing at {}",
+            entry.origin_wt_name,
+            entry.name,
+            path.display()
+        )));
+    }
+    let repository = GitRepository::discover(path)?;
+    if !same_path(
+        &repository.info().common_git_dir,
+        &recorded_repository.info().common_git_dir,
+    ) {
+        return Err(SidequestFoldError::InvalidInput(format!(
+            "origin worktree {} for sidequest {} belongs to a different repository",
+            entry.origin_wt_name, entry.name
+        )));
+    }
+    if !legacy_alias && native_worktree_name(&repository)? != entry.origin_wt_name {
+        return Err(SidequestFoldError::InvalidInput(format!(
+            "origin worktree at {} is not named {}",
+            path.display(),
+            entry.origin_wt_name
+        )));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn is_legacy_native_origin(entry: &SidequestEntry, repository: &GitRepository) -> bool {
+    let info = repository.info();
+    let branch = format!("refs/heads/{}", entry.origin_wt_name);
+    info.git_dir == info.common_git_dir
+        && info.head_name.as_deref() == Some(branch.as_str())
+        && entry
+            .origin_ref
+            .strip_prefix("refs/heads/")
+            .is_some_and(|name| !name.is_empty())
 }
 
 struct PruneSidequestInput<'a> {
@@ -548,6 +726,7 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
     let mut name = None;
     let mut force = false;
     let mut all = false;
+    let mut dry_run = false;
     let mut owner = None;
     let mut description = None;
     let mut index = 1;
@@ -559,6 +738,10 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
             }
             "-a" => {
                 all = true;
+                index += 1;
+            }
+            "-n" => {
+                dry_run = true;
                 index += 1;
             }
             "-o" => {
@@ -604,6 +787,7 @@ fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldErro
         name: name.filter(|value| !value.trim().is_empty()),
         force,
         all,
+        dry_run,
         owner,
         description,
     })
@@ -613,6 +797,7 @@ struct FinishOptions {
     name: Option<String>,
     force: bool,
     all: bool,
+    dry_run: bool,
     owner: Option<String>,
     description: Option<String>,
 }
@@ -671,7 +856,7 @@ fn finish_batch(
         else {
             continue;
         };
-        if entry.state == "active" {
+        if !options.dry_run && entry.state == "active" {
             let repository = GitRepository::discover(&entry.repo_root)?;
             let origin_tip = reference_target(&repository, &entry.origin_ref)?;
             if origin_tip.to_string() != entry.base_sha {
@@ -687,6 +872,9 @@ fn finish_batch(
         let mut args = vec![String::from("finish"), name];
         if options.force {
             args.push(String::from("-f"));
+        }
+        if options.dry_run {
+            args.push(String::from("-n"));
         }
         records.push(finish(&args, repo_root, home_dir)?);
     }
@@ -822,6 +1010,7 @@ fn path_exists(path: &Path) -> Result<bool, SidequestFoldError> {
 mod tests {
     use super::*;
     use crate::sidequest_registry::SidequestEntry;
+    use crate::test_support::Required;
     use git2::{IndexAddOption, Repository, Signature};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1271,6 +1460,51 @@ mod tests {
     }
 
     #[test]
+    fn finish_recovers_legacy_origin_with_missing_child() {
+        let label = uuid::Uuid::new_v4().to_string();
+        let fixture = Fixture::new(&label);
+        fs::remove_dir_all(&fixture.sidequest).required("remove owned sidequest checkout");
+        let root_head = fixture.origin_head();
+
+        let result = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .required("finish after child checkout removal");
+
+        assert_eq!(result["status"], "finished");
+        assert_eq!(result["mergedCommit"], fixture.base.to_string());
+        assert_eq!(fixture.origin_head(), root_head);
+    }
+
+    #[test]
+    fn finish_inside_preserves_already_integrated_origin_checkout() {
+        let label = uuid::Uuid::new_v4().to_string();
+        let fixture = Fixture::new(&label);
+        Repository::open(&fixture.repo)
+            .required("open origin")
+            .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .required("clean origin checkout");
+        let root_head_path = fixture.repo.join(".git").join("HEAD");
+        let root_head = fs::read(&root_head_path).required("read raw origin HEAD");
+
+        let result = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.sidequest),
+            &fixture.home,
+        )
+        .required("finish already-integrated sidequest from inside");
+
+        assert_eq!(result["status"], "orphaned");
+        assert_eq!(result["mergedCommit"], fixture.base.to_string());
+        assert_eq!(
+            fs::read(root_head_path).required("read raw origin HEAD after finish"),
+            root_head
+        );
+    }
+
+    #[test]
     fn finish_refuses_origin_dirt_that_collides_with_the_fold() {
         let fixture = Fixture::new("overlap");
         let stream_tip = child_commit(&fixture.repo, fixture.base, "shared.txt", "side\n");
@@ -1292,6 +1526,31 @@ mod tests {
     }
 
     #[test]
+    fn finish_preview_reports_configured_check() {
+        let fixture = Fixture::new(&uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(fixture.repo.join(".sd")).required("config directory");
+        fs::write(
+            fixture.repo.join(".sd").join("config.json"),
+            r#"{"version":1,"sidequest":{"finishCheck":"cargo test"}}"#,
+        )
+        .required("configure check");
+        let mut preview = args("finish", &fixture.name);
+        preview.push("-n".to_owned());
+        let receipt = run(&preview, Some(&fixture.repo), &fixture.home).required("planned finish");
+        assert_eq!(receipt["status"], "planned");
+        assert_eq!(receipt["finishCheck"]["configured"], true);
+        assert_eq!(receipt["finishCheck"]["command"], "cargo test");
+        assert_eq!(receipt["review"]["diffCommand"], "sd diff -s alpha");
+        assert_eq!(
+            read_global_sidequests(&fixture.home)
+                .required("registry")
+                .sidequests[&fixture.name]
+                .state,
+            "active"
+        );
+    }
+
+    #[test]
     fn finish_refuses_a_configured_check_without_a_child_process() {
         let fixture = Fixture::new("check");
         fs::create_dir_all(fixture.repo.join(".sd")).expect("config dir");
@@ -1299,7 +1558,7 @@ mod tests {
             fixture.repo.join(".sd").join("config.json"),
             r#"{"version":1,"sidequest":{"finishCheck":"cargo test"}}"#,
         )
-        .expect("config");
+        .required("config");
 
         let error = run(
             &args("finish", &fixture.name),

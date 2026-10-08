@@ -395,7 +395,10 @@ fn read_remote_info(repository: &Repository, branch: &str) -> Result<RemoteInfo,
     })
 }
 
-fn read_pending(workspace: &WorkspacePaths, worktree: &str) -> Result<PendingState, StatusError> {
+pub(crate) fn read_pending(
+    workspace: &WorkspacePaths,
+    worktree: &str,
+) -> Result<PendingState, StatusError> {
     sidecar::read_pending(
         &workspace.pending_path(worktree),
         default_pending_state(String::new()),

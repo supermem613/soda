@@ -14,6 +14,13 @@ Config files are versioned JSON. If a profile or workspace config is not
 compatible, normal commands fail loudly instead of rewriting it in place.
 Repair the configuration explicitly before retrying the command.
 
+Native commands also accept the legacy routing-only workspace record
+`{"profileDir":"<path>"}`. A read preserves its bytes and applies normal setting
+defaults. The record cannot contain unversioned settings. An explicit native
+version still uses strict native validation. A native settings update retains
+`profileDir` and writes the current config version, so the workspace keeps its
+profile route.
+
 Effective values resolve in this order:
 
 ```text

@@ -849,7 +849,7 @@
       "path": [
         "hooks"
       ],
-      "help": "Usage: sd hooks [options] [command]\n\nInspect soda-managed git hooks state. Adoption is automatic on the next sd\ncommand.\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  status          Report live managed-hooks state without auto-reconcile\n  help [command]  display help for command\n",
+      "help": "Usage: sd hooks [options] [command]\n\nInspect managed hooks or explicitly rebind authenticated copied provenance.\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  status          Report live managed-hooks state without auto-reconcile\n  rebind -o <backup>  Back up and rebind valid copied provenance\n  help [command]  display help for command\n",
       "arguments": []
     },
     {
@@ -858,6 +858,11 @@
         "status"
       ],
       "help": "Usage: sd hooks status [options]\n\nReport live managed-hooks state without auto-reconcile\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": ["hooks", "rebind"],
+      "help": "Usage: sd hooks rebind -o <backup>\n\nBack up valid copied hook provenance and bind it to this protected checkout.\n\nOptions:\n  -o <backup>  Create a new backup outside both repositories and Git metadata\n  -h           display help for command\n",
       "arguments": []
     },
     {

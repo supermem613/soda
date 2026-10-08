@@ -8,8 +8,8 @@ use crate::workspace_paths::WorkspacePaths;
 
 use crate::interlock::{
     disable_developer_git_interlock, enable_developer_git_interlock,
-    inspect_developer_git_interlock, inspect_git_interlock, GitInterlockError,
-    GitInterlockInspection, GitInterlockStatus,
+    inspect_developer_git_interlock, inspect_git_interlock, rebind_git_interlock,
+    GitInterlockError, GitInterlockInspection, GitInterlockStatus,
 };
 
 #[derive(Debug)]
@@ -30,8 +30,16 @@ pub fn run_hooks(args: &[String], repo_root: &Path) -> Result<Value, HooksComman
             let inspection = inspect_git_interlock(repo_root)?;
             Ok(hooks_status_data(&inspection))
         }
+        [command, flag, backup] if command == "rebind" && flag == "-o" && !backup.is_empty() => {
+            let rebound = rebind_git_interlock(repo_root, Path::new(backup))?;
+            let mut data = serde_json::to_value(rebound)
+                .map_err(|error| HooksCommandError::Failed(error.to_string()))?;
+            data["action"] = json!("rebind");
+            data["protected"] = json!(true);
+            Ok(data)
+        }
         _ => Err(HooksCommandError::Invalid(
-            "usage: sd hooks status".to_owned(),
+            "usage: sd hooks status | sd hooks rebind -o <backup>".to_owned(),
         )),
     }
 }

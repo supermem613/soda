@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::interlock_meta::{read_interlock_meta, write_interlock_meta, InterlockMetadata};
+use crate::interlock_meta::{
+    parse_interlock_provenance, read_interlock_provenance, write_interlock_meta, InterlockMetadata,
+    InterlockProvenance,
+};
 use crate::sidecar::SidecarError;
 use crate::workspace_paths::WorkspacePaths;
 
@@ -77,6 +81,16 @@ pub struct GitInterlockDeveloperInspection {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitInterlockUninstall {
     pub retained_configured_hooks_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitInterlockRebind {
+    pub repo_root: PathBuf,
+    pub previous_repository_root: PathBuf,
+    pub metadata_path: PathBuf,
+    pub backup: PathBuf,
+    pub generation: u64,
 }
 
 #[derive(Debug)]
@@ -264,6 +278,229 @@ pub fn install_git_interlock<P: AsRef<Path>>(
     inspect_repository(&repository, &root)
 }
 
+pub fn rebind_git_interlock(
+    repository_root: &Path,
+    backup: &Path,
+) -> Result<GitInterlockRebind, GitInterlockError> {
+    let (repository, root) = open_repository(repository_root)?;
+    require_rebind_protection(&repository, &root)?;
+    let hooks = WorkspacePaths::from_repo_root(&root).git_interlock_hooks_dir();
+    crate::locks::run_guarded(hooks, crate::locks::LockOptions::default(), || {
+        rebind_git_interlock_unlocked(&repository, &root, backup)
+    })
+    .map_err(|error| match error {
+        crate::locks::GuardedError::Operation(error) => error,
+        crate::locks::GuardedError::Acquire(error) => {
+            GitInterlockError::Invalid(format!("could not acquire hook rebinding lease: {error}"))
+        }
+        crate::locks::GuardedError::Release(error) => GitInterlockError::Invalid(format!(
+            "hook rebinding may have completed, but lease release failed: {error}"
+        )),
+        crate::locks::GuardedError::Compromised(error) => GitInterlockError::Invalid(format!(
+            "hook rebinding lease was compromised. Inspect the metadata and backup: {error}"
+        )),
+    })
+}
+
+fn require_rebind_protection(
+    repository: &GitRepository,
+    root: &Path,
+) -> Result<(), GitInterlockError> {
+    let inspection = inspect_repository(repository, root)?;
+    if !inspection.healthy || !inspection.is_managed || inspection.developer_disabled {
+        return Err(GitInterlockError::Invalid(
+            "hook rebinding requires healthy enabled current-repository managed hooks".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn rebind_git_interlock_unlocked(
+    repository: &GitRepository,
+    root: &Path,
+    backup: &Path,
+) -> Result<GitInterlockRebind, GitInterlockError> {
+    require_rebind_protection(repository, root)?;
+    let workspace = WorkspacePaths::from_repo_root(root);
+    let metadata_path = workspace.git_interlock_meta_path();
+    let original =
+        fs::read_to_string(&metadata_path).map_err(|source| io_error(&metadata_path, source))?;
+    let provenance = parse_interlock_provenance(&metadata_path, &original)?;
+    let previous_root = captured_repository_root(&provenance)?;
+    let previous_managed = WorkspacePaths::from_repo_root(&previous_root).git_interlock_hooks_dir();
+    if !valid_provenance(&provenance, &previous_root, &previous_managed) {
+        return Err(GitInterlockError::Invalid(format!(
+            "invalid Git interlock provenance at {}",
+            metadata_path.display()
+        )));
+    }
+    if paths_equal(&previous_root, &normalize_path(root)) {
+        return Err(GitInterlockError::Invalid(
+            "Git interlock provenance is already bound to this repository".to_owned(),
+        ));
+    }
+    let prior = if provenance.prior_hooks_path().is_empty() {
+        String::new()
+    } else {
+        slash_path(&provenance_prior_path(&provenance, &previous_root))
+    };
+    validate_rebind_prior_pointer(&workspace, &prior)?;
+    let generation = match &provenance {
+        InterlockProvenance::Native(metadata) => metadata.generation,
+        InterlockProvenance::Legacy(metadata) => metadata.generation,
+    }
+    .checked_add(1)
+    .ok_or_else(|| GitInterlockError::Invalid("Git interlock generation overflow".to_owned()))?;
+    let backup = rebind_backup_path(
+        backup,
+        &[
+            root,
+            &previous_root,
+            &repository.info().git_dir,
+            &repository.info().common_git_dir,
+        ],
+    )?;
+    let managed = absolute_path(&workspace.git_interlock_hooks_dir())?;
+    let current_config = slash_path(&managed);
+    let captured_at = captured_at()?;
+    let scope = "install-adopt-prior-hooks";
+    let metadata = InterlockMetadata {
+        version: 1,
+        restoration_token: restoration_token(
+            &prior,
+            &managed,
+            scope,
+            generation,
+            &captured_at,
+            &current_config,
+        ),
+        prior_hooks_path: prior,
+        resolved_managed_path: managed,
+        repository_root: root.to_path_buf(),
+        scope: scope.to_owned(),
+        generation,
+        captured_at,
+        current_config,
+    };
+
+    // Keep the exact authenticated record before replacing its repository binding.
+    // Hook configuration, scripts, and the prior pointer remain unchanged.
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&backup)
+        .map_err(|source| {
+            GitInterlockError::Invalid(format!(
+                "could not create new hook provenance backup {}: {source}",
+                backup.display()
+            ))
+        })?;
+    output
+        .write_all(original.as_bytes())
+        .map_err(|source| io_error(&backup, source))?;
+    output
+        .sync_all()
+        .map_err(|source| io_error(&backup, source))?;
+    write_interlock_meta(&metadata_path, &metadata)?;
+    Ok(GitInterlockRebind {
+        repo_root: root.to_path_buf(),
+        previous_repository_root: previous_root,
+        metadata_path,
+        backup,
+        generation,
+    })
+}
+
+fn captured_repository_root(
+    provenance: &InterlockProvenance,
+) -> Result<PathBuf, GitInterlockError> {
+    let root = match provenance {
+        InterlockProvenance::Native(metadata) => metadata.repository_root.clone(),
+        InterlockProvenance::Legacy(metadata) => {
+            let managed = normalize_path(Path::new(&metadata.current_config));
+            if !managed.is_absolute() {
+                return Err(GitInterlockError::Invalid(
+                    "hook rebinding requires an absolute captured managed path".to_owned(),
+                ));
+            }
+            managed
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| {
+                    GitInterlockError::Invalid("invalid captured managed hook path".to_owned())
+                })?
+                .to_path_buf()
+        }
+    };
+    if !root.is_absolute() {
+        return Err(GitInterlockError::Invalid(
+            "hook rebinding requires an absolute captured repository root".to_owned(),
+        ));
+    }
+    Ok(normalize_path(&root))
+}
+
+fn validate_rebind_prior_pointer(
+    workspace: &WorkspacePaths,
+    prior: &str,
+) -> Result<(), GitInterlockError> {
+    let path = workspace.git_interlock_hooks_dir().join("prior.path");
+    let pointer = match fs::read_to_string(&path) {
+        Ok(pointer) => Some(pointer),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(io_error(&path, source)),
+    };
+    let matches = match (prior.is_empty(), pointer.as_deref()) {
+        (true, None) => true,
+        (false, Some(pointer)) => {
+            let pointer = pointer
+                .strip_suffix("\r\n")
+                .or_else(|| pointer.strip_suffix('\n'))
+                .unwrap_or(pointer);
+            paths_equal(
+                &normalize_path(Path::new(pointer)),
+                &normalize_path(Path::new(prior)),
+            )
+        }
+        _ => false,
+    };
+    if !matches {
+        return Err(GitInterlockError::Invalid(
+            "managed prior-hook pointer does not match the captured provenance".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn rebind_backup_path(
+    backup: &Path,
+    protected_roots: &[&Path],
+) -> Result<PathBuf, GitInterlockError> {
+    let absolute = absolute_path(backup)?;
+    let parent = absolute.parent().ok_or_else(|| {
+        GitInterlockError::Invalid("hook provenance backup must name a file".to_owned())
+    })?;
+    let parent = fs::canonicalize(parent).map_err(|source| io_error(parent, source))?;
+    let name = absolute.file_name().ok_or_else(|| {
+        GitInterlockError::Invalid("hook provenance backup must name a file".to_owned())
+    })?;
+    for root in protected_roots {
+        let root = match fs::canonicalize(root) {
+            Ok(root) => root,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => normalize_path(root),
+            Err(source) => return Err(io_error(root, source)),
+        };
+        let relative = crate::git_engine::rel_repo_path(&parent, &root);
+        if !relative.starts_with("../") && relative != ".." {
+            return Err(GitInterlockError::Invalid(
+                "hook provenance backup must be outside both repositories and Git metadata"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(parent.join(name))
+}
+
 pub fn uninstall_git_interlock<P: AsRef<Path>>(
     repository_root: P,
 ) -> Result<GitInterlockUninstall, GitInterlockError> {
@@ -312,13 +549,13 @@ pub fn uninstall_git_interlock<P: AsRef<Path>>(
 
     let retained_configured_hooks_path = if configured_managed {
         let metadata_path = workspace.git_interlock_meta_path();
-        match read_interlock_meta(&metadata_path) {
-            Ok(metadata) if valid_metadata(&metadata, &root, &managed_path) => {
-                if metadata.prior_hooks_path.is_empty() {
+        match read_interlock_provenance(&metadata_path) {
+            Ok(metadata) if valid_provenance(&metadata, &root, &managed_path) => {
+                if metadata.prior_hooks_path().is_empty() {
                     repository.unset_local_config_value("core.hooksPath")?;
                 } else {
                     repository
-                        .set_local_config_value("core.hooksPath", &metadata.prior_hooks_path)?;
+                        .set_local_config_value("core.hooksPath", metadata.prior_hooks_path())?;
                 }
                 None
             }
@@ -466,17 +703,21 @@ fn capture_prior_hooks_path(
     managed_config_value: &str,
 ) -> Result<(), GitInterlockError> {
     let metadata_path = workspace.git_interlock_meta_path();
-    let existing = match read_interlock_meta(&metadata_path) {
+    let existing = match read_interlock_provenance(&metadata_path) {
         Ok(metadata) => Some(metadata),
         Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
     let metadata = if let Some(metadata) = existing {
+        if !valid_provenance(&metadata, repo_root, managed_path) {
+            return Err(GitInterlockError::Invalid(format!(
+                "invalid Git interlock provenance at {}",
+                metadata_path.display()
+            )));
+        }
         metadata
     } else {
         let captured_at = captured_at()?;
-        let resolved_prior_path =
-            prior_hooks_path.map(|path| normalize_configured_path(repo_root, path));
         let generation = 1;
         let restoration_token = restoration_token(
             prior_hooks_path.unwrap_or(""),
@@ -498,17 +739,16 @@ fn capture_prior_hooks_path(
             restoration_token,
         };
         write_interlock_meta(&metadata_path, &metadata)?;
-        if let Some(resolved_prior_path) = resolved_prior_path {
-            let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
-            let pointer = format!("{}\n", slash_path(&resolved_prior_path));
-            fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
-        }
-        metadata
+        InterlockProvenance::Native(metadata)
     };
 
-    if existing_metadata_needs_pointer(&metadata, workspace) {
-        let prior_path = metadata.prior_hooks_path.as_str();
-        let prior_path = normalize_configured_path(repo_root, prior_path);
+    if !metadata.prior_hooks_path().is_empty()
+        && !workspace
+            .git_interlock_hooks_dir()
+            .join("prior.path")
+            .is_file()
+    {
+        let prior_path = provenance_prior_path(&metadata, repo_root);
         let pointer_path = workspace.git_interlock_hooks_dir().join("prior.path");
         let pointer = format!("{}\n", slash_path(&prior_path));
         fs::write(&pointer_path, pointer).map_err(|source| io_error(&pointer_path, source))?;
@@ -516,10 +756,76 @@ fn capture_prior_hooks_path(
     Ok(())
 }
 
+pub(crate) fn valid_provenance(
+    metadata: &InterlockProvenance,
+    repo_root: &Path,
+    managed_path: &Path,
+) -> bool {
+    match metadata {
+        InterlockProvenance::Native(metadata) => valid_metadata(metadata, repo_root, managed_path),
+        InterlockProvenance::Legacy(metadata) => {
+            let resolved_prior = resolve_legacy_path(repo_root, &metadata.prior_hooks_path);
+            let configured_managed = resolve_legacy_path(repo_root, &metadata.current_config);
+            if metadata.version != 1
+                || metadata.generation == 0
+                || metadata.captured_at.is_empty()
+                || metadata.scope != "install-adopt-prior-hooks"
+                || !paths_equal(
+                    &resolved_prior,
+                    &normalize_path(Path::new(&metadata.resolved_prior_path)),
+                )
+                || !paths_equal(&configured_managed, managed_path)
+            {
+                return false;
+            }
+            let generation = metadata.generation.to_string();
+            let values = [
+                metadata.prior_hooks_path.as_str(),
+                metadata.resolved_prior_path.as_str(),
+                metadata.scope.as_str(),
+                generation.as_str(),
+                metadata.captured_at.as_str(),
+                metadata.current_config.as_str(),
+            ];
+            let token = Sha256::digest(values.join("\0").as_bytes());
+            let token: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
+            token == metadata.restoration_token
+        }
+    }
+}
+
+pub(crate) fn provenance_prior_path(metadata: &InterlockProvenance, repo_root: &Path) -> PathBuf {
+    match metadata {
+        InterlockProvenance::Native(metadata) => {
+            resolve_legacy_path(repo_root, &metadata.prior_hooks_path)
+        }
+        InterlockProvenance::Legacy(metadata) => PathBuf::from(&metadata.resolved_prior_path),
+    }
+}
+
+fn resolve_legacy_path(repo_root: &Path, configured: &str) -> PathBuf {
+    let configured = Path::new(configured);
+    normalize_path(&if configured.is_absolute() {
+        configured.to_path_buf()
+    } else {
+        repo_root.join(configured)
+    })
+}
+
 fn valid_metadata(metadata: &InterlockMetadata, repo_root: &Path, managed_path: &Path) -> bool {
-    if !paths_equal(&metadata.repository_root, repo_root)
-        || !paths_equal(&metadata.resolved_managed_path, managed_path)
-        || !paths_equal(Path::new(&metadata.current_config), managed_path)
+    if metadata.version != 1
+        || !paths_equal(
+            &normalize_path(&metadata.repository_root),
+            &normalize_path(repo_root),
+        )
+        || !paths_equal(
+            &normalize_path(&metadata.resolved_managed_path),
+            &normalize_path(managed_path),
+        )
+        || !paths_equal(
+            &normalize_path(Path::new(&metadata.current_config)),
+            &normalize_path(managed_path),
+        )
         || metadata.scope != "install-adopt-prior-hooks"
         || metadata.generation == 0
     {
@@ -528,23 +834,12 @@ fn valid_metadata(metadata: &InterlockMetadata, repo_root: &Path, managed_path: 
 
     restoration_token(
         &metadata.prior_hooks_path,
-        managed_path,
+        &metadata.resolved_managed_path,
         &metadata.scope,
         metadata.generation,
         &metadata.captured_at,
         &metadata.current_config,
     ) == metadata.restoration_token
-}
-
-fn existing_metadata_needs_pointer(
-    metadata: &InterlockMetadata,
-    workspace: &WorkspacePaths,
-) -> bool {
-    !metadata.prior_hooks_path.is_empty()
-        && !workspace
-            .git_interlock_hooks_dir()
-            .join("prior.path")
-            .is_file()
 }
 
 fn developer_disabled_state(hooks_dir: &Path) -> Result<DeveloperDisabledState, GitInterlockError> {
@@ -752,6 +1047,221 @@ pub(crate) mod tests {
     impl Drop for TestRepository {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.root).required("remove test repository directory");
+        }
+    }
+
+    fn legacy_hook_metadata(root: &Path, prior: &str) -> serde_json::Value {
+        let managed = WorkspacePaths::from_repo_root(root).git_interlock_hooks_dir();
+        serde_json::json!({
+            "version": 1,
+            "priorHooksPath": prior,
+            "resolvedHooksPath": slash_path(&root.join(prior)),
+            "scope": "install-adopt-prior-hooks",
+            "generation": 1,
+            "capturedAt": "2026-10-07T00:00:00Z",
+            "currentConfig": slash_path(&managed),
+            "restorationToken": "",
+        })
+    }
+
+    fn sign_legacy_hook_metadata(metadata: &mut serde_json::Value) {
+        let generation = metadata["generation"].to_string();
+        let values = [
+            metadata["priorHooksPath"]
+                .as_str()
+                .required("legacy prior path"),
+            metadata["resolvedHooksPath"]
+                .as_str()
+                .required("legacy resolved path"),
+            metadata["scope"].as_str().required("legacy scope"),
+            &generation,
+            metadata["capturedAt"]
+                .as_str()
+                .required("legacy capture time"),
+            metadata["currentConfig"]
+                .as_str()
+                .required("legacy current config"),
+        ];
+        let bytes = Sha256::digest(values.join("\0").as_bytes());
+        metadata["restorationToken"] = serde_json::json!(bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>());
+    }
+
+    #[test]
+    fn legacy_hooks_preserve_meaningful_path_spaces_and_lifecycle_selection() {
+        let repository = TestRepository::new();
+        let workspace = WorkspacePaths::from_repo_root(&repository.root);
+        let prior = " prior-hooks";
+        let prior_dir = repository.root.join(prior);
+        fs::create_dir_all(&prior_dir).required("create prior hook directory");
+        let hook = prior_dir.join("post-commit");
+        fs::write(&hook, "fixture hook\n").required("write prior hook");
+        fs::create_dir_all(workspace.git_interlock_hooks_dir())
+            .required("create managed directory");
+        let mut metadata = legacy_hook_metadata(&repository.root, prior);
+        sign_legacy_hook_metadata(&mut metadata);
+        let bytes = serde_json::to_vec_pretty(&metadata).required("serialize legacy metadata");
+        fs::write(workspace.git_interlock_meta_path(), &bytes).required("write legacy metadata");
+        let native = GitRepository::discover(&repository.root).required("discover fixture");
+        native
+            .set_local_config_value("core.hooksPath", prior)
+            .required("configure prior hooks");
+        install_git_interlock(&repository.root).required("adopt spaced legacy path");
+        assert_eq!(
+            crate::hook_protocol::lifecycle_hook_path(&repository.root, "post-commit")
+                .required("resolve validated legacy hook"),
+            Some(hook),
+        );
+        uninstall_git_interlock(&repository.root).required("restore spaced legacy path");
+        assert_eq!(
+            native
+                .local_config_value("core.hooksPath")
+                .required("read restored hooks"),
+            Some(prior.to_owned()),
+        );
+        assert_eq!(
+            fs::read(workspace.git_interlock_meta_path()).required("read provenance"),
+            bytes
+        );
+    }
+
+    #[test]
+    fn native_provenance_prior_paths_preserve_meaningful_spaces() {
+        let repository = TestRepository::new();
+        install_git_interlock(&repository.root).required("capture native provenance");
+        let workspace = WorkspacePaths::from_repo_root(&repository.root);
+        let mut metadata =
+            crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
+                .required("read native provenance");
+        metadata.prior_hooks_path = " prior-hooks ".to_owned();
+        metadata.restoration_token = restoration_token(
+            &metadata.prior_hooks_path,
+            &metadata.resolved_managed_path,
+            &metadata.scope,
+            metadata.generation,
+            &metadata.captured_at,
+            &metadata.current_config,
+        );
+        assert!(valid_metadata(
+            &metadata,
+            &repository.root,
+            &workspace.git_interlock_hooks_dir(),
+        ));
+        assert_eq!(
+            provenance_prior_path(&InterlockProvenance::Native(metadata), &repository.root),
+            repository.root.join(" prior-hooks "),
+        );
+    }
+
+    #[test]
+    fn native_hook_provenance_accepts_repository_root_separator_variants() {
+        let repository = TestRepository::new();
+        let hooks = repository.root.join(".git").join("hooks");
+        fs::create_dir_all(&hooks).required("create native hooks directory");
+        let hook = hooks.join("post-commit");
+        fs::write(&hook, "fixture hook\n").required("write native lifecycle hook");
+        install_git_interlock(&repository.root).required("capture native provenance");
+        let alternate_root = PathBuf::from(format!(
+            "{}{sep}",
+            repository.root.display(),
+            sep = std::path::MAIN_SEPARATOR
+        ));
+        assert_eq!(
+            crate::hook_protocol::lifecycle_hook_path(&alternate_root, "post-commit")
+                .required("resolve native provenance with trailing root separator"),
+            Some(hook),
+        );
+    }
+
+    #[test]
+    fn invalid_hook_provenance_retains_managed_config_and_reports_hook_failure() {
+        for case in [
+            "token",
+            "prior-binding",
+            "managed-binding",
+            "native-root",
+            "malformed",
+        ] {
+            let repository = TestRepository::new();
+            let workspace = WorkspacePaths::from_repo_root(&repository.root);
+            let managed = workspace.git_interlock_hooks_dir();
+            fs::create_dir_all(&managed).required("create managed directory");
+            let mut metadata = legacy_hook_metadata(&repository.root, "prior-hooks");
+            match case {
+                "prior-binding" => {
+                    metadata["resolvedHooksPath"] =
+                        serde_json::json!(slash_path(&repository.root.join("other-hooks")))
+                }
+                "managed-binding" => {
+                    metadata["currentConfig"] =
+                        serde_json::json!(slash_path(&repository.root.join("other-managed-hooks")))
+                }
+                "native-root" => metadata["repositoryRoot"] = serde_json::json!(repository.root),
+                _ => {}
+            }
+            sign_legacy_hook_metadata(&mut metadata);
+            if case == "token" {
+                metadata["restorationToken"] = serde_json::json!("tampered");
+            }
+            let bytes = if case == "malformed" {
+                b"{malformed".to_vec()
+            } else {
+                serde_json::to_vec(&metadata).required("serialize invalid metadata")
+            };
+            fs::write(workspace.git_interlock_meta_path(), &bytes)
+                .required("write invalid metadata");
+            let native = GitRepository::discover(&repository.root).required("discover fixture");
+            let configured = slash_path(&managed);
+            native
+                .set_local_config_value("core.hooksPath", &configured)
+                .required("configure managed hooks");
+            let result =
+                uninstall_git_interlock(&repository.root).required("retain managed hook path");
+            assert_eq!(
+                result.retained_configured_hooks_path,
+                Some(PathBuf::from(&configured)),
+                "{case}"
+            );
+            assert_eq!(
+                native
+                    .local_config_value("core.hooksPath")
+                    .required("read retained config"),
+                Some(configured),
+                "{case}",
+            );
+            for result in [
+                crate::hook_protocol::run_guard_hook_result(
+                    &repository.root,
+                    "pre-commit",
+                    Vec::<String>::new(),
+                    Vec::new(),
+                ),
+                crate::hook_protocol::run_lifecycle_hook(
+                    &repository.root,
+                    "post-commit",
+                    Vec::<String>::new(),
+                    false,
+                    false,
+                ),
+            ] {
+                let result = result.required("report invalid hook provenance");
+                assert_eq!(
+                    result.outcome,
+                    crate::hook_protocol::HookOutcome::SpawnError,
+                    "{case}"
+                );
+                assert!(
+                    result.error.as_ref().is_some_and(|error| !error.is_empty()),
+                    "{case}"
+                );
+            }
+            assert_eq!(
+                fs::read(workspace.git_interlock_meta_path()).required("read preserved metadata"),
+                bytes,
+                "{case}"
+            );
         }
     }
 

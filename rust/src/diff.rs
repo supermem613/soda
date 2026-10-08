@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::chunks::ChunkView;
 use crate::dpk_diff;
-use crate::git_engine::{GitDiffEntry, GitRepository};
-use crate::sidecar::OpenedFile;
+use crate::git_engine::{rel_repo_path, GitDiffEntry, GitRepository};
+use crate::sidecar::{OpenedFile, PendingState};
 use crate::workspace::{normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_ops::chunks_for_file;
 
@@ -38,6 +38,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
             dpk_diff::DpkDiffError::Failed(message) => DiffError::Failed(message),
         });
     }
+    if let Some((changelist, path)) = parse_changelist_selector(args)? {
+        return render_worktree_diff(requested_root, Some(changelist), path);
+    }
     if let [path] = args {
         if path.starts_with('-') {
             return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
@@ -47,7 +50,14 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
     if !args.is_empty() {
         return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
     }
+    render_worktree_diff(requested_root, None, None)
+}
 
+fn render_worktree_diff(
+    requested_root: &Path,
+    selected_cl: Option<&str>,
+    selected_path: Option<&str>,
+) -> Result<Value, DiffError> {
     let discovered = GitRepository::discover(requested_root)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
     let repo_root =
@@ -61,6 +71,19 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
         .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
     let head = Oid::from_str(head)
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
+    let pending = read_pending_state(&discovered)?;
+    let path_filter = selected_path
+        .map(|path| selected_path_filter(&repo_root, path))
+        .transpose()?
+        .flatten();
+    if let Some(changelist) = selected_cl.filter(|cl| !pending.changelists.contains_key(*cl)) {
+        let commit = discovered.resolve_commitish(changelist).map_err(|error| {
+            DiffError::Invalid(format!(
+                "unknown changelist or revision {changelist}: {error}"
+            ))
+        })?;
+        return render_committed_diff(&discovered, commit, path_filter.as_ref());
+    }
     let entries = discovered
         .diff_commit_to_worktree(head)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
@@ -82,6 +105,26 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
         if is_workspace_path(entry) {
             continue;
         }
+        let path = entry_key(entry);
+        if !path_matches_filter(&path, path_filter.as_ref()) {
+            continue;
+        }
+        let owner = pending_file(&pending, &repo_root, &path)
+            .map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
+        if let Some(selected) = selected_cl {
+            if let Some(selected_records) = render_selected_pending_file(
+                entry,
+                record_index,
+                &repo_root,
+                &discovered,
+                &pending,
+                owner,
+                selected,
+            )? {
+                records.extend(selected_records);
+            }
+            continue;
+        }
         records.push(render_file(
             entry,
             record_index,
@@ -89,53 +132,236 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
             &repository,
             &tree,
             patches.get(&entry_key(entry)).map(String::as_str),
+            owner,
         )?);
     }
     Ok(Value::Array(records))
+}
+
+fn render_committed_diff(
+    repository: &GitRepository,
+    commit: Oid,
+    path_filter: Option<&(String, bool)>,
+) -> Result<Value, DiffError> {
+    let entries = repository
+        .diff_commit_from_first_parent(commit)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let changelist = commit.to_string();
+    let mut records = vec![json!({
+        "kind": "meta",
+        "head": changelist,
+        "previewKind": "commit",
+        "readOnly": true,
+    })];
+    for (record_index, entry) in entries.iter().enumerate() {
+        if is_workspace_path(entry) || !path_matches_filter(&entry_key(entry), path_filter) {
+            continue;
+        }
+        let old_bytes = entry
+            .old_oid
+            .map(|oid| repository.read_blob(oid))
+            .transpose()
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        let new_bytes = entry
+            .new_oid
+            .map(|oid| repository.read_blob(oid))
+            .transpose()
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        let patch = buffer_patch(entry, old_bytes.as_deref(), new_bytes.as_deref())?;
+        let mut record = render_file_contents(
+            entry,
+            record_index,
+            Some(&patch),
+            &changelist,
+            old_bytes,
+            new_bytes,
+        )?;
+        record["source"]["origin"] = json!("commit");
+        record["context"] = json!({
+            "recordIndex": record_index,
+            "commit": changelist,
+            "readOnly": true,
+        });
+        records.push(record);
+    }
+    Ok(Value::Array(records))
+}
+
+fn path_matches_filter(path: &str, filter: Option<&(String, bool)>) -> bool {
+    filter.is_none_or(|(selected, recursive)| {
+        let normalized = normalize_workspace_path(path);
+        normalized == *selected || (*recursive && normalized.starts_with(&format!("{selected}/")))
+    })
+}
+
+fn render_selected_pending_file(
+    entry: &GitDiffEntry,
+    record_index: usize,
+    repo_root: &Path,
+    repository: &GitRepository,
+    pending: &PendingState,
+    owner: &str,
+    selected: &str,
+) -> Result<Option<Vec<Value>>, DiffError> {
+    let path = entry_key(entry);
+    let old_bytes = entry
+        .old_path
+        .as_ref()
+        .map(|path| repository.read_head_worktree_form(Path::new(path)))
+        .transpose()
+        .map_err(|error| DiffError::Failed(error.to_string()))?
+        .flatten();
+    let mut new_bytes = entry
+        .new_path
+        .as_ref()
+        .map(|path| repository.read_worktree_bytes(Path::new(path)))
+        .transpose()
+        .map_err(|error| DiffError::Failed(error.to_string()))?
+        .flatten();
+    let mut selected_chunks = Vec::new();
+    if let (git2::Delta::Modified, Some(head), Some(work)) =
+        (entry.status, old_bytes.as_deref(), new_bytes.as_deref())
+    {
+        if !is_binary(head) && !is_binary(work) {
+            let depot_path = pending_file(pending, repo_root, &path)
+                .map(|(_, file)| file.depot_path.clone())
+                .unwrap_or_else(|| format!("//depot/{}", normalize_workspace_path(&path)));
+            let views = chunks_for_file(pending, &depot_path, head, work, owner);
+            if !views.is_empty() && !views.iter().any(|view| view.cl == selected) {
+                return Ok(None);
+            }
+            selected_chunks = views
+                .into_iter()
+                .filter(|view| view.cl == selected)
+                .collect();
+            let assignments = pending
+                .chunk_ownership
+                .as_ref()
+                .and_then(|ownership| ownership.get(&depot_path))
+                .map_or(&[][..], Vec::as_slice);
+            new_bytes = Some(crate::chunks::materialize_with_ownership(
+                head,
+                work,
+                assignments,
+                selected,
+                owner,
+            ));
+        }
+    }
+    if selected_chunks.is_empty() && selected != owner {
+        return Ok(None);
+    }
+    let patch = buffer_patch(entry, old_bytes.as_deref(), new_bytes.as_deref())?;
+    let mut records = vec![render_file_contents(
+        entry,
+        record_index,
+        Some(&patch),
+        selected,
+        old_bytes,
+        new_bytes,
+    )?];
+    records.extend(selected_chunks.iter().map(|view| chunk_record(&path, view)));
+    Ok(Some(records))
+}
+
+fn buffer_patch(
+    entry: &GitDiffEntry,
+    old_bytes: Option<&[u8]>,
+    new_bytes: Option<&[u8]>,
+) -> Result<String, DiffError> {
+    let patch = git2::Patch::from_buffers(
+        old_bytes.unwrap_or_default(),
+        entry.old_path.as_deref().map(Path::new),
+        new_bytes.unwrap_or_default(),
+        entry.new_path.as_deref().map(Path::new),
+        None,
+    )
+    .and_then(|mut patch| patch.to_buf())
+    .map_err(|error| DiffError::Failed(format!("could not render selected diff: {error}")))?;
+    String::from_utf8(patch.to_vec())
+        .map_err(|error| DiffError::Failed(format!("selected diff is not UTF-8: {error}")))
+}
+
+fn parse_changelist_selector(args: &[String]) -> Result<Option<(&str, Option<&str>)>, DiffError> {
+    let selected = match args {
+        [flag, cl] if flag == "-c" => Some((cl.as_str(), None)),
+        [flag, cl, path] if flag == "-c" => Some((cl.as_str(), Some(path.as_str()))),
+        [path, flag, cl] if flag == "-c" => Some((cl.as_str(), Some(path.as_str()))),
+        _ if args.iter().any(|arg| arg == "-c") => {
+            return Err(DiffError::Invalid(
+                "usage: diff [<path>] -c <cl>".to_owned(),
+            ));
+        }
+        _ => None,
+    };
+    if let Some((cl, path)) = selected {
+        if cl.trim().is_empty() || cl.starts_with('-') {
+            return Err(DiffError::Invalid(
+                "-c requires a changelist or revision".to_owned(),
+            ));
+        }
+        if path.is_some_and(|value| value.starts_with('-')) {
+            return Err(DiffError::Invalid(
+                "usage: diff [<path>] -c <cl>".to_owned(),
+            ));
+        }
+    }
+    Ok(selected)
+}
+
+fn selected_path_filter(
+    repo_root: &Path,
+    argument: &str,
+) -> Result<Option<(String, bool)>, DiffError> {
+    if argument == "..." || Path::new(argument) == Path::new(".") {
+        return Ok(None);
+    }
+    let prefix = argument
+        .strip_suffix("/...")
+        .or_else(|| argument.strip_suffix("\\..."));
+    let path = repository_relative_path(repo_root, prefix.unwrap_or(argument))?;
+    if prefix.is_none() && repo_root.join(&path).is_dir() {
+        return Err(DiffError::Invalid(format!(
+            "a bare directory is not a selector; use {argument}/..."
+        )));
+    }
+    Ok(Some((path, prefix.is_some())))
 }
 
 fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Value, DiffError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| DiffError::Failed("system clock is before Unix epoch".to_owned()))?;
-    let timestamp = now.as_millis().to_string();
     let produced_at = iso_timestamp(now)?;
-    let context = crate::workspace_init::cli_workspace(requested_root, timestamp.clone())
+    let discovered = GitRepository::discover(requested_root)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let path = repository_relative_path(&context.repo_root, argument)?;
-    let state = context
-        .store
-        .read(timestamp)
-        .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let opened_file = state
-        .changelists
-        .values()
-        .flat_map(|changelist| changelist.files.iter())
-        .find(|file| {
-            workspace_relative_path(&context.repo_root, &file.workspace_path).as_deref()
-                == Some(path.as_str())
-        })
-        .ok_or_else(|| DiffError::Invalid(format!("no opened files match {path}")))?;
+    let repo_root =
+        discovered.info().worktree.as_ref().ok_or_else(|| {
+            DiffError::Failed("the current repository has no worktree".to_owned())
+        })?;
+    let path = repository_relative_path(repo_root, argument)?;
+    let state = read_pending_state(&discovered)?;
+    let opened = pending_file(&state, repo_root, &path);
 
-    let head = context
-        .repository
+    let head = discovered
         .info()
         .head
         .as_deref()
         .ok_or_else(|| DiffError::Failed("the repository has no HEAD commit".to_owned()))?;
     let head_oid = Oid::from_str(head)
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
-    let entries = context
-        .repository
+    let entries = discovered
         .diff_commit_to_worktree(head_oid)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
     let (record_index, entry) = entries
         .iter()
         .enumerate()
-        .find(|(_, entry)| normalize_workspace_path(&entry_key(entry)) == path)
+        .find(|(_, entry)| {
+            !is_workspace_path(entry) && normalize_workspace_path(&entry_key(entry)) == path
+        })
         .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
 
-    let repository = Repository::open(&context.repo_root)
+    let repository = Repository::open(repo_root)
         .map_err(|error| DiffError::Failed(format!("could not open repository: {error}")))?;
     let tree = repository
         .find_commit(head_oid)
@@ -145,29 +371,32 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
     let mut file_record = render_file(
         entry,
         record_index,
-        &context.repo_root,
+        repo_root,
         &repository,
         &tree,
         patches.get(&entry_key(entry)).map(String::as_str),
+        opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner),
     )?;
-    render_pending_file_metadata(
-        &mut file_record,
-        opened_file,
-        &path,
-        record_index,
-        &context.repo_root,
-        &produced_at,
-    )?;
+    if let Some((_, opened_file)) = opened {
+        render_pending_file_metadata(
+            &mut file_record,
+            opened_file,
+            &path,
+            record_index,
+            repo_root,
+            &produced_at,
+        )?;
+    }
 
     let mut records = vec![json!({ "kind": "meta", "head": head })];
     records.push(file_record);
-    if opened_file.action == "edit" && opened_file.file_type == "text" {
-        let head_bytes = context
-            .repository
+    if let Some((owner, opened_file)) =
+        opened.filter(|(_, file)| file.action == "edit" && file.file_type == "text")
+    {
+        let head_bytes = discovered
             .read_head_worktree_form(Path::new(&path))
             .map_err(|error| DiffError::Failed(error.to_string()))?;
-        let work_bytes = context
-            .repository
+        let work_bytes = discovered
             .read_worktree_bytes(Path::new(&path))
             .map_err(|error| DiffError::Failed(error.to_string()))?;
         if let (Some(head_bytes), Some(work_bytes)) = (head_bytes, work_bytes) {
@@ -176,13 +405,45 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
                 &opened_file.depot_path,
                 &head_bytes,
                 &work_bytes,
-                DEFAULT_CHANGELIST,
+                owner,
             ) {
                 records.push(chunk_record(&path, &view));
             }
         }
     }
     Ok(Value::Array(records))
+}
+
+fn read_pending_state(repository: &GitRepository) -> Result<PendingState, DiffError> {
+    let paths = crate::workspace_paths::WorkspacePaths::from_common_git_dir(
+        &repository.info().common_git_dir,
+    )
+    .ok_or_else(|| DiffError::Failed("repository common git directory has no parent".to_owned()))?;
+    let worktree = crate::workspace_init::worktree_name(repository)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    crate::status::read_pending(&paths, &worktree)
+        .map_err(|error| DiffError::Failed(error.to_string()))
+}
+
+fn pending_file<'a>(
+    state: &'a PendingState,
+    repo_root: &Path,
+    path: &str,
+) -> Option<(&'a str, &'a OpenedFile)> {
+    let path = normalize_workspace_path(path);
+    state
+        .changelists
+        .iter()
+        .flat_map(|(owner, changelist)| {
+            changelist
+                .files
+                .iter()
+                .map(move |file| (owner.as_str(), file))
+        })
+        .find(|(_, file)| {
+            workspace_relative_path(repo_root, &file.workspace_path).as_deref()
+                == Some(path.as_str())
+        })
 }
 
 fn render_pending_file_metadata(
@@ -246,13 +507,11 @@ fn repository_relative_path(repo_root: &Path, argument: &str) -> Result<String, 
     }
     let supplied = Path::new(argument);
     let relative = if supplied.is_absolute() {
-        supplied.strip_prefix(repo_root).map_err(|_| {
-            DiffError::Invalid(format!("path '{argument}' must stay inside the repository"))
-        })?
+        PathBuf::from(rel_repo_path(supplied, repo_root))
     } else {
-        supplied
+        supplied.to_path_buf()
     };
-    normalized_relative_path(relative).ok_or_else(|| {
+    normalized_relative_path(&relative).ok_or_else(|| {
         DiffError::Invalid(format!("path '{argument}' must stay inside the repository"))
     })
 }
@@ -260,11 +519,11 @@ fn repository_relative_path(repo_root: &Path, argument: &str) -> Result<String, 
 fn workspace_relative_path(repo_root: &Path, workspace_path: &str) -> Option<String> {
     let path = Path::new(workspace_path);
     let relative = if path.is_absolute() {
-        path.strip_prefix(repo_root).ok()?
+        PathBuf::from(rel_repo_path(path, repo_root))
     } else {
-        path
+        path.to_path_buf()
     };
-    normalized_relative_path(relative)
+    normalized_relative_path(&relative)
 }
 
 fn normalized_relative_path(path: &Path) -> Option<String> {
@@ -373,8 +632,8 @@ fn render_file(
     repository: &Repository,
     tree: &git2::Tree<'_>,
     raw_patch: Option<&str>,
+    changelist: &str,
 ) -> Result<Value, DiffError> {
-    let path = entry_key(entry);
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
     let old_bytes = match old_path.as_deref() {
@@ -385,6 +644,27 @@ fn render_file(
         Some(path) => read_worktree_file(repo_root, path)?,
         None => None,
     };
+    render_file_contents(
+        entry,
+        record_index,
+        raw_patch,
+        changelist,
+        old_bytes,
+        new_bytes,
+    )
+}
+
+fn render_file_contents(
+    entry: &GitDiffEntry,
+    record_index: usize,
+    raw_patch: Option<&str>,
+    changelist: &str,
+    old_bytes: Option<Vec<u8>>,
+    new_bytes: Option<Vec<u8>>,
+) -> Result<Value, DiffError> {
+    let path = entry_key(entry);
+    let old_path = entry.old_path.as_deref().map(normalize_path);
+    let new_path = entry.new_path.as_deref().map(normalize_path);
     let file_type = if old_bytes
         .as_deref()
         .into_iter()
@@ -443,13 +723,13 @@ fn render_file(
         "readOnly": true,
         "context": {
             "recordIndex": record_index,
-            "pendingCl": "default",
+            "pendingCl": changelist,
             "workspacePath": path,
             "depotPath": depot_spec,
             "action": action,
             "type": file_type,
         },
-        "cl": "default",
+        "cl": changelist,
         "orig": content_reference(old_bytes.as_deref(), old_path_value),
         "changed": content_reference(new_bytes.as_deref(), new_path_value),
     }))
@@ -460,7 +740,10 @@ fn native_patch_bodies(
     tree: &git2::Tree<'_>,
 ) -> Result<BTreeMap<String, String>, DiffError> {
     let mut options = DiffOptions::new();
-    options.include_untracked(true).recurse_untracked_dirs(true);
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true);
     let diff = repository
         .diff_tree_to_workdir_with_index(Some(tree), Some(&mut options))
         .map_err(|error| DiffError::Failed(format!("could not render worktree diff: {error}")))?;

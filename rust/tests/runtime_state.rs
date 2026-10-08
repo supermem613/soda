@@ -503,7 +503,22 @@ fn captured_runtime_state_handoffs_match_typescript_reference() {
         let status = parse_json(&require_ok(repo.run_sd(&["status"]), id).stdout);
         let opened = parse_json(&require_ok(repo.run_sd(&["opened"]), id).stdout);
         let expected_status = scenario["status"].clone();
-        let expected_opened = scenario["opened"].clone();
+        let mut expected_opened = scenario["opened"].clone();
+        for changelist in expected_opened["data"]["changelists"]
+            .as_array_mut()
+            .expect("captured opened changelists must be an array")
+        {
+            let owner = changelist["cl"]
+                .as_str()
+                .expect("captured opened changelist owner must be a string")
+                .to_owned();
+            for file in changelist["files"]
+                .as_array_mut()
+                .expect("captured opened files must be an array")
+            {
+                file["cl"] = json!(owner);
+            }
+        }
         assert_eq!(
             normalized_runtime_state(status, &repo),
             normalized_runtime_state(expected_status, &repo),

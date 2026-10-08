@@ -259,8 +259,14 @@ pub fn run_guard_hook_result(
     argv: impl IntoIterator<Item = impl Into<OsString>>,
     stdin: impl Into<Vec<u8>>,
 ) -> Option<HookResultV1> {
-    let hook_path = lifecycle_hook_candidate_path(repo_root, hook_name);
-    if !hook_path.is_file() {
+    let (hook_path, provenance_error) = match lifecycle_hook_candidate_path(repo_root, hook_name) {
+        Ok(path) => (path, None),
+        Err(error) => (
+            repo_root.join(".git").join("hooks").join(hook_name),
+            Some(error),
+        ),
+    };
+    if provenance_error.is_none() && !hook_path.is_file() {
         return None;
     }
 
@@ -268,6 +274,9 @@ pub fn run_guard_hook_result(
         .with_argv(argv)
         .with_stdin(stdin);
     let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+    if let Some(error) = provenance_error {
+        return Some(HookResultV1::failed_to_start(&request, error));
+    }
     Some(execute_hook(&request))
 }
 
@@ -567,31 +576,42 @@ pub fn lifecycle_hooks_enabled(repo_root: &Path) -> Result<bool, String> {
     }
 }
 
-fn lifecycle_hooks_dir(repo_root: &Path) -> PathBuf {
+fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
-    crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
-        .ok()
-        .and_then(|metadata| {
-            (!metadata.prior_hooks_path.is_empty())
-                .then(|| PathBuf::from(metadata.prior_hooks_path))
-        })
-        .map(|path| {
-            if path.is_absolute() {
-                path
-            } else {
-                repo_root.join(path)
-            }
-        })
-        .unwrap_or_else(|| repo_root.join(".git").join("hooks"))
+    let metadata_path = workspace.git_interlock_meta_path();
+    let metadata = match crate::interlock_meta::read_interlock_provenance(&metadata_path) {
+        Ok(metadata) => metadata,
+        Err(crate::sidecar::SidecarError::Read { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(repo_root.join(".git").join("hooks"));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if !crate::interlock::valid_provenance(
+        &metadata,
+        repo_root,
+        &workspace.git_interlock_hooks_dir(),
+    ) {
+        return Err(format!(
+            "invalid Git interlock provenance at {}",
+            metadata_path.display()
+        ));
+    }
+    Ok(if metadata.prior_hooks_path().is_empty() {
+        repo_root.join(".git").join("hooks")
+    } else {
+        crate::interlock::provenance_prior_path(&metadata, repo_root)
+    })
 }
 
-fn lifecycle_hook_candidate_path(repo_root: &Path, hook_name: &str) -> PathBuf {
-    lifecycle_hooks_dir(repo_root).join(hook_name)
+fn lifecycle_hook_candidate_path(repo_root: &Path, hook_name: &str) -> Result<PathBuf, String> {
+    Ok(lifecycle_hooks_dir(repo_root)?.join(hook_name))
 }
 
-pub fn lifecycle_hook_path(repo_root: &Path, hook_name: &str) -> Option<PathBuf> {
-    let path = lifecycle_hook_candidate_path(repo_root, hook_name);
-    path.is_file().then_some(path)
+pub fn lifecycle_hook_path(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, String> {
+    let path = lifecycle_hook_candidate_path(repo_root, hook_name)?;
+    Ok(path.is_file().then_some(path))
 }
 
 pub fn run_lifecycle_hook(
@@ -601,7 +621,13 @@ pub fn run_lifecycle_hook(
     no_hooks: bool,
     preview: bool,
 ) -> Option<HookResultV1> {
-    let hook_path = lifecycle_hook_candidate_path(repo_root, hook_name);
+    let (hook_path, provenance_error) = match lifecycle_hook_candidate_path(repo_root, hook_name) {
+        Ok(path) => (path, None),
+        Err(error) => (
+            repo_root.join(".git").join("hooks").join(hook_name),
+            Some(error),
+        ),
+    };
     let plan =
         HookPlanV1::new(HookPhase::Lifecycle, hook_name, hook_path, repo_root).with_argv(argv);
     let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
@@ -619,6 +645,9 @@ pub fn run_lifecycle_hook(
     }
     if preview {
         return Some(HookResultV1::skipped(&request, "preview"));
+    }
+    if let Some(error) = provenance_error {
+        return Some(HookResultV1::failed_to_start(&request, error));
     }
     if !request.plan.hook_path.is_file() {
         return Some(HookResultV1::skipped(&request, "missing"));
