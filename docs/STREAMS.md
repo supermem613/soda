@@ -47,6 +47,11 @@ worktree. `sd stream switch default` returns to the base stream.
   first. On `default`, bind with `sd stream bind` instead.
 - `sd stream switch default` switches the workspace back to the base stream and
   re-attaches HEAD to that stream's backing branch.
+- Switching between streams at the same commit changes only HEAD attachment
+  and the active stream identity. It preserves staged, unstaged, and added
+  files, including when the stream-state write fails and attachment is rolled
+  back. Switching to a different commit refuses pending changelist files or
+  uncommitted index/worktree changes before checkout.
 - `sd stream delete <name>` returns to `default` when deleting the current named
   stream. If `default` has no explicit soda bind, deletion applies the normal
   default unbind restoration from `git init.defaultBranch`; an explicit default

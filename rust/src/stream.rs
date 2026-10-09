@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::git_engine::{GitReference, GitRepository};
 use crate::sidecar;
 use crate::workspace::validate_changelist_name;
-use crate::workspace_init::{cli_workspace, WorkspaceContext};
+use crate::workspace_init::{cli_workspace, worktree_name, WorkspaceContext};
 use crate::workspace_paths::WorkspacePaths;
 
 pub const DEFAULT_STREAM: &str = "default";
@@ -669,8 +669,18 @@ fn rollback_head(
     repository: &GitRepository,
     original: &HeadLocation,
     operation_error: StreamError,
+    same_tip: Option<Oid>,
 ) -> StreamError {
-    match restore_head(repository, original) {
+    let restored = match (same_tip, original) {
+        (Some(expected), HeadLocation::Branch(branch)) => repository
+            .attach_branch(branch, expected)
+            .map_err(|error| StreamError::Failed(error.to_string())),
+        (Some(_), HeadLocation::Detached(oid)) => repository
+            .set_head_detached(*oid)
+            .map_err(|error| StreamError::Failed(error.to_string())),
+        (None, _) => restore_head(repository, original),
+    };
+    match restored {
         Ok(()) => operation_error,
         Err(rollback_error) => StreamError::Failed(format!(
             "{operation_error}; rollback failed: {rollback_error}"
@@ -724,6 +734,69 @@ pub fn register_sidequest_stream(
             .delete_reference(&named_ref(name), Some(head));
     })?;
     Ok(tip)
+}
+
+pub(crate) fn register_sidequest_worktree(
+    repo_root: &Path,
+    child_root: &Path,
+    name: &str,
+    timestamp: &str,
+) -> Result<(), StreamError> {
+    let context = cli_workspace(repo_root, timestamp.to_owned())
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let child = GitRepository::discover(child_root)
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    if child.info().common_git_dir != context.repository.info().common_git_dir
+        || child.info().git_dir == child.info().common_git_dir
+        || !child.info().detached
+    {
+        return Err(StreamError::Failed(
+            "sidequest must be a detached linked worktree of its origin".to_owned(),
+        ));
+    }
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, &context, timestamp)?;
+    let target = named_stream_target(&loaded, &child, name)?;
+    if current_head(&child)? != target {
+        return Err(StreamError::Failed(format!(
+            "sidequest HEAD does not match stream {name}"
+        )));
+    }
+    let worktree = worktree_name(&child).map_err(|error| StreamError::Failed(error.to_string()))?;
+    if let Some(current) = loaded.state.current.get(&worktree) {
+        if current != DEFAULT_STREAM && current != name {
+            return Err(StreamError::Failed(format!(
+                "sidequest worktree is already owned by stream {current}"
+            )));
+        }
+    }
+    loaded.state.current.insert(worktree, name.to_owned());
+    write_state(&loaded)
+}
+
+fn named_stream_target(
+    loaded: &LoadedState,
+    repository: &GitRepository,
+    name: &str,
+) -> Result<Oid, StreamError> {
+    let entry = loaded
+        .state
+        .streams
+        .get(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+    let reference = named_reference(repository, name)?;
+    let target = reference_target(&reference, name)?;
+    if let Some(tip) = &entry.tip {
+        let metadata_tip = Oid::from_str(tip).map_err(|error| {
+            StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+        })?;
+        if metadata_tip != target {
+            return Err(StreamError::Failed(format!(
+                "stream {name} metadata tip does not match its Git reference"
+            )));
+        }
+    }
+    Ok(target)
 }
 
 fn named_reference(repository: &GitRepository, name: &str) -> Result<GitReference, StreamError> {
@@ -784,6 +857,15 @@ fn refuse_opened_switch(
     if opened > 0 {
         return Err(StreamError::Failed(format!(
             "{opened} opened file(s) would be left behind switching to {name}"
+        )));
+    }
+    let changes = context
+        .repository
+        .worktree_status()
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    if changes.iter().any(|entry| !entry.ignored) {
+        return Err(StreamError::Failed(format!(
+            "uncommitted changes would be left behind switching to {name}"
         )));
     }
     Ok(())
@@ -897,24 +979,7 @@ fn switch_stream(
         let branch = default_branch(&loaded.state, &context.repository)?;
         branch_target(&context.repository, &branch)?
     } else {
-        let entry = loaded
-            .state
-            .streams
-            .get(name)
-            .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
-        let reference = named_reference(&context.repository, name)?;
-        let target = reference_target(&reference, name)?;
-        if let Some(tip) = &entry.tip {
-            let metadata_tip = Oid::from_str(tip).map_err(|error| {
-                StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
-            })?;
-            if metadata_tip != target {
-                return Err(StreamError::Failed(format!(
-                    "stream {name} metadata tip does not match its Git reference"
-                )));
-            }
-        }
-        target
+        named_stream_target(loaded, &context.repository, name)?
     };
     let current_head = current_head(&context.repository)?;
     refuse_opened_switch(context, timestamp, current_head, target, name)?;
@@ -922,7 +987,13 @@ fn switch_stream(
 
     let checkout_result = if name == DEFAULT_STREAM {
         let branch = default_branch(&loaded.state, &context.repository)?;
-        context.repository.checkout_branch(&branch)
+        if current_head == target {
+            context.repository.attach_branch(&branch, target)
+        } else {
+            context.repository.checkout_branch(&branch)
+        }
+    } else if current_head == target {
+        context.repository.set_head_detached(target)
     } else {
         context.repository.checkout_detached(target)
     };
@@ -940,7 +1011,12 @@ fn switch_stream(
         .insert(context.worktree.clone(), name.to_owned());
     if let Err(error) = write_state(loaded) {
         loaded.state = old_state;
-        return Err(rollback_head(&context.repository, &original, error));
+        return Err(rollback_head(
+            &context.repository,
+            &original,
+            error,
+            (current_head == target).then_some(current_head),
+        ));
     }
     loaded.changed = false;
     Ok(json!([{
@@ -1133,10 +1209,13 @@ fn compose_reference_restore_error(
 
 #[cfg(test)]
 mod tests {
-    use super::{current_stream_name, run, DEFAULT_STREAM};
+    use super::{
+        cli_workspace, current_stream_name, load_state, register_sidequest_worktree, run,
+        submit_target, switch_stream, worktree_name, write_state, WorkspacePaths, DEFAULT_STREAM,
+    };
     use crate::git_engine::GitRepository;
     use crate::test_support::{Required, RequiredErr};
-    use git2::{Repository, Signature};
+    use git2::{Oid, Repository, Signature};
     use serde_json::Value;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1155,6 +1234,11 @@ mod tests {
             let path = std::env::temp_dir().join(format!("soda-stream-core-{unique}"));
             fs::create_dir_all(&path).required("create stream test repository");
             let repository = Repository::init(&path).required("initialize stream test repository");
+            repository
+                .config()
+                .required("read stream test config")
+                .set_bool("core.autocrlf", false)
+                .required("keep stream test bytes deterministic");
             fs::write(path.join("file.txt"), b"base\n").required("write stream test file");
             let mut index = repository.index().required("read stream test index");
             index
@@ -1184,6 +1268,22 @@ mod tests {
             let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
             run(&args, &self.path).required("run stream command")
         }
+
+        fn sidequest(&self, name: &str) -> PathBuf {
+            let home = self.path.join(".sd").join("test-home");
+            let started = crate::sidequest_start::run(
+                &[
+                    "start".to_owned(),
+                    name.to_owned(),
+                    "-s".to_owned(),
+                    "off".to_owned(),
+                ],
+                &self.path,
+                &home,
+            )
+            .required("start native sidequest");
+            PathBuf::from(started[0]["path"].as_str().required("child path"))
+        }
     }
 
     impl Drop for TestRepository {
@@ -1200,6 +1300,280 @@ mod tests {
         let content =
             fs::read_to_string(path.join(".sd").join("streams.json")).required("read stream state");
         serde_json::from_str(&content).required("parse stream state")
+    }
+
+    fn staged_pending(path: &Path) -> Oid {
+        fs::write(path.join("file.txt"), b"staged pending\n").required("write staged content");
+        let git = repository(path);
+        let mut index = git.index().required("open staged index");
+        index
+            .add_path(Path::new("file.txt"))
+            .required("stage content");
+        index.write().required("persist staged content");
+        let tree = index.write_tree().required("capture staged tree");
+        fs::write(path.join("file.txt"), b"working pending\n").required("write working content");
+        fs::write(path.join("added.txt"), b"added pending\n").required("write added content");
+        tree
+    }
+
+    fn assert_staged_pending(path: &Path, tree: Oid) {
+        assert_eq!(
+            fs::read(path.join("file.txt")).required("read pending file"),
+            b"working pending\n"
+        );
+        assert_eq!(
+            fs::read(path.join("added.txt")).required("read added file"),
+            b"added pending\n"
+        );
+        assert_eq!(
+            repository(path)
+                .index()
+                .required("read preserved index")
+                .write_tree()
+                .required("read preserved tree"),
+            tree
+        );
+    }
+
+    #[test]
+    fn same_tip_switch_preserves_staged_and_working_content_between_attached_and_named_streams() {
+        let fixture = TestRepository::new();
+        fixture.run(&["create", "feature"]);
+        fixture.run(&["switch", DEFAULT_STREAM]);
+        let original = repository(&fixture.path)
+            .head()
+            .required("original HEAD")
+            .name()
+            .required("original branch")
+            .to_owned();
+        let tree = staged_pending(&fixture.path);
+        fixture.run(&["switch", "feature"]);
+        assert_staged_pending(&fixture.path, tree);
+        assert!(repository(&fixture.path)
+            .head_detached()
+            .required("named attachment"));
+        fixture.run(&["switch", DEFAULT_STREAM]);
+        assert_staged_pending(&fixture.path, tree);
+        assert_eq!(
+            repository(&fixture.path)
+                .head()
+                .required("restored HEAD")
+                .name()
+                .required("restored branch"),
+            original
+        );
+    }
+
+    #[test]
+    fn same_tip_switch_failed_state_write_preserves_staged_content_and_original_attachment() {
+        for destination in ["feature", DEFAULT_STREAM] {
+            let fixture = TestRepository::new();
+            fixture.run(&["create", "feature"]);
+            if destination == "feature" {
+                fixture.run(&["switch", DEFAULT_STREAM]);
+            }
+            let original_head = repository(&fixture.path)
+                .head()
+                .required("original HEAD")
+                .name()
+                .required("original attachment")
+                .to_owned();
+            let original = stream_file(&fixture.path);
+            let tree = staged_pending(&fixture.path);
+            let context = cli_workspace(&fixture.path, "1").required("open switch context");
+            let paths = WorkspacePaths::new(context.store.workspace_root());
+            let mut loaded = load_state(&paths, &context, "1").required("load switch state");
+            loaded.path = fixture.path.join(".sd");
+            switch_stream(&mut loaded, &context, destination, "1", "switched")
+                .required_err("replacing a directory must fail");
+            assert_staged_pending(&fixture.path, tree);
+            assert_eq!(stream_file(&fixture.path), original);
+            assert_eq!(
+                repository(&fixture.path)
+                    .head()
+                    .required("rolled back HEAD")
+                    .name()
+                    .required("rolled back attachment"),
+                original_head
+            );
+        }
+    }
+
+    #[test]
+    fn different_tip_switch_refuses_auto_discovered_worktree_and_index_changes() {
+        for staged in [false, true] {
+            let fixture = TestRepository::new();
+            fixture.run(&["create", "feature"]);
+            fixture.run(&["switch", DEFAULT_STREAM]);
+            let git = repository(&fixture.path);
+            let parent = git
+                .head()
+                .required("base HEAD")
+                .peel_to_commit()
+                .required("base commit");
+            fs::write(fixture.path.join("file.txt"), b"next baseline\n")
+                .required("write next baseline");
+            let mut index = git.index().required("baseline index");
+            index
+                .add_path(Path::new("file.txt"))
+                .required("stage next baseline");
+            index.write().required("persist next baseline");
+            let tree = git
+                .find_tree(index.write_tree().required("next tree"))
+                .required("read next tree");
+            let signature = Signature::now("Soda Stream Test", "stream@example.invalid")
+                .required("test signature");
+            let head = git
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "next baseline",
+                    &tree,
+                    &[&parent],
+                )
+                .required("advance default");
+            let state = stream_file(&fixture.path);
+            fs::write(fixture.path.join("file.txt"), b"reviewed pending\n")
+                .required("write pending");
+            if staged {
+                index
+                    .add_path(Path::new("file.txt"))
+                    .required("stage pending");
+                index.write().required("persist pending");
+            }
+            let before = index.write_tree().required("pending tree");
+            let error = run(&["switch".to_owned(), "feature".to_owned()], &fixture.path)
+                .required_err("dirty different-tip switch must refuse");
+            assert_eq!(
+                error.to_string(),
+                "uncommitted changes would be left behind switching to feature"
+            );
+            assert_eq!(
+                fs::read(fixture.path.join("file.txt")).required("preserved bytes"),
+                b"reviewed pending\n"
+            );
+            assert_eq!(
+                repository(&fixture.path)
+                    .index()
+                    .required("preserved index")
+                    .write_tree()
+                    .required("preserved tree"),
+                before
+            );
+            assert_eq!(git.head().required("preserved HEAD").target(), Some(head));
+            assert_eq!(stream_file(&fixture.path), state);
+        }
+    }
+
+    #[test]
+    fn existing_sidequest_explicit_stream_selection_preserves_pending_content() {
+        let fixture = TestRepository::new();
+        fixture.run(&[]);
+        let child = fixture.sidequest("legacy");
+        let child_git = GitRepository::discover(&child).required("child repository");
+        let key = worktree_name(&child_git).required("child key");
+        let context = cli_workspace(&fixture.path, "1").required("origin context");
+        let paths = WorkspacePaths::new(context.store.workspace_root());
+        let mut loaded = load_state(&paths, &context, "1").required("origin state");
+        loaded.state.current.remove(&key);
+        write_state(&loaded).required("model the legacy missing owner");
+        let tree = staged_pending(&child);
+        run(&["switch".to_owned(), "legacy".to_owned()], &child)
+            .required("select registered stream");
+        assert_staged_pending(&child, tree);
+        assert_eq!(stream_file(&fixture.path)["current"][&key], "legacy");
+        assert_eq!(
+            stream_file(&fixture.path)["current"]["main"],
+            DEFAULT_STREAM
+        );
+        assert_eq!(
+            repository(&fixture.path)
+                .head()
+                .required("origin HEAD")
+                .target(),
+            child_git
+                .info()
+                .head
+                .as_deref()
+                .map(|head| Oid::from_str(head).required("child tip"))
+        );
+    }
+
+    #[test]
+    fn child_registration_rejects_invalid_worktree_identity_and_conflicting_ownership() {
+        let fixture = TestRepository::new();
+        fixture.run(&[]);
+        let child = fixture.sidequest("owned");
+        let context = cli_workspace(&fixture.path, "1").required("origin context");
+        let paths = WorkspacePaths::new(context.store.workspace_root());
+        let mut loaded = load_state(&paths, &context, "1").required("origin state");
+        let original = stream_file(&fixture.path);
+        let error = register_sidequest_worktree(&fixture.path, &fixture.path, "owned", "1")
+            .required_err("main checkout is not a linked child");
+        assert_eq!(
+            error.to_string(),
+            "sidequest must be a detached linked worktree of its origin"
+        );
+        assert_eq!(stream_file(&fixture.path), original);
+        let unrelated = TestRepository::new();
+        let error = register_sidequest_worktree(&fixture.path, &unrelated.path, "owned", "1")
+            .required_err("unrelated checkout is not a child");
+        assert_eq!(
+            error.to_string(),
+            "sidequest must be a detached linked worktree of its origin"
+        );
+        assert_eq!(stream_file(&fixture.path), original);
+        let child_git = GitRepository::discover(&child).required("child repository");
+        let key = worktree_name(&child_git).required("child key");
+        loaded.state.current.insert(key, "other".to_owned());
+        write_state(&loaded).required("model conflicting ownership");
+        let before = stream_file(&fixture.path);
+        let error = register_sidequest_worktree(&fixture.path, &child, "owned", "1")
+            .required_err("conflicting owner must refuse");
+        assert_eq!(
+            error.to_string(),
+            "sidequest worktree is already owned by stream other"
+        );
+        assert_eq!(stream_file(&fixture.path), before);
+        loaded
+            .state
+            .streams
+            .get_mut("owned")
+            .required("owned stream")
+            .tip = Some(Oid::ZERO_SHA1.to_string());
+        write_state(&loaded).required("model inconsistent tip");
+        let before = stream_file(&fixture.path);
+        let error = register_sidequest_worktree(&fixture.path, &child, "owned", "1")
+            .required_err("inconsistent metadata must refuse");
+        assert_eq!(
+            error.to_string(),
+            "stream owned metadata tip does not match its Git reference"
+        );
+        assert_eq!(stream_file(&fixture.path), before);
+    }
+
+    #[test]
+    fn ordinary_detached_default_still_refuses_submit() {
+        let fixture = TestRepository::new();
+        fixture.run(&[]);
+        let git = repository(&fixture.path);
+        let head = git
+            .head()
+            .required("default HEAD")
+            .target()
+            .required("default tip");
+        git.set_head_detached(head)
+            .required("detach ordinary checkout");
+        let context = cli_workspace(&fixture.path, "1").required("detached context");
+        assert_eq!(
+            submit_target(&context, "1")
+                .map(|_| ())
+                .required_err("unregistered detached default must refuse")
+                .to_string(),
+            "cannot submit on detached HEAD"
+        );
+        assert_eq!(git.head().required("unchanged HEAD").target(), Some(head));
     }
 
     #[test]

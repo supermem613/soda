@@ -27,6 +27,18 @@ Finishing into a local default branch keeps the origin HEAD attached to that
 branch, so `sd push` and `sd sync` can publish the folded work. Named-stream
 origins remain detached.
 
+Native start records the child worktree's active stream before it reports
+success. Its detached HEAD is intentional: `sd submit` advances the registered
+named stream, not the origin branch.
+
+For an older child that reports `default` despite belonging to a registered
+named sidequest, first verify the registered stream and that its tip equals
+the child's HEAD. With a build that supports same-tip preservation, run
+`sd stream switch <registered-stream>` in that child to select its owner
+without resetting staged or working files. A dirty switch to a different tip
+refuses. Do not attach the child to an arbitrary branch or infer its owner
+from the directory name.
+
 ---
 
 ## Disable sidequests for a repository

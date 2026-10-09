@@ -12,7 +12,7 @@ use crate::git_engine::GitRepository;
 use crate::sidequest_registry::{
     mutate_global_sidequests, read_global_sidequests, sidequests_root, SidequestEntry,
 };
-use crate::stream::{register_sidequest_stream, DEFAULT_STREAM};
+use crate::stream::{register_sidequest_stream, register_sidequest_worktree, DEFAULT_STREAM};
 use crate::workspace::validate_changelist_name;
 use crate::workspace_init::ensure_repo_identity;
 
@@ -165,9 +165,17 @@ pub fn run(
         .worktree_add_detached(&worktree_path, target)
         .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
 
-    if !options.sparse_paths.is_empty() {
-        let sparse_result = configure_sparse_worktree(&worktree_path, &options.sparse_paths);
-        if let Err(error) = sparse_result {
+    {
+        let preparation = if options.sparse_paths.is_empty() {
+            Ok(())
+        } else {
+            configure_sparse_worktree(&worktree_path, &options.sparse_paths)
+        }
+        .and_then(|()| {
+            register_sidequest_worktree(repo_root, &worktree_path, &stream, &timestamp)
+                .map_err(|error| SidequestStartError::Stream(error.to_string()))
+        });
+        if let Err(error) = preparation {
             let worktree_cleanup = repository.worktree_remove_force(&worktree_path);
             let stream_cleanup = if created_stream_ref {
                 repository.delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
@@ -177,14 +185,14 @@ pub fn run(
             return match (worktree_cleanup, stream_cleanup) {
                 (Ok(()), Ok(())) => Err(error),
                 (Err(worktree_error), Ok(())) => Err(SidequestStartError::Repository(format!(
-                    "{error}; could not remove failed sparse worktree: {worktree_error}"
+                    "{error}; could not remove failed sidequest worktree: {worktree_error}"
                 ))),
                 (Ok(()), Err(stream_error)) => Err(SidequestStartError::Repository(format!(
                     "{error}; could not delete failed stream reference: {stream_error}"
                 ))),
                 (Err(worktree_error), Err(stream_error)) => {
                     Err(SidequestStartError::Repository(format!(
-                        "{error}; could not remove failed sparse worktree: {worktree_error}; \
+                        "{error}; could not remove failed sidequest worktree: {worktree_error}; \
                          could not delete failed stream reference: {stream_error}"
                     )))
                 }
