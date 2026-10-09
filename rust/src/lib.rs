@@ -3179,6 +3179,10 @@ fn run_submit(
                 ));
             }
 
+            context
+                .repository
+                .require_commit_allowed()
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let pre_commit = crate::hook_protocol::run_guard_hook_result(
                 repo_root,
                 "pre-commit",
@@ -8907,6 +8911,130 @@ mod tests {
                 .completion
                 .as_deref(),
             Some("failed")
+        );
+    }
+
+    #[test]
+    fn commit_block_refuses_submit_before_hooks_and_preserves_pending_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let added = seed_added_submit_file(root, "feature", "src/policy.txt", "policy-seed");
+        assert_success(
+            &render_at(root, ["config", "set", "commit.blocked", "true"]),
+            "config",
+        );
+        write_submit_guard_hook(
+            root,
+            "pre-commit",
+            "#!/bin/sh\nprintf 'hook must not run\\n' >&2\nexit 9\n".to_owned(),
+        );
+        let context = cli_workspace(root, "policy-before").required("open policy workspace");
+        let pending_path = context.store.pending_path();
+        let pending = fs::read(&pending_path).required("read pending before refusal");
+        let git = Repository::open(root).required("open policy repository");
+        let head = git.head().required("read original HEAD").target();
+        let index = fs::read(git.path().join("index")).required("read original index");
+
+        let failure = render_at(root, ["submit", "-c", "feature", "-d", "Blocked submit"]);
+        assert!(json_output(&failure)["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("commit.blocked=true")));
+        assert_eq!(failure.exit_code, COMMAND_ERROR_EXIT_CODE);
+        assert_eq!(git.head().required("read refused HEAD").target(), head);
+        assert_eq!(
+            fs::read(git.path().join("index")).required("read refused index"),
+            index
+        );
+        assert_eq!(
+            fs::read(pending_path).required("read refused pending"),
+            pending
+        );
+        assert_eq!(
+            fs::read(added).required("read preserved file"),
+            b"submitted content\n"
+        );
+    }
+
+    #[test]
+    fn commit_block_enabled_by_a_hook_refuses_the_writer_and_recovers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let added = seed_added_submit_file(root, "feature", "src/late-policy.txt", "late-policy");
+        let git = Repository::open(root)?;
+        let mut config = git.config()?;
+        config.set_str("user.name", "Marcus Markiewicz")?;
+        config.set_str("user.email", "marcusm@example.invalid")?;
+        assert_success(
+            &render_at(root, ["config", "set", "commit.blocked", "false"]),
+            "config",
+        );
+        let context = cli_workspace(root, "late-policy-before")?;
+        let pending = fs::read(context.store.pending_path())?;
+        let head = git.head()?.target();
+        let index = fs::read(git.path().join("index"))?;
+        write_submit_guard_hook(
+            root, "pre-commit",
+            "#!/bin/sh\nprintf '%s\\n' '{\"version\":1,\"commit\":{\"blocked\":\"true\"}}' > .sd/config.json\n".to_owned(),
+        );
+        let refusal = render_at(root, ["submit", "-c", "feature", "-d", "Late policy"]);
+        assert!(
+            refusal.stdout.contains("commit.blocked=true"),
+            "{}",
+            refusal.stdout
+        );
+        assert_eq!(refusal.exit_code, COMMAND_ERROR_EXIT_CODE);
+        assert_eq!(git.head()?.target(), head);
+        assert_eq!(fs::read(git.path().join("index"))?, index);
+        assert_eq!(fs::read(context.store.pending_path())?, pending);
+        assert_eq!(fs::read(added)?, b"submitted content\n");
+        write_submit_guard_hook(root, "pre-commit", "#!/bin/sh\nexit 0\n".to_owned());
+        assert_success(
+            &render_at(root, ["config", "set", "commit.blocked", "false"]),
+            "config",
+        );
+        let submitted = assert_success(
+            &render_at(root, ["submit", "-c", "feature", "-d", "Recovered submit"]),
+            "submit",
+        );
+        let commit = Oid::from_str(
+            submitted["data"][0]["commit"]
+                .as_str()
+                .required("recovered commit"),
+        )?;
+        assert_eq!(git.head()?.target(), Some(commit));
+        assert_eq!(git.find_commit(commit)?.message()?, "Recovered submit");
+        Ok(())
+    }
+
+    #[test]
+    fn commit_block_allows_pending_changelists_and_description_reword() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        crate::workspace_init::initialize(root, "pending-policy")
+            .required("initialize pending policy workspace");
+        assert_success(
+            &render_at(root, ["config", "set", "commit.blocked", "true"]),
+            "config",
+        );
+        assert_success(&render_at(root, ["change", "policy-list"]), "change");
+        let result = assert_success(
+            &render_at(
+                root,
+                ["reword", "-c", "policy-list", "-d", "Pending description"],
+            ),
+            "reword",
+        );
+        assert_eq!(result["data"][0]["description"], "Pending description");
+        let context =
+            cli_workspace(root, "pending-policy").required("open pending policy workspace");
+        let state = context
+            .store
+            .read("pending-policy")
+            .required("read pending policy state");
+        assert_eq!(
+            state.changelists["policy-list"].description,
+            "Pending description"
         );
     }
 

@@ -189,6 +189,15 @@ mod windows {
         let original_pending = fixture_pending();
         sidecar::write_pending(&pending_path, &original_pending)
             .expect("seed fixture pending sidecar");
+        soda_rs::config::run_cli(
+            root,
+            &[
+                "set".to_owned(),
+                "commit.blocked".to_owned(),
+                "true".to_owned(),
+            ],
+        )
+        .expect("block new commits while preserving already-HEAD cleanup");
 
         let mut expected_pending = original_pending;
         expected_pending

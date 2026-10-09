@@ -722,6 +722,12 @@ fn rebase_unbound_stream(
         .merge_base(old_head, base)
         .map_err(git_error)?;
 
+    if action != "fast-forward" {
+        context
+            .repository
+            .require_commit_allowed()
+            .map_err(git_error)?;
+    }
     for file in &carried {
         if let Err(error) = clean_carried_file(context, old_head, file) {
             let rollback = restore_carried_files(context, &carried);
@@ -1544,6 +1550,12 @@ fn merge_remote(
         .repository
         .merge_commits(base, target.ours, theirs)
         .map_err(git_error)?;
+    if result.conflicts.is_empty() {
+        context
+            .repository
+            .require_commit_allowed()
+            .map_err(git_error)?;
+    }
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let remote_ref = format!("refs/remotes/{}/{}", target.remote, target.branch);
@@ -1898,6 +1910,7 @@ fn timestamp_now() -> Result<String, RemoteSyncError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -2024,6 +2037,205 @@ mod tests {
             .find_reference(reference)?
             .target()
             .ok_or("policy ref tip")?)
+    }
+
+    fn policy_sidecars(
+        root: &Path,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Box<dyn std::error::Error>> {
+        let context = crate::workspace_init::cli_workspace(root, "policy-snapshot")?;
+        let pending = context.store.pending_path();
+        let directory = pending.parent().ok_or("policy worktree directory")?;
+        let mut snapshot = BTreeMap::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                snapshot.insert(PathBuf::from(entry.file_name()), fs::read(entry.path())?);
+            }
+        }
+        Ok(snapshot)
+    }
+
+    #[test]
+    fn commit_block_refuses_remote_merge_before_local_mutation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for args in [vec!["pull"], vec!["pull", "-k"], vec!["sync", "-f", "-k"]] {
+            let (temporary, bare, client, root) = push_block_fixture()?;
+            let other = Repository::clone(
+                bare.path().to_str().ok_or("remote merge path")?,
+                temporary.path().join("other"),
+            )?;
+            let local = commit_file(&client, "local.txt", "local\n", "local divergence");
+            let incoming = commit_file(&other, "incoming.txt", "incoming\n", "remote divergence");
+            push_branch(&other, "main");
+            policy_cli(&root, &["config", "set", "commit.blocked", "true"])?;
+            let before = policy_sidecars(&root)?;
+            let index = fs::read(client.path().join("index"))?;
+            let readme = fs::read(root.join("README.md"))?;
+            let preview = policy_cli(&root, &["pull", "-n"])?;
+            assert_eq!(preview["data"][0]["status"], "preview");
+            let refusal = crate::render_at(&root, args.iter().copied());
+            assert!(
+                refusal.stdout.contains("commit.blocked=true"),
+                "{}",
+                refusal.stdout
+            );
+            assert_eq!(refusal.exit_code, crate::COMMAND_ERROR_EXIT_CODE);
+            assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+            assert_eq!(fs::read(client.path().join("index"))?, index);
+            assert_eq!(fs::read(root.join("README.md"))?, readme);
+            assert_eq!(fs::read_to_string(root.join("local.txt"))?, "local\n");
+            assert_eq!(policy_sidecars(&root)?, before);
+            assert_eq!(policy_tip(&client, "refs/remotes/origin/main")?, incoming);
+            policy_cli(&root, &["config", "set", "commit.blocked", "false"])?;
+            let merged = policy_cli(&root, &["pull"])?;
+            assert_eq!(merged["data"][0]["status"], "merged");
+            let commit = client.find_commit(policy_tip(&client, "refs/heads/main")?)?;
+            assert_eq!(commit.parent_id(0)?, local);
+            assert_eq!(commit.parent_id(1)?, incoming);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn commit_block_allows_conflict_resolution_and_abort_but_refuses_continuation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for args in [
+            vec!["continue"],
+            vec!["submit", "-d", "Continue blocked merge"],
+        ] {
+            let (temporary, bare, client, root) = push_block_fixture()?;
+            let other = Repository::clone(
+                bare.path().to_str().ok_or("remote conflict path")?,
+                temporary.path().join("other"),
+            )?;
+            let local = commit_file(&client, "README.md", "local\n", "local conflict");
+            let incoming = commit_file(&other, "README.md", "incoming\n", "remote conflict");
+            push_branch(&other, "main");
+            policy_cli(&root, &["config", "set", "commit.blocked", "true"])?;
+            let prepared = policy_cli(&root, &["pull"])?;
+            assert_eq!(prepared["data"][0]["status"], "conflicted");
+            policy_cli(&root, &["resolve", "README.md", "-i"])?;
+            let before = policy_sidecars(&root)?;
+            let index = fs::read(client.path().join("index"))?;
+            let refusal = crate::render_at(&root, args.iter().copied());
+            assert!(
+                refusal.stdout.contains("commit.blocked=true"),
+                "{}",
+                refusal.stdout
+            );
+            assert_eq!(refusal.exit_code, crate::COMMAND_ERROR_EXIT_CODE);
+            assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+            assert_eq!(fs::read_to_string(root.join("README.md"))?, "incoming\n");
+            assert_eq!(fs::read(client.path().join("index"))?, index);
+            assert_eq!(policy_sidecars(&root)?, before);
+            policy_cli(&root, &["abort"])?;
+            assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+            assert_eq!(fs::read_to_string(root.join("README.md"))?, "local\n");
+            let prepared = policy_cli(&root, &["pull"])?;
+            assert_eq!(prepared["data"][0]["status"], "conflicted");
+            policy_cli(&root, &["resolve", "README.md", "-i"])?;
+            policy_cli(&root, &["config", "set", "commit.blocked", "false"])?;
+            policy_cli(&root, &args)?;
+            let merged = client.find_commit(policy_tip(&client, "refs/heads/main")?)?;
+            assert_eq!(merged.parent_id(0)?, local);
+            assert_eq!(merged.parent_id(1)?, incoming);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn commit_block_allows_publication_and_fast_forward() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (temporary, bare, client, root) = push_block_fixture()?;
+        let local = commit_file(&client, "local.txt", "local\n", "existing local commit");
+        policy_cli(&root, &["config", "set", "commit.blocked", "true"])?;
+        policy_cli(&root, &["push"])?;
+        assert_eq!(policy_tip(&bare, "refs/heads/main")?, local);
+        let other = Repository::clone(
+            bare.path().to_str().ok_or("fast-forward remote")?,
+            temporary.path().join("other"),
+        )?;
+        let incoming = commit_file(
+            &other,
+            "incoming.txt",
+            "incoming\n",
+            "existing remote commit",
+        );
+        push_branch(&other, "main");
+        let pulled = policy_cli(&root, &["pull"])?;
+        assert_eq!(pulled["data"][0]["status"], "fast-forward");
+        assert_eq!(policy_tip(&client, "refs/heads/main")?, incoming);
+        assert_eq!(
+            fs::read_to_string(root.join("incoming.txt"))?
+                .lines()
+                .collect::<Vec<_>>(),
+            vec!["incoming"]
+        );
+        let noop = policy_cli(&root, &["sync"])?;
+        assert_eq!(policy_tip(&client, "refs/heads/main")?, incoming);
+        assert!(noop["data"].is_array());
+        policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
+        let refusal = crate::render_at(&root, ["push"]);
+        assert!(refusal.stdout.contains("push.blocked=true"));
+        assert_eq!(refusal.exit_code, crate::COMMAND_ERROR_EXIT_CODE);
+        Ok(())
+    }
+
+    #[test]
+    fn commit_block_refuses_named_rebase_before_carried_work_changes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for diverged in [false, true] {
+            let (temporary, bare, client, root) = push_block_fixture()?;
+            let other = Repository::clone(
+                bare.path().to_str().ok_or("named rebase remote")?,
+                temporary.path().join("other"),
+            )?;
+            policy_cli(&root, &["stream", "create", "topic"])?;
+            if diverged {
+                fs::write(root.join("topic.txt"), "topic\n")?;
+                policy_cli(&root, &["submit", "-d", "Topic commit"])?;
+            }
+            let old_tip = client.head()?.target().ok_or("named stream HEAD")?;
+            fs::write(root.join("README.md"), "carried work\n")?;
+            let incoming = commit_file(&other, "incoming.txt", "incoming\n", "new default base");
+            push_branch(&other, "main");
+            policy_cli(&root, &["config", "set", "commit.blocked", "true"])?;
+            let before = policy_sidecars(&root)?;
+            let index = fs::read(client.path().join("index"))?;
+            let output = crate::render_at(&root, ["pull"]);
+            if diverged {
+                assert!(
+                    output.stdout.contains("commit.blocked=true"),
+                    "{}",
+                    output.stdout
+                );
+                assert_eq!(output.exit_code, crate::COMMAND_ERROR_EXIT_CODE);
+                assert_eq!(client.head()?.target(), Some(old_tip));
+                assert_eq!(fs::read(client.path().join("index"))?, index);
+                assert_eq!(policy_sidecars(&root)?, before);
+                assert_eq!(
+                    fs::read_to_string(root.join("README.md"))?,
+                    "carried work\n"
+                );
+                policy_cli(&root, &["config", "set", "commit.blocked", "false"])?;
+                policy_cli(&root, &["pull"])?;
+            } else {
+                assert_eq!(
+                    output.exit_code,
+                    crate::SUCCESS_EXIT_CODE,
+                    "{}",
+                    output.stdout
+                );
+                assert_eq!(client.head()?.target(), Some(incoming));
+            }
+            let new_tip = client.head()?.target().ok_or("reconciled named tip")?;
+            assert!(new_tip == incoming || client.graph_descendant_of(new_tip, incoming)?);
+            assert_eq!(
+                fs::read_to_string(root.join("README.md"))?,
+                "carried work\n"
+            );
+        }
+        Ok(())
     }
 
     #[test]

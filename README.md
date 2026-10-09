@@ -74,6 +74,13 @@ in every worktree and sidequest of this repo. Pull, local conflict resolution,
 and local commits remain available. There is no force bypass. Set the value to
 `false` to allow pushes again. See [`docs/CONFIG.md`](./docs/CONFIG.md).
 
+Use `sd config set commit.blocked true` to block every new Soda-created commit
+across the repo, including submit, merge commits, rebases, commit-producing
+sidequest folds, and compact.
+The default is `false`. Fetch, fast-forward moves, previews, recovery, and
+publishing existing commits remain available under their existing rules.
+Set it to `false` to allow commits again. See [`docs/CONFIG.md`](./docs/CONFIG.md).
+
 On the reserved `default` stream, retarget the soda remote bind, then pull and
 push with no branch argument:
 

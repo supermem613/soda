@@ -69,6 +69,7 @@ Known keys:
 | `user.email` | User email passed to Git commit creation. |
 | `pack.client` | Client name written to the DPK manifest `Client` header. |
 | `push.blocked` | Blocks `sd push`, `sd sync`, and `sd repair -p`, including previews. Default: `false`. The repo value is shared by every linked worktree and sidequest. Pull, local conflict resolution, merge continuation, and local commits remain available. |
+| `commit.blocked` | Blocks every new Soda-created commit. Default: `false`. The repo value is shared by every linked worktree and sidequest. Existing commits can still be imported, selected, or published, subject to `push.blocked`. |
 | `sidequest.enabled` | Whether sidequest capabilities are available in the repository. Default: `true`. Set to `false` to block creation and state-advancing commands. Read and cleanup commands remain available and report `enabled: false`, so existing sidequests are not stranded. |
 | `sidequest.root` | Directory under which `sd sidequest start` places sidequest worktrees (`<sidequest.root>/<name>`). Unset defaults to the global `~/.sd/sidequests` dir; on Windows, an over-budget configured or default root auto-uses `<drive>:\s` when it fits legacy `MAX_PATH`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
 | `sidequest.setup` | Dependency bootstrap mode for `sd sidequest start`: `auto` (default; install when a Node project is detected), `install` (force; fail loud if undetectable), or `off`. Overridden per run by `-s`. See [`SIDEQUEST.md`](./SIDEQUEST.md). |
@@ -110,6 +111,38 @@ again before publication. Use `sd pull`, `sd resolve`, `sd continue`, and
 
 This is an `sd` guard, not remote access control. The existing managed Git
 interlock is unchanged.
+
+## Blocking commit creation
+
+```bash
+sd config set commit.blocked true
+sd config get commit.blocked -g
+sd config set commit.blocked false
+```
+
+This key uses the main repository's `.sd/config.json` for get, list, set, and
+unset from every linked worktree and sidequest. Profile defaults still apply.
+An explicit repository `false` overrides an inherited `true`. Unset restores
+inheritance and does not necessarily allow commits.
+
+When true, the setting blocks submit, merge continuation, clean remote merges,
+named-stream rebases, commit-producing sidequest refresh and finish, and stream
+compact execution. The native writers check the effective policy again before
+each commit. There is no force or hook-skip bypass. Invalid or unreadable
+configuration produces an error instead of allowing creation.
+
+Fetch and import, fast-forward moves to existing commits, previews, no-ops,
+pending changelist changes and description rewording, conflict preparation and
+resolution, abort and recovery, and configuration changes remain available.
+Submit still closes files that already match HEAD and returns its existing
+no-new-commit error. Publishing existing commits remains available unless
+`push.blocked` also blocks it. The two policies are independent.
+
+Commit-producing workflows check the policy before their protected local
+changes. Pull or sync may have already fetched objects and updated
+remote-tracking references before refusal. This is an operational Soda guard,
+not access control: it does not block raw Git or provide an atomic freeze when
+configuration changes during an operation. Earlier commit objects can remain.
 
 `sd config migrate` copies Git's existing `user.name`, `user.email`, and legacy
 `soda.client` values into soda config for the selected scope.

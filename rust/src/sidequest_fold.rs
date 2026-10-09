@@ -141,6 +141,7 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
         }));
     }
 
+    repository.require_commit_allowed()?;
     let signature = current_signature()?;
     let refreshed_tip = repository.commit_object(
         merge.partial_tree,
@@ -307,6 +308,7 @@ fn finish(
     }
     ensure_origin_fold_is_clean(&repository, &name, from_inside, &merge.touched_paths)?;
 
+    repository.require_commit_allowed()?;
     let signature = current_signature()?;
     let merged_commit = repository.commit_object(
         merge.partial_tree,
@@ -1326,6 +1328,118 @@ mod tests {
     }
 
     #[test]
+    fn commit_block_refuses_sidequest_merge_writers_and_preserves_preview(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for operation in ["refresh", "finish"] {
+            let fixture = Fixture::new(operation);
+            let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
+            let stream_tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
+            fixture.set_origin_tip(origin_tip);
+            fixture.set_stream_tip(stream_tip);
+            if operation == "finish" {
+                fixture.set_base_sha(origin_tip);
+            }
+            crate::config::run_cli(
+                &fixture.sidequest,
+                &[
+                    "set".to_owned(),
+                    "commit.blocked".to_owned(),
+                    "true".to_owned(),
+                ],
+            )
+            .required("enable shared commit policy");
+            let repository = GitRepository::discover(&fixture.repo)?;
+            let before_head = repository.head_commit()?;
+            let before_registry =
+                read_global_sidequests(&fixture.home)?.sidequests[&fixture.name].clone();
+            let before_contents = fs::read(fixture.sidequest.join("README.md"))?;
+            if operation == "finish" {
+                let preview = run(
+                    &["finish".to_owned(), fixture.name.clone(), "-n".to_owned()],
+                    Some(&fixture.repo),
+                    &fixture.home,
+                )?;
+                assert_eq!(preview["name"], fixture.name);
+            }
+            let mut command = args(operation, &fixture.name);
+            if operation == "finish" {
+                command.push("-f".to_owned());
+            }
+            let refusal = match run(&command, Some(&fixture.repo), &fixture.home) {
+                Err(error) => error,
+                Ok(value) => panic!("blocked sidequest {operation} succeeded: {value}"),
+            };
+            assert!(refusal.to_string().contains("commit.blocked=true"));
+            assert_eq!(repository.head_commit()?, before_head);
+            assert_eq!(
+                reference_target(&repository, &stream_reference(&fixture.name))?,
+                stream_tip
+            );
+            assert_eq!(
+                reference_target(&repository, "refs/heads/main")?,
+                origin_tip
+            );
+            assert_eq!(
+                read_global_sidequests(&fixture.home)?.sidequests[&fixture.name].base_sha,
+                before_registry.base_sha
+            );
+            assert_eq!(
+                fs::read(fixture.sidequest.join("README.md"))?,
+                before_contents
+            );
+            crate::config::run_cli(
+                &fixture.sidequest,
+                &[
+                    "set".to_owned(),
+                    "commit.blocked".to_owned(),
+                    "false".to_owned(),
+                ],
+            )
+            .required("disable shared commit policy");
+            let result = run(&command, Some(&fixture.repo), &fixture.home)?;
+            assert_eq!(
+                result["status"],
+                if operation == "refresh" {
+                    "refreshed"
+                } else {
+                    "finished"
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn commit_block_allows_sidequest_noop_and_already_folded_finish(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("no-commit-policy");
+        crate::config::run_cli(
+            &fixture.sidequest,
+            &[
+                "set".to_owned(),
+                "commit.blocked".to_owned(),
+                "true".to_owned(),
+            ],
+        )
+        .required("block sidequest commit creation");
+        let refreshed = run(
+            &args("refresh", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )?;
+        assert_eq!(refreshed["status"], "up-to-date");
+        assert_eq!(refreshed["baseSha"], fixture.base.to_string());
+        let finished = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )?;
+        assert_eq!(finished["mergedCommit"], fixture.base.to_string());
+        assert_eq!(fixture.origin_head(), Some(fixture.base.to_string()));
+        Ok(())
+    }
+
+    #[test]
     fn non_ancestor_finish_creates_ordered_merge_commit_and_removes_registry_entry() {
         let fixture = Fixture::new("merge");
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
@@ -1450,10 +1564,21 @@ mod tests {
     #[test]
     fn conflicted_refresh_records_a_continue_transaction() {
         let fixture = Fixture::new("conflict");
+        crate::workspace_init::initialize(&fixture.repo, "conflict-policy")
+            .required("initialize conflict policy workspace");
         let origin_tip = child_commit(&fixture.repo, fixture.base, "README.md", "origin\n");
         let stream_tip = child_commit(&fixture.repo, fixture.base, "README.md", "side\n");
         fixture.set_origin_tip(origin_tip);
         fixture.set_stream_tip(stream_tip);
+        crate::config::run_cli(
+            &fixture.repo,
+            &[
+                "set".to_owned(),
+                "commit.blocked".to_owned(),
+                "true".to_owned(),
+            ],
+        )
+        .required("allow conflict preparation under commit block");
 
         let result = run(
             &args("refresh", &fixture.name),
@@ -1496,6 +1621,15 @@ mod tests {
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
         fixture.set_origin_tip(origin_tip);
         let before_head = fixture.origin_head();
+        crate::config::run_cli(
+            &fixture.repo,
+            &[
+                "set".to_owned(),
+                "commit.blocked".to_owned(),
+                "true".to_owned(),
+            ],
+        )
+        .required("allow sidequest fast-forward under commit block");
 
         let result = run(
             &args("refresh", &fixture.name),

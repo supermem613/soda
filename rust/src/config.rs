@@ -21,6 +21,7 @@ pub enum ConfigKey {
     UserEmail,
     PackClient,
     PushBlocked,
+    CommitBlocked,
     GritsEnabled,
     SidequestEnabled,
     SidequestRoot,
@@ -37,11 +38,12 @@ pub enum ConfigKey {
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
         Self::PushBlocked,
+        Self::CommitBlocked,
         Self::GritsEnabled,
         Self::SidequestEnabled,
         Self::SidequestRoot,
@@ -63,6 +65,7 @@ impl ConfigKey {
             Self::UserEmail => "user.email",
             Self::PackClient => "pack.client",
             Self::PushBlocked => "push.blocked",
+            Self::CommitBlocked => "commit.blocked",
             Self::GritsEnabled => "grits.enabled",
             Self::SidequestEnabled => "sidequest.enabled",
             Self::SidequestRoot => "sidequest.root",
@@ -77,6 +80,10 @@ impl ConfigKey {
             Self::JournalUndoMinEntries => "journal.undo.minEntries",
             Self::LifecycleHooksEnabled => "lifecycleHooks.enabled",
         }
+    }
+
+    fn is_repository_policy(self) -> bool {
+        matches!(self, Self::PushBlocked | Self::CommitBlocked)
     }
 }
 
@@ -99,6 +106,9 @@ pub enum ConfigSource {
 pub enum ConfigError {
     HomeDirectoryUnavailable,
     PushBlocked {
+        path: PathBuf,
+    },
+    CommitBlocked {
         path: PathBuf,
     },
     Read {
@@ -141,6 +151,11 @@ impl fmt::Display for ConfigError {
             Self::PushBlocked { path } => write!(
                 formatter,
                 "pushes are blocked by push.blocked=true in {}. Run `sd config set push.blocked false` to allow pushes.",
+                path.display()
+            ),
+            Self::CommitBlocked { path } => write!(
+                formatter,
+                "commits are blocked by commit.blocked=true in {}. Run `sd config set commit.blocked false` to allow commits.",
                 path.display()
             ),
             Self::Read { path, source } => {
@@ -198,6 +213,7 @@ impl std::error::Error for ConfigError {
             Self::Parse { source, .. } => Some(source),
             Self::HomeDirectoryUnavailable
             | Self::PushBlocked { .. }
+            | Self::CommitBlocked { .. }
             | Self::MissingVersion { .. }
             | Self::InvalidVersion { .. }
             | Self::UnsupportedVersion { .. }
@@ -231,6 +247,8 @@ pub struct ConfigFile {
     pub pack: Option<PackConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<PushConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grits: Option<GritsConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +319,13 @@ pub struct PushConfig {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct CommitConfig {
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct GritsConfig {
     #[serde(default)]
     pub enabled: Option<String>,
@@ -359,6 +384,7 @@ impl ConfigFile {
             ConfigKey::UserEmail => self.user.as_ref()?.email.as_deref(),
             ConfigKey::PackClient => self.pack.as_ref()?.client.as_deref(),
             ConfigKey::PushBlocked => self.push.as_ref()?.blocked.as_deref(),
+            ConfigKey::CommitBlocked => self.commit.as_ref()?.blocked.as_deref(),
             ConfigKey::GritsEnabled => self.grits.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestEnabled => self.sidequest.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestRoot => self.sidequest.as_ref()?.root.as_deref(),
@@ -466,19 +492,36 @@ pub fn workspace_config_path(workspace_root: impl AsRef<Path>) -> PathBuf {
 }
 
 pub fn require_push_allowed(repository: &GitRepository) -> Result<(), ConfigError> {
+    if let Some(path) = blocked_policy_path(repository, ConfigKey::PushBlocked)? {
+        return Err(ConfigError::PushBlocked { path });
+    }
+    Ok(())
+}
+
+pub fn require_commit_allowed(repository: &GitRepository) -> Result<(), ConfigError> {
+    if let Some(path) = blocked_policy_path(repository, ConfigKey::CommitBlocked)? {
+        return Err(ConfigError::CommitBlocked { path });
+    }
+    Ok(())
+}
+
+fn blocked_policy_path(
+    repository: &GitRepository,
+    key: ConfigKey,
+) -> Result<Option<PathBuf>, ConfigError> {
     let root = repository.info().common_git_dir.parent().ok_or_else(|| {
         ConfigError::Git("repository common Git directory has no parent".to_owned())
     })?;
     let resolver = ConfigResolver::from_platform(Some(root.to_owned()), BTreeMap::new())?;
-    if let Some(policy) = resolver.resolve(ConfigKey::PushBlocked)? {
+    if let Some(policy) = resolver.resolve(key)? {
         if policy.value == "true" {
             let path = policy.source_path.ok_or_else(|| {
-                ConfigError::Git("blocked push policy has no source path".to_owned())
+                ConfigError::Git(format!("blocked {key} policy has no source path"))
             })?;
-            return Err(ConfigError::PushBlocked { path });
+            return Ok(Some(path));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub struct ConfigResolver {
@@ -560,7 +603,7 @@ impl ConfigResolver {
     pub fn resolve(&self, key: ConfigKey) -> Result<Option<ResolvedConfig>, ConfigError> {
         let profile_path = self.profile_path();
         let profile = self.read_config(&profile_path)?;
-        let workspace_path = if key == ConfigKey::PushBlocked {
+        let workspace_path = if key.is_repository_policy() {
             self.repository_path()
         } else {
             self.workspace_path()
@@ -1440,6 +1483,7 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::UserName => Some("soda"),
         ConfigKey::PackClient => Some("SODA-CLIENT"),
         ConfigKey::PushBlocked => Some("false"),
+        ConfigKey::CommitBlocked => Some("false"),
         ConfigKey::GritsEnabled => Some("false"),
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
@@ -1492,6 +1536,13 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
             ConfigKey::PushBlocked,
             config
                 .push
+                .as_ref()
+                .and_then(|value| value.blocked.as_deref()),
+        ),
+        (
+            ConfigKey::CommitBlocked,
+            config
+                .commit
                 .as_ref()
                 .and_then(|value| value.blocked.as_deref()),
         ),
@@ -1601,7 +1652,10 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
             }
             if matches!(
                 key,
-                ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled | ConfigKey::PushBlocked
+                ConfigKey::GritsEnabled
+                    | ConfigKey::SidequestEnabled
+                    | ConfigKey::PushBlocked
+                    | ConfigKey::CommitBlocked
             ) && value != "true"
                 && value != "false"
             {
@@ -2086,7 +2140,10 @@ fn validate_set(
     }
     if matches!(
         key,
-        ConfigKey::GritsEnabled | ConfigKey::SidequestEnabled | ConfigKey::PushBlocked
+        ConfigKey::GritsEnabled
+            | ConfigKey::SidequestEnabled
+            | ConfigKey::PushBlocked
+            | ConfigKey::CommitBlocked
     ) && value != "true"
         && value != "false"
     {
@@ -2114,18 +2171,23 @@ fn list_scope(
             user: None,
             pack: None,
             push: None,
+            commit: None,
             grits: None,
             sidequest: None,
             journal: None,
             lifecycle_hooks: None,
         });
     let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
+    let commit = get_scope(resolver, scope, ConfigKey::CommitBlocked)?;
     Ok(ConfigKey::ALL
         .into_iter()
         .filter(|key| !(scope == ConfigScopeArg::Workspace && *key == ConfigKey::GritsEnabled))
         .filter_map(|key| {
             if key == ConfigKey::PushBlocked {
                 return push.clone().map(|entry| entry_json(entry, show_origin));
+            }
+            if key == ConfigKey::CommitBlocked {
+                return commit.clone().map(|entry| entry_json(entry, show_origin));
             }
             config.value(key).map(|value| {
                 entry_json(
@@ -2294,7 +2356,7 @@ fn key_scope_path(
     scope: ConfigScopeArg,
     key: ConfigKey,
 ) -> Result<PathBuf, ConfigCommandError> {
-    if scope == ConfigScopeArg::Workspace && key == ConfigKey::PushBlocked {
+    if scope == ConfigScopeArg::Workspace && key.is_repository_policy() {
         resolver.repository_path().ok_or_else(|| {
             ConfigCommandError::Failed("repository config requires a git repository.".to_owned())
         })
@@ -2341,6 +2403,12 @@ fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
         }
         ConfigKey::PushBlocked => {
             config.push.get_or_insert_with(PushConfig::default).blocked = Some(value.to_owned())
+        }
+        ConfigKey::CommitBlocked => {
+            config
+                .commit
+                .get_or_insert_with(CommitConfig::default)
+                .blocked = Some(value.to_owned())
         }
         ConfigKey::GritsEnabled => {
             config
@@ -2435,6 +2503,7 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
         ConfigKey::UserEmail => config.user.as_mut().map(|value| value.email = None),
         ConfigKey::PackClient => config.pack.as_mut().map(|value| value.client = None),
         ConfigKey::PushBlocked => config.push.as_mut().map(|value| value.blocked = None),
+        ConfigKey::CommitBlocked => config.commit.as_mut().map(|value| value.blocked = None),
         ConfigKey::GritsEnabled => config.grits.as_mut().map(|value| value.enabled = None),
         ConfigKey::SidequestEnabled => config.sidequest.as_mut().map(|value| value.enabled = None),
         ConfigKey::SidequestRoot => config.sidequest.as_mut().map(|value| value.root = None),
@@ -2484,6 +2553,13 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
     }
     if config.push.as_ref().is_some_and(PushConfig::is_empty) {
         config.push = None;
+    }
+    if config
+        .commit
+        .as_ref()
+        .is_some_and(|value| value.blocked.is_none())
+    {
+        config.commit = None;
     }
     if config.grits.as_ref().is_some_and(GritsConfig::is_empty) {
         config.grits = None;
@@ -2550,6 +2626,7 @@ pub(crate) mod tests {
             .required("read legacy routing");
         super::validate_config_file(&config, path).required("validate legacy routing");
         super::set_config_value(&mut config, ConfigKey::PushBlocked, "true");
+        super::set_config_value(&mut config, ConfigKey::CommitBlocked, "true");
         let serialized = serde_json::to_string(&config).required("serialize native settings");
         let value: Value = serde_json::from_str(&serialized).required("inspect native settings");
         assert_eq!(value["version"], super::CONFIG_VERSION);
@@ -2557,6 +2634,7 @@ pub(crate) mod tests {
         let restored =
             super::parse_config_file(&serialized, path).required("read updated settings");
         assert_eq!(restored.value(ConfigKey::PushBlocked), Some("true"));
+        assert_eq!(restored.value(ConfigKey::CommitBlocked), Some("true"));
         assert_eq!(restored.profile_dir.as_deref(), Some("fixture-profile"));
     }
 
@@ -2612,12 +2690,72 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn push_block_config_round_trip_and_profile_defaults() {
-        let temporary = fixture_root();
-        let home = temporary.join("home");
-        let workspace = temporary.join("repo");
-        let run = |args: &[&str]| {
-            run_with_paths(
+    fn repository_block_config_round_trip_and_profile_defaults() {
+        for key in ["push.blocked", "commit.blocked"] {
+            let temporary = fixture_root();
+            let home = temporary.join("home");
+            let workspace = temporary.join("repo");
+            let run = |args: &[&str]| {
+                run_with_paths(
+                    ConfigPaths {
+                        home_dir: home.clone(),
+                        workspace_root: Some(workspace.clone()),
+                        git_root: None,
+                        git_system_path: None,
+                        git_global_path: None,
+                    },
+                    &args
+                        .iter()
+                        .map(|argument| (*argument).to_owned())
+                        .collect::<Vec<_>>(),
+                )
+            };
+            assert_eq!(
+                run(&["get", key]).required("default policy")[0]["value"],
+                "false"
+            );
+            run(&["set", key, "true", "-p"]).required("profile policy");
+            assert_eq!(
+                run(&["get", key, "-g"]).required("inherited policy")[0]["scope"],
+                "profile"
+            );
+            run(&["set", key, "false"]).required("repo override");
+            let listed = run(&["list", "-e", "-g"]).required("list repo policy");
+            assert_eq!(listed[0]["key"], key);
+            assert_eq!(listed[0]["value"], "false");
+            assert_eq!(listed[0]["scope"], "workspace");
+            run(&["unset", key]).required("unset repo override");
+            assert_eq!(
+                run(&["get", key]).required("restored profile policy")[0]["value"],
+                "true"
+            );
+            run(&["unset", key, "-p"]).required("unset profile policy");
+            assert_eq!(
+                run(&["get", key]).required("restored default")[0]["value"],
+                "false"
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(
+                    &fs::read_to_string(workspace_config_path(&workspace))
+                        .required("read cleared repo policy")
+                )
+                .required("parse cleared repo policy"),
+                json!({"version": 1})
+            );
+            fs::remove_dir_all(&temporary).required("remove push config fixture");
+        }
+    }
+
+    #[test]
+    fn repository_block_config_rejects_invalid_cli_and_file_values() {
+        for (policy_key, group) in [
+            (ConfigKey::PushBlocked, "push"),
+            (ConfigKey::CommitBlocked, "commit"),
+        ] {
+            let temporary = fixture_root();
+            let home = temporary.join("home");
+            let workspace = temporary.join("repo");
+            let invalid = run_with_paths(
                 ConfigPaths {
                     home_dir: home.clone(),
                     workspace_root: Some(workspace.clone()),
@@ -2625,161 +2763,143 @@ pub(crate) mod tests {
                     git_system_path: None,
                     git_global_path: None,
                 },
-                &args
-                    .iter()
-                    .map(|argument| (*argument).to_owned())
-                    .collect::<Vec<_>>(),
+                &[
+                    "set".to_owned(),
+                    policy_key.as_str().to_owned(),
+                    "yes".to_owned(),
+                ],
             )
-        };
-        assert_eq!(
-            run(&["get", "push.blocked"]).required("default push policy")[0]["value"],
-            "false"
-        );
-        run(&["set", "push.blocked", "true", "-p"]).required("profile push policy");
-        assert_eq!(
-            run(&["get", "push.blocked", "-g"]).required("inherited policy")[0]["scope"],
-            "profile"
-        );
-        run(&["set", "push.blocked", "false"]).required("repo override");
-        let listed = run(&["list", "-e", "-g"]).required("list repo policy");
-        assert_eq!(listed[0]["key"], "push.blocked");
-        assert_eq!(listed[0]["value"], "false");
-        assert_eq!(listed[0]["scope"], "workspace");
-        run(&["unset", "push.blocked"]).required("unset repo override");
-        assert_eq!(
-            run(&["get", "push.blocked"]).required("restored profile policy")[0]["value"],
-            "true"
-        );
-        run(&["unset", "push.blocked", "-p"]).required("unset profile policy");
-        assert_eq!(
-            run(&["get", "push.blocked"]).required("restored default")[0]["value"],
-            "false"
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(
-                &fs::read_to_string(workspace_config_path(&workspace))
-                    .required("read cleared repo policy")
-            )
-            .required("parse cleared repo policy"),
-            json!({"version": 1})
-        );
-        fs::remove_dir_all(&temporary).required("remove push config fixture");
+            .required_err("reject invalid push value");
+            assert!(matches!(invalid, ConfigCommandError::Invalid { .. }));
+            let path = workspace_config_path(&workspace);
+            let mut document = json!({"version": 1});
+            document[group] = json!({"blocked": "yes"});
+            write_config(&path, &document.to_string());
+            let invalid = ConfigResolver::new(home, Some(workspace), BTreeMap::new())
+                .resolve(policy_key)
+                .required_err("reject invalid stored push value");
+            assert!(matches!(
+                invalid,
+                ConfigError::InvalidField { key, .. } if key == policy_key.as_str()
+            ));
+            fs::remove_dir_all(&temporary).required("remove invalid push config fixture");
+        }
     }
 
     #[test]
-    fn push_block_config_rejects_invalid_cli_and_file_values() {
+    fn repository_block_config_is_shared_across_linked_worktrees() {
+        for key in ["push.blocked", "commit.blocked"] {
+            let temporary = fixture_root();
+            let root = temporary.join("repo");
+            let linked = temporary.join("linked");
+            let repository =
+                git2::Repository::init(&root).required("initialize shared policy repository");
+            let tree_id = repository
+                .index()
+                .required("open initial index")
+                .write_tree()
+                .required("initial tree");
+            let tree = repository.find_tree(tree_id).required("read initial tree");
+            let signature = git2::Signature::now("Marcus Markiewicz", "marcusm@example.test")
+                .required("fixture signature");
+            repository
+                .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+                .required("initial commit");
+            repository
+                .worktree("linked", &linked, None)
+                .required("create linked worktree");
+            let run = |root: &Path, args: &[&str]| {
+                super::run_cli(
+                    root,
+                    &args
+                        .iter()
+                        .map(|argument| (*argument).to_owned())
+                        .collect::<Vec<_>>(),
+                )
+                .required("shared policy command")
+            };
+            run(&root, &["set", key, "true"]);
+            let source = fs::canonicalize(workspace_config_path(&root))
+                .required("canonical shared config path");
+            let source_path = |row: &Value| {
+                fs::canonicalize(Path::new(
+                    row["sourcePath"].as_str().required("config source path"),
+                ))
+                .required("canonical config source")
+            };
+            let value = run(&linked, &["get", key, "-g"]);
+            assert_eq!(value[0]["value"], "true");
+            assert_eq!(source_path(&value[0]), source);
+            let value = run(&linked, &["set", key, "false"]);
+            assert_eq!(source_path(&value[0]), source);
+            assert_eq!(run(&root, &["get", key])[0]["value"], "false");
+            run(&linked, &["set", "pack.client", "LINKED"]);
+            let listed = run(&linked, &["list", "-e", "-g"]);
+            let policy = listed
+                .as_array()
+                .required("shared config list")
+                .iter()
+                .find(|row| row["key"] == key)
+                .required("shared push row");
+            assert_eq!(source_path(policy), source);
+            let local = listed
+                .as_array()
+                .required("local config list")
+                .iter()
+                .find(|row| row["key"] == "pack.client")
+                .required("local pack row");
+            assert_eq!(
+                source_path(local),
+                fs::canonicalize(workspace_config_path(&linked))
+                    .required("canonical local config path")
+            );
+            run(&linked, &["unset", key]);
+            assert_eq!(
+                serde_json::from_str::<Value>(
+                    &fs::read_to_string(workspace_config_path(&root))
+                        .required("read cleared shared policy")
+                )
+                .required("parse cleared shared policy"),
+                json!({"version": 1})
+            );
+            drop(tree);
+            drop(repository);
+            fs::remove_dir_all(&temporary).required("remove shared push config fixture");
+        }
+    }
+
+    #[test]
+    fn commit_block_config_reports_parse_and_read_errors_on_fresh_reads() {
         let temporary = fixture_root();
-        let home = temporary.join("home");
         let workspace = temporary.join("repo");
-        let invalid = run_with_paths(
-            ConfigPaths {
-                home_dir: home.clone(),
-                workspace_root: Some(workspace.clone()),
-                git_root: None,
-                git_system_path: None,
-                git_global_path: None,
-            },
-            &[
-                "set".to_owned(),
-                "push.blocked".to_owned(),
-                "yes".to_owned(),
-            ],
-        )
-        .required_err("reject invalid push value");
-        assert!(matches!(invalid, ConfigCommandError::Invalid { .. }));
         let path = workspace_config_path(&workspace);
-        write_config(&path, r#"{"version":1,"push":{"blocked":"yes"}}"#);
-        let invalid = ConfigResolver::new(home, Some(workspace), BTreeMap::new())
-            .resolve(ConfigKey::PushBlocked)
-            .required_err("reject invalid stored push value");
+        let resolver =
+            ConfigResolver::new(temporary.join("home"), Some(workspace), BTreeMap::new());
+        write_config(&path, r#"{"version":1,"commit":{"blocked":"false"}}"#);
+        assert_eq!(
+            resolver
+                .resolve(ConfigKey::CommitBlocked)
+                .required("read false policy")
+                .required("resolved false policy")
+                .value,
+            "false"
+        );
+        write_config(&path, "{ malformed");
         assert!(matches!(
-            invalid,
-            ConfigError::InvalidField {
-                key: "push.blocked",
-                ..
-            }
+            resolver
+                .resolve(ConfigKey::CommitBlocked)
+                .required_err("report malformed config"),
+            ConfigError::Parse { .. }
         ));
-        fs::remove_dir_all(&temporary).required("remove invalid push config fixture");
-    }
-
-    #[test]
-    fn push_block_config_is_shared_across_linked_worktrees() {
-        let temporary = fixture_root();
-        let root = temporary.join("repo");
-        let linked = temporary.join("linked");
-        let repository =
-            git2::Repository::init(&root).required("initialize shared policy repository");
-        let tree_id = repository
-            .index()
-            .required("open initial index")
-            .write_tree()
-            .required("initial tree");
-        let tree = repository.find_tree(tree_id).required("read initial tree");
-        let signature = git2::Signature::now("Marcus Markiewicz", "marcusm@example.test")
-            .required("fixture signature");
-        repository
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .required("initial commit");
-        repository
-            .worktree("linked", &linked, None)
-            .required("create linked worktree");
-        let run = |root: &Path, args: &[&str]| {
-            super::run_cli(
-                root,
-                &args
-                    .iter()
-                    .map(|argument| (*argument).to_owned())
-                    .collect::<Vec<_>>(),
-            )
-            .required("shared policy command")
-        };
-        run(&root, &["set", "push.blocked", "true"]);
-        let source =
-            fs::canonicalize(workspace_config_path(&root)).required("canonical shared config path");
-        let source_path = |row: &Value| {
-            fs::canonicalize(Path::new(
-                row["sourcePath"].as_str().required("config source path"),
-            ))
-            .required("canonical config source")
-        };
-        let value = run(&linked, &["get", "push.blocked", "-g"]);
-        assert_eq!(value[0]["value"], "true");
-        assert_eq!(source_path(&value[0]), source);
-        let value = run(&linked, &["set", "push.blocked", "false"]);
-        assert_eq!(source_path(&value[0]), source);
-        assert_eq!(run(&root, &["get", "push.blocked"])[0]["value"], "false");
-        run(&linked, &["set", "pack.client", "LINKED"]);
-        let listed = run(&linked, &["list", "-e", "-g"]);
-        let policy = listed
-            .as_array()
-            .required("shared config list")
-            .iter()
-            .find(|row| row["key"] == "push.blocked")
-            .required("shared push row");
-        assert_eq!(source_path(policy), source);
-        let local = listed
-            .as_array()
-            .required("local config list")
-            .iter()
-            .find(|row| row["key"] == "pack.client")
-            .required("local pack row");
-        assert_eq!(
-            source_path(local),
-            fs::canonicalize(workspace_config_path(&linked))
-                .required("canonical local config path")
-        );
-        run(&linked, &["unset", "push.blocked"]);
-        assert_eq!(
-            serde_json::from_str::<Value>(
-                &fs::read_to_string(workspace_config_path(&root))
-                    .required("read cleared shared policy")
-            )
-            .required("parse cleared shared policy"),
-            json!({"version": 1})
-        );
-        drop(tree);
-        drop(repository);
-        fs::remove_dir_all(&temporary).required("remove shared push config fixture");
+        fs::remove_file(&path).required("replace config with unreadable entry");
+        fs::create_dir(&path).required("create directory at config path");
+        assert!(matches!(
+            resolver
+                .resolve(ConfigKey::CommitBlocked)
+                .required_err("report unreadable config"),
+            ConfigError::Read { .. }
+        ));
+        fs::remove_dir_all(&temporary).required("remove read-error fixture");
     }
 
     #[test]

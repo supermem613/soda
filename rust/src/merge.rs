@@ -550,6 +550,10 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         }
     }
 
+    context
+        .repository
+        .require_commit_allowed()
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
     replay_clean_transaction(context, &transaction)?;
     if transaction.origin == "remote-pull" {
         stage_resolved_remote_pull(context, &transaction)?;

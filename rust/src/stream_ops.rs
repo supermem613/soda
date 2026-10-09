@@ -316,6 +316,10 @@ fn run_compact(
         return Ok(output_base);
     }
 
+    context
+        .repository
+        .require_commit_allowed()
+        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
     let reason = options
         .reason
         .clone()
@@ -1211,6 +1215,7 @@ mod tests {
     use crate::dpk::{self, DpkAction, DpkFileType};
     use crate::git_engine::GitRepository;
     use crate::sidecar::PendingState;
+    use crate::test_support::Required;
     use git2::{Oid, Repository, Signature};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
@@ -1389,6 +1394,38 @@ mod tests {
             }
         }
         normalized
+    }
+
+    #[test]
+    fn commit_block_allows_compact_preview_but_refuses_forced_execution(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = TestRepository::new("compact-policy");
+        let base = fixture.head();
+        let old_tip = fixture.commit_file(b"compact policy content\n");
+        crate::workspace_init::initialize(&fixture.path, "compact-policy")?;
+        crate::config::run_cli(&fixture.path, &strings(&["set", "commit.blocked", "true"]))
+            .required("enable compact commit policy");
+        let preview = fixture.stream(&strings(&["compact", "-n", "-b", &base.to_string()]))?;
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(preview["oldTip"], old_tip.to_string());
+        let repository = Repository::open(&fixture.path)?;
+        let index = fs::read(repository.path().join("index"))?;
+        let contents = fs::read(fixture.path.join("file.txt"))?;
+        let refusal = match fixture.stream(&strings(&["compact", "-f", "-b", &base.to_string()])) {
+            Err(error) => error,
+            Ok(value) => panic!("blocked compact succeeded: {value}"),
+        };
+        assert!(refusal.to_string().contains("commit.blocked=true"));
+        assert_eq!(fixture.head(), old_tip);
+        assert_eq!(fs::read(repository.path().join("index"))?, index);
+        assert_eq!(fs::read(fixture.path.join("file.txt"))?, contents);
+        crate::config::run_cli(&fixture.path, &strings(&["set", "commit.blocked", "false"]))
+            .required("disable compact commit policy");
+        let compacted = fixture.stream(&strings(&["compact", "-f", "-b", &base.to_string()]))?;
+        assert_eq!(compacted["dryRun"], false);
+        assert_eq!(compacted["oldTip"], old_tip.to_string());
+        assert_eq!(compacted["newTip"], fixture.head().to_string());
+        Ok(())
     }
 
     #[test]

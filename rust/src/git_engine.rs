@@ -3082,6 +3082,7 @@ impl GitRepository {
         old_base: Oid,
         branch: &str,
     ) -> Result<(), GitRepositoryError> {
+        self.require_commit_allowed()?;
         self.commit_start(new_base)?;
         self.commit_start(old_base)?;
 
@@ -3133,6 +3134,7 @@ impl GitRepository {
             let message = commit_text(commit.id(), "message", commit.message_bytes())?;
             let author = commit.author();
             let committer = commit.committer();
+            self.require_commit_allowed()?;
             rebase
                 .commit(Some(&author), &committer, Some(&message))
                 .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
@@ -4199,6 +4201,15 @@ impl GitRepository {
         self.commit_object(tree, &[parent], message, author, committer)
     }
 
+    pub fn require_commit_allowed(&self) -> Result<(), GitRepositoryError> {
+        crate::config::require_commit_allowed(self).map_err(|error| {
+            GitRepositoryError::Config(GitErrorDetails {
+                code: "CommitPolicy".to_owned(),
+                message: error.to_string(),
+            })
+        })
+    }
+
     pub fn commit_object(
         &self,
         tree: Oid,
@@ -4238,6 +4249,7 @@ impl GitRepository {
         let author = commit_signature(author)?;
         let committer = commit_signature(committer)?;
 
+        self.require_commit_allowed()?;
         self._repository
             .commit(None, &author, &committer, message, &tree, &parent_refs)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))
@@ -13003,6 +13015,39 @@ mod tests {
             .required("topic tip before rebase has a target");
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
+        let policy_path = test_repository.path().join(".sd").join("config.json");
+        fs::create_dir_all(policy_path.parent().required("rebase policy directory"))
+            .required("create rebase policy directory");
+        fs::write(&policy_path, r#"{"version":1,"commit":{"blocked":"true"}}"#)
+            .required("block rebase commits");
+        let index_before =
+            fs::read(repository.path().join("index")).required("read original index");
+        let refusal = discovered
+            .rebase_onto(new_base, old_base, "HEAD")
+            .required_err("block direct native rebase");
+        assert!(refusal.to_string().contains("commit.blocked=true"));
+        assert_eq!(
+            repository
+                .head()
+                .required("read refused rebase HEAD")
+                .target(),
+            Some(old_tip)
+        );
+        assert_eq!(repository.state(), git2::RepositoryState::Clean);
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read preserved index"),
+            index_before
+        );
+        assert_eq!(
+            fs::read_to_string(test_repository.path().join("topic.txt"))
+                .required("read preserved topic"),
+            "topic"
+        );
+        fs::write(
+            &policy_path,
+            r#"{"version":1,"commit":{"blocked":"false"}}"#,
+        )
+        .required("allow native rebase");
         discovered
             .rebase_onto(new_base, old_base, "HEAD")
             .required("rebase HEAD onto new base");
@@ -14461,6 +14506,83 @@ mod tests {
             }]
         );
         drop(repository);
+    }
+
+    #[test]
+    fn commit_object_reads_main_repository_policy_from_a_linked_checkout() {
+        let (test_repository, repository) = committed_test_repository("commit-policy-linked");
+        let linked_path = test_repository.path().join("linked-checkout");
+        repository
+            .worktree("policy-linked", &linked_path, None)
+            .required("create linked checkout");
+        let policy_path = test_repository.path().join(".sd").join("config.json");
+        fs::create_dir_all(policy_path.parent().required("policy directory"))
+            .required("create policy directory");
+        fs::write(&policy_path, r#"{"version":1,"commit":{"blocked":"true"}}"#)
+            .required("block main repository commits");
+        let discovered = GitRepository::discover(&linked_path).required("discover linked checkout");
+        let parent = repository
+            .head()
+            .required("read HEAD")
+            .peel_to_commit()
+            .required("read parent");
+        let signature = GitSignature {
+            name: "Policy Test".to_owned(),
+            email: "policy@example.invalid".to_owned(),
+            timestamp_seconds: parent.time().seconds(),
+            offset_minutes: 0,
+        };
+
+        let error = discovered
+            .commit_object(
+                parent.tree_id(),
+                &[parent.id()],
+                "blocked linked commit",
+                &signature,
+                &signature,
+            )
+            .required_err("repository policy must refuse commit creation");
+        assert!(error.to_string().contains("commit.blocked"));
+        assert!(error.to_string().contains("config.json"));
+        let linked_policy = linked_path.join(".sd").join("config.json");
+        fs::create_dir_all(linked_policy.parent().required("linked policy directory"))
+            .required("create linked policy directory");
+        fs::write(
+            &linked_policy,
+            r#"{"version":1,"commit":{"blocked":"false"}}"#,
+        )
+        .required("write checkout-local override");
+        discovered
+            .require_commit_allowed()
+            .required_err("checkout-local false must not bypass main repository policy");
+
+        fs::write(
+            &policy_path,
+            r#"{"version":1,"commit":{"blocked":"false"}}"#,
+        )
+        .required("allow main repository commits");
+        let allowed = discovered
+            .commit_object(
+                parent.tree_id(),
+                &[parent.id()],
+                "allowed linked commit",
+                &signature,
+                &signature,
+            )
+            .required("same repository handle reads updated permission");
+        assert_eq!(
+            repository
+                .find_commit(allowed)
+                .required("read allowed commit")
+                .message()
+                .required("read allowed commit message"),
+            "allowed linked commit"
+        );
+        fs::write(&policy_path, r#"{"version":1,"commit":{"blocked":"true"}}"#)
+            .required("block main repository again");
+        discovered
+            .require_commit_allowed()
+            .required_err("permission is not cached");
     }
 
     #[test]

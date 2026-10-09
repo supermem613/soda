@@ -1,5 +1,5 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, the default push.blocked config entry, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard.",
   "replacements": [
     {
       "before": "Usage: sd doctor [options] [command]",
@@ -19,7 +19,7 @@
     },
     {
       "before": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"grits.enabled\"",
-      "after": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"push.blocked\",\"value\":\"false\"},{\"key\":\"grits.enabled\""
+      "after": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"push.blocked\",\"value\":\"false\"},{\"key\":\"commit.blocked\",\"value\":\"false\"},{\"key\":\"grits.enabled\""
     },
     {
       "before": "\"files\":[{\"path\":\"a.txt\",\"rev\":\"head\",\"action\":\"edit\",\"type\":\"text\"}]",
