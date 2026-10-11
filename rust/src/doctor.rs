@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
 use serde_json::{Map, Value};
 
+use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 use crate::interlock;
 use crate::reconcile;
@@ -104,6 +105,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(stale_opened_check(repo_root, fix));
     checks.push(sidecar_opened_check(repo_root, fix));
     checks.push(missing_workspace_opened_check(repo_root, fix));
+    checks.push(git_index_lock_check(repo_root, fix));
     checks.push(git_index_check(repo_root, fix));
     checks.push(phantom_dirty_check(repo_root, fix));
     checks.push(case_collision_check(repo_root, fix));
@@ -2037,6 +2039,135 @@ fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
     }
 }
 
+fn index_lock_is_stale(modified: SystemTime, now: SystemTime, stale_age: Duration) -> bool {
+    now.duration_since(modified)
+        .is_ok_and(|age| age >= stale_age)
+}
+
+fn git_index_lock_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => return Check::ok("git-index-lock", "not in a repo; skipped"),
+    };
+    let lock_path = context.repository.info().git_dir.join("index.lock");
+    let metadata = match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Check::ok("git-index-lock", "no index lock");
+        }
+        Err(error) => return error_check("git-index-lock", error),
+    };
+    if !metadata.is_file() {
+        return Check::issue(
+            "git-index-lock",
+            "index lock is not a regular file",
+            "inspect the index lock manually",
+            record(
+                "issue",
+                "git-index-lock",
+                false,
+                Some("unsupported-index-lock"),
+                "index lock is not a regular file; retained",
+                "inspect the index lock manually",
+                Some(&lock_path),
+            ),
+        );
+    }
+    let modified = match metadata.modified() {
+        Ok(modified) => modified,
+        Err(error) => return error_check("git-index-lock", error),
+    };
+    let stale_age = (|| -> Result<Duration, String> {
+        let resolver = ConfigResolver::from_platform(Some(repo_root.to_owned()), BTreeMap::new())
+            .map_err(|error| error.to_string())?;
+        let configured = resolver
+            .resolve(ConfigKey::DoctorIndexLockStaleHours)
+            .map_err(|error| error.to_string())?
+            .ok_or("doctor.indexLockStaleHours has no effective value")?;
+        parse_index_lock_stale_age(&configured.value)
+            .map_err(|message| format!("doctor.indexLockStaleHours {message}"))
+    })();
+    let stale_age = match stale_age {
+        Ok(age) => age,
+        Err(error) => return error_check("git-index-lock", error),
+    };
+    let hours = stale_age.as_secs() / (60 * 60);
+    let stale = index_lock_is_stale(modified, SystemTime::now(), stale_age);
+    if stale && fix {
+        let remove = (|| -> Result<(), String> {
+            let current = fs::symlink_metadata(&lock_path).map_err(|error| error.to_string())?;
+            let current_modified = current.modified().map_err(|error| error.to_string())?;
+            if !current.is_file()
+                || current.len() != metadata.len()
+                || current_modified != modified
+                || !index_lock_is_stale(current_modified, SystemTime::now(), stale_age)
+            {
+                return Err("index lock changed during inspection; retained".to_owned());
+            }
+            fs::remove_file(&lock_path).map_err(|error| error.to_string())
+        })();
+        return match remove {
+            Ok(()) => Check {
+                name: "git-index-lock",
+                ok: true,
+                detail: format!("removed index lock at least {hours}h old"),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-index-lock",
+                    Some("stale-index-lock"),
+                    &format!("removed index lock at least {hours}h since its last write"),
+                    "removed",
+                    Some(&lock_path),
+                    "removed",
+                )],
+            },
+            Err(error) => Check::issue(
+                "git-index-lock",
+                &error,
+                "inspect the index lock manually",
+                record(
+                    "issue",
+                    "git-index-lock",
+                    false,
+                    Some("inspection-error"),
+                    &error,
+                    "inspect the index lock manually",
+                    Some(&lock_path),
+                ),
+            ),
+        };
+    }
+    let (kind, detail, action) = if stale {
+        (
+            "stale-index-lock",
+            format!("index lock is at least {hours}h old"),
+            "run `sd doctor fix` to remove the old index lock",
+        )
+    } else {
+        (
+            "index-lock",
+            format!(
+                "index lock is less than {hours}h old or has a future last-write time; retained"
+            ),
+            "wait for the index writer to finish or inspect the lock manually",
+        )
+    };
+    Check::issue(
+        "git-index-lock",
+        &detail,
+        action,
+        record(
+            "issue",
+            "git-index-lock",
+            false,
+            Some(kind),
+            &detail,
+            action,
+            Some(&lock_path),
+        ),
+    )
+}
+
 fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) => context,
@@ -2385,6 +2516,30 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_TEST_REPO: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn index_lock_age_policy_includes_the_exact_configured_boundary() {
+        let now = UNIX_EPOCH + Duration::from_secs(200_000);
+        for seconds in [3_600, 86_400, 172_800] {
+            let boundary = Duration::from_secs(seconds);
+            assert!(index_lock_is_stale(now - boundary, now, boundary));
+            assert!(index_lock_is_stale(
+                now - Duration::from_secs(seconds + 1),
+                now,
+                boundary
+            ));
+            assert!(!index_lock_is_stale(
+                now - Duration::from_secs(seconds - 1),
+                now,
+                boundary
+            ));
+            assert!(!index_lock_is_stale(
+                now + Duration::from_secs(1),
+                now,
+                boundary
+            ));
+        }
+    }
 
     fn test_repo(label: &str) -> PathBuf {
         let id = NEXT_TEST_REPO.fetch_add(1, Ordering::Relaxed);
