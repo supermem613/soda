@@ -35,10 +35,11 @@ pub enum ConfigKey {
     JournalUndoMaxBytes,
     JournalUndoMinEntries,
     LifecycleHooksEnabled,
+    DoctorIndexLockStaleHours,
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
@@ -57,6 +58,7 @@ impl ConfigKey {
         Self::JournalUndoMaxBytes,
         Self::JournalUndoMinEntries,
         Self::LifecycleHooksEnabled,
+        Self::DoctorIndexLockStaleHours,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +81,7 @@ impl ConfigKey {
             Self::JournalUndoMaxBytes => "journal.undo.maxBytes",
             Self::JournalUndoMinEntries => "journal.undo.minEntries",
             Self::LifecycleHooksEnabled => "lifecycleHooks.enabled",
+            Self::DoctorIndexLockStaleHours => "doctor.indexLockStaleHours",
         }
     }
 
@@ -261,6 +264,8 @@ pub struct ConfigFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub lifecycle_hooks: Option<LifecycleHooksConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor: Option<DoctorConfig>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -377,6 +382,23 @@ pub struct LifecycleHooksConfig {
     pub enabled: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorConfig {
+    #[serde(default, rename = "indexLockStaleHours")]
+    pub index_lock_stale_hours: Option<String>,
+}
+
+pub(crate) fn parse_index_lock_stale_age(value: &str) -> Result<std::time::Duration, &'static str> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|hours| *hours > 0)
+        .and_then(|hours| hours.checked_mul(60 * 60))
+        .map(std::time::Duration::from_secs)
+        .ok_or("must be a positive whole number of hours representable in seconds.")
+}
+
 impl ConfigFile {
     fn value(&self, key: ConfigKey) -> Option<&str> {
         match key {
@@ -408,6 +430,9 @@ impl ConfigFile {
                 self.journal.as_ref()?.undo.as_ref()?.min_entries.as_deref()
             }
             ConfigKey::LifecycleHooksEnabled => self.lifecycle_hooks.as_ref()?.enabled.as_deref(),
+            ConfigKey::DoctorIndexLockStaleHours => {
+                self.doctor.as_ref()?.index_lock_stale_hours.as_deref()
+            }
         }
     }
 }
@@ -1488,6 +1513,8 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
         ConfigKey::LifecycleHooksEnabled => Some("true"),
+        // Operator recovery policy, not proof that the lock owner has stopped.
+        ConfigKey::DoctorIndexLockStaleHours => Some("24"),
         ConfigKey::UserEmail
         | ConfigKey::SidequestRoot
         | ConfigKey::SidequestSparse
@@ -1640,9 +1667,23 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                 .as_ref()
                 .and_then(|value| value.enabled.as_deref()),
         ),
+        (
+            ConfigKey::DoctorIndexLockStaleHours,
+            config
+                .doctor
+                .as_ref()
+                .and_then(|value| value.index_lock_stale_hours.as_deref()),
+        ),
     ];
     for (key, value) in fields {
         if let Some(value) = value {
+            if key == ConfigKey::DoctorIndexLockStaleHours {
+                parse_index_lock_stale_age(value).map_err(|message| ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: key.as_str(),
+                    message,
+                })?;
+            }
             if value.trim().is_empty() {
                 return Err(ConfigError::InvalidField {
                     path: path.to_owned(),
@@ -2129,6 +2170,10 @@ fn validate_set(
     key: ConfigKey,
     value: &str,
 ) -> Result<(), ConfigCommandError> {
+    if key == ConfigKey::DoctorIndexLockStaleHours {
+        parse_index_lock_stale_age(value)
+            .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
+    }
     if value.trim().is_empty() {
         return Err(invalid(&format!("config key {key} cannot be empty."), ""));
     }
@@ -2176,6 +2221,7 @@ fn list_scope(
             sidequest: None,
             journal: None,
             lifecycle_hooks: None,
+            doctor: None,
         });
     let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
     let commit = get_scope(resolver, scope, ConfigKey::CommitBlocked)?;
@@ -2494,6 +2540,12 @@ fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
                 .get_or_insert_with(LifecycleHooksConfig::default)
                 .enabled = Some(value.to_owned())
         }
+        ConfigKey::DoctorIndexLockStaleHours => {
+            config
+                .doctor
+                .get_or_insert_with(DoctorConfig::default)
+                .index_lock_stale_hours = Some(value.to_owned())
+        }
     }
 }
 
@@ -2544,6 +2596,10 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
             .lifecycle_hooks
             .as_mut()
             .map(|value| value.enabled = None),
+        ConfigKey::DoctorIndexLockStaleHours => config
+            .doctor
+            .as_mut()
+            .map(|value| value.index_lock_stale_hours = None),
     };
     if config.user.as_ref().is_some_and(UserConfig::is_empty) {
         config.user = None;
@@ -2580,6 +2636,13 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
         .is_some_and(LifecycleHooksConfig::is_empty)
     {
         config.lifecycle_hooks = None;
+    }
+    if config
+        .doctor
+        .as_ref()
+        .is_some_and(|value| value.index_lock_stale_hours.is_none())
+    {
+        config.doctor = None;
     }
 }
 
@@ -2618,6 +2681,22 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn index_lock_age_config_parser_checks_hours_and_overflow() {
+        for hours in [1, 24, 48, u64::MAX / 3_600] {
+            assert_eq!(
+                super::parse_index_lock_stale_age(&hours.to_string()).required("valid hours"),
+                std::time::Duration::from_secs(hours * 3_600)
+            );
+        }
+        for value in ["0", "-1", "1.5", "abc", "18446744073709551615"] {
+            assert_eq!(
+                super::parse_index_lock_stale_age(value).required_err("invalid hours"),
+                "must be a positive whole number of hours representable in seconds."
+            );
+        }
+    }
 
     #[test]
     fn legacy_workspace_routing_survives_native_setting_updates() {

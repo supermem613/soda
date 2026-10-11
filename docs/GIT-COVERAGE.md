@@ -464,13 +464,20 @@ exact original-index backup in the worktree's Git directory and reports its
 files or Soda changelist assignments. Staged additions become untracked,
 staged deletions become unstaged deletions, and conflicted stages are removed
 without rewriting conflict markers. Without HEAD, it removes the staged entries.
-Plain doctor and submit do not unstage anything. An existing Git index writer
-lock prevents the repair; the command does not remove another writer's lock.
+Plain doctor and submit do not unstage anything. Doctor reports the current
+worktree's `index.lock`. `sd doctor fix` removes a regular index lock whose
+last-write age meets `doctor.indexLockStaleHours` (default: 24 hours), then
+continues index repair. Set it with `sd config set doctor.indexLockStaleHours 48`;
+add `-p` for a profile default. The workspace value takes precedence. Fresh
+locks, future timestamps, and nonregular entries remain untouched. Metadata
+and removal failures remain explicit issues. This is an age-based recovery
+policy, not proof that the lock owner has stopped. An old paused writer can
+still resume, so this policy accepts concurrent-writer risk.
 Both doctor index repairs hold Git's writer lock from the initial snapshot
 through publication. They serialize index changes in a private temporary
 directory, so libgit2 does not replace Git's lock while writing. Handled failures
 remove only this transaction's lock and temporary files and report cleanup
-errors. A lock left after a crash is not automatically reclaimed.
+errors. Plain doctor never removes locks.
 
 ## Case-only path collisions
 

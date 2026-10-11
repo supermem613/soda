@@ -75,6 +75,16 @@ Conflicted index stages are cleared, but worktree conflict markers remain.
 The backup is an exact index snapshot stored in the worktree's Git directory.
 Repair errors remain issues and cause a nonzero exit.
 
+Doctor reports the current worktree's Git `index.lock` using
+`name: "git-index-lock"` and an absolute `path`. A regular lock whose last-write
+age meets `doctor.indexLockStaleHours` (default: 24 hours) has
+`issueKind: "stale-index-lock"`. The detail includes the effective age boundary.
+`sd doctor fix` removes it before index repair and emits
+`recordType: "fix"`, `ok: true`, and `fixStatus: "removed"`.
+Fresh or future-dated locks use `issueKind: "index-lock"` and remain issues.
+Nonregular entries use `unsupported-index-lock`; inspection or removal failures
+remain issues. Age is a recovery policy, not a claim of abandoned ownership.
+
 There is exactly one place that builds each envelope. All command output routes
 through `src/formatters/index.ts`:
 
