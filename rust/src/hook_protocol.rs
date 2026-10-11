@@ -588,20 +588,56 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
+    let hooks_dir = prior_hooks_dir(repo_root, &metadata)?;
+    let repository =
+        crate::git_engine::GitRepository::discover(repo_root).map_err(|error| error.to_string())?;
+    let origin = repository
+        .info()
+        .common_git_dir
+        .parent()
+        .ok_or("common Git directory has no parent")?;
+    let origin_workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(origin);
+    if !crate::interlock::paths_equal(&hooks_dir, &origin_workspace.git_interlock_hooks_dir()) {
+        return Ok(hooks_dir);
+    }
+    if crate::interlock::paths_equal(repo_root, origin) {
+        return Err("cyclic Git interlock prior hooks path".to_owned());
+    }
+
+    // Linked worktrees can inherit the main repository's managed dispatcher.
+    // Authenticate its provenance before selecting the original hooks.
+    let origin_metadata = crate::interlock_meta::read_interlock_provenance(
+        &origin_workspace.git_interlock_meta_path(),
+    )
+    .map_err(|error| error.to_string())?;
+    let original_hooks = prior_hooks_dir(origin, &origin_metadata)?;
+    if crate::interlock::paths_equal(&original_hooks, &origin_workspace.git_interlock_hooks_dir())
+        || crate::interlock::paths_equal(&original_hooks, &workspace.git_interlock_hooks_dir())
+    {
+        return Err("cyclic Git interlock prior hooks path".to_owned());
+    }
+    Ok(original_hooks)
+}
+
+fn prior_hooks_dir(
+    repo_root: &Path,
+    metadata: &crate::interlock_meta::InterlockProvenance,
+) -> Result<PathBuf, String> {
+    let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     if !crate::interlock::valid_provenance(
-        &metadata,
+        metadata,
         repo_root,
         &workspace.git_interlock_hooks_dir(),
     ) {
         return Err(format!(
             "invalid Git interlock provenance at {}",
-            metadata_path.display()
+            workspace.git_interlock_meta_path().display()
         ));
     }
     Ok(if metadata.prior_hooks_path().is_empty() {
         repo_root.join(".git").join("hooks")
     } else {
-        crate::interlock::provenance_prior_path(&metadata, repo_root)
+        crate::interlock::provenance_prior_path(metadata, repo_root)
     })
 }
 

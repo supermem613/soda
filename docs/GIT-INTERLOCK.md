@@ -13,6 +13,11 @@ The managed dispatcher is a small bridge between the repo's Git hooks and the `s
 - `core.hooksPath` points at the managed dispatcher directory. `prior.path` names the previous hooks directory. Original hook files are not copied.
 - Trusted Soda commit and push operations execute the original guard hooks from the recorded prior hooks path. `checkout` and `merge` use an empty hooks path because Soda runs `post-checkout` and `post-merge` itself at the verb boundary.
 
+If a linked worktree inherits the main repository's managed hooks as its prior
+path, native hook execution validates the main repository's provenance and
+selects its original hooks. Invalid provenance and cyclic prior paths fail
+explicitly. This does not disable the interlock or authorize raw Git operations.
+
 ## Trusted guard execution
 
 The native Rust command path preserves the guard boundary without routing the
