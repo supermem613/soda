@@ -5591,7 +5591,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .required("system clock is before Unix epoch")
                 .as_nanos();
-            let path = PathBuf::from("target")
+            let path = std::env::temp_dir()
                 .join("git-engine-tests")
                 .join(format!("{name}-{unique}"));
             fs::create_dir_all(&path).required("create test repository directory");
