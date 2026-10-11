@@ -941,7 +941,7 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
-fn paths_equal(left: &Path, right: &Path) -> bool {
+pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     {
         slash_path(left).eq_ignore_ascii_case(&slash_path(right))
@@ -1153,6 +1153,45 @@ pub(crate) mod tests {
             provenance_prior_path(&InterlockProvenance::Native(metadata), &repository.root),
             repository.root.join(" prior-hooks "),
         );
+    }
+
+    #[test]
+    fn native_hook_resolution_reports_self_referential_prior_hooks() {
+        let repository = TestRepository::new();
+        install_git_interlock(&repository.root).required("install cycle fixture interlock");
+        let workspace = WorkspacePaths::from_repo_root(&repository.root);
+        let InterlockProvenance::Native(mut metadata) =
+            read_interlock_provenance(&workspace.git_interlock_meta_path())
+                .required("read cycle fixture provenance")
+        else {
+            panic!("cycle fixture has native provenance");
+        };
+        metadata.prior_hooks_path = slash_path(&workspace.git_interlock_hooks_dir());
+        metadata.restoration_token = restoration_token(
+            &metadata.prior_hooks_path,
+            &metadata.resolved_managed_path,
+            &metadata.scope,
+            metadata.generation,
+            &metadata.captured_at,
+            &metadata.current_config,
+        );
+        write_interlock_meta(&workspace.git_interlock_meta_path(), &metadata)
+            .required("write authenticated cycle fixture");
+        let result = crate::hook_protocol::run_guard_hook_result(
+            &repository.root,
+            "pre-commit",
+            Vec::<String>::new(),
+            Vec::new(),
+        )
+        .required("cycle error result");
+        assert_eq!(
+            result.outcome,
+            crate::hook_protocol::HookOutcome::SpawnError
+        );
+        assert!(result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("cyclic Git interlock")));
     }
 
     #[test]
