@@ -3369,30 +3369,17 @@ impl GitRepository {
             validate_repository_relative_path(Path::new(path))?;
         }
         let git_dir = self._repository.path();
-        let index_path = git_dir.join("index");
-        let lock_path = git_dir.join("index.lock");
         let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
-        // Use Git's writer lock for both the snapshot and the atomic replacement.
-        let mut lock = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-            .map_err(|error| index_file_error(&lock_path, error))?;
-        let publish = (|| {
-            let bytes =
-                std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
+        let publish = write_index_transaction(git_dir, |temporary_index, bytes| {
             let mut backup = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&backup_path)
                 .map_err(|error| index_file_error(&backup_path, error))?;
             backup
-                .write_all(&bytes)
+                .write_all(bytes)
                 .and_then(|()| backup.sync_all())
                 .map_err(|error| index_file_error(&backup_path, error))?;
-            lock.write_all(&bytes)
-                .map_err(|error| index_file_error(&lock_path, error))?;
-            drop(lock);
             let mut baseline = git2::Index::new()
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             if let Some(head) = self.info().head.as_deref() {
@@ -3406,7 +3393,7 @@ impl GitRepository {
                     .read_tree(&tree)
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             }
-            let mut index = git2::Index::open(&lock_path)
+            let mut index = git2::Index::open(temporary_index)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             for path in paths {
                 let path = Path::new(path);
@@ -3430,20 +3417,9 @@ impl GitRepository {
             if current.info().head != self.info().head {
                 return Err(index_input_error("HEAD changed during index unstaging"));
             }
-            std::fs::rename(&lock_path, &index_path)
-                .map_err(|error| index_file_error(&index_path, error))
-        })();
+            Ok(())
+        });
         if let Err(error) = publish {
-            std::fs::remove_file(&lock_path).map_err(|cleanup| {
-                GitRepositoryError::Index(GitErrorDetails {
-                    code: "IndexUnstageCleanup".to_owned(),
-                    message: format!(
-                        "{error}; could not remove owned index lock {}: {cleanup}; backup: {}",
-                        lock_path.display(),
-                        backup_path.display()
-                    ),
-                })
-            })?;
             return Err(GitRepositoryError::Index(GitErrorDetails {
                 code: "IndexUnstage".to_owned(),
                 message: format!("{error}; original index backup: {}", backup_path.display()),
@@ -3458,36 +3434,9 @@ impl GitRepository {
         path: &Path,
     ) -> Result<(), GitRepositoryError> {
         validate_repository_relative_path(path)?;
-        let index_path = self._repository.path().join("index");
-        let lock_path = self._repository.path().join("index.lock");
-        // Hold Git's writer lock from the initial read through atomic publication.
-        let mut lock = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-            .map_err(|error| index_file_error(&lock_path, error))?;
-        let publish = (|| {
-            let bytes =
-                std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
-            lock.write_all(&bytes)
-                .map_err(|error| index_file_error(&lock_path, error))?;
-            drop(lock);
-            self.refresh_locked_phantom_index(target, path, &lock_path)?;
-            std::fs::rename(&lock_path, &index_path)
-                .map_err(|error| index_file_error(&index_path, error))
-        })();
-        if let Err(error) = publish {
-            std::fs::remove_file(&lock_path).map_err(|cleanup| {
-                GitRepositoryError::Index(GitErrorDetails {
-                    code: "PhantomRefreshCleanup".to_owned(),
-                    message: format!(
-                        "{error}; could not remove owned index lock {}: {cleanup}",
-                        lock_path.display()
-                    ),
-                })
-            })?;
-            return Err(error);
-        }
+        write_index_transaction(self._repository.path(), |temporary_index, _bytes| {
+            self.refresh_locked_phantom_index(target, path, temporary_index)
+        })?;
         let persisted = Repository::open(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         if persisted
@@ -5465,6 +5414,73 @@ fn index_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
         },
         message: format!("{}: {error}", path.display()),
     })
+}
+
+fn write_index_transaction(
+    git_dir: &Path,
+    edit: impl FnOnce(&Path, &[u8]) -> Result<(), GitRepositoryError>,
+) -> Result<(), GitRepositoryError> {
+    let index_path = git_dir.join("index");
+    let lock_path = git_dir.join("index.lock");
+    let mut lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+        .map_err(|error| index_file_error(&lock_path, error))?;
+    let temporary_dir = git_dir.join(format!("index.doctor-{}.tmp", uuid::Uuid::new_v4()));
+    let temporary_index = temporary_dir.join("index");
+    let mut owns_temporary_dir = false;
+    // libgit2 replaces the index it writes. Keep that replacement inside our
+    // private directory, not on Git's lock pathname, which excludes other writers.
+    let write = (|| {
+        let bytes =
+            std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
+        std::fs::create_dir(&temporary_dir)
+            .map_err(|error| index_file_error(&temporary_dir, error))?;
+        owns_temporary_dir = true;
+        std::fs::write(&temporary_index, &bytes)
+            .map_err(|error| index_file_error(&temporary_index, error))?;
+        edit(&temporary_index, &bytes)?;
+        let mut completed = std::fs::File::open(&temporary_index)
+            .map_err(|error| index_file_error(&temporary_index, error))?;
+        std::io::copy(&mut completed, &mut lock)
+            .and_then(|_| lock.sync_all())
+            .map_err(|error| index_file_error(&lock_path, error))
+    })();
+    drop(lock);
+    let mut cleanup_errors = Vec::new();
+    if owns_temporary_dir {
+        for path in [temporary_dir.join("index.lock"), temporary_index] {
+            if let Err(error) = std::fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    cleanup_errors.push(format!("{}: {error}", path.display()));
+                }
+            }
+        }
+        if let Err(error) = std::fs::remove_dir(&temporary_dir) {
+            cleanup_errors.push(format!("{}: {error}", temporary_dir.display()));
+        }
+    }
+    let publish = write.and_then(|()| {
+        if !cleanup_errors.is_empty() {
+            return Err(index_input_error("temporary index cleanup failed"));
+        }
+        std::fs::rename(&lock_path, &index_path)
+            .map_err(|error| index_file_error(&index_path, error))
+    });
+    if let Err(error) = publish {
+        if let Err(cleanup) = std::fs::remove_file(&lock_path) {
+            cleanup_errors.push(format!("{}: {cleanup}", lock_path.display()));
+        }
+        if !cleanup_errors.is_empty() {
+            return Err(GitRepositoryError::Index(GitErrorDetails {
+                code: "IndexWriteCleanup".to_owned(),
+                message: format!("{error}; cleanup failed: {}", cleanup_errors.join(", ")),
+            }));
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn rollback_conflict_error(message: &str) -> GitRepositoryError {
@@ -13744,6 +13760,150 @@ mod tests {
             fs::read_to_string(test_repository.path().join("tracked.txt"))
                 .required("read worktree after missing checkout target"),
             before_contents
+        );
+    }
+
+    #[test]
+    fn doctor_index_writes_preserve_an_unrelated_nested_lock() {
+        let (test_repository, repository) = committed_test_repository("doctor-private-index");
+        commit_file(&repository, "tracked.txt", "committed");
+        let nested_lock = repository.path().join("index.lock.lock");
+        fs::write(&nested_lock, "unrelated lock").required("create unrelated nested lock");
+        fs::write(test_repository.path().join("tracked.txt"), "staged edit")
+            .required("write staged edit");
+        let mut index = repository.index().required("read index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage edit");
+        index.write().required("persist edit");
+        let original_index = fs::read(repository.path().join("index")).required("snapshot index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let backup = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required("unstage through a private index");
+        assert_eq!(fs::read(backup).required("read backup"), original_index);
+        let persisted = Repository::open(test_repository.path()).required("reopen");
+        assert_eq!(
+            persisted
+                .status_file(Path::new("tracked.txt"))
+                .required("read status"),
+            git2::Status::WT_MODIFIED
+        );
+        assert_eq!(
+            fs::read_to_string(&nested_lock).required("read retained nested lock"),
+            "unrelated lock"
+        );
+    }
+
+    #[test]
+    fn phantom_index_write_preserves_an_unrelated_nested_lock() {
+        let (test_repository, repository) = committed_test_repository("phantom-private-index");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read HEAD")
+            .target()
+            .required("HEAD target");
+        let nested_lock = repository.path().join("index.lock.lock");
+        fs::write(&nested_lock, "unrelated lock").required("create unrelated nested lock");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .refresh_phantom_path(target, Path::new("tracked.txt"))
+            .required("refresh through a private index");
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen")
+                .status_file(Path::new("tracked.txt"))
+                .required("read clean status"),
+            git2::Status::CURRENT
+        );
+        assert_eq!(
+            fs::read_to_string(&nested_lock).required("read retained nested lock"),
+            "unrelated lock"
+        );
+    }
+
+    #[test]
+    fn doctor_index_write_retries_after_an_invalid_index() {
+        let (test_repository, repository) = committed_test_repository("doctor-invalid-index");
+        commit_file(&repository, "tracked.txt", "committed");
+        let index_path = repository.path().join("index");
+        let original = fs::read(&index_path).required("save valid index");
+        fs::write(&index_path, "invalid index").required("write invalid index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let error = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required_err("reject invalid index");
+        assert!(matches!(error, GitRepositoryError::Index(details)
+            if details.code == "IndexUnstage" && details.message.contains("index")));
+        assert_eq!(
+            fs::read_to_string(&index_path).required("read retained invalid index"),
+            "invalid index"
+        );
+        fs::write(&index_path, &original).required("restore valid fixture index");
+
+        let backup = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required("retry after failed index edit");
+        assert_eq!(fs::read(backup).required("read retry backup"), original);
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen")
+                .status_file(Path::new("tracked.txt"))
+                .required("read clean status"),
+            git2::Status::CURRENT
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_index_write_retries_after_windows_publication_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (test_repository, repository) = committed_test_repository("doctor-publish-failure");
+        commit_file(&repository, "tracked.txt", "committed");
+        fs::write(test_repository.path().join("tracked.txt"), "staged edit")
+            .required("write staged edit");
+        let mut index = repository.index().required("read index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage edit");
+        index.write().required("persist edit");
+        drop(index);
+        let index_path = repository.path().join("index");
+        let original = fs::read(&index_path).required("save staged index");
+        // Windows FILE_SHARE_READ | FILE_SHARE_WRITE permits the snapshot but
+        // withholds FILE_SHARE_DELETE, so atomic publication must fail.
+        let held_index = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&index_path)
+            .required("hold index against replacement");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required_err("report publication failure");
+        assert!(matches!(error, GitRepositoryError::Index(details)
+            if details.code == "IndexUnstage" && details.message.contains("PermissionDenied")));
+        assert_eq!(
+            fs::read(&index_path).required("read preserved index"),
+            original
+        );
+        drop(held_index);
+
+        let backup = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required("retry after publication failure");
+        assert_eq!(fs::read(backup).required("read retry backup"), original);
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen")
+                .status_file(Path::new("tracked.txt"))
+                .required("read unstaged status"),
+            git2::Status::WT_MODIFIED
         );
     }
 
