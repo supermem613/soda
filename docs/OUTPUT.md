@@ -61,13 +61,19 @@ rule is in §11.
 ## 2. One chokepoint, no exceptions
 
 Staged-index submit refusals keep the existing error text and carry an actionable
-`hint` to run `sd doctor`, rather than a generic usage hint. `status` retains
+`hint` to run `sd doctor fix`, rather than a generic usage hint. `status` retains
 `diagnostics: string[]` and adds staged-path guidance. Doctor emits flat issue
 records with `name: "git-index-staged"`, `ok: false`, an absolute `path`,
 `issueKind` (`staged`, `staged-and-worktree`, `staged-delete`,
-`staged-typechange`, or `conflicted`), and an `action` explaining that staged
-content must be inspected and that `sd doctor fix` preserves it. These records
-remain issues under `fix`; they are not successful repair records.
+`staged-typechange`, or `conflicted`), and an `action` to run `sd doctor fix`.
+Plain doctor preserves staging. `sd doctor fix` saves the original index to
+`backupPath`, restores the reported paths' index entries to HEAD, and keeps
+worktree files unchanged. Successful repairs use `recordType: "fix"`,
+`ok: true`, and `fixStatus: "unstaged"`. Staged additions become untracked.
+In a repository without a commit, repaired entries are removed from the index.
+Conflicted index stages are cleared, but worktree conflict markers remain.
+The backup is an exact index snapshot stored in the worktree's Git directory.
+Repair errors remain issues and cause a nonzero exit.
 
 There is exactly one place that builds each envelope. All command output routes
 through `src/formatters/index.ts`:
