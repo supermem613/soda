@@ -466,6 +466,11 @@ staged deletions become unstaged deletions, and conflicted stages are removed
 without rewriting conflict markers. Without HEAD, it removes the staged entries.
 Plain doctor and submit do not unstage anything. An existing Git index writer
 lock prevents the repair; the command does not remove another writer's lock.
+Both doctor index repairs hold Git's writer lock from the initial snapshot
+through publication. They serialize index changes in a private temporary
+directory, so libgit2 does not replace Git's lock while writing. Handled failures
+remove only this transaction's lock and temporary files and report cleanup
+errors. A lock left after a crash is not automatically reclaimed.
 
 ## Case-only path collisions
 
