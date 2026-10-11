@@ -92,6 +92,8 @@ Git hooks. Restoration retains the configured managed path. Guard hooks report
 an error before the guarded operation; lifecycle hooks report the error in the
 hook result.
 
+An existing managed installation with missing original provenance cannot be safely repaired by recapturing the current `core.hooksPath`, which may name the managed dispatcher rather than the original hooks policy. `sd hooks status`, `sd doctor`, and managed-hook installation fail explicitly in this state; that refusal preserves hook-policy files and Git configuration. Policy restoration requires the intact original provenance record. Do not disable hooks, change restoration tokens, guess a default original hooks directory, or blindly run `sd doctor fix`.
+
 ## Explicit recovery after a checkout copy
 
 Normal commands reject provenance bound to another repository, even when its

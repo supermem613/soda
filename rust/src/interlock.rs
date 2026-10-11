@@ -241,6 +241,7 @@ pub fn install_git_interlock<P: AsRef<Path>>(
     let (repository, root) = open_repository(repository_root.as_ref())?;
     let workspace = WorkspacePaths::from_repo_root(&root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
+    preflight_managed_installation_provenance(&workspace)?;
     fs::create_dir_all(&hooks_dir).map_err(|source| io_error(&hooks_dir, source))?;
 
     for (name, blocked_verb, guidance) in REQUIRED_HOOKS {
@@ -276,6 +277,43 @@ pub fn install_git_interlock<P: AsRef<Path>>(
     }
 
     inspect_repository(&repository, &root)
+}
+
+fn preflight_managed_installation_provenance(
+    workspace: &WorkspacePaths,
+) -> Result<(), GitInterlockError> {
+    let hooks_dir = workspace.git_interlock_hooks_dir();
+    let mut existing_installation = false;
+    for (name, _, _) in REQUIRED_HOOKS {
+        let path = hooks_dir.join(name);
+        match fs::read_to_string(&path) {
+            Ok(body) if body == hook_body_for(name) => existing_installation = true,
+            Ok(_) => {}
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error(&path, source)),
+        }
+    }
+
+    let prior_pointer = hooks_dir.join("prior.path");
+    match fs::symlink_metadata(&prior_pointer) {
+        Ok(_) => existing_installation = true,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error(&prior_pointer, source)),
+    }
+
+    let metadata_path = workspace.git_interlock_meta_path();
+    let has_provenance = match read_interlock_provenance(&metadata_path) {
+        Ok(_) => true,
+        Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if existing_installation && !has_provenance {
+        return Err(GitInterlockError::Invalid(format!(
+            "missing Git interlock provenance; restore the original provenance before repairing managed hooks ({})",
+            metadata_path.display()
+        )));
+    }
+    Ok(())
 }
 
 pub fn rebind_git_interlock(
@@ -589,6 +627,7 @@ fn inspect_repository(
 ) -> Result<GitInterlockInspection, GitInterlockError> {
     let workspace = WorkspacePaths::from_repo_root(repo_root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
+    preflight_managed_installation_provenance(&workspace)?;
     let configured_value = repository.local_config_value("core.hooksPath")?;
     let configured_hooks_path = configured_value.clone().map(PathBuf::from);
     let is_managed = configured_value

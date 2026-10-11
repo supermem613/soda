@@ -1,0 +1,563 @@
+use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature, WorktreeAddOptions};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use soda_rs::hook_protocol::{lifecycle_hook_path, run_lifecycle_hook, HookOutcome};
+use soda_rs::interlock::install_git_interlock;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+const GUARD_HOOK: &[u8] = b"#!/bin/sh\nprintf 'guard\\n' >> \"$(dirname \"$0\")/guard.log\"\n";
+const LIFECYCLE_HOOK: &[u8] =
+    b"#!/bin/sh\nprintf 'lifecycle\\n' >> \"$(dirname \"$0\")/lifecycle.log\"\n";
+const MISSING_PROVENANCE: &str = "missing Git interlock provenance";
+const RESTORE_GUIDANCE: &str = "restore the original provenance";
+
+struct Fixture {
+    base: PathBuf,
+    root: PathBuf,
+    linked: PathBuf,
+    prior: PathBuf,
+    home: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> TestResult<Self> {
+        let base = std::env::temp_dir().join(format!("Soda-Hook-Recovery-{}", Uuid::new_v4()));
+        let fixture = Self {
+            root: base.join("origin"),
+            linked: base.join("linked"),
+            prior: base.join("original hooks"),
+            home: base.join("home"),
+            base,
+        };
+        fs::create_dir_all(&fixture.home)?;
+        fs::write(fixture.global_config(), b"")?;
+        fs::create_dir_all(&fixture.prior)?;
+        fs::write(fixture.prior.join("pre-commit"), GUARD_HOOK)?;
+        fs::write(fixture.prior.join("post-commit"), LIFECYCLE_HOOK)?;
+
+        let repository = Repository::init_opts(
+            &fixture.root,
+            RepositoryInitOptions::new().initial_head("main"),
+        )?;
+        let mut config = repository.config()?;
+        config.set_str("user.name", "Soda hook recovery fixture")?;
+        config.set_str("user.email", "hook-recovery@example.invalid")?;
+        config.set_bool("core.autocrlf", false)?;
+        config.set_str("core.hooksPath", &slash_path(&fixture.prior))?;
+        fs::write(fixture.root.join("tracked.txt"), "original\n")?;
+        let mut index = repository.index()?;
+        index.add_all(["tracked.txt"], IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        let tree = repository.find_tree(index.write_tree()?)?;
+        let signature = Signature::now(
+            "Soda hook recovery fixture",
+            "hook-recovery@example.invalid",
+        )?;
+        repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Seed recovery fixture",
+            &tree,
+            &[],
+        )?;
+        fixture.cli(&fixture.root, &["init"])?;
+
+        let commit = repository.head()?.peel_to_commit()?;
+        let branch = repository.branch("linked", &commit, false)?;
+        let mut options = WorktreeAddOptions::new();
+        options.reference(Some(branch.get()));
+        repository.worktree("linked", &fixture.linked, Some(&options))?;
+        fixture.cli(&fixture.linked, &["init"])?;
+        Ok(fixture)
+    }
+
+    fn global_config(&self) -> PathBuf {
+        self.home.join("gitconfig")
+    }
+
+    fn hooks_dir(root: &Path) -> PathBuf {
+        root.join(".sd").join("git-hooks")
+    }
+
+    fn metadata_path(root: &Path) -> PathBuf {
+        root.join(".sd").join("git-hooks-meta.json")
+    }
+
+    fn shared_git_config(&self) -> PathBuf {
+        self.root.join(".git").join("config")
+    }
+
+    fn set_hooks_path(&self, root: &Path, hooks_path: &Path) -> TestResult {
+        Repository::open(root)?
+            .config()?
+            .set_str("core.hooksPath", &slash_path(hooks_path))?;
+        Ok(())
+    }
+
+    fn output(&self, root: &Path, args: &[&str]) -> TestResult<Output> {
+        if args.first() == Some(&"doctor") {
+            let meta_path = self.root.join(".sd").join("meta.json");
+            let mut meta: Value = serde_json::from_slice(&fs::read(&meta_path)?)?;
+            meta["repoPath"] = json!(root);
+            fs::write(meta_path, serde_json::to_vec(&meta)?)?;
+        }
+        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
+            .current_dir(root)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("LOCALAPPDATA", &self.home)
+            .env("GIT_CONFIG_GLOBAL", self.global_config())
+            .env("GIT_CONFIG_SYSTEM", self.global_config())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()?)
+    }
+
+    fn cli(&self, root: &Path, args: &[&str]) -> TestResult<Value> {
+        let output = self.output(root, args)?;
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(response["ok"], true, "{response}");
+        Ok(response["data"].clone())
+    }
+
+    fn git_output(&self, root: &Path, args: &[&str]) -> TestResult<Output> {
+        Ok(Command::new("git")
+            .current_dir(root)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("LOCALAPPDATA", &self.home)
+            .env("GIT_CONFIG_GLOBAL", self.global_config())
+            .env("GIT_CONFIG_SYSTEM", self.global_config())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()?)
+    }
+
+    fn snapshot(&self, root: &Path) -> TestResult<Vec<(String, Vec<u8>)>> {
+        let hooks_dir = Self::hooks_dir(root);
+        let mut manifest = Vec::new();
+        collect_file_manifest(&hooks_dir, &hooks_dir, &mut manifest)?;
+        manifest.push((
+            "shared-git-config".to_owned(),
+            fs::read(self.shared_git_config())?,
+        ));
+        manifest.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(manifest)
+    }
+
+    fn prepare_linked_change(&self, change: &str) -> TestResult {
+        self.cli(&self.linked, &["change", change])?;
+        fs::write(self.linked.join("tracked.txt"), "changed\n")?;
+        self.cli(&self.linked, &["assign", "-c", change, "tracked.txt"])?;
+        Ok(())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.base) {
+            eprintln!(
+                "failed to remove hook recovery fixture {}: {error}",
+                self.base.display()
+            );
+        }
+    }
+}
+
+fn collect_file_manifest(
+    root: &Path,
+    directory: &Path,
+    manifest: &mut Vec<(String, Vec<u8>)>,
+) -> TestResult {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            collect_file_manifest(root, &path, manifest)?;
+        } else {
+            let relative = path
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            manifest.push((relative, fs::read(path)?));
+        }
+    }
+    Ok(())
+}
+
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn output_text(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn make_legacy_provenance(root: &Path) -> TestResult<Vec<u8>> {
+    let path = Fixture::metadata_path(root);
+    let mut metadata: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let prior = metadata["priorHooksPath"]
+        .as_str()
+        .ok_or("provenance prior path")?
+        .to_owned();
+    let prior_path = PathBuf::from(&prior);
+    let resolved_prior = if prior_path.is_absolute() {
+        prior_path
+    } else {
+        root.join(prior_path)
+    };
+    metadata
+        .as_object_mut()
+        .ok_or("provenance object")?
+        .remove("repositoryRoot");
+    metadata["resolvedHooksPath"] = json!(slash_path(&resolved_prior));
+
+    let generation = metadata["generation"].to_string();
+    let fields = [
+        metadata["priorHooksPath"]
+            .as_str()
+            .ok_or("legacy prior path")?,
+        metadata["resolvedHooksPath"]
+            .as_str()
+            .ok_or("legacy resolved path")?,
+        metadata["scope"].as_str().ok_or("legacy scope")?,
+        &generation,
+        metadata["capturedAt"]
+            .as_str()
+            .ok_or("legacy capture time")?,
+        metadata["currentConfig"]
+            .as_str()
+            .ok_or("legacy current configuration")?,
+    ];
+    let token = Sha256::digest(fields.join("\0").as_bytes());
+    metadata["restorationToken"] = json!(token
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>());
+    let bytes = serde_json::to_vec_pretty(&metadata)?;
+    fs::write(path, &bytes)?;
+    Ok(bytes)
+}
+
+fn has_failed_named_check(value: &Value, name: &str) -> bool {
+    match value {
+        Value::Object(object) => {
+            (object.get("name").and_then(Value::as_str) == Some(name)
+                && object.get("ok") == Some(&Value::Bool(false)))
+                || object
+                    .values()
+                    .any(|child| has_failed_named_check(child, name))
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|child| has_failed_named_check(child, name)),
+        _ => false,
+    }
+}
+
+fn has_successful_named_check(value: &Value, name: &str) -> bool {
+    match value {
+        Value::Object(object) => {
+            (object.get("name").and_then(Value::as_str) == Some(name)
+                && object.get("ok") == Some(&Value::Bool(true)))
+                || object
+                    .values()
+                    .any(|child| has_successful_named_check(child, name))
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|child| has_successful_named_check(child, name)),
+        _ => false,
+    }
+}
+
+fn positive_provenance_cases() -> TestResult {
+    let fixture = Fixture::new()?;
+
+    let origin_metadata = fs::read(Fixture::metadata_path(&fixture.root))?;
+    let origin_value: Value = serde_json::from_slice(&origin_metadata)?;
+    assert_eq!(origin_value["priorHooksPath"], slash_path(&fixture.prior));
+    assert_eq!(
+        fs::read(Fixture::hooks_dir(&fixture.root).join("prior.path"))?,
+        format!("{}\n", slash_path(&fixture.prior)).as_bytes()
+    );
+    assert_eq!(
+        lifecycle_hook_path(&fixture.root, "post-commit")?,
+        Some(fixture.prior.join("post-commit"))
+    );
+
+    fixture.set_hooks_path(&fixture.linked, &Fixture::hooks_dir(&fixture.linked))?;
+    let native_bytes = fs::read(Fixture::metadata_path(&fixture.linked))?;
+    let native_install = install_git_interlock(&fixture.linked)?;
+    assert!(native_install.healthy);
+    assert_eq!(
+        fs::read(Fixture::metadata_path(&fixture.linked))?,
+        native_bytes
+    );
+    assert_eq!(
+        lifecycle_hook_path(&fixture.linked, "post-commit")?,
+        Some(fixture.prior.join("post-commit"))
+    );
+
+    let legacy_bytes = make_legacy_provenance(&fixture.linked)?;
+    let legacy_install = install_git_interlock(&fixture.linked)?;
+    assert!(legacy_install.healthy);
+    assert_eq!(
+        fs::read(Fixture::metadata_path(&fixture.linked))?,
+        legacy_bytes
+    );
+    assert_eq!(
+        lifecycle_hook_path(&fixture.linked, "post-commit")?,
+        Some(fixture.prior.join("post-commit"))
+    );
+
+    let restored_fixture = Fixture::new()?;
+    let metadata_path = Fixture::metadata_path(&restored_fixture.linked);
+    let authentic = fs::read(&metadata_path)?;
+    fs::remove_file(&metadata_path)?;
+    fs::write(&metadata_path, &authentic)?;
+    assert_eq!(fs::read(&metadata_path)?, authentic);
+
+    let doctor = restored_fixture.output(&restored_fixture.linked, &["doctor"])?;
+    assert_eq!(doctor.status.code(), Some(0), "{}", output_text(&doctor));
+    let doctor_response: Value = serde_json::from_slice(&doctor.stdout)?;
+    assert_eq!(doctor_response["ok"], true, "{doctor_response}");
+    assert!(
+        has_successful_named_check(&doctor_response, "git-interlock")
+            || doctor_response["data"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+        "restored provenance doctor response: {doctor_response}"
+    );
+
+    restored_fixture.prepare_linked_change("recovered")?;
+    fs::write(restored_fixture.prior.join("guard.log"), b"")?;
+    fs::write(restored_fixture.prior.join("lifecycle.log"), b"")?;
+    let submitted = restored_fixture.cli(
+        &restored_fixture.linked,
+        &[
+            "submit",
+            "-c",
+            "recovered",
+            "-d",
+            "Restored provenance commit",
+        ],
+    )?;
+    let restored_repository = Repository::open(&restored_fixture.linked)?;
+    let commit = restored_repository.head()?.peel_to_commit()?;
+    let commit_id = commit.id().to_string();
+    assert_eq!(submitted[0]["commit"].as_str(), Some(commit_id.as_str()));
+    assert_eq!(commit.message()?, "Restored provenance commit");
+    assert_eq!(
+        fs::read(restored_fixture.prior.join("guard.log"))?,
+        b"guard\n"
+    );
+    let lifecycle_result = run_lifecycle_hook(
+        &restored_fixture.linked,
+        "post-commit",
+        ["committed"],
+        false,
+        false,
+    );
+    assert_eq!(
+        lifecycle_result.as_ref().map(|result| result.outcome),
+        Some(HookOutcome::Success)
+    );
+    assert_eq!(
+        fs::read(restored_fixture.prior.join("lifecycle.log"))?,
+        b"lifecycle\n"
+    );
+    assert_eq!(
+        fs::read(restored_fixture.prior.join("pre-commit"))?,
+        GUARD_HOOK
+    );
+    assert_eq!(
+        fs::read(restored_fixture.prior.join("post-commit"))?,
+        LIFECYCLE_HOOK
+    );
+
+    let raw_fixture = Fixture::new()?;
+    let head_before = Repository::open(&raw_fixture.linked)?
+        .head()?
+        .target()
+        .ok_or("raw commit initial HEAD")?;
+    let raw = raw_fixture.git_output(
+        &raw_fixture.linked,
+        &["commit", "--allow-empty", "-m", "Raw Git commit"],
+    )?;
+    assert_eq!(raw.status.code(), Some(1), "{}", output_text(&raw));
+    assert!(
+        output_text(&raw).contains("raw git commit blocked"),
+        "{}",
+        output_text(&raw)
+    );
+    assert_eq!(
+        Repository::open(&raw_fixture.linked)?
+            .head()?
+            .target()
+            .ok_or("raw commit final HEAD")?,
+        head_before
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum MissingState {
+    OriginPointsAtLinked,
+    LinkedPointsAtItself,
+}
+
+impl MissingState {
+    fn target(self, fixture: &Fixture) -> &Path {
+        match self {
+            Self::OriginPointsAtLinked => &fixture.root,
+            Self::LinkedPointsAtItself => &fixture.linked,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OriginPointsAtLinked => "origin-dispatcher-linked-path",
+            Self::LinkedPointsAtItself => "linked-dispatcher-self-path",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MissingOperation {
+    Install,
+    HooksStatus,
+    DoctorFix,
+}
+
+impl MissingOperation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Install => "install_git_interlock",
+            Self::HooksStatus => "hooks status",
+            Self::DoctorFix => "doctor fix",
+        }
+    }
+
+    fn is_doctor(self) -> bool {
+        matches!(self, Self::DoctorFix)
+    }
+}
+
+struct MissingEvidence {
+    state: MissingState,
+    operation: MissingOperation,
+    before: Vec<(String, Vec<u8>)>,
+    after: Vec<(String, Vec<u8>)>,
+    output: String,
+    failed_git_interlock: bool,
+}
+
+fn run_missing_provenance_case(
+    state: MissingState,
+    operation: MissingOperation,
+) -> TestResult<MissingEvidence> {
+    let fixture = Fixture::new()?;
+    let target = state.target(&fixture);
+    fixture.set_hooks_path(target, &Fixture::hooks_dir(&fixture.linked))?;
+
+    let metadata_path = Fixture::metadata_path(target);
+    let _authentic_origin_provenance = fs::read(&metadata_path)?;
+    fs::remove_file(&metadata_path)?;
+    let before = fixture.snapshot(target)?;
+
+    let (output, failed_git_interlock) = match operation {
+        MissingOperation::Install => {
+            let output = match install_git_interlock(target) {
+                Ok(inspection) => serde_json::to_string(&inspection)?,
+                Err(error) => error.to_string(),
+            };
+            (output, false)
+        }
+        MissingOperation::HooksStatus => {
+            let result = fixture.output(target, &["hooks", "status"])?;
+            let response: Value = serde_json::from_slice(&result.stdout)?;
+            (format!("{}\n{response}", output_text(&result)), false)
+        }
+        MissingOperation::DoctorFix => {
+            let result = fixture.output(target, &["doctor", "fix"])?;
+            let response: Value = serde_json::from_slice(&result.stdout)?;
+            let failed = has_failed_named_check(&response, "git-interlock");
+            (format!("{}\n{response}", output_text(&result)), failed)
+        }
+    };
+    let after = fixture.snapshot(target)?;
+    Ok(MissingEvidence {
+        state,
+        operation,
+        before,
+        after,
+        output,
+        failed_git_interlock,
+    })
+}
+
+#[test]
+fn missing_provenance_is_rejected_without_rewriting_hooks() -> TestResult {
+    positive_provenance_cases()?;
+
+    let mut evidence = Vec::new();
+    for state in [
+        MissingState::OriginPointsAtLinked,
+        MissingState::LinkedPointsAtItself,
+    ] {
+        for operation in [
+            MissingOperation::Install,
+            MissingOperation::HooksStatus,
+            MissingOperation::DoctorFix,
+        ] {
+            evidence.push(run_missing_provenance_case(state, operation)?);
+        }
+    }
+
+    for item in evidence {
+        assert!(
+            item.output.contains(MISSING_PROVENANCE)
+                && item.output.contains(RESTORE_GUIDANCE),
+            "missing-provenance recovery contract: {} for {} must refuse with the missing-provenance diagnostic and restoration guidance; output: {}",
+            item.operation.label(),
+            item.state.label(),
+            item.output
+        );
+        assert_eq!(
+            item.after,
+            item.before,
+            "missing-provenance recovery contract: {} for {} rewrote the exact hook/configuration snapshot",
+            item.operation.label(),
+            item.state.label()
+        );
+        if item.operation.is_doctor() {
+            assert!(
+                item.failed_git_interlock,
+                "missing-provenance recovery contract: doctor fix must report an unsuccessful git-interlock check for {}",
+                item.state.label()
+            );
+        }
+    }
+    Ok(())
+}

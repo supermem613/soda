@@ -22,6 +22,8 @@ the prior hooks path when the live generation still matches, otherwise retains
 the current path, and removes the repo `.sd/` workspace so the checkout returns
 to plain Git.
 
+An existing managed installation with missing original provenance cannot be safely repaired by recapturing the current `core.hooksPath`, which may name the managed dispatcher rather than the original hooks policy. `sd hooks status`, `sd doctor`, and managed-hook installation fail explicitly in this state; that refusal preserves hook-policy files and Git configuration. Policy restoration requires the intact original provenance record. Do not disable hooks, change restoration tokens, guess a default original hooks directory, or blindly run `sd doctor fix`.
+
 If copied hook provenance names another repository, normal commands reject it.
 Use `sd hooks rebind -o <external-backup-file>` only after checking the recorded
 repository and prior hooks. It requires authenticated native or legacy metadata,
