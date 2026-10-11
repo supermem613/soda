@@ -415,6 +415,23 @@ guard test (`test/unit/no-mixed-head-form.test.ts`) lists every raw HEAD read in
 the tree and fails on a new one that is not classified, so the choice stays
 deliberate.
 
+## Staged-index diagnostics
+
+`sd status` includes staged-path guidance in its `diagnostics` strings.
+`sd doctor` reports each staged or conflicted path under `git-index-staged`.
+The `issueKind` describes Git's status deltas: `staged` means an index change
+without an index-to-worktree delta, `staged-and-worktree` means both deltas,
+`staged-delete` means a staged deletion, `staged-typechange` means a file-type
+change, and `conflicted` means unresolved index stages. These states do not
+certify safe unstaging, byte equality, or consent to remove a staged snapshot.
+
+`sd submit` still refuses selected staged non-delete files, with a hint to
+inspect them through `sd doctor`. It preserves unrelated staging.
+`sd doctor fix` reports these index states without unstaging them. Keep the
+distinct index snapshot until you have inspected it and explicitly chosen how
+to preserve or transfer it. Moving a file between Soda changelists does not
+clear Git staging.
+
 ## Phantom-dirty paths and fast-forward
 
 A **phantom-dirty** path is one `git status` reports as worktree-modified while

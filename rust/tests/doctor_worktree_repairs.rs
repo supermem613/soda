@@ -173,6 +173,161 @@ fn head(path: &Path) -> Oid {
 }
 
 #[test]
+fn staged_index_diagnostics_preserve_snapshots_including_during_doctor_fix() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open staged diagnostic fixture");
+    fs::write(fixture.main.join(TRACKED), b"{\"staged\":true}\n").expect("write full staged edit");
+    fs::write(fixture.main.join("real-edit.txt"), b"staged snapshot\n")
+        .expect("write partial staged edit");
+    let mut index = repository.index().expect("read diagnostic index");
+    index.add_path(Path::new(TRACKED)).expect("stage full edit");
+    index
+        .add_path(Path::new("real-edit.txt"))
+        .expect("stage partial edit");
+    index.write().expect("persist staged snapshots");
+    fs::write(fixture.main.join("real-edit.txt"), b"original\n")
+        .expect("restore worktree while retaining index-only snapshot");
+    let index_path = repository.path().join("index");
+    let index_before = fs::read(&index_path).expect("save staged index");
+    let head_before = head(&fixture.main);
+
+    for command in ["doctor", "status"] {
+        let result = envelope(&fixture.run_sd(&fixture.main, &[command]));
+        if command == "doctor" {
+            let records = result["data"].as_array().expect("doctor records");
+            for (path, state) in [
+                (TRACKED, "staged"),
+                ("real-edit.txt", "staged-and-worktree"),
+            ] {
+                let record = records
+                    .iter()
+                    .find(|record| {
+                        record["name"] == "git-index-staged"
+                            && record["path"] == json!(fixture.main.join(path))
+                    })
+                    .expect("doctor must report each staged path");
+                assert_eq!(record["issueKind"], state);
+                assert_eq!(record["action"], "inspect staged content before changing the index; sd doctor fix preserves staged changes");
+            }
+        } else {
+            let diagnostics = result["data"]["diagnostics"]
+                .as_array()
+                .expect("status diagnostics");
+            assert!(
+                diagnostics.iter().any(|entry| entry
+                    .as_str()
+                    .is_some_and(|text| text.contains(TRACKED)
+                        && text.contains("staged")
+                        && text.contains("sd doctor"))),
+                "status must explain the staged full-file edit: {result}"
+            );
+            assert!(
+                diagnostics.iter().any(|entry| entry
+                    .as_str()
+                    .is_some_and(|text| text.contains("real-edit.txt")
+                        && text.contains("staged-and-worktree"))),
+                "status must expose the distinct index-only snapshot: {result}"
+            );
+        }
+    }
+    let fixed = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        fixed["data"]
+            .as_array()
+            .expect("doctor fix records")
+            .iter()
+            .any(|record| record["name"] == "git-index-staged"
+                && record["issueKind"] == "staged"
+                && record["ok"] == false),
+        "doctor fix must report preserved staging: {fixed}"
+    );
+    assert_eq!(
+        fs::read(&index_path).expect("read preserved index"),
+        index_before
+    );
+    assert_eq!(head(&fixture.main), head_before);
+    assert_eq!(
+        fs::read(fixture.main.join(TRACKED)).expect("read full edit"),
+        b"{\"staged\":true}\n"
+    );
+    assert_eq!(
+        fs::read(fixture.main.join("real-edit.txt")).expect("read unstaged content"),
+        b"original\n"
+    );
+}
+
+#[test]
+fn staged_index_diagnostics_report_deletion_typechange_and_conflicts() {
+    for state in ["staged-delete", "staged-typechange", "conflicted"] {
+        let fixture = DoctorRepo::new();
+        let repository = Repository::open(&fixture.main).expect("open staged state fixture");
+        let mut index = repository.index().expect("read staged state index");
+        match state {
+            "staged-delete" => {
+                index
+                    .remove_path(Path::new(TRACKED))
+                    .expect("stage deletion");
+                fs::remove_file(fixture.main.join(TRACKED)).expect("remove deleted worktree path");
+            }
+            "staged-typechange" => {
+                let mut entry = index
+                    .get_path(Path::new(TRACKED), 0)
+                    .expect("read regular entry");
+                entry.mode = 0o120000;
+                entry.id = repository.blob(b"real-edit.txt").expect("write link blob");
+                index
+                    .add(&entry)
+                    .expect("stage symlink mode without changing worktree file");
+            }
+            "conflicted" => {
+                let mut entry = index
+                    .get_path(Path::new(TRACKED), 0)
+                    .expect("read conflict base");
+                index
+                    .remove_path(Path::new(TRACKED))
+                    .expect("remove resolved entry");
+                for stage in 1..=3 {
+                    entry.flags = (entry.flags & !0x3000) | (stage << 12);
+                    index.add(&entry).expect("write conflict stage");
+                }
+            }
+            _ => unreachable!("fixture state is selected above"),
+        }
+        index.write().expect("persist staged state");
+        let index_path = repository.path().join("index");
+        let before = fs::read(&index_path).expect("save staged state index");
+        let before_head = head(&fixture.main);
+        for args in [&["doctor"][..], &["doctor", "fix"][..]] {
+            let result = envelope(&fixture.run_sd(&fixture.main, args));
+            let record = result["data"]
+                .as_array()
+                .expect("doctor records")
+                .iter()
+                .find(|record| {
+                    record["name"] == "git-index-staged"
+                        && record["path"] == json!(fixture.main.join(TRACKED))
+                })
+                .expect("doctor must identify special index state");
+            assert_eq!(record["issueKind"], state);
+            assert_eq!(record["ok"], false);
+            assert_eq!(fs::read(&index_path).expect("read retained index"), before);
+            assert_eq!(head(&fixture.main), before_head);
+        }
+        let status = require_ok(fixture.run_sd(&fixture.main, &["status"]));
+        assert!(
+            status["data"]["diagnostics"]
+                .as_array()
+                .expect("status diagnostics")
+                .iter()
+                .any(|entry| entry
+                    .as_str()
+                    .is_some_and(|text| text.contains(TRACKED) && text.contains(state))),
+            "status must identify {state}: {status}"
+        );
+    }
+}
+
+#[test]
 fn doctor_fix_reattaches_default_head_without_changing_local_work() {
     let fixture = DoctorRepo::new();
     require_ok(fixture.run_sd(&fixture.main, &["stream"]));
@@ -207,7 +362,23 @@ fn doctor_fix_reattaches_default_head_without_changing_local_work() {
         "doctor must detect the detached default branch: {diagnosis}"
     );
 
-    let repaired = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let repaired = envelope(&output);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "preserved staging remains an issue"
+    );
+    assert!(
+        repaired["data"]
+            .as_array()
+            .expect("repair records")
+            .iter()
+            .any(|record| record["name"] == "git-index-staged"
+                && record["issueKind"] == "staged-and-worktree"
+                && record["ok"] == false),
+        "doctor must report the retained staged snapshot: {repaired}"
+    );
 
     assert!(
         repaired["data"]

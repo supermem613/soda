@@ -60,6 +60,15 @@ rule is in §11.
 
 ## 2. One chokepoint, no exceptions
 
+Staged-index submit refusals keep the existing error text and carry an actionable
+`hint` to run `sd doctor`, rather than a generic usage hint. `status` retains
+`diagnostics: string[]` and adds staged-path guidance. Doctor emits flat issue
+records with `name: "git-index-staged"`, `ok: false`, an absolute `path`,
+`issueKind` (`staged`, `staged-and-worktree`, `staged-delete`,
+`staged-typechange`, or `conflicted`), and an `action` explaining that staged
+content must be inspected and that `sd doctor fix` preserves it. These records
+remain issues under `fix`; they are not successful repair records.
+
 There is exactly one place that builds each envelope. All command output routes
 through `src/formatters/index.ts`:
 
