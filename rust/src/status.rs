@@ -497,6 +497,9 @@ fn read_native_files(
         if is_workspace_path(&path) {
             continue;
         }
+        if let Some(issue) = crate::git_engine::staged_index_issue(status) {
+            diagnostics.push(crate::git_engine::staged_index_detail(&path, issue));
+        }
         let file_type = if status.intersects(Status::WT_DELETED | Status::INDEX_DELETED) {
             String::new()
         } else {

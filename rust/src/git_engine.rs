@@ -127,6 +127,42 @@ pub struct WorktreeEntry {
     pub ignored: bool,
 }
 
+pub(crate) fn staged_index_issue(status: LibgitStatus) -> Option<&'static str> {
+    if status.contains(LibgitStatus::CONFLICTED) {
+        return Some("conflicted");
+    }
+    if !status.intersects(
+        LibgitStatus::INDEX_NEW
+            | LibgitStatus::INDEX_MODIFIED
+            | LibgitStatus::INDEX_DELETED
+            | LibgitStatus::INDEX_RENAMED
+            | LibgitStatus::INDEX_TYPECHANGE,
+    ) {
+        return None;
+    }
+    // Status deltas describe staging, not permission to discard an index snapshot.
+    if status.intersects(LibgitStatus::INDEX_TYPECHANGE | LibgitStatus::WT_TYPECHANGE) {
+        Some("staged-typechange")
+    } else if status.contains(LibgitStatus::INDEX_DELETED) {
+        Some("staged-delete")
+    } else if status.intersects(
+        LibgitStatus::WT_NEW
+            | LibgitStatus::WT_MODIFIED
+            | LibgitStatus::WT_DELETED
+            | LibgitStatus::WT_RENAMED,
+    ) {
+        Some("staged-and-worktree")
+    } else {
+        Some("staged")
+    }
+}
+
+pub(crate) fn staged_index_detail(path: &str, issue: &str) -> String {
+    format!(
+        "{path}: Git index state is {issue}; staged content is preserved. Run 'sd doctor' to inspect staged paths."
+    )
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitWorktreeInfo {
     pub path: PathBuf,
@@ -3597,6 +3633,25 @@ impl GitRepository {
 
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
+    }
+
+    pub(crate) fn staged_index_issues(
+        &self,
+    ) -> Result<Vec<(String, &'static str)>, GitRepositoryError> {
+        let statuses = self
+            ._repository
+            .statuses(None)
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut issues = Vec::new();
+        for entry in statuses.iter() {
+            if let Some(issue) = staged_index_issue(entry.status()) {
+                let path = std::str::from_utf8(entry.path_bytes())
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                issues.push((path.to_owned(), issue));
+            }
+        }
+        issues.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(issues)
     }
 
     pub fn read_worktree_bytes<P: AsRef<Path>>(

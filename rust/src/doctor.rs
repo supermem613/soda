@@ -2047,7 +2047,33 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         return Check::ok("git-index", "no git index; skipped");
     }
     if context.repository.list_index_entries().is_ok() {
-        return Check::ok("git-index", "git index is readable");
+        let issues = match context.repository.staged_index_issues() {
+            Ok(issues) => issues,
+            Err(error) => return error_check("git-index-staged", error),
+        };
+        if issues.is_empty() {
+            return Check::ok("git-index", "git index is readable");
+        }
+        return Check {
+            name: "git-index-staged",
+            ok: false,
+            detail: format!("{} path(s) have staged or conflicted index content", issues.len()),
+            hint: None,
+            records: issues
+                .into_iter()
+                .map(|(path, issue)| {
+                    record(
+                        "issue",
+                        "git-index-staged",
+                        false,
+                        Some(issue),
+                        &crate::git_engine::staged_index_detail(&path, issue),
+                        "inspect staged content before changing the index; sd doctor fix preserves staged changes",
+                        Some(&repo_root.join(&path)),
+                    )
+                })
+                .collect(),
+        };
     }
     if !fix {
         return Check::issue(

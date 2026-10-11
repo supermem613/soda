@@ -916,6 +916,16 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                         stderr: String::new(),
                         exit_code: COMMAND_ERROR_EXIT_CODE,
                     },
+                    Err(CliCommandError::FailedWithHint { error, hint }) => CliOutput {
+                        stdout: error_envelope(
+                            command,
+                            &format!("soda: {error}"),
+                            Some(hint),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        stderr: String::new(),
+                        exit_code: COMMAND_ERROR_EXIT_CODE,
+                    },
                 }
             }
 
@@ -1404,6 +1414,7 @@ fn attach_hook_value(data: &Value, hook: Value) -> Value {
 enum CliCommandError {
     Invalid(String),
     Failed(String),
+    FailedWithHint { error: String, hint: &'static str },
 }
 
 struct RuntimeJournalCapture {
@@ -3119,10 +3130,13 @@ fn run_submit(
                 .iter()
                 .find(|opened| opened.file.action != "delete")
             {
-                return Err(CliCommandError::Failed(format!(
-                    "{} - has staged changes in the git index.",
-                    opened.file.depot_path
-                )));
+                return Err(CliCommandError::FailedWithHint {
+                    error: format!(
+                        "{} - has staged changes in the git index.",
+                        opened.file.depot_path
+                    ),
+                    hint: "Run 'sd doctor' to inspect staged paths. Soda submits changelists, not Git staging. Staged content is preserved; 'sd doctor fix' does not unstage it.",
+                });
             }
             let submitted_depot_paths = targets
                 .iter()
@@ -4414,6 +4428,7 @@ pub(crate) fn run_review_chunk(
         .map(|_| ())
         .map_err(|error| match error {
             CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+            CliCommandError::FailedWithHint { error, hint } => format!("{error} {hint}"),
         })
 }
 
@@ -4983,6 +4998,7 @@ fn build_shelf_archive(
             repo_relative_argument(&context.repo_root, &file.workspace_path).map_err(|error| {
                 match error {
                     CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+                    CliCommandError::FailedWithHint { error, hint } => format!("{error} {hint}"),
                 }
             })?;
         let absolute_path = context.repo_root.join(&relative);
@@ -10191,6 +10207,10 @@ mod tests {
         assert_eq!(
             json_output(&output)["error"],
             "soda: //depot/src/main.rs - has staged changes in the git index."
+        );
+        assert_eq!(
+            json_output(&output)["hint"],
+            "Run 'sd doctor' to inspect staged paths. Soda submits changelists, not Git staging. Staged content is preserved; 'sd doctor fix' does not unstage it."
         );
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending after staged refusal"),
