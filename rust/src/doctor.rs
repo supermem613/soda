@@ -77,13 +77,22 @@ impl Check {
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorError> {
-    let fix = match args {
-        [] => false,
-        [arg] if arg == "fix" => true,
-        _ => return Err(DoctorError::Invalid("usage: sd doctor [fix]".to_owned())),
-    };
+    let (fix, recovery) = parse_doctor_args(args)?;
 
     let mut checks = Vec::new();
+    if let Some((baseline, backup)) = recovery {
+        let recovery_check = match crate::hook_recovery::recover(
+            repo_root,
+            Path::new(&baseline),
+            Path::new(&backup),
+        ) {
+            Ok(receipt) => recovery_success_check(receipt),
+            Err(error) => recovery_failure_check(error, &baseline),
+        };
+        checks.push(recovery_check);
+        return Ok(result_from_checks(checks));
+    }
+
     checks.extend(stream_diagnostics(repo_root, fix));
 
     checks.push(node_check());
@@ -114,6 +123,10 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(semantic_recovery_check(repo_root, fix));
     checks.push(oversized_publish_range_check(repo_root));
 
+    Ok(result_from_checks(checks))
+}
+
+fn result_from_checks(checks: Vec<Check>) -> DoctorResult {
     let mut data = Vec::new();
     for check in checks {
         let mut records = check.records;
@@ -135,10 +148,111 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     }
 
     let failed = data.iter().any(|entry| entry["ok"] == Value::Bool(false));
-    Ok(DoctorResult {
+    DoctorResult {
         data: Value::Array(data),
         failed,
-    })
+    }
+}
+
+fn parse_doctor_args(args: &[String]) -> Result<(bool, Option<(String, String)>), DoctorError> {
+    if args.is_empty() {
+        return Ok((false, None));
+    }
+    if args == ["fix"] {
+        return Ok((true, None));
+    }
+    if args.first().map(String::as_str) != Some("fix") {
+        return Err(DoctorError::Invalid(
+            "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]".to_owned(),
+        ));
+    }
+    let mut baseline = None;
+    let mut backup = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        index += 1;
+        let Some(value) = args.get(index).filter(|value| !value.is_empty()) else {
+            return Err(DoctorError::Invalid(
+                "doctor fix -p and -o each require a path".to_owned(),
+            ));
+        };
+        match flag {
+            "-p" if baseline.is_none() => baseline = Some(value.clone()),
+            "-o" if backup.is_none() => backup = Some(value.clone()),
+            _ => {
+                return Err(DoctorError::Invalid(
+                    "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]"
+                        .to_owned(),
+                ))
+            }
+        }
+        index += 1;
+    }
+    match (baseline, backup) {
+        (None, None) => Ok((true, None)),
+        (Some(baseline), Some(backup)) => Ok((true, Some((baseline, backup)))),
+        _ => Err(DoctorError::Invalid(
+            "doctor fix requires -p <user-hook-directory> and -o <external-backup> together"
+                .to_owned(),
+        )),
+    }
+}
+
+fn recovery_success_check(receipt: crate::hook_recovery::RecoveryReceipt) -> Check {
+    let mut record = fixed_record(
+        "git-interlock",
+        Some("git-interlock-provenance"),
+        "verified an external hook-state backup and repaired managed hooks using the explicit fresh baseline",
+        "repaired",
+        Some(&receipt.backup),
+        "repaired",
+    );
+    record["action"] = Value::String("repaired".to_owned());
+    record["baseline"] = Value::String(receipt.baseline.to_string_lossy().into_owned());
+    record["backup"] = Value::String(receipt.backup.to_string_lossy().into_owned());
+    record["worktrees"] = recovery_worktrees(&receipt.worktrees);
+    record["protected"] = Value::Bool(true);
+    record["verified"] = Value::Bool(true);
+    Check {
+        name: "git-interlock",
+        ok: true,
+        detail: "fresh baseline recovery is backed up and verified".to_owned(),
+        hint: None,
+        records: vec![record],
+    }
+}
+
+fn recovery_failure_check(error: crate::hook_recovery::RecoveryError, baseline: &str) -> Check {
+    let mut record = record(
+        "issue",
+        "git-interlock",
+        false,
+        Some("git-interlock-recovery"),
+        &error.detail,
+        "inspect the reported paths and remaining native hook recovery steps",
+        error.backup.as_deref(),
+    );
+    record["baseline"] = Value::String(baseline.to_owned());
+    if let Some(backup) = error.backup {
+        record["backup"] = Value::String(backup.to_string_lossy().into_owned());
+    }
+    record["worktrees"] = recovery_worktrees(&error.worktrees);
+    Check {
+        name: "git-interlock",
+        ok: false,
+        detail: error.detail,
+        hint: Some(
+            "inspect the reported paths and remaining native hook recovery steps".to_owned(),
+        ),
+        records: vec![record],
+    }
+}
+
+fn recovery_worktrees(worktrees: &[crate::hook_recovery::AffectedWorktree]) -> Value {
+    Value::Array(worktrees.iter().map(|worktree| {
+        serde_json::json!({"repoRoot": worktree.repo_root.to_string_lossy(), "worktree": worktree.worktree})
+    }).collect())
 }
 
 fn record(
@@ -2392,6 +2506,25 @@ fn git_interlock_check(repo_root: &Path, fix: bool) -> Check {
         Ok(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
+    match crate::hook_recovery::diagnose(repo_root) {
+        Ok(diagnosis) => {
+            if let Some(detail) = diagnosis.issue {
+                let hint = "restore the original provenance, or run `sd doctor fix -p <user-hook-directory> -o <new-external-backup>` to capture an explicit fresh baseline";
+                let mut issue = record(
+                    "issue",
+                    "git-interlock",
+                    false,
+                    Some("git-interlock-provenance"),
+                    &detail,
+                    hint,
+                    None,
+                );
+                issue["worktrees"] = recovery_worktrees(&diagnosis.worktrees);
+                return Check::issue("git-interlock", detail, hint, issue);
+            }
+        }
+        Err(error) => return error_check("git-interlock", error),
+    }
     let inspection = match interlock::inspect_git_interlock(repo_root) {
         Ok(inspection) => inspection,
         Err(error) => return error_check("git-interlock", error),

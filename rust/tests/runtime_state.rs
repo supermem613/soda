@@ -623,7 +623,10 @@ fn invalid_doctor_inputs_preserve_worktree_and_workspace() {
     repo.write("tracked.txt", "keep this edit\n");
     let before = repo.durable_state();
     for (args, error) in [
-        (vec!["doctor", "bogus"], "soda: usage: sd doctor [fix]"),
+        (
+            vec!["doctor", "bogus"],
+            "soda: usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",
+        ),
         (
             vec!["doctor", "fix", "extra"],
             "soda: too many arguments for 'doctor'. Expected 1 arguments but got 2.",

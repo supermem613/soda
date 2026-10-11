@@ -4,7 +4,7 @@
       "path": [
         "doctor"
       ],
-      "help": "Usage: sd doctor [options] [fix]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -h   display help for command\n\nCommands:\n  fix  Repair safe workspace issues, including stale unreachable undo residue\n",
+      "help": "Usage: sd doctor [options] [fix]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -p <directory>  explicit user-hook baseline (requires fix and -o)\n  -o <backup>     new external verified backup (requires fix and -p)\n  -h             display help for command\n\nCommands:\n  fix  Repair safe workspace issues. With -p and -o, recover managed hooks across affected worktrees using an explicit fresh baseline.\n",
       "arguments": [
         {
           "name": "fix",

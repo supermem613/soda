@@ -54,7 +54,10 @@
             "required": false
           }
         ],
-        "flags": []
+        "flags": [
+          { "name": "-p", "type": "string", "value": "<directory>", "summary": "Explicit user-hook baseline; requires fix and -o." },
+          { "name": "-o", "type": "string", "value": "<backup>", "summary": "New external verified hook-recovery backup; requires fix and -p." }
+        ]
       },
       "output": {
         "documented": true,
@@ -62,9 +65,10 @@
       },
       "examples": [
         "doctor",
-        "doctor fix"
+        "doctor fix",
+        "doctor fix -p user-hooks -o external-backup.zip"
       ],
-      "usage": "doctor [fix]",
+      "usage": "doctor [fix [-p <directory> -o <backup>]]",
       "arguments": [
         {
           "name": "fix",
@@ -83,13 +87,21 @@
           "label": "Example 2",
           "command": "doctor fix",
           "explanation": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
+        },
+        {
+          "label": "Fresh hook baseline",
+          "command": "doctor fix -p user-hooks -o external-backup.zip",
+          "explanation": "Select an existing user-hook directory and a new external backup file. Recover hooks only, preserving pending work across all affected worktrees."
         }
       ],
       "criticalCases": [
         "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
       ],
       "pitfalls": [
-        "Use `sd help` for command-specific guidance."
+        "Use `sd help` for command-specific guidance.",
+        "Explicit fresh-baseline recovery repairs hooks only. Its git-interlock fix record includes baseline, backup, worktrees[].repoRoot, protected, verified, and fixStatus.",
+        "The -p and -o options require fix and each other. The backup parent must exist. Do not overwrite a backup or guess the original hook policy.",
+        "Failure after hook writes can leave a partial repair. Inspect the retained backup and affected roots, then retry with a new output file."
       ],
       "seeAlso": [
         {

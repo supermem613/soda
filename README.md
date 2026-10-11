@@ -319,7 +319,7 @@ adopted repo.
 | `sd init` | Adopt the current git repo: mint the repo identity, install the git interlock, and create the `.sd` workspace. soda initializes git in place with `--initial-branch=main`, so both `.git` and `.sd` stay inside the repo. Idempotent — a no-op success on an already-adopted repo. |
 | `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
-| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs or adopts a git-only repo through the same primitive. Stolen `core.hooksPath` is restored on the next sd command, not by doctor. |
+| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs safe issues or adopts a git-only repo. For missing hook provenance or a managed-hook cycle, `doctor fix -p <user-hook-directory> -o <new-external-backup>` captures an explicit fresh baseline after a verified backup of all affected worktrees. See [Git interlock recovery](docs/GIT-INTERLOCK.md#explicit-fresh-baseline-recovery). |
 | `sd hooks status` | Report live managed-hooks state. Contention uses summary `hooks-path-contention`. Does not auto-reconcile. |
 
 ### Changelists & chunks

@@ -22,7 +22,29 @@ the prior hooks path when the live generation still matches, otherwise retains
 the current path, and removes the repo `.sd/` workspace so the checkout returns
 to plain Git.
 
-An existing managed installation with missing original provenance cannot be safely repaired by recapturing the current `core.hooksPath`, which may name the managed dispatcher rather than the original hooks policy. `sd hooks status`, `sd doctor`, and managed-hook installation fail explicitly in this state; that refusal preserves hook-policy files and Git configuration. Policy restoration requires the intact original provenance record. Do not disable hooks, change restoration tokens, guess a default original hooks directory, or blindly run `sd doctor fix`.
+An existing managed installation with missing original provenance cannot be safely repaired by recapturing the current `core.hooksPath`, which may name a managed dispatcher rather than the original user policy. `sd hooks status` and normal installation refuse this state. `sd doctor` reports missing or invalid provenance and managed-prior cycles without changing hooks or Git config, and lists affected worktrees. Restore intact original provenance if it is available.
+
+If the original record is unavailable, explicitly select an existing user-hook
+directory: `sd doctor fix -p <user-hook-directory> -o <new-external-backup.zip>`.
+Both options require `fix` and must be supplied together. This invocation repairs
+hooks only and captures a new baseline, not fabricated original history.
+It discovers all shared worktrees, acquires pending and hook leases, streams a
+new external ZIP, verifies its manifest and payload hashes, and rechecks source
+state before surgical hook/config repair. It preserves user hooks, pending
+work, named changelists, source files, index state, HEADs, refs, and bindings.
+It refuses unsafe baselines or backup paths, an existing output file, missing
+declared payloads, and busy leases. The backup parent must exist.
+Enabled worktree-specific hook overrides or configuration includes are refused
+before mutation. Their separate policy is preserved.
+
+Read the `git-interlock` record in the normal `data` array. Successful recovery
+reports `action: "repaired"`, `baseline`, `backup`, affected `worktrees`,
+and `protected`/`verified` true. Failure exits 1 and reports retained backup
+and remaining steps. Inspect partial repairs before retrying with a new output
+file. Matching authenticated fresh baselines keep protection enabled across
+worktree context changes, even when shared config selects another managed
+dispatcher. Recovery does not run hooks, commit, push, install, or release.
+Do not disable hooks, edit tokens, guess the original policy, or delete `.sd`.
 
 If copied hook provenance names another repository, normal commands reject it.
 Use `sd hooks rebind -o <external-backup-file>` only after checking the recorded
