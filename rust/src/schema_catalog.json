@@ -3937,7 +3937,7 @@
       "path": [
         "materialize"
       ],
-      "summary": "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed.",
+      "summary": "Return base (HEAD) and changelist-owned post-image content for one file or selected DPK archive record, with split-file ownership reconstructed.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -3952,6 +3952,12 @@
             "type": "string",
             "value": "<cl>",
             "summary": "Changelist that owns the file (default: default)."
+          },
+          {
+            "name": "-r",
+            "type": "string",
+            "value": "<sequence>",
+            "summary": "Select a DPK archive record by its unsigned decimal sequence number."
           }
         ]
       },
@@ -3961,16 +3967,17 @@
       },
       "examples": [
         "materialize src/main.ts -c default",
-        "materialize src/main.ts -c feat"
+        "materialize src/main.ts -c feat",
+        "materialize package.dpk -r 100"
       ],
       "arguments": [
         {
           "name": "path",
-          "summary": "File path whose base and changelist-owned post-image to return."
+          "summary": "File path or DPK archive whose selected record content to return."
         }
       ],
       "aliases": [],
-      "description": "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed.",
+      "description": "Return base (HEAD) and changelist-owned post-image content for one file or selected DPK archive record, with split-file ownership reconstructed.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -3981,6 +3988,11 @@
           "label": "Example 2",
           "command": "materialize src/main.ts -c feat",
           "explanation": "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed."
+        },
+        {
+          "label": "Select DPK record",
+          "command": "materialize package.dpk -r 100",
+          "explanation": "Return the base and post-image content for sequence 100 in a DPK archive."
         }
       ],
       "criticalCases": [

@@ -139,7 +139,7 @@ fn run_pack(
     records.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
     for (sequence, record) in records.iter_mut().enumerate() {
         record.seqno = u32::try_from(sequence).map_err(|_| {
-            DpkOpsError::Invalid("changelist contains more than 100 files".to_owned())
+            DpkOpsError::Invalid("changelist sequence number exceeds u32::MAX".to_owned())
         })?;
     }
 
@@ -187,7 +187,7 @@ fn run_pack_from_diff(
     let mut records = bundle.records;
     for (sequence, record) in records.iter_mut().enumerate() {
         record.seqno = u32::try_from(sequence).map_err(|_| {
-            DpkOpsError::Invalid("diff bundle contains more than 100 records".to_owned())
+            DpkOpsError::Invalid("diff bundle sequence number exceeds u32::MAX".to_owned())
         })?;
     }
 

@@ -554,7 +554,7 @@
       "path": [
         "materialize"
       ],
-      "help": "Usage: sd materialize [options] <path>\n\nReturn base (HEAD) and changelist-owned post-image content for one file\n\nOptions:\n  -c <cl>  changelist that owns the file (default: default)\n  -h       display help for command\n",
+      "help": "Usage: sd materialize [options] <path>\n\nReturn base (HEAD) and post-image content for a file or selected DPK record\n\nOptions:\n  -c <cl>        changelist that owns the file (default: default)\n  -r <sequence>  select a DPK archive record by unsigned decimal sequence number\n  -h             display help for command\n",
       "arguments": [
         {
           "name": "path",
