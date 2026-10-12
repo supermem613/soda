@@ -111,7 +111,7 @@ fn record_path(seqno: usize) -> String {
 }
 
 fn record_bytes(seqno: usize) -> Vec<u8> {
-    if seqno % 2 == 0 {
+    if seqno.is_multiple_of(2) {
         format!("text-payload-{seqno}\r\n").into_bytes()
     } else {
         vec![0, seqno as u8, b'D', b'P', b'K']

@@ -711,4 +711,5 @@ fn publish(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/dpk_sidequest.rs"]
 mod tests;
