@@ -134,6 +134,16 @@ pub(crate) fn run(caller_root: &Path, selector: &str, output: &Path) -> Result<V
     run_with_check(caller_root, selector, output, || Ok(()))
 }
 
+fn resolve_profile(
+    caller: &WorkspaceContext,
+    default_profile: impl FnOnce() -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    match caller.profile_dir.as_ref().map_err(failed)? {
+        Some(profile) => Ok(resolve_filesystem_artifact_path(&caller.repo_root, profile)),
+        None => default_profile(),
+    }
+}
+
 fn run_with_check(
     caller_root: &Path,
     selector: &str,
@@ -141,13 +151,11 @@ fn run_with_check(
     before_publish: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     let caller = readonly_workspace(caller_root).map_err(failed)?;
-    let profile = caller
-        .profile_dir
-        .as_ref()
-        .map_err(failed)?
-        .as_ref()
-        .ok_or_else(|| invalid("sidequest packing requires the recorded profile directory"))?;
-    let profile = resolve_filesystem_artifact_path(&caller.repo_root, profile);
+    let profile = resolve_profile(&caller, || {
+        crate::config::platform_home_dir()
+            .map(|home| crate::sidequest_registry::profile_dir(&home))
+            .map_err(failed)
+    })?;
     let entry = selected_entry(&caller, selector, &profile)?;
     let context = readonly_workspace(&entry.path).map_err(failed)?;
     let origin = readonly_workspace(&entry.repo_root).map_err(failed)?;

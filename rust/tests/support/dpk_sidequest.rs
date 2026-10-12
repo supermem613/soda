@@ -3,6 +3,45 @@ use crate::sidequest_registry::mutate_global_sidequests;
 use crate::{render_at, sidequest_start, workspace_init};
 use git2::{IndexAddOption, RepositoryInitOptions, Signature};
 
+#[test]
+fn absent_profile_uses_the_standard_default_without_mutation() {
+    let fixture = Fixture::new(None);
+    let path = fixture.origin.join(".sd").join("config.json");
+    fs::write(&path, b"{}").expect("legacy configuration");
+    let before = fs::read(&path).expect("configuration snapshot");
+    let caller = readonly_workspace(&fixture.origin).expect("legacy caller");
+    let profile = resolve_profile(&caller, || Ok(fixture.home.join(".sd")))
+        .expect("standard profile for missing route");
+    assert_eq!(profile, fixture.home.join(".sd"));
+    let entry = selected_entry(&caller, "target", &profile).expect("registered target");
+    assert_eq!(PathBuf::from(entry.path), fixture.child);
+    assert_eq!(fs::read(&path).expect("preserved configuration"), before);
+}
+
+#[test]
+fn recorded_profile_remains_authoritative_over_the_default() {
+    let fixture = Fixture::new(None);
+    let caller = readonly_workspace(&fixture.origin).expect("recorded caller");
+    let profile = resolve_profile(&caller, || Err(invalid("default must not be selected")))
+        .expect("recorded profile");
+    assert!(same_path(&profile, &fixture.home.join(".sd")).expect("profile equality"));
+    let entry = selected_entry(&caller, "target", &profile).expect("recorded registry");
+    assert_eq!(PathBuf::from(entry.path), fixture.child);
+}
+
+#[test]
+fn malformed_recorded_profile_preserves_its_error_without_default_lookup() {
+    let fixture = Fixture::new(None);
+    let path = fixture.origin.join(".sd").join("config.json");
+    fs::write(&path, br#"{"profileDir":[]}"#).expect("malformed recorded profile");
+    let before = fs::read(&path).expect("configuration snapshot");
+    let caller = readonly_workspace(&fixture.origin).expect("caller context");
+    let error = resolve_profile(&caller, || Ok(fixture.home.join(".sd")))
+        .expect_err("recorded configuration error");
+    assert!(error.to_string().contains("value must be a string"));
+    assert_eq!(fs::read(&path).expect("preserved configuration"), before);
+}
+
 struct Fixture {
     root: PathBuf,
     origin: PathBuf,

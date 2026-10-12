@@ -16,6 +16,8 @@ alias error.
 sidequest. Run it from the origin or another worktree of the same repository.
 Inside the child, `-s .` selects the current registered sidequest. This mode
 cannot be combined with a changelist operand, `-p`, `-i`, or `-v`.
+The recorded profile directory is authoritative. If it is absent, export uses
+the standard user profile without changing workspace configuration.
 
 The export compares the merge base of the recorded origin ref and sidequest
 HEAD with the final source state. The recorded creation base must still be an
