@@ -10,6 +10,7 @@ pub mod doctor;
 pub mod dpk;
 pub mod dpk_diff;
 pub mod dpk_ops;
+mod dpk_sidequest;
 pub mod dpk_transform;
 pub mod filelog;
 pub mod files;

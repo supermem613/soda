@@ -541,6 +541,39 @@ pub fn cli_workspace(
     cli_workspace_impl(repo_root, timestamp)
 }
 
+pub(crate) fn readonly_workspace(
+    repo_root: impl AsRef<Path>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    let repo_root = repository.info().worktree.clone().ok_or_else(|| {
+        WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
+            code: "MissingWorktree".to_owned(),
+            message: "the current repository has no worktree".to_owned(),
+        }))
+    })?;
+    let paths = paths_for_repository(&repository)?;
+    read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
+    let worktree = worktree_name(&repository)?;
+    let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
+    let profile_dir = read_optional_profile_dir(store.workspace_root());
+    if history_restore_journal_path(store.undo_history_path()).exists()
+        || redo_retention_journal_path(store.undo_history_path()).exists()
+    {
+        return Err(WorkspaceInitError::Recovery(
+            "workspace recovery is in progress; complete it before packing".to_owned(),
+        ));
+    }
+    let context = WorkspaceContext {
+        repository,
+        repo_root,
+        store,
+        worktree,
+        profile_dir,
+    };
+    reject_incomplete_transactions(&context)?;
+    Ok(context)
+}
+
 pub fn cli_workspace_for_transaction_recovery(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,

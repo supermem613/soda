@@ -10,6 +10,50 @@ path for its base and changed facets. Ambiguous exact path keys in HEAD and in
 the index are refused separately. Soda never omits a base facet to bypass an
 alias error.
 
+## Sidequest net-change backups
+
+`sd pack -s <name> -o <external-file.dpk>` exports one DPK for a registered active
+sidequest. Run it from the origin or another worktree of the same repository.
+Inside the child, `-s .` selects the current registered sidequest. This mode
+cannot be combined with a changelist operand, `-p`, `-i`, or `-v`.
+
+The export compares the merge base of the recorded origin ref and sidequest
+HEAD with the final source state. The recorded creation base must still be an
+ancestor of both tips. Missing refs, unrelated or ambiguous history, stale registration,
+unfinished operations, and conflicts fail without a fallback to another HEAD.
+Submitted changes, every pending changelist, and raw nonignored edits contribute
+to one final endpoint per path. Net reversions disappear. Base and final presence
+determine add, edit, or delete, regardless of a pending file's HEAD-relative action.
+Original facets use base-tree attributes. Changed facets retain exact raw bytes.
+An unchanged sidequest produces a valid zero-record archive.
+
+The source HEAD, refs, index, pending state, and chunk assignments are not
+rewritten. A source lease coordinates Soda operations; repeated capture checks
+detect changes in files and control state before publication. The lease does
+not block external editors. A detected change fails the export. The archive is
+written to a temporary file, flushed, and decoded for verification before atomic
+publication without overwrite. The existing output parent directory must be
+outside all repository worktrees and Git metadata. Use a new output filename
+for each backup.
+Publication requires filesystem hard-link support. An unsupported filesystem
+fails without publishing an archive.
+
+The result reports `sidequest`, `file`, `fileCount`, `paths`, `base`, `head`,
+`readOnly`, and `provenance`. Manifest provenance adds `sourceSidequest`,
+`sourceBase`, `sourceRecordedBase`, `sourceOriginRef`, and `sourceOriginHead`
+to the normal source fields. Small backups remain version 6; backups with more
+than 100 records use version 7 and require an upgraded reader.
+`sourceRepoRoot` identifies the source child worktree, not the invoking origin.
+
+Restore with ordinary `sd apply <backup.dpk>` in a clean workspace at the
+reported base, with matching base checkout bytes. The correct base repository
+must be available. This is a final-state delta, not a full history or workspace
+backup. It does not preserve ignored untracked files, changelist or chunk
+ownership, shelves, undo history, or file modes. Changed special files, mode
+changes, text/binary type changes, unrepresentable paths, and case collisions
+fail explicitly. Unmaterialized skip-worktree paths retain their indexed
+content; combining them with pending attribute changes is refused.
+
 ## Container
 
 A `.dpk` file is a standard PKZIP archive (magic bytes `50 4B 03 04`). Entries inside use store or deflate compression. Filenames inside the archive are ASCII; UTF-8 is not used.

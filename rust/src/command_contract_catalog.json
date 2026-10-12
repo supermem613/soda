@@ -724,7 +724,7 @@
       "path": [
         "pack"
       ],
-      "help": "Usage: sd pack [options] [change]\n\nPack a changelist into a portable .dpk archive (omitted change: non-empty\ndefault CL, else sole non-empty CL)\n\nOptions:\n  -o <file>  output .dpk path (default: <cl>.dpk)\n  -p <file>  pack a captured sd diff JSON output\n  -i <file>  inspect a .dpk archive\n  -v <file>  verify a .dpk archive\n  -h         display help for command\n",
+      "help": "Usage: sd pack [options] [change]\n\nPack a changelist, captured diff, or sidequest net changes into a portable .dpk\narchive (omitted change: non-empty default CL, else sole non-empty CL).\nSidequest mode includes submitted, pending, and raw nonignored changes. It\npreserves source state and requires the correct available base for restore.\n\nOptions:\n  -s <name>  back up a registered active sidequest (. for current child);\n             requires external -o; excludes change, -p, -i, and -v\n  -o <file>  output .dpk path (default: <cl>.dpk); with -s, must be outside\n             all source worktrees and Git metadata and must not exist\n  -p <file>  pack a captured sd diff JSON output\n  -i <file>  inspect a .dpk archive\n  -v <file>  verify a .dpk archive\n  -h         display help for command\n",
       "arguments": [
         {
           "name": "change",

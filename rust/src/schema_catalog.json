@@ -5016,7 +5016,7 @@
       "path": [
         "pack"
       ],
-      "summary": "Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
+      "summary": "Pack a changelist, captured diff, or sidequest net changes into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -5027,10 +5027,16 @@
         ],
         "flags": [
           {
+            "name": "-s",
+            "type": "string",
+            "value": "<sidequest>",
+            "summary": "Back up a registered active sidequest; . selects the current child. Requires external -o; excludes change, -p, -i, and -v."
+          },
+          {
             "name": "-o",
             "type": "string",
             "value": "<file>",
-            "summary": "Output .dpk path (default: <cl>.dpk)."
+            "summary": "Output .dpk path (default: <cl>.dpk). With -s: required, outside all source worktrees and Git metadata, and must not exist."
           },
           {
             "name": "-p",
@@ -5054,13 +5060,15 @@
       },
       "output": {
         "documented": true,
-        "schema": "[{ cl?, file, fileCount?, paths?, inferred?, kind?, summary? }]"
+        "schema": "[{ cl?, sidequest?, file, fileCount?, paths?, inferred?, kind?, summary?, base?, head?, readOnly?, provenance? }]"
       },
       "examples": [
         "pack",
         "pack 1234.5",
         "pack default -o my.dpk",
         "pack -p diff.json -o review.dpk",
+        "pack -s feature -o C:\\backups\\feature.dpk",
+        "pack -s . -o C:\\backups\\current.dpk",
         "pack -i my.dpk",
         "pack -v my.dpk"
       ],
@@ -5071,7 +5079,7 @@
         }
       ],
       "aliases": [],
-      "description": "Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
+      "description": "Pack a changelist, captured diff, or sidequest net changes into a portable .dpk archive. Sidequest mode includes submitted, pending, and raw nonignored changes from the merge base, preserves source state, and publishes a verified external file without overwrite. Restore requires the correct available base; this is not a history or workspace-state backup. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -5092,6 +5100,16 @@
           "label": "Example 4",
           "command": "pack -p diff.json -o review.dpk",
           "explanation": "Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL."
+        },
+        {
+          "label": "Back up a sidequest",
+          "command": "pack -s feature -o C:\\backups\\feature.dpk",
+          "explanation": "Export all net changes from the registered feature sidequest to an external file that does not already exist."
+        },
+        {
+          "label": "Back up the current sidequest",
+          "command": "pack -s . -o C:\\backups\\current.dpk",
+          "explanation": "Run inside a registered active child to export its net changes."
         },
         {
           "label": "Example 5",

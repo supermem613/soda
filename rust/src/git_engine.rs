@@ -900,10 +900,18 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
-        let path = path.as_ref();
+        self.checkout_form_policy_with_flags(path.as_ref(), AttrCheckFlags::default())
+    }
+
+    fn checkout_form_policy_with_flags(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+    ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
         validate_checkout_form_path(path)?;
 
-        let encoding = checkout_form_attribute(&self._repository, path, "working-tree-encoding")?;
+        let encoding =
+            checkout_form_attribute(&self._repository, path, "working-tree-encoding", flags)?;
         match encoding {
             AttrValue::Unspecified | AttrValue::False => {}
             AttrValue::True => {
@@ -931,7 +939,7 @@ impl GitRepository {
         }
 
         // A diff driver selects presentation only. It does not change the blob or the worktree bytes.
-        let diff = checkout_form_attribute(&self._repository, path, "diff")?;
+        let diff = checkout_form_attribute(&self._repository, path, "diff", flags)?;
         match diff {
             AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
             AttrValue::Bytes(diff) => {
@@ -939,7 +947,7 @@ impl GitRepository {
             }
         }
 
-        let filter = checkout_form_attribute(&self._repository, path, "filter")?;
+        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
         match filter {
             AttrValue::Unspecified | AttrValue::False => {}
             AttrValue::True => {
@@ -961,7 +969,7 @@ impl GitRepository {
             }
         }
 
-        let eol = checkout_form_attribute(&self._repository, path, "eol")?;
+        let eol = checkout_form_attribute(&self._repository, path, "eol", flags)?;
         match eol {
             AttrValue::Unspecified => {}
             AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
@@ -974,7 +982,7 @@ impl GitRepository {
             AttrValue::Bytes(eol) => return Err(malformed_checkout_attribute_bytes("eol", eol)),
         }
 
-        let text = checkout_form_attribute(&self._repository, path, "text")?;
+        let text = checkout_form_attribute(&self._repository, path, "text", flags)?;
         match text {
             AttrValue::Unspecified | AttrValue::True => {}
             AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
@@ -2628,6 +2636,38 @@ impl GitRepository {
         let bytes = self.read_blob(oid)?;
         let policy = self.checkout_form_policy(path)?;
         convert_checkout_form(&bytes, &policy).map_err(GitRepositoryError::CheckoutForm)
+    }
+
+    pub(crate) fn checkout_form_reader_at(&self, commit: Oid) -> Result<Self, GitRepositoryError> {
+        let reader = Self::discover(&self.info.git_dir)?;
+        let tree = reader
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index = git2::Index::new()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        drop(tree);
+        // Base attributes must not come from pending edits. This index is memory-only
+        // and belongs to a separate repository handle, not the source handle.
+        reader
+            ._repository
+            .set_index(&mut index)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(reader)
+    }
+
+    pub(crate) fn read_blob_index_worktree_form(
+        &self,
+        oid: Oid,
+        path: &Path,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let policy = self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY)?;
+        convert_checkout_form(&self.read_blob(oid)?, &policy)
+            .map_err(GitRepositoryError::CheckoutForm)
     }
 
     pub fn read_head_worktree_form<P: AsRef<Path>>(
@@ -5665,9 +5705,10 @@ fn checkout_form_attribute<'repo>(
     repository: &'repo Repository,
     path: &Path,
     name: &str,
+    flags: AttrCheckFlags,
 ) -> Result<AttrValue<'repo>, GitRepositoryError> {
     let value = repository
-        .get_attr_bytes(path, name, AttrCheckFlags::default())
+        .get_attr_bytes(path, name, flags)
         .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
     Ok(AttrValue::from_bytes(value))
 }

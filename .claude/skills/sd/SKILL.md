@@ -352,16 +352,27 @@ For read-only archaeology on any commit by SHA, see
 
 ## Pack / apply / rewind — the soda-native moves git lacks
 
-A DPK pack is a portable `.dpk` snapshot of a changelist. It lives outside the
+A DPK pack is a portable `.dpk` snapshot of a changelist or a sidequest's net changes. It lives outside the
 branch, so checkpointing, rewinding, or shipping an approach never rewrites
 commits.
 
 | Goal | Command |
 | --- | --- |
 | Checkpoint the current step | `sd pack default -o ~/.sd/steps/<proj>/NN-step.dpk` |
+| Back up an active sidequest | `sd pack -s <name> -o <external-file.dpk>` |
+| Back up the current registered child | `sd pack -s . -o <external-file.dpk>` |
 | Unpack / apply a snapshot | `sd apply -f <step.dpk>` |
 | Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
 | Back up / ship a step to another machine | copy the `.dpk`, then `sd apply` it there |
+
+Sidequest export includes submitted changes, all pending changelists, and raw
+nonignored edits, with one net record per path. It preserves source HEAD, refs,
+index, pending state, and chunk ownership. Use a new output file in an existing
+directory outside all source worktrees and Git metadata. Restore with ordinary
+`sd apply` at the reported base with matching checkout bytes. This does not
+back up history, ignored untracked files, ownership, shelves, undo, or modes.
+Unsupported changes and detected capture races fail explicitly. DPKs have no
+100-file limit; version-7 archives need an upgraded reader.
 
 ## Stacked changes — one changelist per step
 
