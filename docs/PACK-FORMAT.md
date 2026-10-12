@@ -27,6 +27,8 @@ Submitted changes, every pending changelist, and raw nonignored edits contribute
 to one final endpoint per path. Net reversions disappear. Base and final presence
 determine add, edit, or delete, regardless of a pending file's HEAD-relative action.
 Original facets use base-tree attributes. Changed facets retain exact raw bytes.
+Base checkout conversion preserves stored CRLF and automatic binary content,
+while explicit text attributes retain native checkout behavior.
 An unchanged sidequest produces a valid zero-record archive.
 
 The source HEAD, refs, index, pending state, and chunk assignments are not

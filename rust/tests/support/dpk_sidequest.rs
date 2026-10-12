@@ -53,6 +53,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(attributes: Option<&str>) -> Self {
+        Self::new_with_baseline(
+            attributes,
+            if attributes.is_some() {
+                b"base\r\n"
+            } else {
+                b"base\n"
+            },
+        )
+    }
+
+    fn new_with_baseline(attributes: Option<&str>, baseline: &[u8]) -> Self {
         let root = std::env::temp_dir().join(format!("soda-pack-guards-{}", Uuid::new_v4()));
         let origin = root.join("origin");
         let home = root.join("home");
@@ -76,15 +87,7 @@ impl Fixture {
             .set_str("core.hooksPath", hooks.to_str().expect("hooks path"))
             .expect("prior hooks");
         fs::write(origin.join(".gitignore"), b".sd/\nignored/\n").expect("ignore controls");
-        fs::write(
-            origin.join("file.txt"),
-            if attributes.is_some() {
-                b"base\r\n".as_slice()
-            } else {
-                b"base\n"
-            },
-        )
-        .expect("baseline");
+        fs::write(origin.join("file.txt"), baseline).expect("baseline");
         fs::write(origin.join("sparse.txt"), b"sparse base\n").expect("sparse baseline");
         if let Some(attributes) = attributes {
             fs::write(origin.join(".gitattributes"), attributes).expect("base attributes");
@@ -225,6 +228,149 @@ fn small_export_is_v6_and_preserves_staged_index() {
         fs::read(repo.path().join("index")).expect("preserved index"),
         before
     );
+}
+
+#[test]
+fn indexed_checkout_preserves_binary_and_explicit_nontext_bytes() {
+    let baseline = b"base\0\r\nbinary\n";
+    let final_bytes = b"final\0\r\nbinary\n";
+    for attributes in [
+        "* text=auto eol=lf\n",
+        "* text=auto eol=crlf\n",
+        "* -text eol=lf\n",
+    ] {
+        let fixture = Fixture::new_with_baseline(Some(attributes), baseline);
+        assert_eq!(
+            fs::read(fixture.child.join("file.txt")).expect("native baseline checkout"),
+            baseline
+        );
+        fs::write(fixture.child.join("file.txt"), final_bytes).expect("raw binary edit");
+        let archive = fixture.success();
+        let record = archive
+            .manifest
+            .records
+            .iter()
+            .find(|record| record.mapped_path == "file.txt")
+            .expect("binary record");
+        assert_eq!(
+            record.orig.as_deref(),
+            Some(baseline.as_slice()),
+            "{attributes}"
+        );
+        assert_eq!(record.changed.as_deref(), Some(final_bytes.as_slice()));
+        let restored = render_at(
+            &fixture.origin,
+            [
+                "apply",
+                "-f",
+                fixture.archive().to_str().expect("archive path"),
+            ],
+        );
+        assert_eq!(restored.exit_code, 0, "{}", restored.stdout);
+        assert_eq!(
+            fs::read(fixture.origin.join("file.txt")).expect("restored binary bytes"),
+            final_bytes
+        );
+    }
+}
+
+#[test]
+fn indexed_checkout_honors_forced_text_conversion_for_binary_blobs() {
+    let fixture = Fixture::new_with_baseline(Some("* text eol=crlf\n"), b"base\0\n");
+    let expected = b"base\0\r\n";
+    let final_bytes = b"final\0\n";
+    assert_eq!(
+        fs::read(fixture.child.join("file.txt")).expect("forced text checkout"),
+        expected
+    );
+    fs::write(fixture.child.join("file.txt"), final_bytes).expect("raw binary edit");
+    let archive = fixture.success();
+    let record = archive
+        .manifest
+        .records
+        .iter()
+        .find(|record| record.mapped_path == "file.txt")
+        .expect("forced text record");
+    assert_eq!(record.orig.as_deref(), Some(expected.as_slice()));
+    assert_eq!(record.changed.as_deref(), Some(final_bytes.as_slice()));
+}
+
+#[test]
+fn indexed_checkout_preserves_stored_crlf_when_checkout_output_is_lf() {
+    let baseline = b"stored\r\n";
+    let fixture = Fixture::new_with_baseline(None, baseline);
+    Repository::open(&fixture.origin)
+        .expect("origin")
+        .config()
+        .expect("configuration")
+        .set_str("core.autocrlf", "input")
+        .expect("LF checkout policy");
+    let final_bytes = b"final\r\n";
+    fs::write(fixture.child.join("file.txt"), final_bytes).expect("raw edit");
+    let archive = fixture.success();
+    let record = archive
+        .manifest
+        .records
+        .iter()
+        .find(|record| record.mapped_path == "file.txt")
+        .expect("stored CRLF record");
+    assert_eq!(record.orig.as_deref(), Some(baseline.as_slice()));
+    assert_eq!(record.changed.as_deref(), Some(final_bytes.as_slice()));
+}
+
+#[test]
+fn indexed_checkout_matches_full_buffer_native_automatic_classification() {
+    // Native CRLF filtering allows one control byte per 128 printable bytes.
+    // Both sides of that contract are measured beyond the blob detector's prefix.
+    for controls in [72, 73] {
+        let mut baseline = vec![b'x'; 72 * 128];
+        baseline.push(b'\n');
+        baseline.extend(std::iter::repeat_n(b'\x01', controls));
+        let fixture = Fixture::new_with_baseline(Some("* text=auto eol=crlf\n"), &baseline);
+        let expected = fs::read(fixture.child.join("file.txt")).expect("native checkout");
+        let mut expected_native = vec![b'x'; 72 * 128];
+        expected_native.extend_from_slice(if controls == 72 { b"\r\n" } else { b"\n" });
+        expected_native.extend(std::iter::repeat_n(b'\x01', controls));
+        assert_eq!(expected, expected_native, "{controls} control bytes");
+        let mut final_bytes = baseline;
+        final_bytes.extend_from_slice(b"changed\n");
+        fs::write(fixture.child.join("file.txt"), &final_bytes).expect("raw edit");
+        let archive = fixture.success();
+        let record = archive
+            .manifest
+            .records
+            .iter()
+            .find(|record| record.mapped_path == "file.txt")
+            .expect("automatic checkout record");
+        assert_eq!(record.orig.as_deref(), Some(expected.as_slice()));
+        assert_eq!(record.changed.as_deref(), Some(final_bytes.as_slice()));
+    }
+}
+
+#[test]
+fn indexed_checkout_honors_platform_default_for_explicit_text() {
+    for attributes in ["* text\n", "* text=auto\n"] {
+        let fixture = Fixture::new_with_baseline(Some(attributes), b"base\n");
+        let expected = fs::read(fixture.child.join("file.txt")).expect("native default checkout");
+        assert_eq!(
+            expected,
+            if cfg!(windows) {
+                b"base\r\n".as_slice()
+            } else {
+                b"base\n"
+            }
+        );
+        fixture.change();
+        let archive = fixture.success();
+        let record = archive
+            .manifest
+            .records
+            .iter()
+            .find(|record| record.mapped_path == "file.txt")
+            .expect("explicit text record");
+        assert_eq!(record.orig.as_deref(), Some(expected.as_slice()));
+        assert_eq!(record.changed.as_deref(), Some(b"final\n".as_slice()));
+    }
 }
 
 #[test]

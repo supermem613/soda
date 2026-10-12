@@ -2666,8 +2666,67 @@ impl GitRepository {
         path: &Path,
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let policy = self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY)?;
-        convert_checkout_form(&self.read_blob(oid)?, &policy)
-            .map_err(GitRepositoryError::CheckoutForm)
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let text =
+            checkout_form_attribute(&self._repository, path, "text", AttrCheckFlags::INDEX_ONLY)?;
+        let automatic = match text {
+            AttrValue::False => return Ok(blob.content().to_vec()),
+            AttrValue::True => false,
+            AttrValue::Unspecified => {
+                let eol = checkout_form_attribute(
+                    &self._repository,
+                    path,
+                    "eol",
+                    AttrCheckFlags::INDEX_ONLY,
+                )?;
+                if matches!(eol, AttrValue::Unspecified)
+                    && !self
+                        .local_config_value("core.autocrlf")?
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                {
+                    return Ok(blob.content().to_vec());
+                }
+                matches!(eol, AttrValue::Unspecified)
+            }
+            AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
+                "false" => return Ok(blob.content().to_vec()),
+                "true" => false,
+                "auto" => true,
+                _ => return Err(malformed_checkout_attribute("text", text)),
+            },
+            AttrValue::Bytes(text) => {
+                return Err(malformed_checkout_attribute_bytes("text", text));
+            }
+        };
+        let policy = if policy == CheckoutFormPolicy::Preserve
+            && matches!(
+                checkout_form_attribute(
+                    &self._repository,
+                    path,
+                    "eol",
+                    AttrCheckFlags::INDEX_ONLY,
+                )?,
+                AttrValue::Unspecified
+            ) {
+            if cfg!(windows) {
+                CheckoutFormPolicy::Crlf
+            } else {
+                CheckoutFormPolicy::Lf
+            }
+        } else {
+            policy
+        };
+        // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
+        // Automatic expansion preserves existing CR and full-buffer binary data.
+        if policy != CheckoutFormPolicy::Crlf
+            || (automatic && automatic_checkout_preserves(blob.content()))
+        {
+            return Ok(blob.content().to_vec());
+        }
+        convert_checkout_form(blob.content(), &policy).map_err(GitRepositoryError::CheckoutForm)
     }
 
     pub fn read_head_worktree_form<P: AsRef<Path>>(
@@ -5699,6 +5758,25 @@ fn validate_checkout_form_path(path: &Path) -> Result<(), GitRepositoryError> {
         }));
     }
     Ok(())
+}
+
+fn automatic_checkout_preserves(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_suffix(b"\x1a").unwrap_or(bytes);
+    if bytes.iter().any(|byte| matches!(byte, b'\0' | b'\r')) {
+        return true;
+    }
+    let (printable, nonprintable) =
+        bytes
+            .iter()
+            .fold((0usize, 0usize), |counts, byte| match byte {
+                b'\n' => counts,
+                b'\t' | b'\x0c' | b'\x0b' | b'\x08' | b'\x1b' => (counts.0 + 1, counts.1),
+                _ if byte.is_ascii_control() => (counts.0, counts.1 + 1),
+                _ => (counts.0 + 1, counts.1),
+            });
+    // This is libgit2's full-buffer CRLF-filter classification, not a file-size cap.
+    // Its 1:128 boundary is checked against native checkout in the sidequest guards.
+    nonprintable > printable / 128
 }
 
 fn checkout_form_attribute<'repo>(
