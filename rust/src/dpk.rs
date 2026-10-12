@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-const WRITTEN_VERSION: u8 = 6;
-const MAX_SEQUENCE: u32 = 99;
+const LEGACY_WRITTEN_VERSION: u8 = 6;
+const WIDE_WRITTEN_VERSION: u8 = 7;
+const LEGACY_MAX_SEQUENCE: u32 = 99;
 const FACET_THRESHOLD: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -130,8 +131,16 @@ impl DpkManifest {
         descriptions: Vec<String>,
         records: Vec<DpkRecord>,
     ) -> Self {
+        let version = if records
+            .iter()
+            .any(|record| record.seqno > LEGACY_MAX_SEQUENCE)
+        {
+            WIDE_WRITTEN_VERSION
+        } else {
+            LEGACY_WRITTEN_VERSION
+        };
         Self {
-            version: WRITTEN_VERSION,
+            version,
             port: port.into(),
             user: user.into(),
             client: client.into(),
@@ -216,7 +225,7 @@ impl fmt::Display for DpkError {
             Self::UnsupportedVersion(version) => {
                 write!(
                     formatter,
-                    "unsupported DPK version {version}; supported versions are 1, 2, 3, and 6"
+                    "unsupported DPK version {version}; supported versions are 1, 2, 3, 6, and 7"
                 )
             }
             Self::UnsupportedAction(action) => {
@@ -265,7 +274,7 @@ pub fn encode_archive(manifest: &DpkManifest) -> Result<Vec<u8>, DpkError> {
     records.sort_by_key(|record| record.seqno);
 
     let mut manifest_text = String::new();
-    manifest_text.push_str(&format!("VerSDPak:{}\n", WRITTEN_VERSION));
+    manifest_text.push_str(&format!("VerSDPak:{}\n", manifest.version));
     manifest_text.push_str(&format!("Port:{}\n", manifest.port));
     manifest_text.push_str(&format!("User:{}\n", manifest.user));
     manifest_text.push_str(&format!("Client:{}\n", manifest.client));
@@ -693,7 +702,7 @@ fn parse_diff_manifest(text: &str) -> Result<DpkDiffManifest, DpkError> {
                 let parsed = value.parse::<u8>().map_err(|_| {
                     DpkError::InvalidManifest(format!("invalid VerSDPak value {value}"))
                 })?;
-                if !(1..=6).contains(&parsed) {
+                if !(1..=7).contains(&parsed) {
                     return Err(DpkError::UnsupportedVersion(parsed));
                 }
                 version = Some(parsed);
@@ -757,14 +766,18 @@ fn parse_diff_manifest(text: &str) -> Result<DpkDiffManifest, DpkError> {
 }
 
 fn parse_diff_record(version: u8, seq_text: &str, value: &str) -> Result<DpkDiffRecord, DpkError> {
-    if !is_decimal(seq_text) {
-        return Err(DpkError::InvalidManifest(format!(
-            "record sequence {seq_text} is not decimal"
-        )));
-    }
-    let seqno = seq_text
-        .parse::<u32>()
-        .map_err(|_| DpkError::InvalidManifest(format!("invalid record sequence {seq_text}")))?;
+    let seqno = if version == WIDE_WRITTEN_VERSION {
+        parse_sequence(version, seq_text)?
+    } else {
+        if !is_decimal(seq_text) {
+            return Err(DpkError::InvalidManifest(format!(
+                "record sequence {seq_text} is not decimal"
+            )));
+        }
+        seq_text
+            .parse::<u32>()
+            .map_err(|_| DpkError::InvalidManifest(format!("invalid record sequence {seq_text}")))?
+    };
     let fields = value.split(':').collect::<Vec<_>>();
     let (action, file_type, ocd, depot_path, base_rev, mapped_path) = if version >= 6 {
         if fields.len() != 6 {
@@ -904,7 +917,7 @@ fn parse_manifest(text: &str) -> Result<DpkManifest, DpkError> {
                 let parsed = value.parse::<u8>().map_err(|_| {
                     DpkError::InvalidManifest(format!("invalid VerSDPak value {value}"))
                 })?;
-                if !matches!(parsed, 1 | 2 | 3 | 6) {
+                if !matches!(parsed, 1 | 2 | 3 | 6 | 7) {
                     return Err(DpkError::UnsupportedVersion(parsed));
                 }
                 version = Some(parsed);
@@ -963,7 +976,7 @@ fn parse_manifest(text: &str) -> Result<DpkManifest, DpkError> {
 }
 
 fn parse_record(version: u8, seq_text: &str, value: &str) -> Result<DpkRecord, DpkError> {
-    let seqno = parse_sequence(seq_text)?;
+    let seqno = parse_sequence(version, seq_text)?;
     let fields = value.split(':').collect::<Vec<_>>();
     let (action_text, type_text, ocd, depot_path, base_text, mapped_path) = match version {
         1 => {
@@ -984,11 +997,11 @@ fn parse_record(version: u8, seq_text: &str, value: &str) -> Result<DpkRecord, D
             }
             (fields[0], fields[1], None, fields[2], fields[3], fields[4])
         }
-        6 => {
+        6 | 7 => {
             if fields.len() != 6 {
                 return Err(invalid_record(
                     Some(seqno),
-                    "version 6 records have six fields after seqno",
+                    "version 6 and 7 records have six fields after seqno",
                 ));
             }
             (
@@ -1030,10 +1043,19 @@ fn parse_record(version: u8, seq_text: &str, value: &str) -> Result<DpkRecord, D
 }
 
 fn validate_manifest_for_write(manifest: &DpkManifest) -> Result<(), DpkError> {
-    if manifest.version != WRITTEN_VERSION {
+    let expected_version = if manifest
+        .records
+        .iter()
+        .any(|record| record.seqno > LEGACY_MAX_SEQUENCE)
+    {
+        WIDE_WRITTEN_VERSION
+    } else {
+        LEGACY_WRITTEN_VERSION
+    };
+    if manifest.version != expected_version {
         return Err(DpkError::InvalidManifest(format!(
-            "soda writes VerSDPak:{WRITTEN_VERSION}, found {}",
-            manifest.version
+            "soda writes VerSDPak:{expected_version} for these sequence IDs, found {}",
+            manifest.version,
         )));
     }
     validate_header_value(&manifest.port, "Port")?;
@@ -1059,6 +1081,12 @@ fn validate_manifest_records(manifest: &DpkManifest) -> Result<(), DpkError> {
 fn validate_manifest_record_shapes(manifest: &DpkManifest) -> Result<(), DpkError> {
     let mut sequences = BTreeMap::new();
     for record in &manifest.records {
+        if manifest.version != WIDE_WRITTEN_VERSION && record.seqno > LEGACY_MAX_SEQUENCE {
+            return Err(invalid_record(
+                Some(record.seqno),
+                "sequence number exceeds the two-digit range for this DPK version",
+            ));
+        }
         if sequences.insert(record.seqno, ()).is_some() {
             return Err(invalid_record(
                 Some(record.seqno),
@@ -1095,12 +1123,6 @@ fn validate_record(record: &DpkRecord) -> Result<(), DpkError> {
 }
 
 fn validate_record_shape(record: &DpkRecord) -> Result<(), DpkError> {
-    if record.seqno > MAX_SEQUENCE {
-        return Err(invalid_record(
-            Some(record.seqno),
-            "sequence number must fit the two-digit facet prefix",
-        ));
-    }
     if record.depot_path.is_empty() || !record.depot_path.starts_with("//") {
         return Err(invalid_record(
             Some(record.seqno),
@@ -1243,8 +1265,15 @@ fn has_facet(ocd: &str, index: usize) -> bool {
         })
 }
 
-fn parse_sequence(value: &str) -> Result<u32, DpkError> {
-    if value.len() != 2 || !is_decimal(value) {
+fn parse_sequence(version: u8, value: &str) -> Result<u32, DpkError> {
+    if version == WIDE_WRITTEN_VERSION {
+        if !(2..=10).contains(&value.len()) || !is_decimal(value) {
+            return Err(invalid_record(
+                None,
+                "version 7 sequence number must be a canonical unsigned 32-bit decimal value padded to at least two digits",
+            ));
+        }
+    } else if !matches!(version, 1 | 2 | 3 | 6) || value.len() != 2 || !is_decimal(value) {
         return Err(invalid_record(
             None,
             "sequence number must be a zero-padded two-digit decimal value",
@@ -1253,7 +1282,13 @@ fn parse_sequence(value: &str) -> Result<u32, DpkError> {
     let sequence = value
         .parse::<u32>()
         .map_err(|_| invalid_record(None, "invalid sequence number"))?;
-    if sequence > MAX_SEQUENCE {
+    if version == WIDE_WRITTEN_VERSION && format!("{sequence:02}") != value {
+        return Err(invalid_record(
+            Some(sequence),
+            "version 7 sequence number is not canonically padded",
+        ));
+    }
+    if version != WIDE_WRITTEN_VERSION && sequence > LEGACY_MAX_SEQUENCE {
         return Err(invalid_record(
             Some(sequence),
             "sequence number exceeds the two-digit range",
@@ -1484,6 +1519,7 @@ mod tests {
                 ),
             ],
         );
+        assert_eq!(manifest.version, 6);
         manifest
             .provenance
             .insert("BlockedOperations".to_owned(), "submit".to_owned());
@@ -1586,6 +1622,87 @@ mod tests {
         .required("archive should decode");
         assert_eq!(decoded.manifest.records[0].changed, Some(binary.to_vec()));
         assert_eq!(decoded.manifest.records[0].file_type, DpkFileType::Binary);
+    }
+
+    #[test]
+    fn wide_sequence_values_use_version7_and_preserve_numeric_ids() {
+        let sequence_ids = [99, 100, 999, 1000, u32::MAX];
+        let records = sequence_ids
+            .iter()
+            .map(|seqno| {
+                record(
+                    *seqno,
+                    DpkAction::Add,
+                    DpkFileType::Binary,
+                    &format!("//depot/file-{seqno}.bin"),
+                    None,
+                    Some(&[0, 255, *seqno as u8]),
+                )
+            })
+            .collect();
+        let manifest = DpkManifest::new("p:1", "u", "c", 1, Vec::new(), records);
+        assert_eq!(manifest.version, 7);
+
+        let bytes = encode_archive(&manifest).required("wide archive should encode");
+        let decoded = decode_archive(&bytes).required("wide archive should decode");
+        assert_eq!(decoded.manifest.version, 7);
+        assert_eq!(
+            decoded
+                .manifest
+                .records
+                .iter()
+                .map(|record| record.seqno)
+                .collect::<Vec<_>>(),
+            sequence_ids
+        );
+        for seqno in sequence_ids {
+            let expected_name = format!("{seqno:02}_file-{seqno}.bin_v0_changed");
+            let mut zip =
+                ZipArchive::new(Cursor::new(bytes.as_slice())).required("zip should open");
+            assert!(
+                zip.by_name(&expected_name).is_ok(),
+                "missing {expected_name}"
+            );
+        }
+
+        let diff = decode_archive_for_diff(&bytes).required("wide diff should decode");
+        assert_eq!(diff.version, 7);
+        assert_eq!(
+            diff.records
+                .iter()
+                .map(|record| record.seqno)
+                .collect::<Vec<_>>(),
+            sequence_ids
+        );
+    }
+
+    #[test]
+    fn version7_rejects_noncanonical_duplicate_and_overflow_sequences() {
+        for sequence in ["1", "001", "0100", "4294967296", "+1", " 1", "1 "] {
+            let manifest = format!(
+                "VerSDPak:7\nPort:p:1\nUser:u\nClient:c\nDatime:1\n{sequence}:delete:binary:___://depot/file.bin:1://depot/file.bin\n"
+            );
+            assert!(
+                decode_archive(&raw_archive(&manifest)).is_err(),
+                "noncanonical sequence {sequence:?} should fail"
+            );
+        }
+
+        let duplicate = raw_archive(
+            "VerSDPak:7\nPort:p:1\nUser:u\nClient:c\nDatime:1\n99:delete:binary:___://depot/a.bin:1://depot/a.bin\n99:delete:binary:___://depot/b.bin:1://depot/b.bin\n",
+        );
+        assert!(matches!(
+            decode_archive(&duplicate).required_err("duplicate sequence should fail"),
+            DpkError::InvalidRecord { .. }
+        ));
+
+        let legacy_wide = raw_archive(
+            "VerSDPak:6\nPort:p:1\nUser:u\nClient:c\nDatime:1\n100:delete:binary:___://depot/file.bin:1://depot/file.bin\n",
+        );
+        assert!(matches!(
+            decode_archive(&legacy_wide).required_err("legacy wide sequence should fail"),
+            DpkError::InvalidRecord { .. }
+        ));
     }
 
     #[test]

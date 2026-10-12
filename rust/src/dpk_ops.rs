@@ -38,6 +38,7 @@ impl fmt::Display for DpkOpsError {
 #[derive(Debug)]
 struct PackOptions {
     changelist: Option<String>,
+    sidequest: Option<String>,
     from_diff: Option<PathBuf>,
     output: Option<PathBuf>,
     inspect: Option<PathBuf>,
@@ -91,6 +92,12 @@ fn run_pack(
     journal_event_id: Option<&str>,
 ) -> Result<Value, DpkOpsError> {
     let options = parse_pack_options(args)?;
+    if let Some(sidequest) = options.sidequest.as_deref() {
+        let output = options.output.as_deref().ok_or_else(|| {
+            DpkOpsError::Invalid("pack -s requires -o <external-file.dpk>".to_owned())
+        })?;
+        return crate::dpk_sidequest::run(repo_root, sidequest, output);
+    }
     if options.inspect.is_some() || options.verify.is_some() {
         if options.inspect.is_some() && options.verify.is_some()
             || options.changelist.is_some()
@@ -139,7 +146,7 @@ fn run_pack(
     records.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
     for (sequence, record) in records.iter_mut().enumerate() {
         record.seqno = u32::try_from(sequence).map_err(|_| {
-            DpkOpsError::Invalid("changelist contains more than 100 files".to_owned())
+            DpkOpsError::Invalid("changelist sequence number exceeds u32::MAX".to_owned())
         })?;
     }
 
@@ -187,7 +194,7 @@ fn run_pack_from_diff(
     let mut records = bundle.records;
     for (sequence, record) in records.iter_mut().enumerate() {
         record.seqno = u32::try_from(sequence).map_err(|_| {
-            DpkOpsError::Invalid("diff bundle contains more than 100 records".to_owned())
+            DpkOpsError::Invalid("diff bundle sequence number exceeds u32::MAX".to_owned())
         })?;
     }
 
@@ -388,6 +395,7 @@ fn run_materialize(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsErr
 fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     let mut options = PackOptions {
         changelist: None,
+        sidequest: None,
         from_diff: None,
         output: None,
         inspect: None,
@@ -397,6 +405,15 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "-s" => {
+                index += 1;
+                let name = option_value(args, index, "-s")?;
+                if name.is_empty() || options.sidequest.replace(name.to_owned()).is_some() {
+                    return Err(DpkOpsError::Invalid(
+                        "pack accepts one non-empty -s selector".to_owned(),
+                    ));
+                }
+            }
             "-o" | "--output" => {
                 index += 1;
                 options.output = Some(PathBuf::from(option_value(args, index, "-o")?));
@@ -430,6 +447,16 @@ fn parse_pack_options(args: &[String]) -> Result<PackOptions, DpkOpsError> {
         ));
     }
     let changelist = positional.into_iter().next();
+    if options.sidequest.is_some()
+        && (changelist.is_some()
+            || options.from_diff.is_some()
+            || options.inspect.is_some()
+            || options.verify.is_some())
+    {
+        return Err(DpkOpsError::Invalid(
+            "pack -s cannot be combined with a changelist, -p, -i or -v".to_owned(),
+        ));
+    }
     if changelist.is_some() && options.from_diff.is_some() {
         return Err(DpkOpsError::Invalid(
             "pack accepts either a changelist or --from-diff, not both".to_owned(),
@@ -1302,7 +1329,7 @@ fn ensure_payload_type(
     Ok(())
 }
 
-fn is_text(bytes: &[u8]) -> bool {
+pub(crate) fn is_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 

@@ -200,7 +200,7 @@ pub fn encode_shelf_archive(archive: &ShelfArchive) -> Result<Vec<u8>, ShelfErro
     for (index, file) in normalized.files.iter().enumerate() {
         let seqno = u32::try_from(index).map_err(|_| ShelfError::Verification {
             path: PathBuf::new(),
-            reason: "shelf contains too many files for two-digit DPK sequence numbers".to_owned(),
+            reason: "shelf sequence number exceeds u32::MAX".to_owned(),
         })?;
         let base_rev = if matches!(file.action, DpkAction::Add) {
             0

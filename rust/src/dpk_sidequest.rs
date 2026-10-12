@@ -1,0 +1,723 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use git2::{ObjectType, Oid, Repository, Status, StatusOptions};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::dpk::{encode_archive, read_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use crate::dpk_ops::{is_text, DpkOpsError};
+use crate::git_engine::{GitFileMode, GitRepository};
+use crate::path_policy::resolve_filesystem_artifact_path;
+use crate::sidequest_registry::{read_profile_sidequests, SidequestEntry};
+use crate::workspace::normalize_workspace_path;
+use crate::workspace_init::{
+    readonly_workspace, repo_identity, same_repo_identity, WorkspaceContext,
+};
+
+type Result<T> = std::result::Result<T, DpkOpsError>;
+type TreeEntries = BTreeMap<String, (Oid, i32)>;
+
+#[derive(Debug, Eq, PartialEq)]
+struct Image {
+    mode: i32,
+    bytes: Option<Vec<u8>>,
+}
+
+#[derive(Eq, PartialEq)]
+struct Capture {
+    base: Oid,
+    head: Oid,
+    origin: Oid,
+    refs: BTreeMap<String, String>,
+    controls: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    config: Vec<(String, Option<String>)>,
+    original: BTreeMap<String, Image>,
+    final_state: BTreeMap<String, Image>,
+}
+
+fn failed(error: impl std::fmt::Display) -> DpkOpsError {
+    DpkOpsError::Failed(error.to_string())
+}
+
+fn invalid(message: impl Into<String>) -> DpkOpsError {
+    DpkOpsError::Invalid(message.into())
+}
+
+fn canonical(path: &Path) -> Result<PathBuf> {
+    fs::canonicalize(path)
+        .map_err(|error| failed(format!("could not resolve {}: {error}", path.display())))
+}
+
+fn path_key(path: &Path) -> String {
+    normalize_workspace_path(&path.to_string_lossy())
+}
+
+fn same_path(left: &Path, right: &Path) -> Result<bool> {
+    Ok(path_key(&canonical(left)?) == path_key(&canonical(right)?))
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(format!(
+            "could not read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn selected_entry(
+    caller: &WorkspaceContext,
+    selector: &str,
+    profile: &Path,
+) -> Result<SidequestEntry> {
+    let registry = read_profile_sidequests(profile).map_err(failed)?;
+    let identity = repo_identity(&caller.repo_root).map_err(failed)?;
+    let entry = if selector == "." {
+        let caller_path = path_key(&canonical(&caller.repo_root)?);
+        let mut matches = Vec::new();
+        for entry in registry
+            .sidequests
+            .values()
+            .filter(|entry| entry.state == "active")
+        {
+            if !entry
+                .repo_identity
+                .as_deref()
+                .is_some_and(|value| same_repo_identity(value, identity.as_str()))
+            {
+                continue;
+            }
+            let registered_path = match fs::canonicalize(&entry.path) {
+                Ok(path) => path,
+                // A missing entry cannot identify the current live worktree.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(failed(error)),
+            };
+            if path_key(&registered_path) == caller_path {
+                matches.push(entry);
+            }
+        }
+        if matches.len() != 1 {
+            return Err(invalid(
+                "pack -s . requires one current registered active sidequest",
+            ));
+        }
+        matches[0]
+    } else {
+        registry
+            .sidequests
+            .get(selector)
+            .ok_or_else(|| invalid(format!("unknown sidequest {selector}")))?
+    };
+    if entry.state != "active" {
+        return Err(invalid(format!("sidequest {} is not active", entry.name)));
+    }
+    if !entry
+        .repo_identity
+        .as_deref()
+        .is_some_and(|value| same_repo_identity(value, identity.as_str()))
+    {
+        return Err(invalid(
+            "sidequest repository identity is missing or does not match the caller",
+        ));
+    }
+    Ok(entry.clone())
+}
+
+pub(crate) fn run(caller_root: &Path, selector: &str, output: &Path) -> Result<Value> {
+    run_with_check(caller_root, selector, output, || Ok(()))
+}
+
+fn resolve_profile(
+    caller: &WorkspaceContext,
+    default_profile: impl FnOnce() -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    match caller.profile_dir.as_ref().map_err(failed)? {
+        Some(profile) => Ok(resolve_filesystem_artifact_path(&caller.repo_root, profile)),
+        None => default_profile(),
+    }
+}
+
+fn run_with_check(
+    caller_root: &Path,
+    selector: &str,
+    output: &Path,
+    before_publish: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
+    let caller = readonly_workspace(caller_root).map_err(failed)?;
+    let profile = resolve_profile(&caller, || {
+        crate::config::platform_home_dir()
+            .map(|home| crate::sidequest_registry::profile_dir(&home))
+            .map_err(failed)
+    })?;
+    let entry = selected_entry(&caller, selector, &profile)?;
+    let context = readonly_workspace(&entry.path).map_err(failed)?;
+    let origin = readonly_workspace(&entry.repo_root).map_err(failed)?;
+    let identity = repo_identity(&context.repo_root).map_err(failed)?;
+    let origin_identity = repo_identity(&origin.repo_root).map_err(failed)?;
+    if !same_repo_identity(identity.as_str(), origin_identity.as_str())
+        || !same_repo_identity(
+            identity.as_str(),
+            repo_identity(&caller.repo_root).map_err(failed)?.as_str(),
+        )
+        || context.worktree != entry.wt_name
+        || origin.worktree != entry.origin_wt_name
+        || !same_path(Path::new(&entry.path), &context.repo_root)?
+        || !same_path(Path::new(&entry.repo_root), &origin.repo_root)?
+        || !same_path(
+            &context.repository.info().common_git_dir,
+            &origin.repository.info().common_git_dir,
+        )?
+        || !same_path(
+            &context.repository.info().common_git_dir,
+            &caller.repository.info().common_git_dir,
+        )?
+    {
+        return Err(invalid(
+            "sidequest registration does not match the live repository/worktree",
+        ));
+    }
+    let registered = context
+        .repository
+        .registered_worktree_path(&entry.wt_name)
+        .map_err(failed)?
+        .ok_or_else(|| invalid("sidequest Git worktree registration is missing"))?;
+    if !same_path(&registered, &context.repo_root)? {
+        return Err(invalid(
+            "sidequest path does not match its Git worktree registration",
+        ));
+    }
+    let output = output_path(caller_root, output, &context)?;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(failed)?
+        .as_secs();
+    let datime = i64::try_from(seconds).map_err(failed)?;
+    context
+        .store
+        .with_submit_lock(&seconds.to_string(), |_, _| {
+            let first = capture(&context, &entry, &profile)?;
+            let records = records(&first)?;
+            let paths: Vec<_> = records
+                .iter()
+                .map(|record| record.mapped_path.clone())
+                .collect();
+            let mut manifest = DpkManifest::new(
+                "soda-native",
+                "soda",
+                "native",
+                datime,
+                vec![format!("Net changes of sidequest {}", entry.name)],
+                records,
+            );
+            manifest.provenance = BTreeMap::from([
+                ("sourceSidequest".to_owned(), entry.name.clone()),
+                ("sourceRepoRoot".to_owned(), entry.path.clone()),
+                ("sourceWorktree".to_owned(), entry.wt_name.clone()),
+                ("sourceHead".to_owned(), first.head.to_string()),
+                (
+                    "sourceRef".to_owned(),
+                    format!("refs/sd/streams/{}", entry.stream),
+                ),
+                ("sourceBase".to_owned(), first.base.to_string()),
+                ("sourceOriginRef".to_owned(), entry.origin_ref.clone()),
+                ("sourceOriginHead".to_owned(), first.origin.to_string()),
+                ("sourceRecordedBase".to_owned(), entry.base_sha.clone()),
+            ]);
+            publish(&output, &manifest, || {
+                before_publish()?;
+                let current = selected_entry(&caller, selector, &profile)?;
+                if current != entry || capture(&context, &entry, &profile)? != first {
+                    return Err(invalid(
+                        "sidequest changed during capture; no backup was published",
+                    ));
+                }
+                if output_path(caller_root, &output, &context)? != output {
+                    return Err(invalid("backup output directory changed during capture"));
+                }
+                Ok(())
+            })?;
+            Ok(json!([{
+                "sidequest": entry.name,
+                "file": output.to_string_lossy(),
+                "fileCount": manifest.records.len(),
+                "paths": paths,
+                "base": first.base.to_string(),
+                "head": first.head.to_string(),
+                "readOnly": true,
+                "provenance": manifest.provenance
+            }]))
+        })
+        .map_err(failed)?
+}
+
+fn output_path(caller: &Path, output: &Path, context: &WorkspaceContext) -> Result<PathBuf> {
+    let requested = resolve_filesystem_artifact_path(caller, output);
+    let leaf = requested
+        .file_name()
+        .ok_or_else(|| invalid("backup output needs a file name"))?;
+    let parent = canonical(
+        requested
+            .parent()
+            .ok_or_else(|| invalid("backup output needs a parent directory"))?,
+    )?;
+    let resolved = parent.join(leaf);
+    let mut roots = context
+        .repository
+        .list_worktrees()
+        .map_err(failed)?
+        .into_iter()
+        .map(|worktree| worktree.path)
+        .collect::<Vec<_>>();
+    roots.push(context.repository.info().common_git_dir.clone());
+    for root in roots {
+        let root = path_key(&canonical(&root)?);
+        let parent_key = path_key(&parent);
+        if parent_key == root || parent_key.starts_with(&format!("{}/", root.trim_end_matches('/')))
+        {
+            return Err(invalid(
+                "sidequest backup output must be outside all source worktrees and Git metadata",
+            ));
+        }
+    }
+    match fs::symlink_metadata(&resolved) {
+        Ok(_) => {
+            return Err(invalid(format!(
+                "backup output already exists: {}",
+                resolved.display()
+            )))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed(error)),
+    }
+    Ok(resolved)
+}
+
+fn tree_entries(repo: &Repository, commit: Oid) -> Result<TreeEntries> {
+    let tree = repo
+        .find_commit(commit)
+        .and_then(|commit| commit.tree())
+        .map_err(failed)?;
+    let mut entries = BTreeMap::new();
+    let mut failure = None;
+    let walked = tree.walk(git2::TreeWalkMode::PreOrder, |prefix, entry| {
+        if entry.kind() == Some(ObjectType::Tree) {
+            return git2::TreeWalkResult::Ok;
+        }
+        match entry.name() {
+            Ok(name) => {
+                entries.insert(format!("{prefix}{name}"), (entry.id(), entry.filemode()));
+            }
+            Err(error) => {
+                failure = Some(failed(error));
+                return git2::TreeWalkResult::Abort;
+            }
+        }
+        git2::TreeWalkResult::Ok
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    walked.map_err(failed)?;
+    Ok(entries)
+}
+
+fn commit_image(engine: &GitRepository, path: &str, oid: Oid, mode: i32) -> Result<Image> {
+    let bytes = match mode {
+        0o100644 | 0o100755 => Some(
+            engine
+                .read_blob_index_worktree_form(oid, Path::new(path))
+                .map_err(failed)?,
+        ),
+        0o120000 => Some(engine.read_blob(oid).map_err(failed)?),
+        0o160000 => Some(oid.to_string().into_bytes()),
+        _ => return Err(invalid(format!("unsupported Git tree mode for {path}"))),
+    };
+    Ok(Image { mode, bytes })
+}
+
+fn safe_path(root: &Path, path: &str) -> Result<()> {
+    let relative = Path::new(path);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || path.split('/').any(|component| {
+            component.eq_ignore_ascii_case(".git") || component.eq_ignore_ascii_case(".sd")
+        })
+    {
+        return Err(invalid(format!("unsafe sidequest path {path}")));
+    }
+    let mut parent = root.to_path_buf();
+    for component in relative
+        .components()
+        .take(relative.components().count().saturating_sub(1))
+    {
+        parent.push(component.as_os_str());
+        match fs::symlink_metadata(&parent) {
+            Ok(metadata) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if metadata.file_attributes() & 0x400 != 0 {
+                        return Err(invalid(format!(
+                            "reparse-point parent of {path} is unsupported"
+                        )));
+                    }
+                }
+                if metadata.file_type().is_symlink() {
+                    return Err(invalid(format!("symlink parent of {path} is unsupported")));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    Ok(())
+}
+
+fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -> Result<Capture> {
+    let engine = GitRepository::discover(&context.repo_root).map_err(failed)?;
+    let repo = Repository::open(&context.repo_root).map_err(failed)?;
+    if repo.state() != git2::RepositoryState::Clean {
+        return Err(invalid("sidequest has an unfinished Git operation"));
+    }
+    let head = engine.head_commit().map_err(failed)?;
+    let stream = engine
+        .resolve_commitish(&format!("refs/sd/streams/{}", entry.stream))
+        .map_err(failed)?;
+    if stream != head {
+        return Err(invalid(
+            "sidequest HEAD does not match its registered stream tip",
+        ));
+    }
+    let recorded = Oid::from_str(&entry.base_sha).map_err(failed)?;
+    repo.find_commit(recorded).map_err(failed)?;
+    if !entry.origin_ref.starts_with("refs/") {
+        return Err(invalid(
+            "sidequest origin must be a recorded full reference",
+        ));
+    }
+    let origin = engine
+        .resolve_commitish(&entry.origin_ref)
+        .map_err(failed)?;
+    if !engine.is_ancestor(recorded, head).map_err(failed)?
+        || !engine.is_ancestor(recorded, origin).map_err(failed)?
+    {
+        return Err(invalid(
+            "sidequest recorded base is not an ancestor of its source and origin",
+        ));
+    }
+    let bases = repo.merge_bases(origin, head).map_err(failed)?;
+    if bases.len() != 1 {
+        return Err(invalid(
+            "sidequest origin and source must have one unambiguous merge base",
+        ));
+    }
+    let base = bases[0];
+    let base_tree = tree_entries(&repo, base)?;
+    let head_tree = tree_entries(&repo, head)?;
+    let base_reader = engine.checkout_form_reader_at(base).map_err(failed)?;
+    let head_reader = engine.checkout_form_reader_at(head).map_err(failed)?;
+    let index = repo.index().map_err(failed)?;
+    if index.has_conflicts() {
+        return Err(invalid("sidequest index contains unresolved conflicts"));
+    }
+    let mut indexed = BTreeMap::new();
+    for entry in index.iter() {
+        let path = String::from_utf8(entry.path).map_err(failed)?;
+        indexed.insert(path, (entry.id, entry.mode as i32, entry.flags_extended));
+    }
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let statuses = repo.statuses(Some(&mut options)).map_err(failed)?;
+    let mut candidates: BTreeSet<_> = base_tree
+        .keys()
+        .chain(head_tree.keys())
+        .chain(indexed.keys())
+        .cloned()
+        .collect();
+    let mut dirty = BTreeSet::new();
+    let mut dirty_attributes = false;
+    for status in statuses.iter() {
+        let path = status.path().map_err(failed)?;
+        candidates.insert(path.to_owned());
+        if path.rsplit('/').next() == Some(".gitattributes") && status.status() != Status::CURRENT {
+            dirty_attributes = true;
+        }
+        if status
+            .status()
+            .intersects(Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_TYPECHANGE)
+        {
+            dirty.insert(path.to_owned());
+        }
+    }
+    let mut original = BTreeMap::new();
+    let mut final_state = BTreeMap::new();
+    for path in candidates {
+        safe_path(&context.repo_root, &path)?;
+        if let Some(&(oid, mode)) = base_tree.get(&path) {
+            original.insert(path.clone(), commit_image(&base_reader, &path, oid, mode)?);
+        }
+        let mode = engine.read_worktree_file_mode(&path).map_err(failed)?;
+        let image = match mode {
+            GitFileMode::Regular | GitFileMode::Executable => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    let metadata =
+                        fs::symlink_metadata(context.repo_root.join(&path)).map_err(failed)?;
+                    if metadata.file_attributes() & 0x400 != 0 {
+                        return Err(invalid(format!(
+                            "reparse-point file at {path} is unsupported"
+                        )));
+                    }
+                }
+                let executable = mode == GitFileMode::Executable;
+                #[cfg(windows)]
+                let executable =
+                    executable || indexed.get(&path).is_some_and(|entry| entry.1 == 0o100755);
+                Some(Image {
+                    mode: if executable { 0o100755 } else { 0o100644 },
+                    bytes: Some(fs::read(context.repo_root.join(&path)).map_err(failed)?),
+                })
+            }
+            GitFileMode::Missing => {
+                if let Some(&(oid, mode, flags)) = indexed
+                    .get(&path)
+                    .filter(|entry| entry.2 & 0x4000 != 0 || entry.1 == 0o160000)
+                {
+                    if dirty_attributes && flags & 0x4000 != 0 {
+                        return Err(invalid("cannot capture unmaterialized sparse files with pending attribute changes"));
+                    }
+                    Some(commit_image(&head_reader, &path, oid, mode)?)
+                } else {
+                    None
+                }
+            }
+            GitFileMode::Symlink => Some(Image {
+                mode: 0o120000,
+                bytes: Some(
+                    fs::read_link(context.repo_root.join(&path))
+                        .map_err(failed)?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| invalid("non-UTF8 symlink target"))?
+                        .into_bytes(),
+                ),
+            }),
+            GitFileMode::Directory => {
+                if let Some(&(oid, mode, _)) =
+                    indexed.get(&path).filter(|entry| entry.1 == 0o160000)
+                {
+                    Some(Image {
+                        mode: if dirty.contains(&path) {
+                            0o040000
+                        } else {
+                            mode
+                        },
+                        bytes: Some(oid.to_string().into_bytes()),
+                    })
+                } else {
+                    return Err(invalid(format!(
+                        "file/directory replacement at {path} is unsupported"
+                    )));
+                }
+            }
+        };
+        if let Some(image) = image {
+            final_state.insert(path, image);
+        }
+    }
+    let mut refs = BTreeMap::new();
+    for reference in repo.references().map_err(failed)? {
+        let reference = reference.map_err(failed)?;
+        let name = reference.name().map_err(failed)?;
+        let target = reference
+            .target()
+            .map(|oid| oid.to_string())
+            .or(reference
+                .symbolic_target()
+                .map_err(failed)?
+                .map(str::to_owned))
+            .ok_or_else(|| invalid("reference without a target"))?;
+        refs.insert(name.to_owned(), target);
+    }
+    let config_snapshot = repo
+        .config()
+        .and_then(|mut config| config.snapshot())
+        .map_err(failed)?;
+    let mut config = Vec::new();
+    let mut values = config_snapshot.entries(None).map_err(failed)?;
+    while let Some(value) = values.next() {
+        let value = value.map_err(failed)?;
+        config.push((
+            value.name().map_err(failed)?.to_owned(),
+            if value.has_value() {
+                Some(value.value().map_err(failed)?.to_owned())
+            } else {
+                None
+            },
+        ));
+    }
+    let info = engine.info();
+    let mut controls = BTreeMap::new();
+    for path in [
+        context.store.pending_path(),
+        context.store.workspace_root().join("config.json"),
+        profile.join("sidequests.json"),
+        info.git_dir.join("index"),
+        info.git_dir.join("HEAD"),
+        info.git_dir.join("config.worktree"),
+        info.common_git_dir.join("config"),
+        info.common_git_dir.join("info").join("attributes"),
+        info.common_git_dir.join("info").join("exclude"),
+    ] {
+        controls.insert(path.clone(), read_optional(&path)?);
+    }
+    Ok(Capture {
+        base,
+        head,
+        origin,
+        refs,
+        controls,
+        config,
+        original,
+        final_state,
+    })
+}
+
+fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {
+    let paths: BTreeSet<_> = capture
+        .original
+        .keys()
+        .chain(capture.final_state.keys())
+        .collect();
+    let mut records = Vec::new();
+    let mut identities = BTreeSet::new();
+    for path in paths {
+        let before = capture.original.get(path);
+        let after = capture.final_state.get(path);
+        if !identities.insert(normalize_workspace_path(path)) {
+            return Err(invalid(format!("case-colliding sidequest path {path}")));
+        }
+        if before == after {
+            continue;
+        }
+        if !path.is_ascii()
+            || path.contains(':')
+            || path.contains('\\')
+            || path.contains('\n')
+            || path.contains('\r')
+        {
+            return Err(invalid(format!(
+                "DPK cannot represent sidequest path {path:?}"
+            )));
+        }
+        if before
+            .into_iter()
+            .chain(after)
+            .any(|image| image.mode != 0o100644)
+        {
+            return Err(invalid(format!(
+                "DPK cannot transfer mode or special-file changes at {path}"
+            )));
+        }
+        let original = before.and_then(|image| image.bytes.as_deref());
+        let changed = after.and_then(|image| image.bytes.as_deref());
+        if let (Some(before), Some(after)) = (original, changed) {
+            if is_text(before) != is_text(after) {
+                return Err(invalid(format!(
+                    "DPK cannot transfer a text/binary type change at {path}"
+                )));
+            }
+        }
+        let file_type = if original.or(changed).is_some_and(is_text) {
+            DpkFileType::Text
+        } else {
+            DpkFileType::Binary
+        };
+        let action = match (before, after) {
+            (None, Some(_)) => DpkAction::Add,
+            (Some(_), None) => DpkAction::Delete,
+            (Some(_), Some(_)) => DpkAction::Edit,
+            (None, None) => unreachable!("candidate path has an endpoint"),
+        };
+        let orig = if action == DpkAction::Delete && file_type == DpkFileType::Binary {
+            None
+        } else {
+            original.map(<[u8]>::to_vec)
+        };
+        records.push(DpkRecord::new(
+            u32::try_from(records.len()).map_err(failed)?,
+            action,
+            file_type,
+            format!("//depot/{path}"),
+            u32::from(before.is_some()),
+            path.clone(),
+            orig,
+            changed.map(<[u8]>::to_vec),
+            None,
+        ));
+    }
+    Ok(records)
+}
+
+fn publish(
+    output: &Path,
+    manifest: &DpkManifest,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let temporary = output.with_file_name(format!(".soda-pack-{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(failed)?;
+    let result = (|| {
+        let bytes = encode_archive(manifest).map_err(failed)?;
+        file.write_all(&bytes).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        drop(file);
+        let decoded = read_archive(&temporary).map_err(failed)?;
+        if decoded.manifest != *manifest {
+            return Err(invalid(
+                "sidequest DPK verification did not preserve its manifest and payloads",
+            ));
+        }
+
+        check()?;
+        fs::hard_link(&temporary, output).map_err(|error| {
+            failed(format!(
+                "could not publish backup atomically without overwriting {}: {error}",
+                output.display()
+            ))
+        })?;
+        Ok(())
+    })();
+    let cleanup = fs::remove_file(&temporary);
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(error)) => Err(failed(format!(
+            "backup published at {}; temporary cleanup failed: {error}",
+            output.display()
+        ))),
+        (Err(error), Err(cleanup)) => Err(failed(format!(
+            "{error}; temporary cleanup failed: {cleanup}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/dpk_sidequest.rs"]
+mod tests;

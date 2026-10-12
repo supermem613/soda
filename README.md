@@ -181,6 +181,15 @@ contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
 For read-only tooling, `sd pack -p` accepts the full read-only Soda diff result envelope. Packing resolves that envelope only for archive output; the input remains unchanged.
 
+Use `sd pack -s <name> -o <external-file.dpk>` to back up all net changes in an
+active sidequest, including submitted work, all pending changelists, and raw
+nonignored edits. Inside the child, `-s .` selects the current sidequest. The
+source state stays unchanged. The output must be a new file outside all source
+worktrees and Git metadata, in an existing directory. Restore with `sd apply`
+at the reported base with matching checkout bytes. This is a final-state delta,
+not a history or workspace-state backup. DPKs have no 100-file limit; archives
+with more than 100 records use version 7 and need an upgraded reader.
+
 ### Your repo stays plain git, with a managed raw-Git guard
 
 Everything `soda` needs that git cannot express lives in a single gitignored
@@ -419,6 +428,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 | Command | What it does |
 | --- | --- |
 | `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack -p <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack -i <file.dpk>` and `sd pack -v <file.dpk>` inspect or validate an archive. |
+| `sd pack -s <name> -o <external.dpk>` | Back up a registered active sidequest's net submitted, pending, and raw nonignored changes without changing source state. Use `-s .` inside the child. The external output must not exist; restore requires the correct available base. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <id>` / `sd shelf delete <id>` | Moves a pending CL into a `.dpk` in the `.sd/` workspace (never touches git stash) and prints an immutable shelf id (`s-…`); `save` is a one-way transform that drains the change and restores the working tree to have-rev. `list` shows each shelf's id, source change, and file count; `show`/`delete` address a shelf by its id, with the source change name kept only as metadata. |
 | `sd shelf restore <id> [-c <target>] [--keep] [-n] [-d <text>] [-f]` | Restores a shelf by id into the workspace and pops it (one-way, like `git stash pop`). 3-way merges shelved WIP onto current HEAD so sync-then-restore does not overwrite the new base with whole shelved files; pass `--keep` to apply without consuming (like `git stash apply`); `-n`/`-d` preview the plan; `-f` forces whole-file shelved WIP. |

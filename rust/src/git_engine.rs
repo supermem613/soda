@@ -900,10 +900,18 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
-        let path = path.as_ref();
+        self.checkout_form_policy_with_flags(path.as_ref(), AttrCheckFlags::default())
+    }
+
+    fn checkout_form_policy_with_flags(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+    ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
         validate_checkout_form_path(path)?;
 
-        let encoding = checkout_form_attribute(&self._repository, path, "working-tree-encoding")?;
+        let encoding =
+            checkout_form_attribute(&self._repository, path, "working-tree-encoding", flags)?;
         match encoding {
             AttrValue::Unspecified | AttrValue::False => {}
             AttrValue::True => {
@@ -931,7 +939,7 @@ impl GitRepository {
         }
 
         // A diff driver selects presentation only. It does not change the blob or the worktree bytes.
-        let diff = checkout_form_attribute(&self._repository, path, "diff")?;
+        let diff = checkout_form_attribute(&self._repository, path, "diff", flags)?;
         match diff {
             AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
             AttrValue::Bytes(diff) => {
@@ -939,7 +947,7 @@ impl GitRepository {
             }
         }
 
-        let filter = checkout_form_attribute(&self._repository, path, "filter")?;
+        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
         match filter {
             AttrValue::Unspecified | AttrValue::False => {}
             AttrValue::True => {
@@ -961,7 +969,7 @@ impl GitRepository {
             }
         }
 
-        let eol = checkout_form_attribute(&self._repository, path, "eol")?;
+        let eol = checkout_form_attribute(&self._repository, path, "eol", flags)?;
         match eol {
             AttrValue::Unspecified => {}
             AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
@@ -974,7 +982,7 @@ impl GitRepository {
             AttrValue::Bytes(eol) => return Err(malformed_checkout_attribute_bytes("eol", eol)),
         }
 
-        let text = checkout_form_attribute(&self._repository, path, "text")?;
+        let text = checkout_form_attribute(&self._repository, path, "text", flags)?;
         match text {
             AttrValue::Unspecified | AttrValue::True => {}
             AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
@@ -2628,6 +2636,97 @@ impl GitRepository {
         let bytes = self.read_blob(oid)?;
         let policy = self.checkout_form_policy(path)?;
         convert_checkout_form(&bytes, &policy).map_err(GitRepositoryError::CheckoutForm)
+    }
+
+    pub(crate) fn checkout_form_reader_at(&self, commit: Oid) -> Result<Self, GitRepositoryError> {
+        let reader = Self::discover(&self.info.git_dir)?;
+        let tree = reader
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index = git2::Index::new()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        drop(tree);
+        // Base attributes must not come from pending edits. This index is memory-only
+        // and belongs to a separate repository handle, not the source handle.
+        reader
+            ._repository
+            .set_index(&mut index)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(reader)
+    }
+
+    pub(crate) fn read_blob_index_worktree_form(
+        &self,
+        oid: Oid,
+        path: &Path,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let policy = self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY)?;
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let text =
+            checkout_form_attribute(&self._repository, path, "text", AttrCheckFlags::INDEX_ONLY)?;
+        let automatic = match text {
+            AttrValue::False => return Ok(blob.content().to_vec()),
+            AttrValue::True => false,
+            AttrValue::Unspecified => {
+                let eol = checkout_form_attribute(
+                    &self._repository,
+                    path,
+                    "eol",
+                    AttrCheckFlags::INDEX_ONLY,
+                )?;
+                if matches!(eol, AttrValue::Unspecified)
+                    && !self
+                        .local_config_value("core.autocrlf")?
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                {
+                    return Ok(blob.content().to_vec());
+                }
+                matches!(eol, AttrValue::Unspecified)
+            }
+            AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
+                "false" => return Ok(blob.content().to_vec()),
+                "true" => false,
+                "auto" => true,
+                _ => return Err(malformed_checkout_attribute("text", text)),
+            },
+            AttrValue::Bytes(text) => {
+                return Err(malformed_checkout_attribute_bytes("text", text));
+            }
+        };
+        let policy = if policy == CheckoutFormPolicy::Preserve
+            && matches!(
+                checkout_form_attribute(
+                    &self._repository,
+                    path,
+                    "eol",
+                    AttrCheckFlags::INDEX_ONLY,
+                )?,
+                AttrValue::Unspecified
+            ) {
+            if cfg!(windows) {
+                CheckoutFormPolicy::Crlf
+            } else {
+                CheckoutFormPolicy::Lf
+            }
+        } else {
+            policy
+        };
+        // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
+        // Automatic expansion preserves existing CR and full-buffer binary data.
+        if policy != CheckoutFormPolicy::Crlf
+            || (automatic && automatic_checkout_preserves(blob.content()))
+        {
+            return Ok(blob.content().to_vec());
+        }
+        convert_checkout_form(blob.content(), &policy).map_err(GitRepositoryError::CheckoutForm)
     }
 
     pub fn read_head_worktree_form<P: AsRef<Path>>(
@@ -5661,13 +5760,33 @@ fn validate_checkout_form_path(path: &Path) -> Result<(), GitRepositoryError> {
     Ok(())
 }
 
+fn automatic_checkout_preserves(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_suffix(b"\x1a").unwrap_or(bytes);
+    if bytes.iter().any(|byte| matches!(byte, b'\0' | b'\r')) {
+        return true;
+    }
+    let (printable, nonprintable) =
+        bytes
+            .iter()
+            .fold((0usize, 0usize), |counts, byte| match byte {
+                b'\n' => counts,
+                b'\t' | b'\x0c' | b'\x0b' | b'\x08' | b'\x1b' => (counts.0 + 1, counts.1),
+                _ if byte.is_ascii_control() => (counts.0, counts.1 + 1),
+                _ => (counts.0 + 1, counts.1),
+            });
+    // This is libgit2's full-buffer CRLF-filter classification, not a file-size cap.
+    // Its 1:128 boundary is checked against native checkout in the sidequest guards.
+    nonprintable > printable / 128
+}
+
 fn checkout_form_attribute<'repo>(
     repository: &'repo Repository,
     path: &Path,
     name: &str,
+    flags: AttrCheckFlags,
 ) -> Result<AttrValue<'repo>, GitRepositoryError> {
     let value = repository
-        .get_attr_bytes(path, name, AttrCheckFlags::default())
+        .get_attr_bytes(path, name, flags)
         .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
     Ok(AttrValue::from_bytes(value))
 }
