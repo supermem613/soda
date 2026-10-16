@@ -107,6 +107,6 @@ export function registerUninit(globals: SdGlobalOpts) {
         items,
         ...counts,
       } as UninitResultData);
-    });
+    }, undefined, "exclusive");
   };
 }

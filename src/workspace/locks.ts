@@ -1,5 +1,6 @@
 import { fs, getHostFs } from "../platform/hostFs.js";
 import { acquireIndependentLock } from "../platform/proc.js";
+import { acquireOperationLock, LOCK_RETRIES, type OperationLockMode } from "../platform/operationLock.js";
 import path from "node:path";
 import { isRuntimeString } from "../domain/runtime-type.js";
 
@@ -41,7 +42,9 @@ const EXPECTED_RELEASE_CODES = new Set(["ERELEASED", "ECOMPROMISED", "ENOENT"]);
  */
 export function lockAcquireError(dir: string, cause: NodeJS.ErrnoException): SodaError {
   return new SodaError({
-    sdMessage: `soda: ${path.basename(dir)} is locked by another sd operation.`,
+    sdMessage: cause.name === "OperationBusyError"
+      ? cause.message
+      : `soda: ${path.basename(dir)} is locked by another sd operation.`,
     hint: "Another sd command holds this lock. Wait for it to finish, then retry.",
     exitCode: 2,
     code: isRuntimeString(cause.code) ? cause.code : undefined,
@@ -140,7 +143,7 @@ export async function withLock<T>(
   }
   let compromise: Error | null = null;
   const lockOptions = /* SAFETY: asserted as Parameters<typeof lockfile.lock>[1]. */ {
-    retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
+    retries: LOCK_RETRIES,
     stale: opts.stale ?? LOCK_STALE_MS,
     // proper-lockfile's default onCompromised rethrows from an internal update
     // timer. That throw escapes every command's try/catch and, with no
@@ -173,7 +176,12 @@ export async function withLock<T>(
  * Hold a real-filesystem lock whose heartbeat stays live while the main thread
  * performs synchronous work. The worker owns the only proper-lockfile lease.
  */
-export async function withIndependentHeartbeatLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+export async function withIndependentHeartbeatLock<T>(
+  dir: string,
+  fn: () => Promise<T>,
+  operationMode?: OperationLockMode,
+  worktree?: string,
+): Promise<T> {
   ensureDir(dir);
   const lockTarget = path.join(dir, ".lock");
   if (!fs.existsSync(lockTarget)) {
@@ -181,10 +189,11 @@ export async function withIndependentHeartbeatLock<T>(dir: string, fn: () => Pro
   }
   let lease;
   try {
-    lease = await acquireIndependentLock(lockTarget, LOCK_STALE_MS);
+    lease = await acquireIndependentLock(lockTarget, LOCK_STALE_MS, operationMode, worktree);
   } catch (err) {
     throw lockAcquireError(dir, /* SAFETY: asserted as NodeJS.ErrnoException. */ err as NodeJS.ErrnoException);
   }
+
   let compromise: Error | null = null;
   return runGuarded(
     dir,
@@ -198,6 +207,24 @@ export async function withIndependentHeartbeatLock<T>(dir: string, fn: () => Pro
     () => compromise,
     fn,
   );
+}
+
+export async function withMemoryOperationLock<T>(
+  dir: string,
+  mode: OperationLockMode,
+  fn: () => Promise<T>,
+  worktree?: string,
+): Promise<T> {
+  let compromise: Error | null = null;
+  let release: () => Promise<void>;
+  try {
+    release = await acquireOperationLock(dir, mode, getHostFs(), LOCK_STALE_MS, (error) => {
+      compromise = error;
+    }, worktree);
+  } catch (error) {
+    throw lockAcquireError(dir, /* SAFETY: lock failures carry optional Node error codes. */ error as NodeJS.ErrnoException);
+  }
+  return runGuarded(dir, release, () => compromise, fn);
 }
 
 /**

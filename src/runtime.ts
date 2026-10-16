@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fs } from "./platform/hostFs.js";
+import type { OperationLockMode } from "./platform/operationLock.js";
 import type { BuildContextOpts, SdContext } from "./context.js";
 import { ResultSet } from "./domain/ResultSet.js";
 import { StructuredResult } from "./domain/StructuredResult.js";
@@ -11,6 +12,7 @@ import type { SdGlobalOpts, UndoWorktreeRecorder } from "./domain/types.js";
 import { DEPOT_PREFIX, workspaceToDepot, depotToWorkspace, depotToRepoRel } from "./domain/depotPath.js";
 import { productionHost, type PlatformHost } from "./platform/host.js";
 import { guardedMutation, withUnsubmitGuard } from "./workspace/carryJournal.js";
+import { repoIdentity, type RepoIdentity } from "./workspace/repoIdentity.js";
 import { appendRecord } from "./journal/log.js";
 import { journalDir } from "./journal/paths.js";
 import { newJournalEventId } from "./journal/eventId.js";
@@ -87,8 +89,9 @@ export async function runCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
   contextOpts: Pick<BuildContextOpts, "knownOpenedTargets" | "staleOpenedWorkspacePaths"> = {},
+  mode: OperationLockMode = "shared",
 ): Promise<void> {
-  return runCommandWithContextMode(name, globals, true, fn, contextOpts, "command");
+  return runCommandWithContextMode(name, globals, true, fn, contextOpts, mode === "exclusive" ? "exclusive-command" : "command");
 }
 
 export async function runLiveReadCommand(
@@ -160,7 +163,7 @@ export async function runDiagnosticCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
   contextOpts: Pick<BuildContextOpts, "unsubmitRecoveryAccess"> = {},
-  unsubmitGuardScope: "none" | "context" | "command" = "none",
+  unsubmitGuardScope: "none" | "context" | "command" | "exclusive-command" = "none",
 ): Promise<void> {
   return runCommandWithContextMode(
     name,
@@ -170,6 +173,30 @@ export async function runDiagnosticCommand(
     { refreshStaleCheckout: false, ...contextOpts },
     unsubmitGuardScope,
   );
+}
+
+async function runWithGuardErrors(
+  name: string,
+  globals: SdGlobalOpts,
+  guard: (run: () => Promise<void>) => Promise<void>,
+  run: () => Promise<void>,
+): Promise<void> {
+  let entered = false;
+  try {
+    await guard(async () => {
+      entered = true;
+      await run();
+    });
+  } catch (error) {
+    if (entered) {
+      throw error;
+    }
+    // A refused command must leave forensic evidence, not an undo snapshot
+    // taken while the operation that owns the guard may still be mutating.
+    const capture = beginJournalCapture(name, globals, { skipUndo: true });
+    globals.journalEventId = capture?.eventId;
+    return handleError(name, error, capture, globals.host ?? productionHost);
+  }
 }
 
 function startPerfSpan(perf: SdGlobalOpts["perf"], name: string): (() => void) | undefined {
@@ -189,13 +216,22 @@ async function runCommandWithContextMode(
     BuildContextOpts,
     "refreshStaleCheckout" | "knownOpenedTargets" | "staleOpenedWorkspacePaths" | "unsubmitRecoveryAccess"
   > = {},
-  unsubmitGuardScope: "none" | "context" | "command" = "none",
+  unsubmitGuardScope: "none" | "context" | "command" | "exclusive-command" = "none",
 ): Promise<void> {
-  if (unsubmitGuardScope === "command") {
+  if (unsubmitGuardScope === "command" || unsubmitGuardScope === "exclusive-command") {
     const workspaceDir = initializedWorkspaceDir(globals);
     if (workspaceDir) {
-      return withUnsubmitGuard(workspaceDir, () =>
-        runCommandWithContextMode(name, globals, mutateContext, fn, contextOpts, "none"));
+      const mode = unsubmitGuardScope === "exclusive-command" ? "exclusive" : "shared";
+      const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+      const wtName = mode === "shared"
+        ? worktreeName(repoRoot)
+        : undefined;
+      return runWithGuardErrors(
+        name,
+        globals,
+        (run) => withUnsubmitGuard(workspaceDir, run, mode, wtName, repoIdentity(repoRoot)),
+        () => runCommandWithContextMode(name, globals, mutateContext, fn, contextOpts, "none"),
+      );
     }
   }
   const io = globals.host ?? productionHost;
@@ -217,7 +253,12 @@ async function runCommandWithContextMode(
     finishBuildContext = startPerfSpan(globals.perf, "runtime:build-context");
     const build = () => buildContext({ cwd: process.cwd(), globals, mutate: mutateContext, ...contextOpts });
     const workspaceDir = unsubmitGuardScope === "context" ? initializedWorkspaceDir(globals) : null;
-    ctx = workspaceDir ? await withUnsubmitGuard(workspaceDir, build) : await build();
+    if (workspaceDir) {
+      const repoRoot = findRepoRoot(globals.workingDir ?? process.cwd());
+      ctx = await withUnsubmitGuard(workspaceDir, build, "shared", worktreeName(repoRoot), repoIdentity(repoRoot));
+    } else {
+      ctx = await build();
+    }
   } catch (err) {
     finishBuildContext?.();
     return handleError(name, err, capture, io);
@@ -287,40 +328,58 @@ export async function runGlobalCommand(
   globals: SdGlobalOpts,
   fn: (ctx: GlobalCtx) => Promise<ResultSet | StructuredResult>,
   guardRepoRoots: (ctx: GlobalCtx) => readonly string[] = () => [],
+  mode: OperationLockMode = "shared",
 ): Promise<void> {
   const preflightContext = buildGlobalContext({ cwd: process.cwd(), globals });
   const repoRoots = [
     ...(preflightContext.repoRoot ? [preflightContext.repoRoot] : []),
     ...guardRepoRoots(preflightContext),
   ];
-  const workspaceDirs = initializedWorkspaceDirs(repoRoots);
-  return withRepositoryUnsubmitGuards(repoRoots, () => runGlobalCommandUnlocked(name, globals, fn, workspaceDirs));
+  let workspaceDirs: string[] = [];
+  return runWithGuardErrors(
+    name,
+    globals,
+    (run) => {
+      workspaceDirs = initializedWorkspaces(repoRoots).map(({ workspaceDir }) => workspaceDir);
+      return withRepositoryUnsubmitGuards(repoRoots, run, mode);
+    },
+    () => runGlobalCommandUnlocked(name, globals, fn, workspaceDirs),
+  );
 }
 
 export function withRepositoryUnsubmitGuards<T>(
   repoRoots: readonly string[],
   fn: () => Promise<T>,
+  mode: OperationLockMode = "shared",
 ): Promise<T> {
-  const guarded = initializedWorkspaceDirs(repoRoots);
+  const guarded = initializedWorkspaces(repoRoots);
 
   const acquire = (index: number): Promise<T> => {
-    const workspaceDir = guarded[index];
-    if (!workspaceDir) {
+    const workspace = guarded[index];
+    if (!workspace) {
       return fn();
     }
-    return withUnsubmitGuard(workspaceDir, () => acquire(index + 1));
+    return withUnsubmitGuard(workspace.workspaceDir, () => acquire(index + 1), mode, undefined, workspace.identity);
   };
   return acquire(0);
 }
 
-function initializedWorkspaceDirs(repoRoots: readonly string[]): string[] {
-  return [...new Set(repoRoots.flatMap((repoRoot) => {
+function initializedWorkspaces(repoRoots: readonly string[]): Array<{ identity: RepoIdentity; workspaceDir: string }> {
+  const workspaces = new Map<RepoIdentity, string>();
+  for (const repoRoot of repoRoots) {
+    let initialized: boolean;
     try {
-      return isWorkspaceInitialized(repoRoot) ? [repoWorkspaceDir(repoRoot)] : [];
+      initialized = isWorkspaceInitialized(repoRoot);
     } catch {
-      return [];
+      continue;
     }
-  }))].sort((a, b) => a.localeCompare(b));
+    if (initialized) {
+      workspaces.set(repoIdentity(repoRoot), repoWorkspaceDir(repoRoot));
+    }
+  }
+  return [...workspaces]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([identity, workspaceDir]) => ({ identity, workspaceDir }));
 }
 
 async function runGlobalCommandUnlocked(
@@ -393,7 +452,11 @@ function resolveJournalSinkDir(globals: SdGlobalOpts): string {
   }
 }
 
-export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: { force?: boolean } = {}): JournalCapture | null {
+export function beginJournalCapture(
+  name: string,
+  globals: SdGlobalOpts,
+  opts: { force?: boolean; skipUndo?: boolean } = {},
+): JournalCapture | null {
   if (!opts.force && isJournalCaptureExempt(name)) {
     return null;
   }
@@ -419,14 +482,14 @@ export function beginJournalCapture(name: string, globals: SdGlobalOpts, opts: {
       const recovery = readRecoveryMeta(repoRoot, workspaceDir, worktree);
       const eventId = newJournalEventId();
       const homeDir = (globals.host ?? productionHost).homeDir();
-      const undo: UndoCaptureHandle = repoRoot && workspaceDir && worktree && homeDir
+      const undo: UndoCaptureHandle = !opts.skipUndo && repoRoot && workspaceDir && worktree && homeDir
         ? beginUndoCapture(
           { repoRoot, workspaceDir, wtName: worktree, homeDir },
           name,
           process.argv.slice(2),
           eventId,
         )
-        : { eligible: false, reason: "no worktree context" };
+        : { eligible: false, reason: opts.skipUndo ? "command guard refused before execution" : "no worktree context" };
       const undoWorktreeRecorder = worktree && undo.eligible
         ? createUndoWorktreeRecorder({ repoRoot, workspaceDir, wtName: worktree, homeDir }, eventId, name)
         : undefined;

@@ -87,7 +87,7 @@ export function registerUnsubmit(globals: SdGlobalOpts) {
   return async (cmdOpts: UnsubmitOptions = {}) =>
     runDiagnosticCommand("unsubmit", globals, (ctx) =>
       guardedMutation(ctx.workspaceDir, ctx.wtName, "unsubmitting", () => unsubmitCurrentHead(ctx, cmdOpts)),
-    { unsubmitRecoveryAccess: "current-worktree" }, "command");
+    { unsubmitRecoveryAccess: "current-worktree" }, "exclusive-command");
 }
 
 export async function unsubmitCurrentHead(

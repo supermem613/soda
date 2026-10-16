@@ -4,6 +4,7 @@ import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runDiagnosticCommand, runLiveReadCommand, toDepotPath } from "../runtime.js";
 import { assertUnsubmitRecoveryAccess } from "../context.js";
 import { withUnsubmitGuard } from "../workspace/carryJournal.js";
+import { repoIdentity } from "../workspace/repoIdentity.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
 import {
@@ -895,7 +896,7 @@ export async function handleVdiffAction<TUnparsed>(
   await withUnsubmitGuard(ctx.workspaceDir, async () => {
     assertUnsubmitRecoveryAccess(ctx.workspaceDir, ctx.wtName);
     await applyVdiffAction(ctx, raw);
-  });
+  }, "shared", ctx.wtName, repoIdentity(ctx.repoRoot));
   return getBundle();
 }
 
