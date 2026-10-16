@@ -56,6 +56,18 @@ the event exactly.
 
 ## Undo/redo coverage
 
+Ordinary repository commands share operation leases. `sd unsubmit`, `sd uninit`,
+and sidequest lifecycle mutations retain exclusive access because they rewrite
+history or create, update, or remove worktrees and workspace state.
+Ordinary commands in different worktrees can run together.
+Commands in the same worktree retain whole-command serialization. A busy
+repository guard returns a JSON error with exit code 2 and records the error in
+the journal. A command refused before execution does not capture an undo
+snapshot of the operation already in progress.
+
+These leases require upgraded TypeScript clients throughout the workspace.
+Do not mix older TypeScript clients or Rust clients with this protocol.
+
 Every top-level command is classified exactly once in the manifest
 `test/fixtures/undoRedoCoverage.ts`, and `test/unit/undo-redo-coverage.test.ts`
 guards the classification. `cycle-covered` commands each reference a MemoryPal

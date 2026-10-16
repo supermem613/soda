@@ -141,7 +141,7 @@ export function registerSidequest(globals: SdGlobalOpts) {
           return runWithDisabledState(disabled, () => statusSidequest(ctx, name));
         }
         return runWithDisabledState(disabled, () => closeSidequest(ctx, name));
-      });
+      }, {}, verb === "status" ? "shared" : "exclusive");
     }
     if (verb === "history") {
       return runCommand("sidequest", globals, async (ctx) =>
@@ -212,7 +212,8 @@ export function registerSidequest(globals: SdGlobalOpts) {
             hint: "Use: sd sidequest start <name> | sd sidequest list | sd sidequest metadata <name> | sd sidequest diagnose [<name>] | sd sidequest finish [<name>] | sd sidequest refresh [<name>] | sd sidequest status [<name>] | sd sidequest close [<name>] | sd sidequest history | sd sidequest inspect <mergeCommit|name> | sd sidequest review <name|mergeCommit> | sd sidequest abandon <name> | sd sidequest path <name> | sd sidequest reclaim [<name>]. Use ordinary 'sd sync' inside bound sidequests for remote updates.",
           });
       }
-    }, (gctx) => globalSidequestMutationRepoRoots(verb, name, owner, gctx));
+    }, (gctx) => globalSidequestMutationRepoRoots(verb, name, owner, gctx),
+    verb === "abandon" || verb === "recover" || verb === "reclaim" ? "exclusive" : "shared");
   };
 }
 

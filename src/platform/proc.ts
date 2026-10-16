@@ -9,7 +9,8 @@ import { spawnSync, spawn, type SpawnOptions, type SpawnSyncOptionsWithBufferEnc
 import os from "node:os";
 import path from "node:path";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
-import { fs } from "./hostFs.js";
+import { fs, getHostFs } from "./hostFs.js";
+import { acquireOperationLock, LOCK_RETRIES, type OperationLockMode } from "./operationLock.js";
 import { readInterlockMeta } from "../git/interlockMeta.js";
 import { repoWorkspaceDir } from "../workspace/paths.js";
 import { getActivePerf } from "./perf.js";
@@ -64,6 +65,7 @@ export interface IndependentLockLease {
 }
 
 interface SerializedWorkerError {
+  name: string;
   message: string;
   code?: string;
   stack?: string;
@@ -73,6 +75,8 @@ interface IndependentLockWorkerData {
   sodaIndependentLockWorker: true;
   lockTarget: string;
   staleMs: number;
+  operationMode?: OperationLockMode;
+  worktree?: string;
 }
 
 interface IndependentLockReleaseMessage {
@@ -92,6 +96,7 @@ function serializeWorkerError<TUnparsed>(err: TUnparsed): SerializedWorkerError 
   const error = err instanceof Error ? err : new Error(String(err));
   const code = (/* SAFETY: every Error can carry Node's optional code field. */ error as NodeJS.ErrnoException).code;
   return {
+    name: error.name,
     message: error.message,
     code: isRuntimeString(code) ? code : undefined,
     stack: error.stack,
@@ -99,7 +104,7 @@ function serializeWorkerError<TUnparsed>(err: TUnparsed): SerializedWorkerError 
 }
 
 function deserializeWorkerError(error: SerializedWorkerError): NodeJS.ErrnoException {
-  const restored = Object.assign(new Error(error.message), { code: error.code });
+  const restored = Object.assign(new Error(error.message), { name: error.name, code: error.code });
   if (error.stack) {
     restored.stack = error.stack;
   }
@@ -114,8 +119,12 @@ function isIndependentLockWorkerData<TUnparsed>(value: TUnparsed): value is TUnp
     sodaIndependentLockWorker?: unknown;
     lockTarget?: unknown;
     staleMs?: unknown;
+    operationMode?: unknown;
+    worktree?: unknown;
   };
-  return record.sodaIndependentLockWorker === true && isRuntimeString(record.lockTarget) && isRuntimeNumber(record.staleMs);
+  return record.sodaIndependentLockWorker === true && isRuntimeString(record.lockTarget) && isRuntimeNumber(record.staleMs)
+    && (record.operationMode === undefined || record.operationMode === "shared" || record.operationMode === "exclusive")
+    && (record.worktree === undefined || isRuntimeString(record.worktree));
 }
 
 async function runIndependentLockWorker(data: IndependentLockWorkerData): Promise<void> {
@@ -127,13 +136,16 @@ async function runIndependentLockWorker(data: IndependentLockWorkerData): Promis
   let compromise: SerializedWorkerError | null = null;
   let release: (() => Promise<void>) | null = null;
   try {
-    release = await lockfile.lock(data.lockTarget, {
-      retries: { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 },
-      stale: data.staleMs,
-      onCompromised: (err: Error) => {
-        compromise = serializeWorkerError(err);
-      },
-    });
+    const onCompromised = (err: Error) => {
+      compromise = serializeWorkerError(err);
+    };
+    release = data.operationMode
+      ? await acquireOperationLock(path.dirname(data.lockTarget), data.operationMode, getHostFs(), data.staleMs, onCompromised, data.worktree)
+      : await lockfile.lock(data.lockTarget, {
+        retries: LOCK_RETRIES,
+        stale: data.staleMs,
+        onCompromised,
+      });
   } catch (err) {
     port.postMessage({ type: "acquire-error", error: serializeWorkerError(err) } satisfies IndependentLockWorkerMessage);
     port.close();
@@ -165,13 +177,18 @@ if (!isMainThread && isIndependentLockWorkerData(workerData)) {
  * cannot stop the heartbeat. A process exit also ends the worker and leaves the
  * marker to the normal stale-lock recovery window.
  */
-export function acquireIndependentLock(lockTarget: string, staleMs: number): Promise<IndependentLockLease> {
+export function acquireIndependentLock(
+  lockTarget: string,
+  staleMs: number,
+  operationMode?: OperationLockMode,
+  worktree?: string,
+): Promise<IndependentLockLease> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), {
       // A file-backed worker cannot inherit --input-type from an embedding
       // `node -e` process. The module URL already defines how Node loads it.
       execArgv: process.execArgv.filter((arg) => !arg.startsWith("--input-type")),
-      workerData: { sodaIndependentLockWorker: true, lockTarget, staleMs } satisfies IndependentLockWorkerData,
+      workerData: { sodaIndependentLockWorker: true, lockTarget, staleMs, operationMode, worktree } satisfies IndependentLockWorkerData,
     });
     let acquired = false;
     let finished = false;

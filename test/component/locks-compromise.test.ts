@@ -90,98 +90,116 @@ test("safeRelease rethrows an unexpected release failure so a real stale lock is
   );
 });
 
-test("unsubmit guard heartbeat survives a blocked main thread", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-long-submit-"));
-  const workspaceDir = path.join(root, "workspace");
-  const contenderResult = path.join(root, "contender.json");
-  try {
-    await withUnsubmitGuard(workspaceDir, async () => {
-      // Journal event 6a6d618b-5688-4098-aea3-acefae3316dc records a valid
-      // submit that ran for 1,189,461 ms while synchronous undo snapshot work
-      // blocked the main event loop. The contender polls for either a heartbeat
-      // or actual staleness while runProcessCommand keeps this thread blocked.
+for (const mode of ["exclusive", "shared"] as const) {
+  test(`${mode} unsubmit guard heartbeat survives a blocked main thread`, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-long-submit-"));
+    const workspaceDir = path.join(root, "workspace");
+    const contenderResult = path.join(root, "contender.json");
+    try {
+      await withUnsubmitGuard(workspaceDir, async () => {
+        // Journal event 6a6d618b-5688-4098-aea3-acefae3316dc records a valid
+        // submit that ran for 1,189,461 ms while synchronous undo snapshot work
+        // blocked the main event loop. The contender polls for either a heartbeat
+        // or actual staleness while runProcessCommand keeps this thread blocked.
 
+        const carryJournalModule = pathToFileURL(path.join(process.cwd(), "dist", "workspace", "carryJournal.js")).href;
+        const contender = runProcessCommand(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            [
+              "import fs from 'node:fs';",
+              "import path from 'node:path';",
+              "const { withUnsubmitGuard } = await import(process.argv[1]);",
+              "const guard = path.join(process.argv[2], 'unsubmit-guard');",
+              "const marker = process.argv[5] === 'shared'",
+              "  ? path.join(guard, 'readers', fs.readdirSync(path.join(guard, 'readers'))[0], '.lock.lock')",
+              "  : path.join(guard, '.lock.lock');",
+              "const staleMs = Number(process.argv[4]);",
+              "const initialMtimeMs = fs.statSync(marker).mtimeMs;",
+              "let heartbeatAdvanced = false;",
+              "for (;;) {",
+              "  const mtimeMs = fs.statSync(marker).mtimeMs;",
+              "  if (mtimeMs > initialMtimeMs) { heartbeatAdvanced = true; break; }",
+              "  if (Date.now() - mtimeMs > staleMs) { break; }",
+              "  await new Promise((resolve) => setTimeout(resolve, 25));",
+              "}",
+              "let entered = false;",
+              "let code = null;",
+              "let message = null;",
+              "try {",
+              "  await withUnsubmitGuard(process.argv[2], async () => { entered = true; });",
+              "} catch (err) {",
+              "  code = err?.code ?? null;",
+              "  message = err?.sdMessage ?? null;",
+              "}",
+              "fs.writeFileSync(process.argv[3], JSON.stringify({ entered, code, message, heartbeatAdvanced }));",
+            ].join("\n"),
+            carryJournalModule,
+            workspaceDir,
+            contenderResult,
+            String(LOCK_STALE_MS),
+            mode,
+          ],
+          process.cwd(),
+        );
+        assert.equal(contender.status, 0, contender.stderr);
+      }, mode);
+      const result = /* SAFETY: asserted as the fixture result. */ JSON.parse(fs.readFileSync(contenderResult, "utf8")) as {
+        entered: boolean;
+        code: string | null;
+        message: string | null;
+        heartbeatAdvanced: boolean;
+      };
+      assert.deepEqual(result, {
+        entered: false,
+        code: "ELOCKED",
+        message: "soda: this repository is busy with another sd operation.",
+        heartbeatAdvanced: true,
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test(`${mode} unsubmit guard recovers through the normal stale window after its owner exits`, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-crash-recovery-"));
+    const workspaceDir = path.join(root, "workspace");
+    try {
       const carryJournalModule = pathToFileURL(path.join(process.cwd(), "dist", "workspace", "carryJournal.js")).href;
-      const contender = runProcessCommand(
+      const crashedOwner = runProcessCommand(
         process.execPath,
         [
           "--input-type=module",
           "-e",
           [
-            "import fs from 'node:fs';",
-            "import path from 'node:path';",
             "const { withUnsubmitGuard } = await import(process.argv[1]);",
-            "const marker = path.join(process.argv[2], 'unsubmit-guard', '.lock.lock');",
-            "const staleMs = Number(process.argv[4]);",
-            "const initialMtimeMs = fs.statSync(marker).mtimeMs;",
-            "let heartbeatAdvanced = false;",
-            "for (;;) {",
-            "  const mtimeMs = fs.statSync(marker).mtimeMs;",
-            "  if (mtimeMs > initialMtimeMs) { heartbeatAdvanced = true; break; }",
-            "  if (Date.now() - mtimeMs > staleMs) { break; }",
-            "  await new Promise((resolve) => setTimeout(resolve, 25));",
-            "}",
-            "let entered = false;",
-            "let code = null;",
-            "try {",
-            "  await withUnsubmitGuard(process.argv[2], async () => { entered = true; });",
-            "} catch (err) {",
-            "  code = err?.code ?? null;",
-            "}",
-            "fs.writeFileSync(process.argv[3], JSON.stringify({ entered, code, heartbeatAdvanced }));",
+            "await withUnsubmitGuard(process.argv[2], async () => { process.exit(0); }, process.argv[3]);",
           ].join("\n"),
           carryJournalModule,
           workspaceDir,
-          contenderResult,
-          String(LOCK_STALE_MS),
+          mode,
         ],
         process.cwd(),
       );
-      assert.equal(contender.status, 0, contender.stderr);
-    });
-    const result = /* SAFETY: asserted as the fixture result. */ JSON.parse(fs.readFileSync(contenderResult, "utf8")) as {
-      entered: boolean;
-      code: string | null;
-      heartbeatAdvanced: boolean;
-    };
-    assert.deepEqual(result, { entered: false, code: "ELOCKED", heartbeatAdvanced: true });
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
+      assert.equal(crashedOwner.status, 0, crashedOwner.stderr);
 
-test("unsubmit guard recovers through the normal stale window after its owner exits", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-crash-recovery-"));
-  const workspaceDir = path.join(root, "workspace");
-  try {
-    const carryJournalModule = pathToFileURL(path.join(process.cwd(), "dist", "workspace", "carryJournal.js")).href;
-    const crashedOwner = runProcessCommand(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        [
-          "const { withUnsubmitGuard } = await import(process.argv[1]);",
-          "await withUnsubmitGuard(process.argv[2], async () => { process.exit(0); });",
-        ].join("\n"),
-        carryJournalModule,
-        workspaceDir,
-      ],
-      process.cwd(),
-    );
-    assert.equal(crashedOwner.status, 0, crashedOwner.stderr);
+      const guardDir = unsubmitGuardDir(workspaceDir);
+      const lockMarker = mode === "shared"
+        ? path.join(guardDir, "readers", fs.readdirSync(path.join(guardDir, "readers"))[0], ".lock.lock")
+        : path.join(guardDir, ".lock.lock");
+      assert.equal(fs.existsSync(lockMarker), true, "the exited owner leaves its lock marker for stale recovery");
+      const staleMtime = new Date(Date.now() - LOCK_STALE_MS - 1);
+      fs.utimesSync(lockMarker, staleMtime, staleMtime);
 
-    const lockMarker = path.join(unsubmitGuardDir(workspaceDir), ".lock.lock");
-    assert.equal(fs.existsSync(lockMarker), true, "the exited owner leaves its lock marker for stale recovery");
-    const staleMtime = new Date(Date.now() - LOCK_STALE_MS - 1);
-    fs.utimesSync(lockMarker, staleMtime, staleMtime);
-
-    let entered = false;
-    await withUnsubmitGuard(workspaceDir, async () => {
-      entered = true;
-    });
-    assert.equal(entered, true, "a new command acquires the ownerless lock after the normal stale window");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
+      let entered = false;
+      await withUnsubmitGuard(workspaceDir, async () => {
+        entered = true;
+      });
+      assert.equal(entered, true, "a new command acquires the ownerless lock after the normal stale window");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

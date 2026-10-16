@@ -1,8 +1,11 @@
 import { fs, isRealHostFs } from "../platform/hostFs.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { OperationLockMode } from "../platform/operationLock.js";
 import { carryJournalPath, carryGuardDir, unsubmitGuardDir } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
-import { withIndependentHeartbeatLock, withLock } from "./locks.js";
+import { withIndependentHeartbeatLock, withLock, withMemoryOperationLock } from "./locks.js";
 import { SodaError } from "../errors.js";
+import type { RepoIdentity } from "./repoIdentity.js";
 
 /**
  * Durable journal of an in-flight carry across a stream rebase.
@@ -96,11 +99,56 @@ export function withCarryGuard<T>(workspaceDir: string, wtName: string, fn: () =
   return withLock(carryGuardDir(workspaceDir, wtName), fn);
 }
 
-export function withUnsubmitGuard<T>(workspaceDir: string, fn: () => Promise<T>): Promise<T> {
-  if (isRealHostFs()) {
-    return withIndependentHeartbeatLock(unsubmitGuardDir(workspaceDir), fn);
+interface OperationOwnership {
+  mode: OperationLockMode;
+  worktrees: ReadonlySet<string>;
+  active: boolean;
+}
+
+const operationScope = new AsyncLocalStorage<ReadonlyMap<string, OperationOwnership>>();
+
+export function withUnsubmitGuard<T>(
+  workspaceDir: string,
+  fn: () => Promise<T>,
+  mode: OperationLockMode = "exclusive",
+  worktree?: string,
+  identity?: RepoIdentity,
+): Promise<T> {
+  const dir = unsubmitGuardDir(workspaceDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const key = identity ?? dir;
+  const held = operationScope.getStore();
+  const existing = held?.get(key);
+  if (existing?.active) {
+    if (existing.mode === "shared" && mode === "exclusive") {
+      return Promise.reject(new SodaError({
+        sdMessage: "soda: cannot unsubmit from inside an ordinary sd operation.",
+        hint: "Finish the ordinary operation before running sd unsubmit.",
+        code: "ELOCKED",
+        exitCode: 2,
+      }));
+    }
+    if (existing.mode === "exclusive" || !worktree || existing.worktrees.has(worktree)) {
+      return fn();
+    }
   }
-  return withLock(unsubmitGuardDir(workspaceDir), fn);
+  const scope = new Map(held);
+  const ownership: OperationOwnership = {
+    mode,
+    worktrees: new Set([...(existing?.active ? existing.worktrees : []), ...(worktree ? [worktree] : [])]),
+    active: true,
+  };
+  scope.set(key, ownership);
+  const run = () => operationScope.run(scope, async () => {
+    try {
+      return await fn();
+    } finally {
+      ownership.active = false;
+    }
+  });
+  return isRealHostFs()
+    ? withIndependentHeartbeatLock(dir, run, mode, worktree)
+    : withMemoryOperationLock(dir, mode, run, worktree);
 }
 
 /**
