@@ -38,7 +38,7 @@ import { isObjectOrNull, isRuntimeString } from "../domain/runtime-type.js";
  *
  * Output file path: defaults to <cl>.dpk in the current directory.
  */
-type PackCommandOpts = { o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: JsonValue | undefined };
+type PackCommandOpts = { a?: boolean; o?: string; fromDiff?: string; inspect?: string; verify?: string; [key: string]: JsonValue | undefined };
 
 export function registerPack(globals: SdGlobalOpts) {
   return async (cl: string | undefined, cmdOpts: PackCommandOpts) => {
@@ -55,7 +55,7 @@ export function registerPack(globals: SdGlobalOpts) {
         if (modeCount > 1) {
           throw new SodaError({ sdMessage: "Usage: pack -i <file.dpk> | pack -v <file.dpk>" });
         }
-        if (cl || cmdOpts.o || fromDiff) {
+        if (cl || cmdOpts.a || cmdOpts.o || fromDiff) {
           throw new SodaError({ sdMessage: "Usage: pack -i <file.dpk> | pack -v <file.dpk>" });
         }
         return await inspectOrVerifyPack(workingDir, inspectFile, verifyFile);
@@ -65,6 +65,10 @@ export function registerPack(globals: SdGlobalOpts) {
     return runCommand("pack", globals, async (ctx) => {
       const fromDiff = isRuntimeString(cmdOpts.fromDiff) ? cmdOpts.fromDiff : (isRuntimeString(cmdOpts["from-diff"]) ? cmdOpts["from-diff"] : undefined);
       const workingDir = invocationWorkingDir(globals);
+
+      if (cmdOpts.a && (cl !== undefined || fromDiff)) {
+        throw new SodaError({ sdMessage: "Usage: pack -a [-o <file.dpk>]. Do not combine -a with a change or -p." });
+      }
 
       if (fromDiff) {
         const bundlePath = resolveFilesystemArtifactPath(workingDir, fromDiff);
@@ -96,14 +100,14 @@ export function registerPack(globals: SdGlobalOpts) {
       // print and name the archive with is the full sha for submitted CLs.
       // Omitted change uses the unambiguous pending-CL resolver (not commits).
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      let changeOperand = isRuntimeString(cl) ? cl.trim() : "";
+      let changeOperand = cmdOpts.a ? "all" : isRuntimeString(cl) ? cl.trim() : "";
       let inferred = false;
       if (!changeOperand) {
         const resolved = resolvePendingClOperand(undefined, pending, { commandHint: "sd pack" });
         changeOperand = resolved.cl;
         inferred = resolved.inferred;
       }
-      const isPending = changeOperand === DEFAULT_CL || !!pending.changelists[changeOperand];
+      const isPending = cmdOpts.a || changeOperand === DEFAULT_CL || !!pending.changelists[changeOperand];
       const submittedSha = isPending ? null : pal.history.resolveCommit(changeOperand, ctx.repoRoot);
       if (!isPending && !submittedSha) {
         throw new SodaError({ sdMessage: `Change ${changeOperand} unknown.` });
@@ -132,7 +136,7 @@ export function registerPack(globals: SdGlobalOpts) {
           meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId);
           manifestText = encodeManifest(meta, records);
         } else {
-          const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, changeOperand);
+          const built = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, cmdOpts.a ? undefined : changeOperand);
           if (built.records.length === 0) {
             throw new SodaError({ sdMessage: `soda: changelist ${changeId} has no files; nothing to pack.` });
           }
@@ -140,7 +144,7 @@ export function registerPack(globals: SdGlobalOpts) {
           entries.push(...built.entries);
           const meta = await buildMeta(
             ctx.repoRoot,
-            pending.changelists[changeOperand]?.description ?? `Pack of changelist ${changeOperand}`,
+            cmdOpts.a ? "Pack of all pending changelists" : pending.changelists[changeOperand]?.description ?? `Pack of changelist ${changeOperand}`,
             ctx.workspaceDir,
           );
           meta.provenance = buildProvenance(ctx.repoRoot, ctx.workspaceDir, ctx.wtName, ctx.globals.journalEventId);

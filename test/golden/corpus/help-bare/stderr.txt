@@ -165,7 +165,8 @@ Commands:
 
   - pack [options] [change]
     Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the
-    non-empty default CL, else the sole non-empty pending CL.
+    non-empty default CL, else the sole non-empty pending CL. Use -a to combine all pending
+    changelists without changing source ownership.
 
   - review [options] [op] [target]
     List/show sessions, post threaded notes, navigate live UI, and drain the pull-based thread
