@@ -117,6 +117,52 @@ struct Outcome {
 }
 
 impl Outcome {
+    fn pull_value(&self, fetch_only: bool) -> Value {
+        if fetch_only {
+            let mut value = json!({
+                "status": if self.theirs.is_some() { "fetched" } else { "up-to-date" },
+                "remote": self.remote,
+                "upstream": format!("{}/{}", self.remote, self.branch),
+                "behind": self.behind,
+                "worktreeUpdated": false,
+                "published": false,
+            });
+            if self.action.as_deref() != Some("no-remote") {
+                value["fetched"] = json!(self.theirs.map(|tip| tip.to_string()));
+            }
+            return Value::Array(vec![value]);
+        }
+        if self.stream == DEFAULT_STREAM && self.status == "fast-forward" {
+            // This path performs one CAS/checkout and does not construct a merge plan.
+            return json!([{
+                "status": self.status,
+                "branch": self.branch,
+                "remote": self.remote,
+                "upstream": format!("{}/{}", self.remote, self.branch),
+                "commit": self.ours.to_string(),
+                "worktree": true,
+                "attempts": 1,
+                "unioned": 0,
+                "combined": 0,
+            }]);
+        }
+        self.value()
+    }
+
+    fn push_value(&self) -> Value {
+        if self.stream != DEFAULT_STREAM && self.status == "published" {
+            return json!([{
+                "status": self.status,
+                "stream": self.stream,
+                "branch": self.branch,
+                "remote": self.remote,
+                "upstream": format!("{}/{}", self.remote, self.branch),
+                "commit": self.ours.to_string(),
+            }]);
+        }
+        self.value()
+    }
+
     fn value(&self) -> Value {
         let mut value = json!({
             "status": self.status,
@@ -206,7 +252,7 @@ fn run_pull(
             };
             outcome.preview_value(false, status)
         } else {
-            outcome.value()
+            outcome.pull_value(options.fetch_only)
         }
     })
 }
@@ -221,7 +267,7 @@ fn run_push(
         if options.preview {
             outcome.preview_value(true, &outcome.status)
         } else {
-            outcome.value()
+            outcome.push_value()
         }
     })
 }
@@ -717,6 +763,22 @@ fn rebase_unbound_stream(
         ));
     }
     let previous_conflict_bytes = read_optional_file(&conflict_path)?;
+    let pending_path = context.store.pending_path();
+    let previous_pending_bytes = read_optional_file(&pending_path)?;
+    let mut next_pending = pending.clone();
+    for changelist in next_pending.changelists.values_mut() {
+        for file in &mut changelist.files {
+            let path = context.repo_root.join(&file.workspace_path);
+            if carried
+                .iter()
+                .any(|carried| path == context.repo_root.join(&carried.path))
+            {
+                // The TypeScript reader keys automatic opens by absolute workspace path.
+                // Preserve the existing revision and timestamps instead of reopening the file.
+                file.workspace_path = path.to_string_lossy().into_owned();
+            }
+        }
+    }
     let old_base = context
         .repository
         .merge_base(old_head, base)
@@ -755,6 +817,8 @@ fn rebase_unbound_stream(
             &carried,
             &conflict_path,
             previous_conflict_bytes.as_deref(),
+            &pending_path,
+            previous_pending_bytes.as_deref(),
         ));
         return Err(combine_remote_failure(
             "named-stream rebase failed",
@@ -779,6 +843,8 @@ fn rebase_unbound_stream(
                 &carried,
                 &conflict_path,
                 previous_conflict_bytes.as_deref(),
+                &pending_path,
+                previous_pending_bytes.as_deref(),
             );
             return Err(combine_remote_failure(
                 "could not carry pending work across named-stream rebase",
@@ -787,6 +853,25 @@ fn rebase_unbound_stream(
             ));
         }
     };
+
+    if next_pending != *pending {
+        if let Err(error) = sidecar::write_pending(&pending_path, &next_pending) {
+            let rollback = rollback_unbound_worktree(
+                context,
+                old_head,
+                &carried,
+                &conflict_path,
+                previous_conflict_bytes.as_deref(),
+                &pending_path,
+                previous_pending_bytes.as_deref(),
+            );
+            return Err(combine_remote_failure(
+                "could not record carried pending paths",
+                error.to_string(),
+                rollback,
+            ));
+        }
+    }
 
     if let Err(error) =
         context
@@ -799,6 +884,8 @@ fn rebase_unbound_stream(
             &carried,
             &conflict_path,
             previous_conflict_bytes.as_deref(),
+            &pending_path,
+            previous_pending_bytes.as_deref(),
         );
         return Err(combine_remote_failure(
             "could not update the named-stream reference after rebase",
@@ -825,6 +912,8 @@ fn rebase_unbound_stream(
             &carried,
             &conflict_path,
             previous_conflict_bytes.as_deref(),
+            &pending_path,
+            previous_pending_bytes.as_deref(),
         ));
         return Err(combine_remote_failure(
             "could not record the rebased named-stream tip",
@@ -832,6 +921,7 @@ fn rebase_unbound_stream(
             rollback,
         ));
     }
+    *pending = next_pending;
 
     let status = if action == "fast-forward" {
         "fast-forward"
@@ -924,10 +1014,10 @@ fn capture_carried_worktree(
             .changelists
             .iter()
             .filter(|(_, changelist)| {
-                changelist
-                    .files
-                    .iter()
-                    .any(|file| file.workspace_path == entry.path)
+                changelist.files.iter().any(|file| {
+                    context.repo_root.join(&file.workspace_path)
+                        == context.repo_root.join(&entry.path)
+                })
             })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
@@ -1097,6 +1187,8 @@ fn rollback_unbound_worktree(
     carried: &[CarriedWorktreeFile],
     conflict_path: &Path,
     previous_conflicts: Option<&[u8]>,
+    pending_path: &Path,
+    previous_pending: Option<&[u8]>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     if let Err(error) = context.repository.checkout_detached(old_head) {
@@ -1105,6 +1197,9 @@ fn rollback_unbound_worktree(
     errors.extend(restore_carried_files(context, carried));
     if let Err(error) = restore_optional_file(conflict_path, previous_conflicts) {
         errors.push(format!("restoring conflict sidecar failed: {error}"));
+    }
+    if let Err(error) = restore_optional_file(pending_path, previous_pending) {
+        errors.push(format!("restoring pending sidecar failed: {error}"));
     }
     errors
 }
@@ -1222,7 +1317,7 @@ fn push_core(
             });
         }
         run_pre_push_guard(context, &target, None, hook_journal)?;
-        push_ref(context, &target, false)?;
+        push_ref(context, &target, None)?;
         stream::record_published(
             context,
             timestamp,
@@ -1295,7 +1390,8 @@ fn push_core(
     }
     if action != "up-to-date" {
         run_pre_push_guard(context, &target, Some(remote_tip), hook_journal)?;
-        push_ref(context, &target, action == "force-with-lease")?;
+        let lease = (action == "force-with-lease").then_some(remote_tip);
+        push_ref(context, &target, lease)?;
     }
     stream::record_published(
         context,
@@ -1449,16 +1545,24 @@ fn fetch_branch(
 fn push_ref(
     context: &WorkspaceContext,
     target: &StreamTarget,
-    force: bool,
+    lease: Option<Oid>,
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    let prefix = if force { "+" } else { "" };
+    let prefix = if lease.is_some() { "+" } else { "" };
     let refspec = format!("{prefix}{}:refs/heads/{}", target.source_ref, target.branch);
-    context
-        .repository
-        .push_remote(&target.remote, &[refspec.as_str()])
-        .map_err(git_error)
+    match lease {
+        Some(expected) => context.repository.push_remote_with_lease(
+            &target.remote,
+            &[refspec.as_str()],
+            &format!("refs/heads/{}", target.branch),
+            expected,
+        ),
+        None => context
+            .repository
+            .push_remote(&target.remote, &[refspec.as_str()]),
+    }
+    .map_err(git_error)
 }
 
 fn run_pre_push_guard(
@@ -1624,25 +1728,27 @@ fn merge_remote(
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     sidecar::write_json_atomic(&transaction_path, &transaction)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    for write in &result.writes {
-        merge::materialize_write(
-            &context.repo_root,
-            &write.path,
-            write.bytes.as_deref(),
-            write.mode,
-        )
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    }
-    for conflict in &result.conflicts {
-        merge::materialize_write(
-            &context.repo_root,
-            &conflict.path,
-            Some(&conflict.marker_bytes),
-            conflict.ours.mode.or(conflict.theirs.mode),
-        )
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    }
+    // Clean merges belong to checkout, which publishes the canonical index and
+    // checkout-form worktree together. Prewriting can make new paths unselected.
     if !result.conflicts.is_empty() {
+        for write in &result.writes {
+            merge::materialize_write(
+                &context.repo_root,
+                &write.path,
+                write.bytes.as_deref(),
+                write.mode,
+            )
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        }
+        for conflict in &result.conflicts {
+            merge::materialize_write(
+                &context.repo_root,
+                &conflict.path,
+                Some(&conflict.marker_bytes),
+                conflict.ours.mode.or(conflict.theirs.mode),
+            )
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        }
         let conflict_path = paths.conflicts_path(&context.worktree);
         let (mut stored, existed) = conflicts::read_conflict_store(&conflict_path)
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -1926,9 +2032,105 @@ mod tests {
     use serde_json::Value;
     use uuid::Uuid;
 
-    use super::{parse_pull, parse_push, parse_sync};
+    use super::{parse_pull, parse_push, parse_sync, Outcome};
 
     const HTTPS_TEST_HOST: &str = "127.0.0.1";
+
+    fn public_shape_outcome(status: &str, stream: &str) -> Result<Outcome, git2::Error> {
+        Ok(Outcome {
+            status: status.to_owned(),
+            stream: stream.to_owned(),
+            remote: "origin".to_owned(),
+            branch: "topic".to_owned(),
+            target_ref: "refs/heads/topic".to_owned(),
+            ours: Oid::from_str("1111111111111111111111111111111111111111")?,
+            theirs: Some(Oid::from_str("2222222222222222222222222222222222222222")?),
+            ahead: 2,
+            behind: 3,
+            conflicts: 0,
+            action: None,
+        })
+    }
+
+    #[test]
+    fn fetch_only_public_shape_preserves_tip_and_missing_remote_variants() -> Result<(), git2::Error>
+    {
+        let mut outcome = public_shape_outcome("fetched", super::DEFAULT_STREAM)?;
+        let mut expected = serde_json::json!([{
+            "status": "fetched",
+            "remote": "origin",
+            "upstream": "origin/topic",
+            "fetched": "2222222222222222222222222222222222222222",
+            "behind": 3,
+            "worktreeUpdated": false,
+            "published": false,
+        }]);
+        assert_eq!(outcome.pull_value(true), expected);
+
+        outcome.status = "no-remote".to_owned();
+        outcome.theirs = None;
+        outcome.behind = 0;
+        outcome.action = Some("missing".to_owned());
+        expected[0]["status"] = serde_json::json!("up-to-date");
+        expected[0]["fetched"] = Value::Null;
+        expected[0]["behind"] = serde_json::json!(0);
+        assert_eq!(outcome.pull_value(true), expected);
+
+        outcome.action = Some("no-remote".to_owned());
+        assert_eq!(
+            outcome.pull_value(true),
+            serde_json::json!([{
+                "status": "up-to-date",
+                "remote": "origin",
+                "upstream": "origin/topic",
+                "behind": 0,
+                "worktreeUpdated": false,
+                "published": false,
+            }])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn default_fast_forward_public_shape_reports_single_checkout_without_merge(
+    ) -> Result<(), git2::Error> {
+        let outcome = public_shape_outcome("fast-forward", super::DEFAULT_STREAM)?;
+        assert_eq!(
+            outcome.pull_value(false),
+            serde_json::json!([{
+                "status": "fast-forward",
+                "branch": "topic",
+                "remote": "origin",
+                "upstream": "origin/topic",
+                "commit": "1111111111111111111111111111111111111111",
+                "worktree": true,
+                "attempts": 1,
+                "unioned": 0,
+                "combined": 0,
+            }])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn named_publication_public_shape_preserves_binding_and_commit() -> Result<(), git2::Error> {
+        let outcome = public_shape_outcome("published", "topic-stream")?;
+        assert_eq!(
+            outcome.push_value(),
+            serde_json::json!([{
+                "status": "published",
+                "stream": "topic-stream",
+                "branch": "topic",
+                "remote": "origin",
+                "upstream": "origin/topic",
+                "commit": "1111111111111111111111111111111111111111",
+            }])
+        );
+        assert_eq!(outcome.pull_value(false), outcome.value());
+        let default = public_shape_outcome("published", super::DEFAULT_STREAM)?;
+        assert_eq!(default.push_value(), default.value());
+        Ok(())
+    }
 
     struct TempRepository(PathBuf);
 
@@ -2182,6 +2384,70 @@ mod tests {
     }
 
     #[test]
+    fn carried_pending_publication_rolls_back_when_stream_ref_is_locked(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (temporary, bare, client, root) = push_block_fixture()?;
+        let other = Repository::clone(
+            bare.path().to_str().ok_or("carried rollback remote")?,
+            temporary.path().join("other"),
+        )?;
+        policy_cli(&root, &["stream", "create", "topic"])?;
+        fs::write(root.join("README.md"), "carried work\n")?;
+        policy_cli(&root, &["assign", "-c", "default", "README.md"])?;
+        commit_file(&other, "README.md", "incoming work\n", "advance default");
+        push_branch(&other, "main");
+
+        let paths = crate::workspace_paths::WorkspacePaths::from_repo_root(&root);
+        let context = crate::workspace_init::cli_workspace(&root, "rollback-snapshot")?;
+        let pending_path = context.store.pending_path();
+        let conflicts_path = paths.conflicts_path(&context.worktree);
+        let pending = fs::read(&pending_path)?;
+        let conflicts = super::read_optional_file(&conflicts_path)?;
+        let head = client.head()?.target();
+        let index_entries = || -> Result<Vec<_>, git2::Error> {
+            let mut index = client.index()?;
+            index.read(true)?;
+            Ok(index
+                .iter()
+                .map(|entry| (entry.path, entry.id, entry.mode))
+                .collect())
+        };
+        let index = index_entries()?;
+        let reference = "refs/sd/streams/topic";
+        let tip = policy_tip(&client, reference)?;
+        let reference_lease = client
+            .path()
+            .join("refs")
+            .join("sd")
+            .join("streams")
+            .join("topic.lock");
+        fs::write(&reference_lease, b"foreign reference lease")?;
+
+        let output = crate::render_at(&root, ["pull", "-f"]);
+        assert_eq!(
+            output.exit_code,
+            crate::COMMAND_ERROR_EXIT_CODE,
+            "{}",
+            output.stdout
+        );
+        assert!(
+            output
+                .stdout
+                .contains("could not update the named-stream reference after rebase"),
+            "{}",
+            output.stdout
+        );
+        assert_eq!(fs::read(&pending_path)?, pending);
+        assert_eq!(super::read_optional_file(&conflicts_path)?, conflicts);
+        assert_eq!(client.head()?.target(), head);
+        assert_eq!(policy_tip(&client, reference)?, tip);
+        assert_eq!(index_entries()?, index);
+        assert_eq!(fs::read(root.join("README.md"))?, b"carried work\n");
+        assert_eq!(fs::read(&reference_lease)?, b"foreign reference lease");
+        Ok(())
+    }
+
+    #[test]
     fn commit_block_refuses_named_rebase_before_carried_work_changes(
     ) -> Result<(), Box<dyn std::error::Error>> {
         for diverged in [false, true] {
@@ -2393,8 +2659,8 @@ mod tests {
             lease_allowed: true,
         };
         policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
-        for force in [false, true] {
-            let error = super::push_ref(&context, &target, force)
+        for lease in [None, Some(remote)] {
+            let error = super::push_ref(&context, &target, lease)
                 .expect_err("transport must recheck policy");
             assert!(error.to_string().contains("push.blocked=true"));
             assert_eq!(policy_tip(&bare, "refs/heads/main")?, remote);
@@ -2439,6 +2705,7 @@ mod tests {
         Accept,
         Reject,
         Redirect,
+        RejectUpdate,
     }
 
     impl HttpsGitServer {
@@ -2719,7 +2986,16 @@ mod tests {
             ("POST", "/remote.git/git-receive-pack", "") => (
                 200,
                 "application/x-git-receive-pack-result",
-                receive_pack(&repository, &body),
+                if matches!(auth_behavior, HttpsAuthBehavior::RejectUpdate) {
+                    let mut response = pkt_line(b"unpack ok\n");
+                    response.extend_from_slice(&pkt_line(
+                        b"ng refs/heads/main owned receive refusal\n",
+                    ));
+                    response.extend_from_slice(b"0000");
+                    response
+                } else {
+                    receive_pack(&repository, &body)
+                },
             ),
             _ => (404, "text/plain", Vec::new()),
         };
@@ -2962,6 +3238,25 @@ mod tests {
         authenticated_https_transfer(true, "Basic realm=\"GitHub\"")
     }
 
+    #[test]
+    fn native_https_push_reports_receive_rejection(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for challenge in [
+            "Basic realm=\"GitHub\"",
+            "Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\"",
+        ] {
+            authenticated_https_transfer_case(
+                true,
+                challenge,
+                HttpsAuthBehavior::RejectUpdate,
+                true,
+                true,
+                Some("rejected: owned receive refusal"),
+            )?;
+        }
+        Ok(())
+    }
+
     fn authenticated_https_transfer(
         push: bool,
         challenge: &'static str,
@@ -3126,7 +3421,12 @@ mod tests {
                 "expected {expected_error}: {error}; counts: {counts:?}"
             );
             if valid_certificate && supply_credentials {
-                assert_eq!(counts.authenticated_requests, 1);
+                if matches!(auth_behavior, HttpsAuthBehavior::RejectUpdate) {
+                    assert!(counts.authenticated_requests > 0);
+                    assert_eq!(counts.receive_pack, 1);
+                } else {
+                    assert_eq!(counts.authenticated_requests, 1);
+                }
             }
             let unchanged = if push {
                 bare.find_reference("refs/heads/main")?.target()
@@ -3377,13 +3677,15 @@ mod tests {
     }
 
     #[test]
-    fn native_remote_sync_covers_stream_publish_fast_forward_merge_and_conflict() {
+    fn native_remote_sync_covers_stream_publish_fast_forward_merge_and_conflict(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let temporary = TempRepository::new();
         let bare_path = temporary.path().join("remote.git");
         let client_path = temporary.path().join("client");
         let other_path = temporary.path().join("other");
         let bare = Repository::init_bare(&bare_path).expect("initialize bare remote");
         let mut client = init_repository(&client_path);
+        client.config()?.set_bool("core.autocrlf", true)?;
         client
             .remote("origin", bare_path.to_str().expect("bare remote path"))
             .expect("configure client origin");
@@ -3438,8 +3740,58 @@ mod tests {
         commit_file(&client, "local.txt", "local\n", "local divergence");
         commit_file(&other, "remote-2.txt", "remote-2\n", "remote divergence");
         push_branch(&other, "main");
+        let preserved_worktree = ["README.md", "local.txt", "remote.txt"]
+            .into_iter()
+            .map(|path| fs::read(client_path.join(path)).map(|bytes| (path, bytes)))
+            .collect::<Result<Vec<_>, _>>()?;
         let merged = super::run("pull", &[], &client_path).expect("merge clean divergence");
         assert_eq!(status(&merged), "merged");
+        let merged_repository = Repository::open(&client_path)?;
+        let merged_tip = merged_repository
+            .head()?
+            .target()
+            .ok_or("merged HEAD must have a target")?;
+        let merged_tree = merged_repository.head()?.peel_to_tree()?;
+        let mut merged_index = merged_repository.index()?;
+        merged_index.read(true)?;
+        let expected_entries = merged_tree
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name_bytes().to_vec(),
+                    (entry.id(), entry.filemode() as u32),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let index_entries = merged_index
+            .iter()
+            .map(|entry| (entry.path, (entry.id, entry.mode)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            index_entries, expected_entries,
+            "merge publishes its canonical tree to the index"
+        );
+        assert_eq!(merged_index.write_tree()?, merged_tree.id());
+        for (path, expected) in preserved_worktree {
+            assert_eq!(fs::read(client_path.join(path))?, expected);
+        }
+        let incoming = merged_tree.get_path(Path::new("remote-2.txt"))?;
+        assert_eq!(
+            merged_repository.find_blob(incoming.id())?.content(),
+            b"remote-2\n"
+        );
+        assert_eq!(fs::read(client_path.join("remote-2.txt"))?, b"remote-2\r\n");
+        for path in expected_entries.keys() {
+            assert_eq!(
+                merged_repository.status_file(Path::new(std::str::from_utf8(path)?))?,
+                git2::Status::CURRENT
+            );
+        }
+        let repeated_pull = super::run("pull", &[], &client_path)?;
+        assert_eq!(status(&repeated_pull), "ahead");
+        let context = crate::workspace_init::cli_workspace(&client_path, "verify-merge")?;
+        let paths = crate::workspace_paths::WorkspacePaths::from_repo_root(&client_path);
+        assert_eq!(context.repository.head_commit()?, merged_tip);
         assert_eq!(
             client
                 .head()
@@ -3451,11 +3803,38 @@ mod tests {
         );
 
         client = Repository::open(&client_path).expect("refresh client after merge");
-        commit_file(&client, "conflict.txt", "local\n", "local conflict");
-        commit_file(&other, "conflict.txt", "remote\n", "remote conflict");
+        let local_tip = commit_file(&client, "conflict.txt", "local\n", "local conflict");
+        let remote_tip = commit_file(&other, "conflict.txt", "remote\n", "remote conflict");
         push_branch(&other, "main");
         let conflicted = super::run("pull", &[], &client_path).expect("record merge conflict");
         assert_eq!(status(&conflicted), "conflicted");
+        assert_eq!(client.head()?.target(), Some(local_tip));
+        let (store, _) =
+            crate::conflicts::read_conflict_store(&paths.conflicts_path(&context.worktree))?;
+        assert_eq!(store.conflicts.len(), 1);
+        let conflict = &store.conflicts[0];
+        assert_eq!(conflict.path, "conflict.txt");
+        assert_eq!(
+            conflict.ours,
+            Some(crate::conflicts::encode_base64(b"local\n"))
+        );
+        assert_eq!(
+            conflict.theirs,
+            Some(crate::conflicts::encode_base64(b"remote\n"))
+        );
+        assert_eq!(conflict.view_flushed, Some(true));
+        assert_eq!(
+            fs::read(client_path.join("conflict.txt"))?,
+            b"<<<<<<< current\nlocal\n=======\nremote\n>>>>>>> incoming\n"
+        );
+        let transaction: crate::merge::MergeTransaction =
+            serde_json::from_slice(&fs::read(paths.merge_transaction_path(&context.worktree))?)?;
+        assert_eq!(transaction.origin, "remote-pull");
+        assert_eq!(transaction.target_ref, "refs/heads/main");
+        assert_eq!(transaction.current_commit, local_tip.to_string());
+        assert_eq!(transaction.incoming_commit, remote_tip.to_string());
+        assert_eq!(transaction.conflict_paths, ["conflict.txt"]);
+        Ok(())
     }
 
     #[test]

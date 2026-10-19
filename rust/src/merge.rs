@@ -555,8 +555,11 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .require_commit_allowed()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     replay_clean_transaction(context, &transaction)?;
-    if transaction.origin == "remote-pull" {
-        stage_resolved_remote_pull(context, &transaction)?;
+    if matches!(
+        transaction.origin.as_str(),
+        "remote-pull" | "sidequest-refresh"
+    ) {
+        stage_resolved_transaction(context, &transaction)?;
     }
 
     let current = parse_oid(&transaction.current_commit, "current merge commit")?;
@@ -575,7 +578,18 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .repository
         .write_tree()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let signature = configured_signature(context)?;
+    let signature = if transaction.origin == "sidequest-refresh" {
+        let home = crate::config::platform_home_dir()
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        let workspace_dir = context.store.workspace_root();
+        let workspace_root = workspace_dir.parent().ok_or_else(|| {
+            MergeError::Failed("sidequest workspace directory has no repository parent".to_owned())
+        })?;
+        crate::sidequest_fold::current_signature(&home, workspace_root, &context.repo_root)
+            .map_err(|error| MergeError::Failed(error.to_string()))?
+    } else {
+        configured_signature(context)?
+    };
     let message = if transaction.origin == "sidequest-refresh" {
         transaction
             .sidequest_name
@@ -1069,7 +1083,7 @@ fn signature_config(context: &WorkspaceContext, key: &str) -> Result<String, Mer
         .ok_or_else(|| MergeError::Failed(format!("repository {key} is not configured")))
 }
 
-fn stage_resolved_remote_pull(
+fn stage_resolved_transaction(
     context: &WorkspaceContext,
     transaction: &MergeTransaction,
 ) -> Result<(), MergeError> {

@@ -295,7 +295,7 @@
       "path": [
         "vdiff"
       ],
-      "help": "Usage: sd vdiff [options] [target]\n\nOpen, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for\nthe commit-history pane.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max submitted commits to list in the history pane (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -o <file>    write a self-contained HTML artifact and exit\n  -w           serve the live visual diff without opening an app window\n  -h           display help for command\n",
+      "help": "Usage: sd vdiff [options] [target]\n\nOpen or serve the visual diff viewer for live, captured JSON, or DPK inputs.\nUse `sd vdiff ...` for the commit-history pane.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max submitted commits to list in the history pane (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -w           serve the live visual diff without opening an app window\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "target",

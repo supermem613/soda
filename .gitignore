@@ -1,5 +1,7 @@
 node_modules/
 dist/
+!rust/tests/fixtures/typescript-oracle/*/dist/
+!rust/tests/fixtures/typescript-oracle/*/dist/**
 coverage/
 test-results/
 .sd/

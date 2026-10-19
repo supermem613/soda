@@ -60,6 +60,16 @@ rule is in §11.
 
 ## 2. One chokepoint, no exceptions
 
+Remote success records are command-specific. Fetch-only `sd pull -e` reports
+`status`, `remote`, `upstream`, `fetched`, `behind`, `worktreeUpdated: false`,
+and `published: false`. A missing remote branch has `fetched: null` and
+`status: "up-to-date"`. If no remote is configured, the record omits `fetched`.
+A default-stream fast-forward reports `status`, `branch`, `remote`, `upstream`,
+`commit`, `worktree`, `attempts`, `unioned`, and `combined`. The native
+single-CAS/checkout path reports one attempt and zero merge-plan path counts.
+A successful named-stream publication reports `status`, `stream`, `branch`,
+`remote`, `upstream`, and `commit`. These shapes do not depend on the transport.
+
 Staged-index submit refusals keep the existing error text and carry an actionable
 `hint` to run `sd doctor fix`, rather than a generic usage hint. `status` retains
 `diagnostics: string[]` and adds staged-path guidance. Doctor emits flat issue
@@ -160,8 +170,11 @@ Examples in-tree:
 the detached worker is ready and emits one record with `url`, `window`,
 `sessionId`, `workerPid`, `logPath`, and `sessionPath`. It does not emit
 `recordCount` in live worker mode because the worker computes and serves diff
-data lazily through the browser endpoints. Static `-o` and captured input
-modes may still report `recordCount` because they already have the bundle.
+data lazily through the browser endpoints. Captured input modes may still report
+`recordCount` because they already have the bundle. Static HTML export with
+`sd vdiff -o <file>` is retired as an approved compatibility departure from the
+immutable reference, not a parity claim; migrate to captured `sd diff` JSON
+with `sd vdiff -p <file>` or `-i`, or open a DPK input directly in the viewer.
 
 A flat `ResultSet` (one record per row) renders to the **List** shape and is the
 right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**

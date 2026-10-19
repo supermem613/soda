@@ -818,12 +818,14 @@ mod tests {
                 state_hash: "recorded-after".to_owned(),
             },
             worktree_extra: None,
+            extra: Default::default(),
             stash: None,
         };
         write_history(
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: Default::default(),
                 undo: vec![operation],
                 redo: Vec::new(),
                 stashes: None,
@@ -980,12 +982,14 @@ mod tests {
                 state_hash: "recorded-after".to_owned(),
             },
             worktree_extra: None,
+            extra: Default::default(),
             stash: None,
         };
         write_history(
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: Default::default(),
                 undo: vec![operation],
                 redo: Vec::new(),
                 stashes: None,
@@ -1157,6 +1161,7 @@ mod tests {
             &failure_history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: Default::default(),
                 undo: vec![UndoOperation {
                     event_id: "event-failure".to_owned(),
                     command: "edit".to_owned(),
@@ -1178,6 +1183,7 @@ mod tests {
                         state_hash: "recorded-after".to_owned(),
                     },
                     worktree_extra: None,
+                    extra: Default::default(),
                     stash: None,
                 }],
                 redo: Vec::new(),
@@ -1274,12 +1280,14 @@ mod tests {
             before: snapshot_ref.clone(),
             after: snapshot_ref,
             worktree_extra: None,
+            extra: Default::default(),
             stash: None,
         };
         write_history(
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: Default::default(),
                 undo: vec![operation.clone()],
                 redo: Vec::new(),
                 stashes: None,

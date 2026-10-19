@@ -628,7 +628,7 @@ fn cli_workspace_impl(
             .reconcile(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
-    crate::interlock::install_git_interlock(&repo_root).map_err(|error| {
+    crate::interlock::ensure_git_interlock(&repo_root).map_err(|error| {
         WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}"))
     })?;
     Ok(WorkspaceContext {
@@ -992,6 +992,38 @@ fn create_layout(paths: &WorkspacePaths, worktree_name: &str) -> Result<(), Work
     create_directory(paths.root())?;
     create_directory(&paths.worktree_dir(worktree_name))?;
     create_directory(&paths.shelves_root())?;
+    let guard_dir = paths.unsubmit_guard_dir();
+    create_directory(&guard_dir)?;
+    // Both runtimes retain this sentinel after releasing the unsubmit lease.
+    // Prepare it with the layout so the first other-runtime read need not add it.
+    let sentinel = guard_dir.join(".lock");
+    let prepared = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sentinel)
+    {
+        Ok(_) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            fs::symlink_metadata(&sentinel).and_then(|metadata| {
+                if metadata.is_file() && !metadata.file_type().is_symlink() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unsubmit guard sentinel is not a regular file",
+                    ))
+                }
+            })
+        }
+        Err(source) => Err(source),
+    };
+    prepared.map_err(|source| {
+        WorkspaceInitError::Filesystem(FilesystemError {
+            operation: "prepare shared unsubmit guard".to_owned(),
+            path: sentinel,
+            source,
+        })
+    })?;
     Ok(())
 }
 
@@ -1315,6 +1347,33 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.path).required("remove test repository");
         }
+    }
+
+    #[test]
+    fn initialization_prepares_shared_unsubmit_guard_without_replacing_state() {
+        let repository = TestRepository::new("shared-unsubmit-guard");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize interoperable layout");
+        let paths = super::WorkspacePaths::from_repo_root(repository.path());
+        let guard = paths.unsubmit_guard_dir();
+        let sentinel = guard.join(".lock");
+        assert_eq!(
+            fs::read(&sentinel).required("read shared guard sentinel"),
+            b""
+        );
+        fs::write(&sentinel, b"existing sentinel").required("preserve existing sentinel contents");
+        fs::create_dir(guard.join(".lock.lock")).required("create live foreign lease");
+        fs::write(guard.join(".lock.lock").join("owner"), b"foreign-owner")
+            .required("record foreign ownership");
+        initialize(repository.path(), "2026-01-03T03:04:05.000Z").required("reuse existing layout");
+        assert_eq!(
+            fs::read(&sentinel).required("read retained sentinel"),
+            b"existing sentinel"
+        );
+        assert_eq!(
+            fs::read(guard.join(".lock.lock").join("owner")).required("read retained owner"),
+            b"foreign-owner"
+        );
     }
 
     #[test]

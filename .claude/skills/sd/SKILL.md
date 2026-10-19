@@ -22,38 +22,6 @@ the prior hooks path when the live generation still matches, otherwise retains
 the current path, and removes the repo `.sd/` workspace so the checkout returns
 to plain Git.
 
-An existing managed installation with missing original provenance cannot be safely repaired by recapturing the current `core.hooksPath`, which may name a managed dispatcher rather than the original user policy. `sd hooks status` and normal installation refuse this state. `sd doctor` reports missing or invalid provenance and managed-prior cycles without changing hooks or Git config, and lists affected worktrees. Restore intact original provenance if it is available.
-
-If the original record is unavailable, explicitly select an existing user-hook
-directory: `sd doctor fix -p <user-hook-directory> -o <new-external-backup.zip>`.
-Both options require `fix` and must be supplied together. This invocation repairs
-hooks only and captures a new baseline, not fabricated original history.
-It discovers all shared worktrees, acquires pending and hook leases, streams a
-new external ZIP, verifies its manifest and payload hashes, and rechecks source
-state before surgical hook/config repair. It preserves user hooks, pending
-work, named changelists, source files, index state, HEADs, refs, and bindings.
-It refuses unsafe baselines or backup paths, an existing output file, missing
-declared payloads, and busy leases. The backup parent must exist.
-Enabled worktree-specific hook overrides or configuration includes are refused
-before mutation. Their separate policy is preserved.
-
-Read the `git-interlock` record in the normal `data` array. Successful recovery
-reports `action: "repaired"`, `baseline`, `backup`, affected `worktrees`,
-and `protected`/`verified` true. Failure exits 1 and reports retained backup
-and remaining steps. Inspect partial repairs before retrying with a new output
-file. Matching authenticated fresh baselines keep protection enabled across
-worktree context changes, even when shared config selects another managed
-dispatcher. Recovery does not run hooks, commit, push, install, or release.
-Do not disable hooks, edit tokens, guess the original policy, or delete `.sd`.
-
-If copied hook provenance names another repository, normal commands reject it.
-Use `sd hooks rebind -o <external-backup-file>` only after checking the recorded
-repository and prior hooks. It requires authenticated native or legacy metadata,
-healthy enabled current managed hooks, and a consistent prior pointer. It saves
-exact original bytes to a new file outside both repositories and Git metadata
-before rebinding. It preserves hook protection and the configured prior-hook
-location. Do not disable hooks or edit restoration tokens to get past admission.
-
 The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
 `sd init`, `sd clone`, and `sd connect` (or `sd doctor fix`), which all route
 through the shared `initializeOrAdopt` primitive. Every other command requires an
@@ -71,7 +39,7 @@ A skill that runs in many repos cannot assume soda. Outside an adopted repo only
 `sd status` works; every other verb exits 1. Instead of probing by hand, run:
 
 ```
-soda-vcs-mode [--cwd <path>]
+node C:/Users/marcusm/.copilot/skills/sd/scripts/vcs-mode.mjs [--cwd <path>]
 ```
 
 It prints JSON with `mode` (`soda` or `git`), the repo facts from `sd status`
@@ -90,10 +58,9 @@ Soda has no staging step: changed files are already opened into a changelist, so
 `git credential fill` is authentication, not version control, and has no `sd`
 equivalent; skills keep it as git in both modes.
 
-Install the Rust-native resolver from the Soda workspace with
-`cargo install --path xtask --locked --bin soda-vcs-mode`. Run its tests with
-`cargo test --package xtask`. Use `--sd <native-sd>` to select an explicit
-native binary instead of the workspace release or debug binary.
+`scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
+through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
+directory.
 
 ## Review control plane (`sd review`)
 
@@ -335,9 +302,9 @@ For sidequest discovery and review, use the built-in sidequest workflow:
 - Finish runs from the origin worktree or from inside the sidequest; batch a whole repo with
   `sd sidequest finish -a` or `sd sidequest finish -o <id>` (co-based entries are
   auto-refreshed; a conflicting refresh yields a `needs-refresh` receipt and the batch continues).
-- Run `cargo xtask ci` manually before a native sidequest fold. The native core cannot
-  launch configured finish-check processes and blocks a required process. `--force`
-  records a bypass, not a passing check. See [Sidequest finish workflow](references/sidequest/finish.md).
+- Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
+  the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
+  records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).
 - When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
   created for that sidequest. Never claim a sidequest is finished from an in-flight
   Atrium operation, a submitted sidequest commit, or a clean `sd status` alone. First inspect
@@ -352,27 +319,16 @@ For read-only archaeology on any commit by SHA, see
 
 ## Pack / apply / rewind — the soda-native moves git lacks
 
-A DPK pack is a portable `.dpk` snapshot of a changelist or a sidequest's net changes. It lives outside the
+A DPK pack is a portable `.dpk` snapshot of a changelist. It lives outside the
 branch, so checkpointing, rewinding, or shipping an approach never rewrites
 commits.
 
 | Goal | Command |
 | --- | --- |
 | Checkpoint the current step | `sd pack default -o ~/.sd/steps/<proj>/NN-step.dpk` |
-| Back up an active sidequest | `sd pack -s <name> -o <external-file.dpk>` |
-| Back up the current registered child | `sd pack -s . -o <external-file.dpk>` |
 | Unpack / apply a snapshot | `sd apply -f <step.dpk>` |
 | Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
 | Back up / ship a step to another machine | copy the `.dpk`, then `sd apply` it there |
-
-Sidequest export includes submitted changes, all pending changelists, and raw
-nonignored edits, with one net record per path. It preserves source HEAD, refs,
-index, pending state, and chunk ownership. Use a new output file in an existing
-directory outside all source worktrees and Git metadata. Restore with ordinary
-`sd apply` at the reported base with matching checkout bytes. This does not
-back up history, ignored untracked files, ownership, shelves, undo, or modes.
-Unsupported changes and detected capture races fail explicitly. DPKs have no
-100-file limit; version-7 archives need an upgraded reader.
 
 ## Stacked changes — one changelist per step
 

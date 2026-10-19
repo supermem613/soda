@@ -86,6 +86,7 @@ fn main() -> ExitCode {
         return write_cli_output(render(args), write_to_stderr);
     }
     if args.first().is_some_and(|command| command == "vdiff")
+        && !soda_rs::review_vdiff::is_static_export_request(&args[1..])
         && args[1..].iter().any(|argument| argument == "-i")
     {
         return run_vdiff_stdin(&args[1..]);

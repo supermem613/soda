@@ -206,6 +206,12 @@ working-tree merge cannot express without false conflicts.
 | `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream, or protected `--force-with-lease` publish after a published named stream is rewritten. Fails loudly when the upstream advanced. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ Reconciles and publishes the attached default stream in one step, with a contention-retried compare-and-swap. |
 
+Native force-with-lease publication checks the fetched remote OID again during
+push negotiation, before sending the update. A competing update between fetch
+and push is retained. Native push also checks each receive-pack reference status:
+a server rejection is an error, not a successful publication. Stream publication
+metadata is updated only after the server accepts the push.
+
 The union is the point. When several agents or machines append to the same file
 on the same branch (the eidos `REPO_NOT_READY` race), git pull/push reports a
 textual conflict and stalls. `sd pull` / `sd sync` union any file whose merge
@@ -244,6 +250,24 @@ no longer carries any revspec form. See the design note at the end of this file.
 | `git grep` | `git grep` | 🔁 raw git. |
 | `git bisect` | `git bisect` | 🔁 raw git. |
 | `git reflog` | `git reflog` | 🔁 raw git. |
+
+`history` shows the current stream first and defaults to 25 submitted changes
+from HEAD. `-m` changes that tail limit, including zero. Submitted dates retain
+the author offset. The default stack uses the recorded default branch and its
+cached Soda binding before Git upstream. Named stacks use their authoritative
+stream refs, explicit base, cached binding or last-pushed tip before the default
+merge base. Bound named streams retain their remote and PR fields. These
+queries do not fetch or change stream state.
+
+`filelog` defaults to 25 matching revisions per file. Use `-m` to change the
+limit. Ordinary queries accept multiple paths and tracked-file patterns, follow
+renames, and preserve author-date offsets. `-s` selects changes in the count of
+literal, case-sensitive occurrences. `-l` requires one literal HEAD file and a
+positive, one-based inclusive `start,end` range. Native range tracing follows
+the selected lines backwards through edits and renames. Its patches retain the
+whole selected range, including context and missing-final-newline markers.
+Line-history merges retain their actual parents and can have an empty patch.
+`-s` and `-l` cannot be combined.
 
 ## Undo, rewind, and stash
 
@@ -359,12 +383,12 @@ files).
 
 Whenever `sd` restores committed content to the working tree — revert, merge
 path restore, `merge --abort`, resolution take-ref/take-bytes, reconcile clean
-writes, and change apply — it materializes the file through git's own filters,
-not by raw-writing blob bytes. Concretely, it resolves the blob with
-`git cat-file --filters --path=<repo-rel> <sha>` (applying the smudge and EOL
-filters) or, for in-memory content, hashes with `git hash-object -w --path=...`
-and reads it back the same way. The result is byte-for-byte identical to what a
-native `git checkout` of that blob would place on disk.
+writes, and change apply — it uses the native checkout-form reader rather than
+raw-writing blob bytes. Production does not invoke `git cat-file` or
+`git hash-object`. The in-process engine and conversion code apply the selected
+builtin EOL/encoding rules and configured smudge driver. Public readers and SDK
+checkout have separate, tested conversion contracts; they are not one universal
+Git or frozen-TypeScript byte oracle.
 
 Why it matters: on repos with `core.autocrlf`, `.gitattributes` `text`/`eol`
 rules, LFS, or custom clean/smudge filters, the committed blob (clean form) and
@@ -372,6 +396,215 @@ the checked-out file (smudge form) differ. Raw-writing the blob bytes would put
 the file in clean form, so `git status` would report the path as modified even
 though nothing changed. Filter-aware materialization removes that spurious
 "drift".
+
+The native checkout-form APIs and `sd status` support `.gitattributes`
+`working-tree-encoding=UTF-16LE`, `UTF-16BE`, and BOM-bearing `UTF-16`. Encoding
+conversion is strict, and status treats an encoded tracked file as clean only
+when its cleaned form matches the index entry.
+
+The native clean/blob/HEAD conversion APIs also execute configured one-shot
+clean/smudge and process-v2 filters through the owned process boundary.
+Process filters take precedence over one-shot commands. Required failures
+return the driver name, operation and captured diagnostic. Optional failures
+report the diagnostic on stderr and preserve the input at the filter stage.
+Each conversion owns one process; it does not retain a batch process.
+Native status compares configured clean-filter output with the index, so an
+unchanged smudged file is clean. In file mode, `sd revert` discovers local edits
+before selecting file targets and restores files through the checkout-form
+reader. A plain file operand is not treated as a same-named tag. Submitted-change
+handling retains its admission guards without first changing pending discovery
+state. Explicit native `-f` submitted-change handling remains supported.
+The seven SDK adapters cover path checkout, checkout at a revision, branch and
+detached checkout, hard reset, fast-forward merge, and HEAD restore. They use
+target-index attributes for checkout and preserve the native selection and
+rollback contracts. Stage cleaning contracts ident after configured clean
+filters and explicit encoding decode. Combined ident/CRLF/filter checkout and
+stage controls also cover UTF-16LE. Public builtin forms retain literal `$Id$`;
+SDK checkout expands it. This accepted distinction also applies to public DPK
+preimages. It is not permission to admit configured smudge output as a preimage.
+
+Native SDK checkout selection must preserve selected-policy error order.
+For example, an unsupported encoding on an earlier selected file must remain
+the reported error when a later baseline subtree is unavailable. A native
+checkout over all target leaves can fail while building its baseline diff,
+before it sends any `UPDATED` notification. Cancelling the first notification
+does not protect that error order. The SDK now uses one native batch with
+`dry_run_with_notifications()` from the local git2 patch. Native DRY_RUN sends
+action notifications before it stops all writers. If batch selection fails,
+the SDK replays the existing ordered per-leaf selection and policy checks.
+An earlier selected-policy error wins. If replay finds no earlier error, the
+batch error is returned before publication. Selection preserves canonical
+worktree, HEAD, refs, index and ODB state.
+
+`sd materialize` previews automatically discovered edits without saving pending
+state. It retains worktree-form content and sizes but computes `postSha` through
+the complete configured clean-filter pipeline.
+Required clean-filter failures stop materialization without changing user,
+pending, binding, or semantic metadata state.
+`sd assign` uses canonical status to keep an unchanged filtered or encoded file
+from being opened as an edit.
+
+Worktree diff selection compares complete-clean bytes with the requested base
+blob and retains mode-only changes. Inline original content uses HEAD checkout
+form. Ordinary modified-text patch lines use canonical content, matching the
+reference. A required clean-filter failure makes native `sd diff` return an
+explicit error. This is an approved difference from the reference CLI, which
+can report an empty successful diff after that failure.
+
+Pending DPK packages preserve changed facets as raw worktree bytes for adds,
+whole-file edits, and binary edits. Only text edits with chunk ownership
+assignments combine the HEAD worktree form with selected edits and clean the
+result to canonical blob form. Original facets remain canonical HEAD bytes.
+DPK apply accepts an original facet that is canonical HEAD bytes or the exact
+HEAD-tree, `INDEX_ONLY` builtin checkout form. It does not run a configured
+driver to enlarge that accepted set. For an expected-text target whose raw
+bytes classify as binary, an explicit working-tree encoding is decoded before
+text classification. Malformed encoding and decoded binary content still fail.
+Real apply
+discovers local edits first and refuses opened or staged targets, even with
+`-f`. It converts and writes changed payloads in archive order, so filters can
+read files applied by earlier records. A conversion or write failure restores
+the original user-file bytes. Dry-run does not execute smudge filters.
+Shelf restore retains raw changed facets and converts only canonical originals
+through the complete checkout-form reader for comparison and merge. It refuses
+local edits that differ from both HEAD and the shelf, even with `-f`, for edits
+and deletes. One-shot, process-v2 and UTF-16LE/CRLF add/edit roundtrips are covered.
+Ident submit, canonical CLI print and historical pack facets have controls in
+both runtimes, with opposite-runtime apply for plain and UTF-16LE forms. Applied
+bytes use each consumer's own public conversion contract, not SDK ident rules.
+
+### Source-specific differences and remaining acceptance
+
+Explicit direct-use controls pass for pending changes, a named stream and a
+carried conflict written by either runtime and continued by the other. Native
+startup verifies healthy owned managed hooks without requiring provenance
+that the TypeScript no-prior installation never writes. Repair and prior-hook
+restoration remain strict provenance operations. Native carried pull publishes
+absolute owned pending paths while preserving revision identity, timestamps
+and changelist ownership. Failed publication restores prior pending bytes.
+Native layout retains the shared unsubmit lock sentinel before cross-runtime
+reads, preserving existing sentinel and lease ownership. The controls check
+unresolved pack refusal, resolved archive bytes, unaffected pending work,
+protected refs/HEAD/index/worktree/profile/registry state and cleanup. They
+neither normalize revision/time differences nor establish all G13 state families.
+Accepted publication proof485 separately covers published
+`refs/heads/<branch>` PR source refs, preserved ISO binding time, updated ISO
+publication time and last-seen remote tip, explicit target ownership, valid
+extension fields, and subsequent `history stack` consumption in both writer
+directions. The former publication metadata gap is closed within that scope.
+
+The live G13 restart tests use the sealed TypeScript 0.50.4 bundle and the
+current native binary. They cover the original four basic handoffs, both
+same-runtime controls, and journal/revert/undo/redo with continued writes.
+The 12 successful interoperability/control cases retain exact native shelf
+refusal and immediate continued-write checks. Four additional cases use real
+revert records to check unknown history-level and operation-level JSON fields
+through undo, redo and a subsequent mutation in both writer directions and
+both same-runtime controls. Defined history fields still use native validation;
+this does not establish extensions in every nested history schema.
+
+Two separately named known-reference-defect controls cover frozen/frozen and
+native/frozen shelf readers. Each proves successful shelf continuation before
+the terminal local-edit refusal, exact refusal state protection, then exit 2
+with `soda: internal error: soda: unsubmit-guard is locked by another sd operation.`
+and unchanged protected state on the next guarded write. Frozen error handling
+exits inside the guard and leaves its worker lease held. These are defect
+controls, not successful post-refusal interoperability. Frozen-reader continued
+mutation after refusal remains unproved. No lock is removed or bypassed, and
+the sealed reference is unchanged. The captured Rust-only runtime-state replays
+remain separate from this live proof.
+
+The retained 12-case native Git/frozen comparison has four checkout differences.
+`forced-nul-crlf` uses explicit text conversion in native Git: 7 bytes versus
+6 in the frozen reader, which keeps the NUL-bearing input. For
+`automatic-existing-crlf`, native Git preserves mixed existing CRLF: 12 bytes
+versus 13 in the frozen reader. `full-1-73` and `full-11-73` each remain 9290
+native bytes versus 9291 frozen bytes. Their control bytes follow an initial
+printable region beyond the frozen reader's 8000-byte sample. All 12 clean-form
+comparisons match. The comparison PASS does not mean all checkout outputs match.
+The public native index reader's full-buffer/control-byte policy, SDK gix/Git
+classification, and frozen sample-based policy remain separate source oracles.
+
+The mixed directory/file reset fixture checks skip-worktree index behavior
+against native libgit2. Additional controls use real Git-created non-cone
+include/exclude patterns and cone mode with an ordinary index. Both native
+libgit2 and the SDK hard reset materialize all target files and clear skip flags
+in these controls, while preserving an unrelated local file and the pattern
+file. This is not Git-CLI sparse-preserving reset equivalence.
+An actual sparse-directory index contains a `040000 docs/` entry and mandatory
+`sdir` extension. Native libgit2 and Rust refuse it with
+`unsupported mandatory extension: 'sdir'`; index, config, patterns, HEAD, branch,
+selected and protected bytes, and the native sparse listing stay exact.
+Public frozen/native sidequest controls cover both `src` and nested `src/cli`:
+selected and ancestor bytes, complete index identities and skip flags, selected
+`print` content, local-edit protection, origin state, registry ownership and
+cleanup. Rust now accepts the documented nested directory instead of rejecting
+it as a top-level-only path. Both runtimes still report absent skipped files as
+pending deletes in `opened`. That shared discovery behavior remains a product
+limitation, not a successful selected-only discovery control. These bounded
+controls do not establish every sparse pattern or sidequest operation.
+
+Windows real-symlink checkout and stage fixtures report privilege
+1314 on the current host; a capability skip is not real-link proof. Ubuntu WSL
+is present, but direct `cargo --version` fails with `execvpe(cargo): No such file
+or directory`. Unix executable, real-link and G8 runtime proof remains open;
+no tool installation or Unix acceptance is implied.
+
+Q3 measured 13,544 index entries and 256 selected paths: SDK 780.527683 seconds
+versus native 0.592816 seconds. The full-target native-drain candidate was
+rejected because it can hide an earlier selected policy error behind a later
+native tree error. Preserve-current error priority remains the accepted choice.
+The approved local git2 patch and ordered error replay remove per-leaf
+selection from healthy input. The unchanged four-case whole-operation test
+passed all bytes, HEAD, index, ODB and cleanup assertions on October 19, 2026:
+
+| Source files / selected | Native seconds | SDK seconds | SDK/native |
+| --- | ---: | ---: | ---: |
+| 512 / 64 | 0.104091 | 0.774638 | 7.44 |
+| 2,048 / 64 | 0.105366 | 1.359412 | 12.90 |
+| 2,048 / 256 | 0.406713 | 4.337036 | 10.66 |
+| 13,543 / 256 | 0.545835 | 14.938396 | 27.37 |
+
+Each index also contains `.gitattributes`. The largest SDK case is 52.25 times
+faster than the retained 780.527683-second RED measurement, but remains 27.37
+times slower than native in this run. The test has no numeric timing assertion.
+State PASS alone is not speed acceptance. In POR decision539, Marcus Markiewicz
+(marcusm) explicitly accepted SDK 14.938396 seconds versus native 0.545835
+seconds on 13,544 index entries / 256 selected paths as a documented local
+performance limit and approved proceeding to remaining local verification.
+This is not native parity, a numeric SLA, or a waiver of any other limitation.
+
+A subsequent trial omitted per-entry literal pathspecs only for full-root
+selection. Entry validation, empty-target handling, nonempty literal scope and
+ordered error replay stayed unchanged. The unchanged whole-operation test
+again passed all state assertions and eight fixture cleanups:
+
+| Source files / selected | Native seconds | Trial SDK seconds | SDK/native | SDK seconds versus preceding run |
+| --- | ---: | ---: | ---: | ---: |
+| 512 / 64 | 0.098172 | 0.751140 | 7.65 | -0.023498 |
+| 2,048 / 64 | 0.111692 | 1.259925 | 11.28 | -0.099487 |
+| 2,048 / 256 | 0.415988 | 4.813819 | 11.57 | +0.476783 |
+| 13,543 / 256 | 0.637828 | 16.458194 | 25.80 | +1.519798 |
+
+This trial did not improve either 256-selected case. The largest SDK time rose
+10.17 percent from 14.938396 seconds. A lower SDK/native ratio does not establish
+a lower SDK time. The trial was removed and the preceding engine restored
+exactly. The redundant-root-pathspec explanation did not produce the required
+measured improvement. Do not repeat this correction without a changed
+hypothesis. Decision539 accepts the preceding restored implementation's measured
+local performance limit, not this rejected trial.
+
+The current checker still reports **169 support / 7 DPK / 0 engine**, not a clean
+semantic result. That count is scoped to `tests/support/dpk_sidequest.rs`,
+`src/dpk_ops.rs`, and `src/git_engine.rs`, respectively, not all test support.
+Accepted497 whole-`src` baseline checking passes with zero unbaselined findings
+and zero stale entries against the unchanged 852-row baseline. It is not a
+debt-free semantic gate. The exact three-file current check exits 1 with 176
+`no-unchecked-failure` diagnostics. Current whole-`src` baseline checking also
+passes without changing that baseline. The historical 331 whole-support-directory
+measurement has a different scope and was not repeated. The integrated gate remains blocked on these campaign
+residuals and the durable-state obligations in
+[`REPLACEMENT-CONTRACT.md`](./REPLACEMENT-CONTRACT.md).
 
 Deliberately kept raw (never re-filtered): conflict markers, rollback/backup
 snapshots, and worktree-form captures such as shelve content. These are not
@@ -388,7 +621,7 @@ mean the content matches even when the raw on-disk bytes differ by EOL.
 Materialization is the write half of one rule; this is the read half. Whenever
 `sd` reads HEAD in order to compare it against the working tree, or to rebuild
 content by combining it with working-tree bytes, it reads through the same
-filters: `readHeadWorktreeForm` resolves the path's HEAD blob and returns it in
+filters: `read_head_worktree_form` resolves the path's HEAD blob and returns it in
 checkout form. Reading the raw blob instead pairs clean-form bytes with
 smudge-form bytes, and on an `core.autocrlf`, LFS or custom-filter repo every
 line then compares as changed.
@@ -405,15 +638,15 @@ Which form a consumer needs is decided by the consumer, not by the reader:
 - Chunk alignment, chunk rebuilds, and any comparison against the working tree
   use **checkout form**.
 - Content that must round-trip through git as a stored object — pack facets,
-  committed blobs, and anything handed to `writeWorktreeFiltered` as raw bytes —
-  uses **blob form**. `blobForm` converts checkout-form content back.
+  committed blobs, and canonical inputs to `write_worktree_filtered` —
+  uses **blob form**. `clean_worktree_form` converts checkout-form content back.
 - Published blob identifiers stay blob-form ids, so they still match
   `git rev-parse HEAD:<rel>` and `git hash-object --path=<rel>`.
 
-`readHeadBlob` remains for consumers that genuinely want stored blob form. A
-guard test (`test/unit/no-mixed-head-form.test.ts`) lists every raw HEAD read in
-the tree and fails on a new one that is not classified, so the choice stays
-deliberate.
+`read_head_blob` remains for consumers that need stored blob form. Rust semantic
+checks and focused consumer tests guard this distinction. The retained
+TypeScript mixed-form test is historical reference evidence, not a production
+runtime check or proof that all current semantic findings are clean.
 
 ## Staged-index diagnostics
 
@@ -449,7 +682,9 @@ content-preserving because the two forms are equal after filters, and only paths
 with an empty `git diff HEAD` are ever touched, so a genuine local edit is never
 discarded and a real obstruction still fails loudly with git's own message.
 
-`sd doctor` reports phantom-dirty paths as a `phantom-dirty` check, and
+`sd doctor` uses raw libgit2 status to find stale index stat data even when
+ordinary Soda status correctly treats the filtered content as clean.
+It reports these paths as a `phantom-dirty` check, and
 `sd doctor fix` refreshes their cached index stat data without rewriting file
 bytes. It verifies that the refreshed blob and mode still match HEAD and the
 index, then reopens the repository to confirm persisted clean status before

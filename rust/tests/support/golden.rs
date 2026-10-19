@@ -1591,7 +1591,6 @@ const MATCHING_CATALOG: &[&str] = &[
     "status-uninitialized",
     "print-head",
     "files-glob",
-    "help-bare",
     "help-pack",
     "help-apply",
     "help-history",
@@ -1629,7 +1628,6 @@ const MATCHING_CATALOG: &[&str] = &[
     "conflicts-chunks",
     "merge-conflict",
     "resolve-conflict",
-    "vdiff-html",
     "schema-summary",
     "schema-doctor",
     "push-preview",
@@ -1637,7 +1635,16 @@ const MATCHING_CATALOG: &[&str] = &[
     "sync-preview",
 ];
 
-const HISTORICAL_DRIFT: &[(&str, &str)] = &[];
+const HISTORICAL_DRIFT: &[(&str, &str)] = &[
+    (
+        "help-bare",
+        "G11 approved static VDiff export retirement changes the advertised help surface",
+    ),
+    (
+        "vdiff-html",
+        "G11 approved static VDiff export retirement refuses before writing HTML",
+    ),
+];
 
 const EXTRA_GOLDEN_DIRS: &[&str] = &[
     "branch-list",
@@ -1814,6 +1821,14 @@ pub fn assert_matching_catalog() {
 }
 
 pub fn assert_catalog_inventory() {
+    assert_eq!(
+        HISTORICAL_DRIFT
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>(),
+        ["help-bare", "vdiff-html"],
+        "approved G11 retirements retain their immutable historical goldens"
+    );
     assert_eq!(
         MATCHING_CATALOG.len() + HISTORICAL_DRIFT.len(),
         CATALOG.len(),

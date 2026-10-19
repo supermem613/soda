@@ -422,6 +422,13 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
     .expect("serialize combined legacy provenance");
     fs::write(workspace.git_interlock_meta_path(), &metadata)
         .expect("write combined legacy provenance");
+    fs::create_dir_all(workspace.git_interlock_hooks_dir())
+        .expect("create combined managed hook directory");
+    fs::write(
+        workspace.git_interlock_hooks_dir().join("prior.path"),
+        format!("{prior_config}\n"),
+    )
+    .expect("write matching combined prior-hook pointer");
     GitRepository::discover(&fixture.main)
         .expect("discover combined root")
         .set_local_config_value("core.hooksPath", &prior_config)
@@ -478,8 +485,8 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
         &fixture.home,
     )
     .expect("preview combined nested finish");
-    assert_eq!(preview["status"], "planned");
-    assert_eq!(preview["stale"], false);
+    assert_eq!(preview[0]["status"], "planned");
+    assert_eq!(preview[0]["stale"], false);
     assert_eq!(fixture.semantic_snapshot(), before);
     assert_eq!(
         fs::read(workspace.pending_path("main")).expect("read unchanged pending"),
@@ -492,7 +499,7 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
     let main_before = fixture.main_snapshot();
     let receipt =
         run_finish("teams", &fixture.photon, &fixture.home).expect("finish combined nested child");
-    assert_eq!(receipt["status"], "finished");
+    assert_eq!(receipt[0]["status"], "finished");
     assert_eq!(fixture.main_snapshot(), main_before);
     assert_eq!(
         fs::read(fixture.photon.join("teams.txt")).expect("read combined folded content"),
@@ -557,7 +564,7 @@ fn finishes_registered_origin_before_matching_main_branch() {
         fixture.main_snapshot() == main_before,
         "REGISTERED_ORIGIN_PRECEDENCE: finish must preserve main"
     );
-    let merged = Oid::from_str(receipt["mergedCommit"].as_str().expect("merged commit"))
+    let merged = Oid::from_str(receipt[0]["commit"].as_str().expect("merged commit"))
         .expect("parse merged commit");
     assert_eq!(
         fs::read(fixture.photon.join("teams.txt")).expect("folded Teams"),
@@ -617,10 +624,10 @@ fn finishes_nested_origin_preserving_unrelated_work() {
         match result {
             Err(error) => failures.push(format!("{label}: finish failed: {error}")),
             Ok(receipt) => {
-                if receipt["status"] != "finished" {
+                if receipt[0]["status"] != "finished" {
                     failures.push(format!("{label}: unexpected receipt {receipt}"));
                 }
-                let merged = receipt["mergedCommit"]
+                let merged = receipt[0]["commit"]
                     .as_str()
                     .and_then(|value| Oid::from_str(value).ok());
                 if let Some(merged) = merged {
@@ -684,7 +691,7 @@ fn finishes_from_inside_synchronously_materializing_parent() {
     let result = run_finish("teams", &fixture.teams, &fixture.home);
     let mut failures = Vec::new();
     let merged = match result {
-        Ok(receipt) => receipt["mergedCommit"]
+        Ok(receipt) => receipt[0]["commit"]
             .as_str()
             .and_then(|value| Oid::from_str(value).ok()),
         Err(error) => {

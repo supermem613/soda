@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use git2::{DiffFormat, DiffOptions, ErrorCode, Oid, Repository};
+use git2::{DiffFormat, DiffOptions, Oid, Repository};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -129,8 +129,7 @@ fn render_worktree_diff(
             entry,
             record_index,
             &repo_root,
-            &repository,
-            &tree,
+            &discovered,
             patches.get(&entry_key(entry)).map(String::as_str),
             owner,
         )?);
@@ -372,8 +371,7 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
         entry,
         record_index,
         repo_root,
-        &repository,
-        &tree,
+        &discovered,
         patches.get(&entry_key(entry)).map(String::as_str),
         opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner),
     )?;
@@ -629,25 +627,52 @@ fn render_file(
     entry: &GitDiffEntry,
     record_index: usize,
     repo_root: &Path,
-    repository: &Repository,
-    tree: &git2::Tree<'_>,
+    repository: &GitRepository,
     raw_patch: Option<&str>,
     changelist: &str,
 ) -> Result<Value, DiffError> {
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
     let old_bytes = match old_path.as_deref() {
-        Some(path) => read_head_blob(repository, tree, path)?,
+        Some(path) => repository
+            .read_head_worktree_form(path)
+            .map_err(|error| DiffError::Failed(error.to_string()))?,
         None => None,
     };
     let new_bytes = match new_path.as_deref() {
         Some(path) => read_worktree_file(repo_root, path)?,
         None => None,
     };
+    let canonical_patch = if entry.status == git2::Delta::Modified
+        && old_bytes.as_deref().is_some_and(|bytes| !is_binary(bytes))
+        && new_bytes.as_deref().is_some_and(|bytes| !is_binary(bytes))
+    {
+        let old_oid = entry
+            .old_oid
+            .ok_or_else(|| DiffError::Failed("modified diff entry has no base blob".to_owned()))?;
+        let path = new_path.as_deref().ok_or_else(|| {
+            DiffError::Failed("modified diff entry has no worktree path".to_owned())
+        })?;
+        let canonical_old = repository
+            .read_blob(old_oid)
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        let canonical_new = new_bytes
+            .as_deref()
+            .map(|bytes| repository.clean_worktree_form(path, bytes))
+            .transpose()
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        Some(buffer_patch(
+            entry,
+            Some(&canonical_old),
+            canonical_new.as_deref(),
+        )?)
+    } else {
+        None
+    };
     render_file_contents(
         entry,
         record_index,
-        raw_patch,
+        canonical_patch.as_deref().or(raw_patch),
         changelist,
         old_bytes,
         new_bytes,
@@ -773,26 +798,6 @@ fn native_patch_bodies(
     })
     .map_err(|error| DiffError::Failed(format!("could not read worktree diff patch: {error}")))?;
     Ok(patches)
-}
-
-fn read_head_blob(
-    repository: &Repository,
-    tree: &git2::Tree<'_>,
-    path: &str,
-) -> Result<Option<Vec<u8>>, DiffError> {
-    let entry = match tree.get_path(Path::new(path)) {
-        Ok(entry) => entry,
-        Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(DiffError::Failed(format!(
-                "could not read HEAD path {path}: {error}"
-            )));
-        }
-    };
-    let blob = repository.find_blob(entry.id()).map_err(|error| {
-        DiffError::Failed(format!("could not read HEAD content for {path}: {error}"))
-    })?;
-    Ok(Some(blob.content().to_vec()))
 }
 
 fn read_worktree_file(repo_root: &Path, path: &str) -> Result<Option<Vec<u8>>, DiffError> {

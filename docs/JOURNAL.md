@@ -161,6 +161,22 @@ right recovery artifact and the event that produced it. `sd recovery scan`
 reports incomplete unsubmit records with `sd unsubmit` as the exact resume
 command.
 
+`sd recovery scan` includes registered sidequests for the current repository
+identity. It reads each Soda stream ref from the registered origin repository
+and reports missing child worktrees and missing stream refs. A missing stream
+ref takes precedence when both are missing. The total count includes sidequests
+and the other recovery artifact categories.
+
+`sd recovery export -o <file>` includes the global registry entries recorded for
+the shared origin repository root, with workspace state and pending worktree
+payloads. `sd recovery import -i <file>` restores those payloads and merges the
+supported registry index by key without removing unrelated entries. It maps each
+imported `repoRoot` to the current shared origin root but retains the recorded
+repository identity, child path, and metadata. It does not create or move child
+worktrees. The result reports the actual number of imported sidequest entries.
+Import does not promise rollback of payloads already written if a later step
+fails.
+
 ## Config
 
 Journal retention is controlled by `journal.*` settings:

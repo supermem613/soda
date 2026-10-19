@@ -315,7 +315,10 @@ fn legacy_from_entry(entry: &SidequestEntry) -> LegacyEntry {
     }
 }
 
-fn parse_registry(path: &Path, text: &str) -> Result<SidequestRegistry, SidequestStoreError> {
+pub(crate) fn parse_registry(
+    path: &Path,
+    text: &str,
+) -> Result<SidequestRegistry, SidequestStoreError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|error| SidequestStoreError::Corrupt {
             path: path.to_path_buf(),

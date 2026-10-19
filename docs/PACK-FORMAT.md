@@ -5,10 +5,36 @@ soda uses `.dpk` as a portable single-change package for checkpointing, shipping
 ## Native path alias handling
 
 Windows workspace-path equivalence is separate from exact Git path spelling.
-When packing, soda resolves the canonical HEAD path for a file and uses that
+When packing pending files, soda resolves the canonical HEAD path and uses that
 path for its base and changed facets. Ambiguous exact path keys in HEAD and in
 the index are refused separately. Soda never omits a base facet to bypass an
 alias error.
+
+## Pending and submitted changes
+
+`sd pack [change] -o <file.dpk>` first checks the pending changelist namespace.
+A pending name such as `HEAD` takes precedence over a Git revision. With no
+operand, a populated `default` changelist wins. Otherwise the sole populated
+changelist is selected. Ambiguous selection reports the candidate names.
+Pending packing retains the carried-conflict and recovery guards.
+
+Other operands resolve to submitted commits, including `HEAD`, full commit
+IDs, and unique abbreviations. A submitted commit must have exactly one parent
+and a nonempty file delta. Root commits, merge commits, unknown revisions,
+and empty changes are refused before archive publication.
+
+Submitted facets contain exact parent-tree and selected-tree blob bytes,
+independent of pending work and current worktree edits. Adds have base revision
+0; edits and deletes have base revision 1. Binary deletes have no content facets.
+The description comes from the selected commit. Provenance identifies the
+current source workspace and HEAD, even when an older commit is selected.
+Packing does not change source HEAD, refs, index, or pending work.
+
+Submitted file type uses the portable DPK contract: a NUL in the first 8192
+bytes means binary. Other bytes are text, including non-UTF-8 bytes and a NUL
+outside that probe. Text facets remain raw bytes during packing and applying.
+This archive rule does not change native workspace file classification.
+Apply a submitted package in a clean recipient at the selected commit's parent.
 
 ## Sidequest net-change backups
 
@@ -198,6 +224,19 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 5. Stream the manifest and each record's facets into the zip.
 
 soda writes archives with deflate compression for facets larger than 64 bytes and store for smaller ones.
+
+Pending-change packs and `sd shelf save <change>` check the selected file paths
+against the structured carried-conflict store under the pending lock. An
+unresolved carried conflict stops archive creation and identifies the change and
+conflicting paths. A different change with no conflicting paths can still be
+packed or shelved. An incomplete carried-worktree recovery stops both operations.
+Malformed conflict state is an error, not permission to package conflict markers.
+
+After you edit the conflict and run `sd resolve <path>`, the change can be packed
+or shelved. Shelf cleanup restores whole-file tracked edits to their recorded
+opening revision, which can differ from HEAD after carried work moves to a new
+commit. A refused shelf
+does not publish an archive or clear the source change.
 
 ### `pack --from-diff` input
 

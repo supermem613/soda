@@ -13,6 +13,7 @@ use crate::sidequest_registry::{
 pub enum SidequestLifecycleError {
     InvalidInput(String),
     Missing(String),
+    CheckFailed(Box<crate::sidequest_process::CheckFailed>),
     Store(SidequestStoreError),
     Git(GitRepositoryError),
     Io { path: PathBuf, detail: String },
@@ -22,6 +23,7 @@ impl fmt::Display for SidequestLifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInput(message) | Self::Missing(message) => formatter.write_str(message),
+            Self::CheckFailed(error) => formatter.write_str(&error.message()),
             Self::Store(error) => error.fmt(formatter),
             Self::Git(error) => error.fmt(formatter),
             Self::Io { path, detail } => write!(formatter, "{detail}: {}", path.display()),
@@ -34,7 +36,9 @@ impl std::error::Error for SidequestLifecycleError {
         match self {
             Self::Store(error) => Some(error),
             Self::Git(error) => Some(error),
-            Self::InvalidInput(_) | Self::Missing(_) | Self::Io { .. } => None,
+            Self::InvalidInput(_) | Self::Missing(_) | Self::CheckFailed(_) | Self::Io { .. } => {
+                None
+            }
         }
     }
 }
@@ -191,6 +195,9 @@ fn fold(
         }
         crate::sidequest_fold::SidequestFoldError::Missing(message) => {
             SidequestLifecycleError::Missing(message)
+        }
+        crate::sidequest_fold::SidequestFoldError::CheckFailed(error) => {
+            SidequestLifecycleError::CheckFailed(error)
         }
         crate::sidequest_fold::SidequestFoldError::Store(error) => {
             SidequestLifecycleError::Store(error)

@@ -966,7 +966,10 @@ fn render_chunk_conflicts(
     Ok(records)
 }
 
-fn conflict_owners(pending: &sidecar::PendingState, conflict: &CarriedConflict) -> Vec<String> {
+pub(crate) fn conflict_owners(
+    pending: &sidecar::PendingState,
+    conflict: &CarriedConflict,
+) -> Vec<String> {
     let mut owners = Vec::new();
     for (changelist, pending_changelist) in &pending.changelists {
         if pending_changelist

@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::MergeFileInput;
 use serde_json::{json, Value};
 
-use crate::checkout_form::convert_checkout_form;
 use crate::chunks::DEFAULT_CL;
 use crate::conflicts::{depot_to_repo_relative, read_carried_conflicts, CarriedConflict};
 use crate::dpk::DpkAction;
@@ -349,7 +348,7 @@ fn preflight_file(
     };
 
     if matches!(file.action, DpkAction::Delete) {
-        if !options.force && current.is_some() && head_bytes.as_deref() != current.as_deref() {
+        if current.is_some() && head_bytes.as_deref() != current.as_deref() {
             return Err(local_wip_refusal(&path));
         }
         return Ok(PlannedFile {
@@ -378,7 +377,11 @@ fn preflight_file(
             file.depot_path
         )
     })?;
-    let changed = converted_payload(context, path_ref, changed_payload)?;
+    // Changed facets contain worktree bytes. Only original facets are canonical.
+    let changed = changed_payload.to_vec();
+    if current.as_deref() != head_bytes.as_deref() && current.as_deref() != Some(&changed) {
+        return Err(local_wip_refusal(&path));
+    }
     let original = match file.action {
         DpkAction::Edit => {
             let original = file.original.as_deref().ok_or_else(|| {
@@ -387,19 +390,17 @@ fn preflight_file(
                     file.depot_path
                 )
             })?;
-            Some(converted_payload(context, path_ref, original)?)
+            Some(
+                context
+                    .repository
+                    .worktree_form_from_bytes(path_ref, original)
+                    .map_err(|error| error.to_string())?,
+            )
         }
         DpkAction::Add => None,
         DpkAction::Delete => None,
         _ => None,
     };
-
-    if !options.force
-        && current.as_deref() != head_bytes.as_deref()
-        && current.as_deref() != Some(&changed)
-    {
-        return Err(local_wip_refusal(&path));
-    }
 
     let (content, conflict, reason, conflict_sides) = if options.force {
         (
@@ -468,18 +469,6 @@ fn preflight_file(
         conflict_ours: conflict_sides.as_ref().and_then(|sides| sides.1.clone()),
         conflict_theirs: conflict_sides.as_ref().and_then(|sides| sides.2.clone()),
     })
-}
-
-fn converted_payload(
-    context: &WorkspaceContext,
-    path: &Path,
-    payload: &[u8],
-) -> Result<Vec<u8>, String> {
-    let policy = context
-        .repository
-        .checkout_form_policy(path)
-        .map_err(|error| error.to_string())?;
-    convert_checkout_form(payload, &policy).map_err(|error| error.to_string())
 }
 
 fn merge_payload(
@@ -963,7 +952,7 @@ fn validate_repo_relative_path(path: &str) -> Result<(), String> {
 
 fn local_wip_refusal(path: &str) -> String {
     format!(
-        "refusing to overwrite local work in {path}; current workspace bytes differ from both HEAD and the shelved payload; use -f to force"
+        "refusing to overwrite local work in {path}; current workspace bytes differ from both HEAD and the shelved payload; move the local file aside or revert it before restoring"
     )
 }
 
@@ -1071,6 +1060,7 @@ mod tests {
                 source_cl: "source".to_owned(),
                 name: "restore shelf".to_owned(),
                 timestamp: "seed".to_owned(),
+                extra: Default::default(),
             },
         );
         shelf_manifest::write_manifest(&paths, &manifest)

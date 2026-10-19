@@ -2101,8 +2101,8 @@
       "path": [
         "vdiff"
       ],
-      "summary": "Open, serve, or write the standalone visual diff surface.",
-      "description": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.",
+      "summary": "Open or serve the visual diff viewer.",
+      "description": "Open the visual diff viewer for live, captured JSON, or DPK inputs, or serve it without opening an app window. Use `sd vdiff ...` for the commit-history pane.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -2142,12 +2142,6 @@
             "summary": "Read captured sd diff JSON output from stdin."
           },
           {
-            "name": "-o",
-            "type": "string",
-            "value": "<file>",
-            "summary": "Write a self-contained HTML artifact and exit."
-          },
-          {
             "name": "-w",
             "type": "boolean",
             "summary": "Serve the live visual diff without opening an app window."
@@ -2167,8 +2161,6 @@
         "vdiff ...",
         "vdiff ... -m 50",
         "vdiff -w",
-        "vdiff -o vdiff.html",
-        "vdiff -p diff.json -o vdiff.html",
         "sd diff | sd vdiff -i"
       ],
       "arguments": [
@@ -2201,7 +2193,7 @@
       ],
       "criticalCases": [
         "A positional target cannot be combined with -s, -c, -i, or -p; -s cannot be combined with -c.",
-        "The commit-history pane is opened by the ... alias and is live-serve only, so it never appears in an -o snapshot. The ... alias forces the diff pane to the working tree and cannot be combined with -o."
+        "The ... alias opens the viewer with a commit-history side pane and focuses the diff pane on the working tree."
       ],
       "pitfalls": [
         "Bare names prefer an existing stream. Use -c to force commit-ish or pending-changelist interpretation."

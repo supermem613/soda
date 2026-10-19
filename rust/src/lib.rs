@@ -1,4 +1,5 @@
 pub mod annotate;
+mod checkout_filter;
 pub mod checkout_form;
 pub mod chunks;
 mod command_contract;
@@ -28,6 +29,7 @@ pub mod labels;
 pub mod lifecycle;
 pub mod locks;
 pub mod merge;
+mod owned_process;
 pub mod path_policy;
 pub mod print;
 pub mod reconcile;
@@ -64,6 +66,7 @@ pub mod shelf_restore;
 pub mod sidecar;
 pub mod sidequest_fold;
 pub mod sidequest_lifecycle;
+mod sidequest_process;
 pub mod sidequest_query;
 pub mod sidequest_registry;
 pub mod sidequest_start;
@@ -634,6 +637,11 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             exit_code: SUCCESS_EXIT_CODE,
         };
     }
+    if args.first().is_some_and(|command| command == "vdiff")
+        && crate::review_vdiff::is_static_export_request(&args[1..])
+    {
+        return render_vdiff_at(repo_root.as_ref(), &args[1..], None);
+    }
     if let Err(error) = crate::command_contract::validate(&args) {
         return CliOutput {
             stdout: commander_error_envelope(
@@ -1098,6 +1106,7 @@ fn without_soda_prefix(message: String) -> String {
 enum SidequestCommandFailure {
     Invalid { message: String, hint: &'static str },
     Failed(String),
+    CheckFailed(Box<crate::sidequest_process::CheckFailed>),
 }
 
 fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
@@ -1160,6 +1169,11 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                         message: error.to_string(),
                         hint: USAGE_HINT,
                     }
+                } else if let crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(
+                    failure,
+                ) = error
+                {
+                    SidequestCommandFailure::CheckFailed(failure)
                 } else {
                     SidequestCommandFailure::Failed(error.to_string())
                 }
@@ -1200,6 +1214,33 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
             stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
+        Err(SidequestCommandFailure::CheckFailed(failure)) => {
+            let message = format!("soda: {}", failure.message());
+            let hint = failure.hint();
+            match failure.detail_json() {
+                Ok(detail) => CliOutput {
+                    stdout: error_envelope_with_detail(
+                        "sidequest",
+                        &message,
+                        Some(&hint),
+                        started_at.elapsed().as_millis(),
+                        &detail,
+                    ),
+                    stderr: String::new(),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                },
+                Err(error) => CliOutput {
+                    stdout: error_envelope(
+                        "sidequest",
+                        &format!("soda: finish check details could not be serialized: {error}"),
+                        Some(USAGE_HINT),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    stderr: String::new(),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                },
+            }
+        }
     }
 }
 
@@ -1764,6 +1805,7 @@ fn run_workspace_command(
             | "recovery"
             | "repair"
             | "labels"
+            | "materialize"
             | "print"
             | "status"
             | "update"
@@ -1774,7 +1816,7 @@ fn run_workspace_command(
     match command {
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
-        "revert" => run_revert(args, repo_root),
+        "revert" => run_revert(args, repo_root, journal_event_id),
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
         "submit" => run_submit(args, repo_root, hook_journal),
@@ -2291,7 +2333,11 @@ fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
 }
 
-fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+fn run_revert(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, CliCommandError> {
     let mut all = false;
     let mut force = false;
     let mut changelist = None;
@@ -2350,8 +2396,13 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 "cannot revert pending changelist '{candidate}' as a submitted change"
             )));
         }
-        match context.repository.resolve_commitish(candidate) {
-            Ok(commit) => {
+        let resolved = if force || looks_like_revision(candidate) {
+            Some(context.repository.resolve_commitish(candidate))
+        } else {
+            None
+        };
+        match resolved {
+            Some(Ok(commit)) => {
                 if opened {
                     return Err(CliCommandError::Invalid(format!(
                         "target '{candidate}' is ambiguous: it is both an opened file and a submitted change"
@@ -2382,18 +2433,22 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                     "paths": result.paths,
                 }]));
             }
-            Err(error) if looks_like_revision(candidate) => {
+            Some(Err(error)) if looks_like_revision(candidate) => {
                 return Err(CliCommandError::Failed(error.to_string()));
             }
-            Err(_) if force => {
+            Some(Err(_)) if force => {
                 return Err(CliCommandError::Invalid(
                     "-f is only valid when reverting one submitted change".to_owned(),
                 ));
             }
-            Err(_) => {}
+            Some(Err(_)) | None => {}
         }
     }
-    let event_id = Uuid::new_v4().to_string();
+    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let event_id = journal_event_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let before_state = context
         .store
         .read(timestamp.clone())
@@ -2460,6 +2515,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 before,
                 after,
                 worktree_extra: Some(json!(target_paths)),
+                extra: Default::default(),
                 stash: None,
             },
             &timestamp,
@@ -2901,7 +2957,21 @@ fn reference_transaction_failure_with_abort(
     }
 }
 
-fn reconcile_auto_discovered_submit_files(
+fn reconcile_auto_discovered_files_with_lock(
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<(), WorkspaceStoreError> {
+    context.store.with_pending_lock(timestamp, |state| {
+        reconcile_auto_discovered_files(context, state, timestamp).map_err(|error| {
+            WorkspaceStoreError::Reconcile(match error {
+                CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+                CliCommandError::FailedWithHint { error, hint } => format!("{error} {hint}"),
+            })
+        })
+    })
+}
+
+fn reconcile_auto_discovered_files(
     context: &WorkspaceContext,
     state: &mut PendingState,
     timestamp: &str,
@@ -2925,7 +2995,10 @@ fn reconcile_auto_discovered_submit_files(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
-        let status = entry.status();
+        let status = context
+            .repository
+            .normalize_worktree_status(Path::new(&workspace_path), entry.status())
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
         if !status.intersects(
             Status::WT_NEW
                 | Status::WT_MODIFIED
@@ -3092,7 +3165,7 @@ fn run_submit(
         .store
         .with_submit_lock(&timestamp, |state, submit| {
             if changelist == DEFAULT_CHANGELIST {
-                reconcile_auto_discovered_submit_files(&context, state, &timestamp)?;
+                reconcile_auto_discovered_files(&context, state, &timestamp)?;
             }
             canonicalize_submit_paths(&context, state, changelist)?;
             let targets = crate::workspace_ops::select_submit_targets(state, changelist)
@@ -3632,6 +3705,7 @@ fn run_submit(
                     before,
                     after,
                     worktree_extra: None,
+                    extra: Default::default(),
                     stash: None,
                 },
                 &timestamp,
@@ -4312,6 +4386,10 @@ fn auto_open_for_assign(
         .map_err(|error| {
             CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
         })?;
+    let status = context
+        .repository
+        .normalize_worktree_status(Path::new(requested_path), status)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     if status.is_empty() {
         return Ok(());
     }
@@ -4948,6 +5026,7 @@ fn build_shelf_archive(
         .changelists
         .get(source_cl)
         .ok_or_else(|| format!("changelist '{source_cl}' does not exist"))?;
+    crate::dpk_ops::assert_pending_serializable(context, state, source_cl, "shelf save")?;
     let mut files = changelist.files.iter().collect::<Vec<_>>();
     files.sort_by(|left, right| left.depot_path.cmp(&right.depot_path));
 
@@ -5125,6 +5204,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
                     source_cl: source_cl.clone(),
                     name: source_cl.clone(),
                     timestamp: timestamp.clone(),
+                    extra: BTreeMap::new(),
                 },
             )
             .map_err(|error| error.to_string())?;
@@ -5149,7 +5229,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
             archive.files.len()
         )));
     }
-    verify_shelf_cleanup(&context, &source_cl, &archive).map_err(|error| {
+    verify_shelf_cleanup(&context, &source_cl, &archive, &targets).map_err(|error| {
         CliCommandError::Failed(format!(
             "shelf {shelf_id} was saved but cleanup verification failed: {error}"
         ))
@@ -5167,6 +5247,7 @@ fn verify_shelf_cleanup(
     context: &WorkspaceContext,
     source_cl: &str,
     archive: &ShelfArchive,
+    targets: &[crate::workspace_ops::RevertTarget],
 ) -> Result<(), String> {
     let state = context
         .store
@@ -5207,14 +5288,21 @@ fn verify_shelf_cleanup(
                     .ok_or_else(|| {
                         format!("tracked file {} is missing after cleanup", file.depot_path)
                     })?;
+                // Carried work retains its opening revision when HEAD advances.
+                let target = targets
+                    .iter()
+                    .find(|target| target.file.depot_path == file.depot_path)
+                    .ok_or_else(|| format!("no reverted target for {}", file.depot_path))?;
+                let revision = target.file.have_rev.parse::<git2::Oid>().map_err(|error| {
+                    format!("invalid recorded revision for {}: {error}", file.depot_path)
+                })?;
                 let expected = context
                     .repository
-                    .read_head_worktree_form(path)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| format!("HEAD has no tracked bytes for {}", file.depot_path))?;
+                    .read_blob_worktree_form(revision, path)
+                    .map_err(|error| error.to_string())?;
                 if actual != expected {
                     return Err(format!(
-                        "tracked file {} does not match restored HEAD bytes",
+                        "tracked file {} does not match restored recorded-revision bytes",
                         file.depot_path
                     ));
                 }
@@ -5392,6 +5480,25 @@ fn error_envelope(command: &str, error: &str, hint: Option<&str>, timing_ms: u12
         .unwrap_or_default();
     format!(
         "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\"{hint}}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        escape_json(error),
+    )
+}
+
+fn error_envelope_with_detail(
+    command: &str,
+    error: &str,
+    hint: Option<&str>,
+    timing_ms: u128,
+    detail_json: &str,
+) -> String {
+    let hint = hint
+        .map(|hint| format!(",\"hint\":\"{}\"", escape_json(hint)))
+        .unwrap_or_default();
+    format!(
+        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\"{hint},\"detail\":{detail_json}}}\n",
         escape_json(command),
         SCHEMA_VERSION,
         timing_ms,
@@ -5711,6 +5818,28 @@ mod tests {
         assert_eq!(value["command"], command);
         assert!(value["error"].as_str().is_some());
         value
+    }
+
+    #[test]
+    fn vdiff_static_export_refusal_precedes_arity_and_sources() {
+        let expected_error = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
+        let cases: &[&[&str]] = &[
+            &["vdiff", "-o"],
+            &["vdiff", "-p", "missing.json", "-o", "out.html"],
+            &["vdiff", "-p", "-o"],
+            &["vdiff", "missing.dpk", "-o", "out.html"],
+            &["vdiff", "...", "-o", "out.html"],
+            &["vdiff", "-c", "missing-commit", "-o", "out.html"],
+        ];
+
+        for args in cases {
+            let output = render_at(Path::new("not-a-repository"), args.iter().copied());
+            assert_eq!(output.exit_code, 1, "{:?}", args);
+            let value = json_output(&output);
+            assert_eq!(value["command"], "vdiff", "{:?}", args);
+            assert_eq!(value["ok"], false, "{:?}", args);
+            assert_eq!(value["error"], expected_error, "{:?}", args);
+        }
     }
 
     #[test]
@@ -6263,6 +6392,23 @@ mod tests {
             fs::read(force_root.join("src/main.rs")).required("read refused force file"),
             b"local-wip\n"
         );
+        let forced_refusal = render_at(
+            force_root,
+            ["shelf", "restore", force_id.as_str(), "-f", "-k"],
+        );
+        assert_failed(&forced_refusal, "shelf");
+        assert_eq!(
+            fs::read(force_root.join("src/main.rs")).required("read forced refusal file"),
+            b"local-wip\n"
+        );
+        let retained = assert_success(
+            &render_at(force_root, ["shelf", "show", force_id.as_str()]),
+            "shelf show",
+        );
+        assert_eq!(retained["data"][0]["path"], "src/main.rs");
+        assert_eq!(retained["data"][0]["action"], "edit");
+        fs::write(force_root.join("src/main.rs"), b"a\nb\nc\n")
+            .required("restore clean force fixture");
         let forced = assert_success(
             &render_at(
                 force_root,
@@ -6359,13 +6505,13 @@ mod tests {
                 "submitted": [
                     {
                         "cl": second.to_string(),
-                        "date": "2023-11-14T22:23:20.000Z",
+                        "date": "2023-11-14T22:23:20Z",
                         "user": "History Two",
                         "description": "second submitted change",
                     },
                     {
                         "cl": first.to_string(),
-                        "date": "2023-11-14T22:13:20.000Z",
+                        "date": "2023-11-14T22:13:20Z",
                         "user": "History One",
                         "description": "first submitted change",
                     },
@@ -6377,7 +6523,7 @@ mod tests {
             limited["data"]["submitted"],
             json!([{
                 "cl": second.to_string(),
-                "date": "2023-11-14T22:23:20.000Z",
+                "date": "2023-11-14T22:23:20Z",
                 "user": "History Two",
                 "description": "second submitted change",
             }])
@@ -6441,6 +6587,8 @@ mod tests {
         fs::create_dir_all(streams_path.parent().required("stream state parent"))
             .required("create stream state directory");
         fs::write(&streams_path, &streams).required("write stream state");
+        git.reference("refs/sd/streams/feature", second, false, "history fixture")
+            .required("create authoritative named stream ref");
 
         let output = assert_success(&render_at(root, ["history"]), "history");
         assert_eq!(
@@ -7253,7 +7401,7 @@ mod tests {
     }
 
     #[test]
-    fn filelog_command_returns_newest_first_file_revisions_and_rejects_invalid_arity() {
+    fn filelog_command_returns_offset_dates_and_multiple_file_revisions() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let git = Repository::open(root).required("open filelog test repository");
@@ -7327,12 +7475,12 @@ mod tests {
                     "revisions": [
                         {
                             "cl": second.to_string(),
-                            "date": "2023-11-14T22:23:20.000Z",
+                            "date": "2023-11-14T22:23:20+00:00",
                             "description": "update history file",
                         },
                         {
                             "cl": first.to_string(),
-                            "date": "2023-11-14T22:13:20.000Z",
+                            "date": "2023-11-14T22:13:20+00:00",
                             "description": "add history file",
                         },
                     ],
@@ -7340,9 +7488,16 @@ mod tests {
             })
         );
         assert_invalid(&render_at(root, ["filelog"]), "filelog");
-        assert_invalid(
+        let multiple = assert_success(
             &render_at(root, ["filelog", "src/history.txt", "extra"]),
             "filelog",
+        );
+        assert_eq!(
+            multiple["data"]["files"],
+            json!([
+                output["data"]["files"][0],
+                {"path": "extra", "revisions": []},
+            ])
         );
     }
 
@@ -9208,7 +9363,7 @@ mod tests {
             .files
             .first()
             .required("restored submit opened file");
-        assert_eq!(opened.workspace_path, "src/added.txt");
+        assert_eq!(Path::new(&opened.workspace_path), added_path.as_path());
         assert_eq!(opened.action, "add");
     }
 
@@ -10885,6 +11040,7 @@ mod tests {
             context.store.undo_history_path(),
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: Default::default(),
                 undo: Vec::new(),
                 redo: vec![UndoOperation {
                     event_id: "redo-event".to_owned(),
@@ -10914,6 +11070,7 @@ mod tests {
                         state_hash: "redo-after".to_owned(),
                     },
                     worktree_extra: None,
+                    extra: Default::default(),
                     stash: Some(UndoSnapshotRef {
                         file: retained_stash.to_string_lossy().into_owned(),
                         rel: "snapshot".to_owned(),
@@ -11216,10 +11373,12 @@ mod tests {
                 state_hash: "after".to_owned(),
             },
             worktree_extra: None,
+            extra: Default::default(),
             stash: None,
         };
         let history_after = UndoHistory {
             version: UNDO_VERSION,
+            extra: Default::default(),
             undo: Vec::new(),
             redo: vec![operation],
             stashes: None,
@@ -11278,16 +11437,19 @@ mod tests {
                 state_hash: "after".to_owned(),
             },
             worktree_extra: None,
+            extra: Default::default(),
             stash: None,
         };
         let history_before = UndoHistory {
             version: UNDO_VERSION,
+            extra: Default::default(),
             undo: vec![operation.clone()],
             redo: Vec::new(),
             stashes: None,
         };
         let history_after = UndoHistory {
             version: UNDO_VERSION,
+            extra: Default::default(),
             undo: Vec::new(),
             redo: vec![operation],
             stashes: None,
@@ -11351,16 +11513,19 @@ mod tests {
                 state_hash: "after".to_owned(),
             },
             worktree_extra: None,
+            extra: Default::default(),
             stash: None,
         };
         let history_before = UndoHistory {
             version: UNDO_VERSION,
+            extra: Default::default(),
             undo: Vec::new(),
             redo: vec![operation],
             stashes: None,
         };
         let history_after = UndoHistory {
             version: UNDO_VERSION,
+            extra: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             stashes: None,
@@ -12324,6 +12489,32 @@ mod tests {
     }
 
     #[test]
+    fn revert_all_restores_auto_discovered_edit_and_undo_restores_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let path = root.join("src/main.rs");
+        let original = fs::read(&path).required("read tracked baseline");
+        let edited = b"unassigned work\n";
+        fs::write(&path, edited).required("write unassigned tracked edit");
+
+        let reverted = assert_success(&render_at(root, ["revert", "-a"]), "revert");
+        assert_eq!(reverted["data"][0]["was"], "edit");
+        assert_eq!(fs::read(&path).required("read restored baseline"), original);
+
+        let context = crate::workspace_init::cli_workspace(root, "verify")
+            .required("open auto-discovered revert workspace");
+        let event_id = read_history(context.store.undo_history_path())
+            .required("read auto-discovered revert history")
+            .undo
+            .last()
+            .required("auto-discovered revert event exists")
+            .event_id
+            .clone();
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(fs::read(&path).required("read recovered work"), edited);
+    }
+
+    #[test]
     fn revert_tracked_edit_restores_checkout_form_bytes() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -12958,6 +13149,7 @@ mod tests {
 
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: Default::default(),
             undo: vec![UndoOperation {
                 event_id: ok_event.to_owned(),
                 command: "revert".to_owned(),
@@ -12976,6 +13168,7 @@ mod tests {
                     state_hash: "after".to_owned(),
                 },
                 worktree_extra: None,
+                extra: Default::default(),
                 stash: None,
             }],
             redo: vec![UndoOperation {
@@ -12996,6 +13189,7 @@ mod tests {
                     state_hash: "after-redo".to_owned(),
                 },
                 worktree_extra: None,
+                extra: Default::default(),
                 stash: None,
             }],
             stashes: None,
@@ -13322,6 +13516,148 @@ mod tests {
     }
 
     #[test]
+    fn dpk_apply_filters_observe_prior_applied_records() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "target"]), "change");
+        fs::write(root.join(".gitattributes"), b"src/main.rs filter=owned\n")
+            .required("write DPK ordering attributes");
+        let script = root.join(".sd").join("ordering-filter.cjs");
+        fs::write(
+            &script,
+            "if(process.argv[2]==='smudge'&&require('node:fs').readFileSync('dependency.txt','utf8')!=='ready\\n'){throw Error('dependency content differs');}process.stdin.pipe(process.stdout);\n",
+        )
+        .required("write DPK ordering filter");
+        let git = Repository::open(root).required("open DPK ordering repository");
+        let mut config = git.config().required("open DPK ordering config");
+        for operation in ["clean", "smudge"] {
+            config
+                .set_str(
+                    &format!("filter.owned.{operation}"),
+                    &format!("node \"{}\" {operation}", script.display()),
+                )
+                .required("set DPK ordering filter");
+        }
+        config
+            .set_bool("filter.owned.required", true)
+            .required("require DPK ordering filter");
+        write_archive(
+            &root.join("ordering.dpk"),
+            &DpkManifest::new(
+                "owned",
+                "marcusm",
+                "owned",
+                0,
+                Vec::new(),
+                vec![
+                    DpkRecord::new(
+                        0,
+                        DpkAction::Add,
+                        DpkFileType::Text,
+                        "//depot/dependency.txt",
+                        0,
+                        "//depot/dependency.txt",
+                        None,
+                        Some(b"ready\n".to_vec()),
+                        None,
+                    ),
+                    DpkRecord::new(
+                        1,
+                        DpkAction::Edit,
+                        DpkFileType::Text,
+                        "//depot/src/main.rs",
+                        1,
+                        "//depot/src/main.rs",
+                        Some(b"a\nb\nc\n".to_vec()),
+                        Some(b"updated\n".to_vec()),
+                        None,
+                    ),
+                ],
+            ),
+        )
+        .required("write DPK ordering archive");
+        let applied = assert_success(
+            &render_at(root, ["apply", "ordering.dpk", "-c", "target"]),
+            "apply",
+        );
+        assert_eq!(applied["data"][0]["fileCount"], 2);
+        assert_eq!(
+            fs::read(root.join("dependency.txt")).required("read DPK applied dependency"),
+            b"ready\n",
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read DPK ordered filter output"),
+            b"updated\n",
+        );
+    }
+
+    #[test]
+    fn dpk_apply_dry_run_previews_required_smudge_without_materializing() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "target"]), "change");
+        fs::write(
+            root.join(".gitattributes"),
+            b"*.rs text eol=crlf filter=owned\n",
+        )
+        .required("write DPK preview attributes");
+        let git = Repository::open(root).required("open DPK preview repository");
+        let mut config = git.config().required("open DPK preview config");
+        config
+            .set_str("filter.owned.smudge", "missing-owned-smudge-command")
+            .required("set required failing preview smudge");
+        config
+            .set_bool("filter.owned.required", true)
+            .required("require preview smudge");
+        let context = cli_workspace(root, "preview").required("open DPK preview workspace");
+        let before = context
+            .store
+            .read("before")
+            .required("read preview before-state");
+        let bytes = fs::read(root.join("src/main.rs")).required("read preview original bytes");
+        write_archive(
+            &root.join("preview.dpk"),
+            &DpkManifest::new(
+                "owned",
+                "marcusm",
+                "owned",
+                0,
+                Vec::new(),
+                vec![DpkRecord::new(
+                    0,
+                    DpkAction::Edit,
+                    DpkFileType::Text,
+                    "//depot/src/main.rs",
+                    1,
+                    "//depot/src/main.rs",
+                    Some(b"a\nb\nc\n".to_vec()),
+                    Some(b"preview\n".to_vec()),
+                    None,
+                )],
+            ),
+        )
+        .required("write DPK preview archive");
+        let preview = assert_success(
+            &render_at(root, ["apply", "preview.dpk", "-c", "target", "-n"]),
+            "apply",
+        );
+        assert_eq!(preview["data"][0]["dryRun"], true);
+        assert_eq!(preview["data"][0]["fileCount"], 1);
+        assert_eq!(preview["data"][0]["paths"], json!(["src/main.rs"]));
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read retained preview bytes"),
+            bytes,
+        );
+        assert_eq!(
+            context
+                .store
+                .read("after")
+                .required("read preview after-state"),
+            before,
+        );
+    }
+
+    #[test]
     fn dpk_pack_from_diff_bundle_round_trip() {
         let source_repository = TestRepository::new();
         let source_root = source_repository.path.as_path();
@@ -13540,21 +13876,38 @@ mod tests {
         write_archive(&drift_root.join("delete.dpk"), &delete_manifest())
             .required("write DPK drift archive");
         fs::write(drift_root.join("src/main.rs"), b"drifted bytes\n").required("write DPK drift");
-        assert_success(
+        let drift_context =
+            cli_workspace(drift_root, "verify").required("open DPK drift workspace");
+        let drift_target_before = drift_context
+            .store
+            .read("before")
+            .required("read DPK drift before-state")
+            .changelists["target"]
+            .clone();
+        let drift_refusal = assert_failed(
             &render_at(drift_root, ["apply", "delete.dpk", "-c", "target"]),
             "apply",
         );
-        assert!(!drift_root.join("src/main.rs").exists());
-        let drift_pending = cli_workspace(drift_root, "verify")
-            .required("open DPK drift workspace")
+        assert!(drift_refusal["error"]
+            .as_str()
+            .required("read DPK drift refusal")
+            .contains("already opened"));
+        assert_eq!(
+            fs::read(drift_root.join("src/main.rs")).required("read retained DPK drift"),
+            b"drifted bytes\n",
+        );
+        let drift_pending = drift_context
             .store
             .read("verify")
             .required("read DPK drift pending");
-        assert_eq!(drift_pending.changelists["target"].files.len(), 1);
-        assert_eq!(
-            drift_pending.changelists["target"].files[0].action,
-            "delete"
-        );
+        assert_eq!(drift_pending.changelists["target"], drift_target_before,);
+        let drift_open = drift_pending.changelists[DEFAULT_CHANGELIST]
+            .files
+            .iter()
+            .find(|file| file.workspace_path == "src/main.rs")
+            .required("find auto-discovered DPK drift");
+        assert_eq!(drift_open.action, "edit");
+        assert_eq!(drift_open.auto, Some(true));
 
         let rollback_repository = TestRepository::new();
         let rollback_root = rollback_repository.path.as_path();

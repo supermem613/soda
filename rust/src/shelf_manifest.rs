@@ -18,6 +18,8 @@ pub struct ShelfManifestEntry {
     pub source_cl: String,
     pub name: String,
     pub timestamp: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -247,6 +249,7 @@ mod tests {
             source_cl: source_cl.to_owned(),
             name: name.to_owned(),
             timestamp: "2026-01-02T03:04:05.000Z".to_owned(),
+            extra: BTreeMap::new(),
         }
     }
 

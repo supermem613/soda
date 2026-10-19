@@ -258,6 +258,23 @@ pub fn install_git_interlock<P: AsRef<Path>>(
     with_hook_leases(&root, || install_git_interlock_unlocked(&root))
 }
 
+pub(crate) fn ensure_git_interlock(
+    repository_root: &Path,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let (repository, root) = open_repository(repository_root)?;
+    let inspection = inspect_repository(&repository, &root)?;
+    if inspection.healthy || inspection.developer_disabled {
+        return Ok(inspection);
+    }
+    with_hook_leases(&root, || {
+        let inspection = inspect_repository(&repository, &root)?;
+        if inspection.healthy || inspection.developer_disabled {
+            return Ok(inspection);
+        }
+        install_git_interlock_unlocked(&root)
+    })
+}
+
 fn install_git_interlock_unlocked(
     repository_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
@@ -421,7 +438,8 @@ fn require_rebind_protection(
     repository: &GitRepository,
     root: &Path,
 ) -> Result<(), GitInterlockError> {
-    let inspection = inspect_repository(repository, root)?;
+    preflight_managed_installation_provenance(&WorkspacePaths::from_repo_root(root))?;
+    let inspection = inspect_repository_hooks(repository, root)?;
     if !inspection.healthy || !inspection.is_managed || inspection.developer_disabled {
         return Err(GitInterlockError::Invalid(
             "hook rebinding requires healthy enabled current-repository managed hooks".to_owned(),
@@ -720,9 +738,71 @@ fn inspect_repository(
     repository: &GitRepository,
     repo_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
+    let inspection = inspect_repository_hooks(repository, repo_root)?;
+    let workspace = WorkspacePaths::from_repo_root(repo_root);
+    let metadata_path = workspace.git_interlock_meta_path();
+    require_regular_hook_path(&metadata_path, false)?;
+    match read_interlock_provenance(&metadata_path) {
+        Ok(provenance) => {
+            if !valid_provenance(&provenance, repo_root, &inspection.hooks_dir) {
+                return Err(GitInterlockError::Invalid(format!(
+                    "invalid Git interlock provenance at {}",
+                    metadata_path.display()
+                )));
+            }
+            let prior = if provenance.prior_hooks_path().is_empty() {
+                String::new()
+            } else {
+                slash_path(&provenance_prior_path(&provenance, repo_root))
+            };
+            require_regular_hook_path(&inspection.hooks_dir.join("prior.path"), false)?;
+            validate_rebind_prior_pointer(&workspace, &prior)?;
+        }
+        Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            // TypeScript records provenance only when it adopts prior hooks.
+            // Reuse needs no restoration history, but repair must still require it.
+            if !inspection.healthy || !inspection.is_managed {
+                preflight_managed_installation_provenance(&workspace)?;
+            } else {
+                let pointer = inspection.hooks_dir.join("prior.path");
+                match fs::symlink_metadata(&pointer) {
+                    Ok(_) => preflight_managed_installation_provenance(&workspace)?,
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                    Err(source) => return Err(io_error(&pointer, source)),
+                }
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(inspection)
+}
+
+fn require_regular_hook_path(path: &Path, directory: bool) -> Result<(), GitInterlockError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if metadata.file_type().is_symlink()
+                || (directory && !metadata.is_dir())
+                || (!directory && !metadata.is_file()) =>
+        {
+            Err(GitInterlockError::Invalid(format!(
+                "Git interlock path must be a non-redirected {}: {}",
+                if directory { "directory" } else { "file" },
+                path.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+fn inspect_repository_hooks(
+    repository: &GitRepository,
+    repo_root: &Path,
+) -> Result<GitInterlockInspection, GitInterlockError> {
     let workspace = WorkspacePaths::from_repo_root(repo_root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
-    preflight_managed_installation_provenance(&workspace)?;
+    require_regular_hook_path(&hooks_dir, true)?;
     let configured_value = repository.local_config_value("core.hooksPath")?;
     let configured_hooks_path = configured_value.clone().map(PathBuf::from);
     let is_managed = configured_value
@@ -738,6 +818,7 @@ fn inspect_repository(
     let mut hooks = Vec::with_capacity(REQUIRED_HOOKS.len());
     for (name, _, _) in REQUIRED_HOOKS {
         let path = hooks_dir.join(name);
+        require_regular_hook_path(&path, false)?;
         let body = match fs::read_to_string(&path) {
             Ok(body) => Some(body),
             Err(source) if source.kind() == io::ErrorKind::NotFound => None,
@@ -1474,6 +1555,166 @@ pub(crate) mod tests {
     impl Drop for TestRepository {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.root).required("remove test repository directory");
+        }
+    }
+
+    fn no_prior_managed_hooks(repository: &TestRepository) -> WorkspacePaths {
+        let workspace = WorkspacePaths::from_repo_root(&repository.root);
+        let hooks = workspace.git_interlock_hooks_dir();
+        fs::create_dir_all(&hooks).required("create TypeScript no-prior hooks");
+        for (name, verb, guidance) in REQUIRED_HOOKS {
+            write_managed_hook(&hooks, name, &hook_body(verb, guidance))
+                .required("write exact managed hook");
+        }
+        set_effective_hooks_path(&repository.root, &slash_path(&hooks))
+            .required("configure no-prior managed hooks");
+        workspace
+    }
+
+    #[test]
+    fn healthy_no_prior_managed_hooks_are_inspectable_without_provenance() {
+        let repository = TestRepository::new();
+        let workspace = no_prior_managed_hooks(&repository);
+        let config = fs::read(repository.root.join(".git").join("config"))
+            .required("capture configured hooks");
+        let hook_bytes = REQUIRED_HOOKS.map(|(name, _, _)| {
+            fs::read(workspace.git_interlock_hooks_dir().join(name)).required("capture hook")
+        });
+        let hook_modified = REQUIRED_HOOKS.map(|(name, _, _)| {
+            fs::metadata(workspace.git_interlock_hooks_dir().join(name))
+                .required("hook metadata")
+                .modified()
+                .required("hook modification time")
+        });
+
+        let inspection = inspect_git_interlock(&repository.root)
+            .required("inspect healthy TypeScript no-prior installation");
+        assert_eq!(inspection.status, GitInterlockStatus::Healthy);
+        assert!(inspection.is_managed);
+        assert_eq!(
+            ensure_git_interlock(&repository.root).required("reuse healthy installation"),
+            inspection
+        );
+        assert_eq!(
+            fs::read(repository.root.join(".git").join("config")).required("read preserved config"),
+            config
+        );
+        for ((name, _, _), bytes) in REQUIRED_HOOKS.iter().zip(hook_bytes) {
+            assert_eq!(
+                fs::read(workspace.git_interlock_hooks_dir().join(name))
+                    .required("read preserved hook"),
+                bytes
+            );
+        }
+        assert_eq!(
+            REQUIRED_HOOKS.map(|(name, _, _)| {
+                fs::metadata(workspace.git_interlock_hooks_dir().join(name))
+                    .required("preserved hook metadata")
+                    .modified()
+                    .required("preserved hook modification time")
+            }),
+            hook_modified
+        );
+        let entries = fs::read_dir(workspace.root())
+            .required("read no-prior workspace")
+            .map(|entry| entry.required("workspace entry").file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, vec![std::ffi::OsString::from("git-hooks")]);
+        let mut hooks = fs::read_dir(workspace.git_interlock_hooks_dir())
+            .required("read reused hook directory")
+            .map(|entry| entry.required("hook entry").file_name())
+            .collect::<Vec<_>>();
+        hooks.sort();
+        assert_eq!(
+            hooks,
+            ["pre-commit", "pre-push", "reference-transaction"].map(std::ffi::OsString::from)
+        );
+    }
+
+    #[test]
+    fn no_prior_healthy_use_does_not_authorize_provenance_loss_repair() {
+        for damage in ["missing-hook", "stale-hook", "prior-pointer", "disabled"] {
+            let repository = TestRepository::new();
+            let workspace = no_prior_managed_hooks(&repository);
+            let hooks = workspace.git_interlock_hooks_dir();
+            match damage {
+                "missing-hook" => fs::remove_file(hooks.join("pre-push")),
+                "stale-hook" => fs::write(hooks.join("pre-push"), b"stale\n"),
+                "prior-pointer" => fs::write(hooks.join("prior.path"), b"prior-hooks\n"),
+                _ => fs::write(hooks.join(".developer-disabled"), b"explicit bypass"),
+            }
+            .required("prepare installation requiring ownership history");
+            let config = fs::read(repository.root.join(".git").join("config"))
+                .required("capture damaged installation config");
+            let error = ensure_git_interlock(&repository.root)
+                .expect_err("damaged no-provenance installation must refuse");
+            assert!(error
+                .to_string()
+                .contains("missing Git interlock provenance"));
+            assert_eq!(
+                fs::read(repository.root.join(".git").join("config"))
+                    .required("read preserved damaged config"),
+                config,
+                "{damage}"
+            );
+        }
+        let repository = TestRepository::new();
+        no_prior_managed_hooks(&repository);
+        assert!(install_git_interlock(&repository.root)
+            .expect_err("explicit repair still needs provenance")
+            .to_string()
+            .contains("missing Git interlock provenance"));
+    }
+
+    #[test]
+    fn healthy_use_validates_existing_provenance_and_dispatch_ownership() {
+        for damage in ["malformed", "token", "pointer", "directory"] {
+            let repository = TestRepository::new();
+            install_git_interlock(&repository.root).required("install authenticated hooks");
+            let workspace = WorkspacePaths::from_repo_root(&repository.root);
+            let path = workspace.git_interlock_meta_path();
+            let original = fs::read(&path).required("capture authentic record");
+            match damage {
+                "malformed" => fs::write(&path, b"{malformed").required("damage record"),
+                "token" => {
+                    let mut value: serde_json::Value =
+                        serde_json::from_slice(&original).required("parse authentic record");
+                    value["restorationToken"] = serde_json::json!("tampered");
+                    fs::write(
+                        &path,
+                        serde_json::to_vec(&value).required("serialize tampered record"),
+                    )
+                    .required("write tampered record");
+                }
+                "pointer" => fs::write(
+                    workspace.git_interlock_hooks_dir().join("prior.path"),
+                    b"redirected-hooks\n",
+                )
+                .required("redirect dispatch pointer"),
+                _ => {
+                    fs::remove_file(&path).required("remove record");
+                    fs::create_dir(&path).required("replace record with directory");
+                }
+            }
+            assert!(ensure_git_interlock(&repository.root).is_err(), "{damage}");
+            if damage == "directory" {
+                fs::remove_dir(&path).required("remove invalid directory");
+            }
+            if damage == "pointer" {
+                fs::remove_file(workspace.git_interlock_hooks_dir().join("prior.path"))
+                    .required("restore original no-prior dispatch");
+            }
+            fs::write(&path, &original).required("restore authentic record");
+            assert_eq!(
+                ensure_git_interlock(&repository.root)
+                    .required("reuse restored authenticated installation")
+                    .status,
+                GitInterlockStatus::Healthy
+            );
+            assert_eq!(
+                fs::read(&path).required("read retained authentic record"),
+                original
+            );
         }
     }
 
