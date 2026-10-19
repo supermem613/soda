@@ -4846,8 +4846,20 @@ impl GitRepository {
     pub(crate) fn normalize_worktree_status(
         &self,
         path: &Path,
-        status: LibgitStatus,
+        mut status: LibgitStatus,
     ) -> Result<LibgitStatus, GitRepositoryError> {
+        if status.contains(LibgitStatus::WT_DELETED) && !status.contains(LibgitStatus::CONFLICTED) {
+            let index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if index.get_path(path, 0).is_some_and(|entry| {
+                entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
+            }) {
+                // libgit2 reports sparse omissions as deletes. Keep staged changes intact.
+                status.remove(LibgitStatus::WT_DELETED);
+            }
+        }
         if !status.contains(LibgitStatus::WT_MODIFIED)
             || status.intersects(
                 LibgitStatus::CONFLICTED
@@ -18634,6 +18646,63 @@ mod tests {
         drop(linked);
         drop(linked_repository);
         fs::remove_dir_all(&linked_path).required("remove sparse linked worktree");
+    }
+
+    #[test]
+    fn sparse_worktree_status_preserves_staged_changes_and_real_deletions() {
+        let (fixture, repository) = sparse_test_repository("sparse-status");
+        let sdk =
+            GitRepository::discover(fixture.path()).required("discover sparse status fixture");
+        sdk.sparse_checkout_init_cone()
+            .required("initialize sparse status");
+        sdk.sparse_checkout_set_cone(&["src"])
+            .required("select sparse src");
+        let head = repository.head().required("read sparse HEAD").target();
+        let mut index = repository.index().required("read sparse index");
+        let mut entry = index
+            .get_path(Path::new("docs/readme.md"), 0)
+            .required("read skipped entry");
+        entry.id = repository
+            .blob(b"staged documentation\n")
+            .required("stage sparse blob");
+        index.add(&entry).required("preserve skipped staged entry");
+        index.write().required("write sparse staged index");
+        drop(index);
+        fs::remove_file(fixture.path().join("README.md")).required("delete selected file");
+        fs::write(
+            fixture.path().join("src").join("main.rs"),
+            b"local change\n",
+        )
+        .required("edit selected file");
+        let index_bytes =
+            fs::read(repository.path().join("index")).required("capture sparse index");
+
+        let actual: Vec<_> = sdk
+            .worktree_status()
+            .required("read normalized sparse status")
+            .into_iter()
+            .map(|entry| (entry.path, entry.staged, entry.worktree))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("README.md".to_owned(), vec![], vec![ChangeKind::Deleted]),
+                (
+                    "docs/readme.md".to_owned(),
+                    vec![ChangeKind::Modified],
+                    vec![]
+                ),
+                ("src/main.rs".to_owned(), vec![], vec![ChangeKind::Modified]),
+            ]
+        );
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read preserved sparse index"),
+            index_bytes
+        );
+        assert_eq!(
+            repository.head().required("read preserved HEAD").target(),
+            head
+        );
     }
 
     #[test]

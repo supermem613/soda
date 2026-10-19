@@ -539,10 +539,14 @@ Public frozen/native sidequest controls cover both `src` and nested `src/cli`:
 selected and ancestor bytes, complete index identities and skip flags, selected
 `print` content, local-edit protection, origin state, registry ownership and
 cleanup. Rust now accepts the documented nested directory instead of rejecting
-it as a top-level-only path. Both runtimes still report absent skipped files as
-pending deletes in `opened`. That shared discovery behavior remains a product
-limitation, not a successful selected-only discovery control. These bounded
-controls do not establish every sparse pattern or sidequest operation.
+it as a top-level-only path. Rust status normalization now treats an absent
+stage-zero skip-worktree entry as unmaterialized, preserving staged changes
+instead of reporting a worktree delete. Public `opened` and `status` controls
+retain an actual selected-path delete and edit in both cone selections, with
+unchanged index bytes. An SDK control also preserves a staged change to an
+unmaterialized file and HEAD. The frozen writer's false-delete behavior remains
+explicit in its own expectation. These bounded controls do not establish every
+sparse pattern or sidequest operation, or repair pre-existing pending records.
 
 Windows real-symlink checkout and stage fixtures report privilege
 1314 on the current host; a capability skip is not real-link proof. Ubuntu WSL

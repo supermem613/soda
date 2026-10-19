@@ -287,9 +287,12 @@ for every nested snapshot, stash or manifest type.
 Real non-cone/cone ordinary-index reset, actual sparse-directory-index refusal,
 and public top-level/nested cone start and selected print now have bounded
 controls. They do not prove Git-CLI sparse-preserving reset: libgit2 and Rust
-expand the ordinary index on hard reset. Both public writers still discover
-absent skipped files as pending deletes. That shared product limitation and
-unsupported `sdir` format remain explicit, not universal sparse acceptance.
+expand the ordinary index on hard reset. Rust now preserves unmaterialized
+skip-worktree entries during discovery and status, while retaining real
+selected-path deletes, edits and staged changes. The frozen writer still
+discovers absent skipped files as pending deletes. Ordinary sparse reset
+expansion and unsupported `sdir` format remain explicit, not universal sparse
+acceptance. Existing pending records are not automatically discarded.
 Windows privilege-1314 real-link checks and Unix executable/real-link/G8 runtime
 remain unproved. The four-case scaling results and accepted local performance
 limit are described in [Git coverage](./GIT-COVERAGE.md). The current checker still reports
@@ -317,7 +320,7 @@ named scope. No original plan row is automatically closed.
 | --- | --- |
 | `baseline-oracle` | Sealed test-only reference and live provenance checks are banked. Historical raw binary `c1a2ef1` remains UNVERIFIED / UNAVAILABLE / NOT WAIVED. |
 | `remote-publish` | Accepted lease-race, receive-rejection and publication controls remain banked; no new transport policy. |
-| `sidequest-protocol`, `sidequest-identity` | Accepted root/start/finish protocol and fold/refresh identity controls remain banked. Nested cone start now matches the frozen consumer; shared sparse pending-delete discovery remains a product limitation. |
+| `sidequest-protocol`, `sidequest-identity` | Accepted root/start/finish protocol and fold/refresh identity controls remain banked. Nested cone start matches the frozen consumer. Rust discovery and status preserve unmaterialized skip-worktree entries; the frozen writer retains its false-delete defect. |
 | `recovery-registry`, `pending-pack`, `historical-pack` | Accepted populated recovery/import, carried-conflict refusal/resolution, recipient, facet and historical selection controls remain banked. |
 | `file-history`, `history-stack` | Accepted operand, range, pickaxe, graph, binding and stack controls remain banked. |
 | `vdiff-static-export-retirement` | Approved retirement and refusal controls remain banked. The two historical golden departures are not matching cases. |
