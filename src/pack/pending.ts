@@ -40,7 +40,8 @@ export interface BuiltArchive {
 }
 
 /**
- * Build the DPK manifest text and facet entries for a pending CL. Returns an
+ * Build the DPK manifest text and facet entries for a pending CL, or their union
+ * when cl is undefined. Returns an
  * empty record set when the CL owns no files so callers decide whether an empty
  * CL is an error. Reads HEAD blobs and working-tree bytes only; never mutates
  * the worktree or the workspace.
@@ -49,7 +50,7 @@ export async function buildPendingArchive(
   workspaceDir: string,
   wtName: string,
   repoRoot: string,
-  cl: string,
+  cl: string | undefined,
   opLabel = "pack",
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
@@ -76,14 +77,16 @@ export async function buildPendingArchive(
   const carried = readConflicts(workspaceDir, wtName).conflicts;
   if (carried.length > 0) {
     const conflictedPaths = new Set(carried.map((c) => c.path));
-    const clFiles = pending.changelists[cl]?.files ?? [];
+    const clFiles = cl === undefined
+      ? Object.values(pending.changelists).flatMap((change) => change.files)
+      : pending.changelists[cl]?.files ?? [];
     const blocked = clFiles
       .map((f) => depotToRepoRel(f.depotPath))
-      .filter((rel) => conflictedPaths.has(rel));
+      .filter((rel, index, paths) => conflictedPaths.has(rel) && paths.indexOf(rel) === index);
     if (blocked.length > 0) {
       const many = blocked.length > 1;
       throw new SodaError({
-        sdMessage: `soda: cannot ${opLabel} change ${cl}; unresolved carried conflict in ${blocked.join(", ")}.`,
+        sdMessage: `soda: cannot ${opLabel} ${cl === undefined ? "all pending changelists" : `change ${cl}`}; unresolved carried conflict in ${blocked.join(", ")}.`,
         hint:
           `Edit ${many ? "each file" : "the file"} to remove the <<<<<<< / ======= / >>>>>>> markers, ` +
           `then run 'sd resolve ${blocked[0]}'${many ? " for each path" : ""} to clear it, then re-run ${opLabel}. ` +
@@ -95,8 +98,8 @@ export async function buildPendingArchive(
   if (records.length === 0) {
     return { manifestText: "", entries: [], records: [], pending };
   }
-  const changelist = pending.changelists[cl];
-  const description = changelist?.description ?? `Pack of changelist ${cl}`;
+  const changelist = cl === undefined ? undefined : pending.changelists[cl];
+  const description = changelist?.description ?? (cl === undefined ? "Pack of all pending changelists" : `Pack of changelist ${cl}`);
   const meta = await buildMeta(repoRoot, description, workspaceDir);
   const submitBlock = changelist?.blocks?.find((block) => block.op === "submit");
   if (submitBlock) {
@@ -114,21 +117,21 @@ export async function buildPendingArchive(
 function collectPendingRecords(
   pending: PendingState,
   repoRoot: string,
-  cl: string,
+  cl: string | undefined,
   records: PackRecord[],
   entries: DpkEntry[],
 ): void {
-  const ch = pending.changelists[cl];
-  if (!ch || ch.files.length === 0) {
-    return;
-  }
+  const files = cl === undefined
+    ? [...new Map(Object.values(pending.changelists).flatMap((change) => change.files).map((file) => [file.depotPath, file])).values()]
+    : pending.changelists[cl]?.files ?? [];
   // Pack in lexicographic depot order so the output is deterministic
   // and round-trip tests can assert byte equality.
-  const sorted = [...ch.files].sort((a, b) => a.depotPath.localeCompare(b.depotPath));
+  const sorted = [...files].sort((a, b) => a.depotPath.localeCompare(b.depotPath));
   let seq = 0;
   for (const f of sorted) {
-    const assignments = pending.chunkOwnership?.[f.depotPath] ?? [];
-    pushRecordFromOpenedFile(seq, f, repoRoot, cl, assignments, records, entries);
+    // The union owns every chunk, so its changed facet is the complete worktree file.
+    const assignments = cl === undefined ? [] : pending.chunkOwnership?.[f.depotPath] ?? [];
+    pushRecordFromOpenedFile(seq, f, repoRoot, cl ?? DEFAULT_CL, assignments, records, entries);
     seq++;
   }
 }

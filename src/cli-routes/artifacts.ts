@@ -64,6 +64,7 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   program
     .command("pack [change]")
     .description("Pack a changelist into a portable .dpk archive (omitted change: non-empty default CL, else sole non-empty CL)")
+    .option("-a", "pack all pending changelists into one archive without changing ownership")
     .option("-o <file>", "output .dpk path (default: <cl>.dpk)")
     .addOption(createRouteOption("-p <file>", "pack a captured sd diff JSON output", "fromDiff"))
     .addOption(createRouteOption("-i <file>", "inspect a .dpk archive", "inspect"))

@@ -2,27 +2,29 @@ Usage:
   sd pack [change]
 
 Description
-Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.
+Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL. Use -a to combine all pending changelists without changing source ownership.
 
 Arguments
-- change: Changelist to pack. Omit for the non-empty default CL, else the sole non-empty pending CL.
+- change: Changelist to pack. Omit for the non-empty default CL, else the sole non-empty pending CL. With -a, omit change to pack their union.
 
 Flags
-- -o <file>: Output .dpk path (default: <cl>.dpk).
+- -a: Pack all pending changelists into one archive. Cannot combine with change, -p, -i, or -v.
+- -o <file>: Output .dpk path (default: <cl>.dpk, or all.dpk with -a).
 - -p <file>: Pack captured sd diff JSON output.
 - -i <file>: Inspect a .dpk archive.
 - -v <file>: Verify a .dpk archive.
 
 Examples
 - Run: sd pack
-- Example 2: sd pack 1234.5
-- Example 3: sd pack default -o my.dpk
-- Example 4: sd pack -p diff.json -o review.dpk
-- Example 5: sd pack -i my.dpk
-- Example 6: sd pack -v my.dpk
+- Example 2: sd pack -a -o all.dpk
+- Example 3: sd pack 1234.5
+- Example 4: sd pack default -o my.dpk
+- Example 5: sd pack -p diff.json -o review.dpk
+- Example 6: sd pack -i my.dpk
+- Example 7: sd pack -v my.dpk
 
 Critical cases
-- Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.
+- Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL. Use -a to combine all pending changelists without changing source ownership.
 
 Pitfalls
 - Use `sd help` for command-specific guidance.

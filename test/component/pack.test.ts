@@ -115,6 +115,80 @@ describe("sd pack / inspect and verify", () => {
 });
 
 describe("sd pack / basic", () => {
+  it("packs all changelists and shared-file chunks into one applied CL without changing source ownership", async () => {
+    const seed: [string, string, string][] = [
+      ["shared.txt", "a\nb\nc\nd\ne\n", "seed"],
+      ["gone.txt", "gone\n", "seed"],
+    ];
+    const a = new TestRepo({ seed });
+    const b = new TestRepo({ seed });
+    try {
+      const first = await a.newCl("first change");
+      const second = await a.newCl("second change");
+      await a.open("edit", ["shared.txt"], { content: "A\nb\nC\nd\nE\n" });
+      assert.equal((await a.runSd(["chunk", "-c", first, "shared.txt:1-1"])).status, 0);
+      assert.equal((await a.runSd(["chunk", "-c", second, "shared.txt:5-5"])).status, 0);
+      await a.open("delete", ["gone.txt"], { cl: first });
+      await a.open("add", ["new.txt"], { cl: second, content: "new\n" });
+      const payload = Buffer.from([0, 255, 1, 128]);
+      a.writeBytes("new.bin", payload);
+      assert.equal((await a.runSd(["assign", "-c", "default", "new.bin"])).status, 0);
+      const before = a.readPending();
+
+      const packed = await a.runSd(["pack", "-a"]);
+      assert.equal(packed.status, 0, packed.stdout || packed.stderr);
+      assert.equal(json(packed).data[0].file, path.join(a.cwd, "all.dpk"));
+      assert.deepEqual(values(json(packed).data[0].paths), ["gone.txt", "new.bin", "new.txt", "shared.txt"]);
+      assert.deepEqual(a.readPending(), before);
+      assert.equal(a.readFile("shared.txt"), "A\nb\nC\nd\nE\n");
+      assert.deepEqual(a.readBytes("new.bin"), payload);
+
+      fs.copyFileSync(path.join(a.cwd, "all.dpk"), path.join(b.cwd, "in.dpk"));
+      const applied = await b.runSd(["apply", "in.dpk"]);
+      assert.equal(applied.status, 0, applied.stdout || applied.stderr);
+      assert.equal(json(applied).data[0].fileCount, 4);
+      const files = openedFiles(await b.runSd(["opened", "-a"]))
+        .filter((file) => ["gone.txt", "new.bin", "new.txt", "shared.txt"].includes(String(file.path)));
+      assert.equal(new Set(files.map((file) => file.cl)).size, 1);
+      assert.equal(files.find((file) => file.path === "gone.txt")?.action, "delete");
+      assert.equal(b.readFile("shared.txt"), "A\nb\nC\nd\nE\n");
+      assert.equal(b.readFile("new.txt"), "new\n");
+      assert.deepEqual(b.readBytes("new.bin"), payload);
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  });
+
+  it("packs all named CLs with an empty default and honors the output path", async () => {
+    const r = new TestRepo({ seed: [["seed.txt", "seed\n", "seed"]] });
+    try {
+      await r.open("add", ["a.txt"], { cl: await r.newCl("one"), content: "one\n" });
+      await r.open("add", ["b.txt"], { cl: await r.newCl("two"), content: "two\n" });
+      const output = path.join(r.cwd, "combined.dpk");
+      const result = await r.runSd(["pack", "-a", "-o", output]);
+      assert.equal(result.status, 0, result.stdout);
+      assert.equal(json(result).data[0].file, output);
+      assert.deepEqual(values(json(result).data[0].paths), ["a.txt", "b.txt"]);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("reports an empty union and rejects incompatible all-mode selectors", async () => {
+    const r = new TestRepo({ seed: [["seed.txt", "seed\n", "seed"]] });
+    try {
+      const empty = await r.runSd(["pack", "-a"]);
+      assert.match(json(empty).error ?? "", /no files/);
+      for (const args of [["default"], ["-p", "diff.json"], ["-i", "input.dpk"], ["-v", "input.dpk"]]) {
+        const result = await r.runSd(["pack", "-a", ...args]);
+        assert.match(json(result).error ?? "", /Usage: pack/);
+      }
+    } finally {
+      r.destroy();
+    }
+  });
+
   it("refuses to pack a CL with no files", async () => {
     const r = new TestRepo({ seed: [["a.txt", "a\n", "init"]] });
     try {

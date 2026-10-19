@@ -4,6 +4,11 @@ soda uses `.dpk` as a portable single-change package for checkpointing, shipping
 
 ## Container
 
+`sd pack -a [-o <file.dpk>]` writes the union of all pending changelists as one
+package (default `all.dpk`). Each path appears once, with all its changed chunks.
+Source changelists and chunk ownership stay unchanged. `sd apply` imports the
+package into one new changelist. The archive format is unchanged.
+
 A `.dpk` file is a standard PKZIP archive (magic bytes `50 4B 03 04`). Entries inside use store or deflate compression. Filenames inside the archive are ASCII; UTF-8 is not used.
 
 ## Required entry: `_MANIFEST`
