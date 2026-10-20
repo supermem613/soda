@@ -17,6 +17,7 @@ use git2::{
     PushOptions, Reference, RemoteCallbacks, Repository, RepositoryState as LibgitRepositoryState,
     ResetType, Signature, Sort, Status as LibgitStatus, StatusOptions, Time,
 };
+use gix_config::AsBStr;
 
 pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
     let url = url?.trim();
@@ -3911,11 +3912,104 @@ impl GitRepository {
 
     pub fn reset_hard(&self, target: Oid) -> Result<(), GitRepositoryError> {
         let commit = self.commit_start(target)?;
-        self.materialize_checkout(target, Path::new(""), Some(target))?;
+        let sparse = self.sparse_reset_selection(target)?;
+        self.materialize_checkout_selected(target, Path::new(""), Some(target), sparse.as_ref())?;
         self._repository
             .reset(commit.as_object(), ResetType::Mixed, None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        if let Some(selected) = sparse {
+            let mut index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let entries: Vec<_> = index.iter().collect();
+            for mut entry in entries {
+                if !selected.contains(&materialization_path(&entry)?) {
+                    entry.flags |= git2::IndexEntryFlag::EXTENDED.bits();
+                    entry.flags_extended |= git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
         Ok(())
+    }
+
+    fn sparse_reset_selection(
+        &self,
+        target: Oid,
+    ) -> Result<Option<BTreeSet<PathBuf>>, GitRepositoryError> {
+        let config = self
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let boolean = |key| match config.get_bool(key) {
+            Ok(value) => Ok(value),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(false),
+            Err(error) => Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        if !boolean("core.sparseCheckout")? {
+            return Ok(None);
+        }
+        let path = self._repository.path().join("info").join("sparse-checkout");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(sparse_checkout_file_error(
+                    &path,
+                    "read sparse-checkout file",
+                    error,
+                ));
+            }
+        };
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let mut patterns = Vec::new();
+        for mut line in bytes.split(|byte| *byte == b'\n') {
+            line = line.strip_suffix(b"\r").unwrap_or(line);
+            while line.last() == Some(&b' ') {
+                let escapes = line[..line.len() - 1]
+                    .iter()
+                    .rev()
+                    .take_while(|byte| **byte == b'\\')
+                    .count();
+                if escapes % 2 != 0 {
+                    break;
+                }
+                line = &line[..line.len() - 1];
+            }
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            if let Some(pattern) = gix_glob::Pattern::from_bytes(line) {
+                patterns.push(pattern);
+            }
+        }
+        let case = if boolean("core.ignoreCase")? {
+            gix_glob::pattern::Case::Fold
+        } else {
+            gix_glob::pattern::Case::Sensitive
+        };
+        let tree = self
+            .commit_start(target)?
+            .tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut selected = BTreeSet::new();
+        for entry in index.iter() {
+            if sparse_reset_path_selected(&entry.path, entry.mode, &patterns, case) {
+                selected.insert(materialization_path(&entry)?);
+            }
+        }
+        Ok(Some(selected))
     }
 
     pub fn rebase_abort(&self) -> Result<(), GitRepositoryError> {
@@ -4221,6 +4315,16 @@ impl GitRepository {
         scope: &Path,
         attribute_commit: Option<Oid>,
     ) -> Result<(), GitRepositoryError> {
+        self.materialize_checkout_selected(target, scope, attribute_commit, None)
+    }
+
+    fn materialize_checkout_selected(
+        &self,
+        target: Oid,
+        scope: &Path,
+        attribute_commit: Option<Oid>,
+        sparse: Option<&BTreeSet<PathBuf>>,
+    ) -> Result<(), GitRepositoryError> {
         let root = self
             .info
             .worktree
@@ -4252,11 +4356,30 @@ impl GitRepository {
         // Resolve all source policies before a selected .gitattributes can change.
         let mut leaves = Vec::new();
         let mut blockers = BTreeSet::new();
-        let selection = materialization_batch_selection(&native, &mut target_index, scope);
+        let mut sparse_index = if let Some(selected) = sparse {
+            let mut index = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for entry in target_index.iter() {
+                if selected.contains(&materialization_path(&entry)?) {
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            Some(index)
+        } else {
+            None
+        };
+        let selection = materialization_batch_selection(
+            &native,
+            sparse_index.as_mut().unwrap_or(&mut target_index),
+            scope,
+        );
         let target_entries: Vec<_> = target_index.iter().collect();
         for entry in target_entries {
             let path = materialization_path(&entry)?;
-            if !path.starts_with(scope) {
+            if !path.starts_with(scope) || sparse.is_some_and(|selected| !selected.contains(&path))
+            {
                 continue;
             }
             let selected = match &selection {
@@ -4311,7 +4434,7 @@ impl GitRepository {
                 deletions.insert(path);
             }
         }
-        if leaves.is_empty() && deletions.is_empty() {
+        if leaves.is_empty() && deletions.is_empty() && sparse.is_none() {
             return Ok(());
         }
         let (preparation, writer, metadata) = {
@@ -4358,13 +4481,26 @@ impl GitRepository {
         metadata_index
             .read_tree(&tree)
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if let Some(selected) = sparse {
+            for entry in original.iter() {
+                let path = materialization_path(&entry)?;
+                if !selected.contains(&path) && target_index.get_path(&path, 0).is_some() {
+                    preparation
+                        .checkout_tree(
+                            empty_tree.as_object(),
+                            Some(&mut materialization_options(&path)),
+                        )
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                }
+            }
+        }
         for path in &deletions {
             if leaves.iter().any(|leaf| leaf.path.starts_with(path)) {
                 continue;
             }
             native
                 .checkout_index(
-                    Some(&mut target_index),
+                    Some(sparse_index.as_mut().unwrap_or(&mut target_index)),
                     Some(&mut materialization_options(path)),
                 )
                 .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
@@ -4846,8 +4982,20 @@ impl GitRepository {
     pub(crate) fn normalize_worktree_status(
         &self,
         path: &Path,
-        status: LibgitStatus,
+        mut status: LibgitStatus,
     ) -> Result<LibgitStatus, GitRepositoryError> {
+        if status.contains(LibgitStatus::WT_DELETED) && !status.contains(LibgitStatus::CONFLICTED) {
+            let index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if index.get_path(path, 0).is_some_and(|entry| {
+                entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
+            }) {
+                // libgit2 reports sparse omissions as deletes. Keep staged changes intact.
+                status.remove(LibgitStatus::WT_DELETED);
+            }
+        }
         if !status.contains(LibgitStatus::WT_MODIFIED)
             || status.intersects(
                 LibgitStatus::CONFLICTED
@@ -6006,6 +6154,39 @@ fn append_marker_side(target: &mut Vec<u8>, side: Option<&[u8]>) {
             target.push(b'\n');
         }
     }
+}
+
+fn sparse_reset_path_selected(
+    path: &[u8],
+    mode: u32,
+    patterns: &[gix_glob::Pattern],
+    case: gix_glob::pattern::Case,
+) -> bool {
+    let mut selected = false;
+    for end in path
+        .iter()
+        .enumerate()
+        .filter_map(|(index, byte)| (*byte == b'/').then_some(index))
+        .chain(std::iter::once(path.len()))
+    {
+        let prefix = &path[..end];
+        let basename = prefix
+            .iter()
+            .rposition(|byte| *byte == b'/')
+            .map(|index| index + 1);
+        if let Some(pattern) = patterns.iter().rev().find(|pattern| {
+            pattern.matches_repo_relative_path(
+                prefix.as_bstr(),
+                basename,
+                Some(end < path.len() || mode == 0o160000),
+                case,
+                gix_glob::wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
+            )
+        }) {
+            selected = !pattern.is_negative();
+        }
+    }
+    selected
 }
 
 fn validate_sparse_checkout_paths<'a>(
@@ -18634,6 +18815,63 @@ mod tests {
         drop(linked);
         drop(linked_repository);
         fs::remove_dir_all(&linked_path).required("remove sparse linked worktree");
+    }
+
+    #[test]
+    fn sparse_worktree_status_preserves_staged_changes_and_real_deletions() {
+        let (fixture, repository) = sparse_test_repository("sparse-status");
+        let sdk =
+            GitRepository::discover(fixture.path()).required("discover sparse status fixture");
+        sdk.sparse_checkout_init_cone()
+            .required("initialize sparse status");
+        sdk.sparse_checkout_set_cone(&["src"])
+            .required("select sparse src");
+        let head = repository.head().required("read sparse HEAD").target();
+        let mut index = repository.index().required("read sparse index");
+        let mut entry = index
+            .get_path(Path::new("docs/readme.md"), 0)
+            .required("read skipped entry");
+        entry.id = repository
+            .blob(b"staged documentation\n")
+            .required("stage sparse blob");
+        index.add(&entry).required("preserve skipped staged entry");
+        index.write().required("write sparse staged index");
+        drop(index);
+        fs::remove_file(fixture.path().join("README.md")).required("delete selected file");
+        fs::write(
+            fixture.path().join("src").join("main.rs"),
+            b"local change\n",
+        )
+        .required("edit selected file");
+        let index_bytes =
+            fs::read(repository.path().join("index")).required("capture sparse index");
+
+        let actual: Vec<_> = sdk
+            .worktree_status()
+            .required("read normalized sparse status")
+            .into_iter()
+            .map(|entry| (entry.path, entry.staged, entry.worktree))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("README.md".to_owned(), vec![], vec![ChangeKind::Deleted]),
+                (
+                    "docs/readme.md".to_owned(),
+                    vec![ChangeKind::Modified],
+                    vec![]
+                ),
+                ("src/main.rs".to_owned(), vec![], vec![ChangeKind::Modified]),
+            ]
+        );
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read preserved sparse index"),
+            index_bytes
+        );
+        assert_eq!(
+            repository.head().required("read preserved HEAD").target(),
+            head
+        );
     }
 
     #[test]

@@ -286,10 +286,16 @@ for every nested snapshot, stash or manifest type.
 
 Real non-cone/cone ordinary-index reset, actual sparse-directory-index refusal,
 and public top-level/nested cone start and selected print now have bounded
-controls. They do not prove Git-CLI sparse-preserving reset: libgit2 and Rust
-expand the ordinary index on hard reset. Both public writers still discover
-absent skipped files as pending deletes. That shared product limitation and
-unsupported `sdir` format remain explicit, not universal sparse acceptance.
+controls. Ordinary-index hard reset now uses target-tree sparse selection and
+publishes the corresponding skip flags. Git-CLI controls cover cone/non-cone
+patterns, new target files, rule order and protected untracked files and
+directories, with exact worktree and index comparisons. This is bounded reset
+evidence, not universal sparse-checkout acceptance. Rust also preserves unmaterialized
+skip-worktree entries during discovery and status, while retaining real
+selected-path deletes, edits and staged changes. The frozen writer still
+discovers absent skipped files as pending deletes. Unsupported `sdir` format and
+other unproved sparse operations remain explicit. Existing pending records are
+not automatically discarded.
 Windows privilege-1314 real-link checks and Unix executable/real-link/G8 runtime
 remain unproved. The four-case scaling results and accepted local performance
 limit are described in [Git coverage](./GIT-COVERAGE.md). The current checker still reports
@@ -317,12 +323,12 @@ named scope. No original plan row is automatically closed.
 | --- | --- |
 | `baseline-oracle` | Sealed test-only reference and live provenance checks are banked. Historical raw binary `c1a2ef1` remains UNVERIFIED / UNAVAILABLE / NOT WAIVED. |
 | `remote-publish` | Accepted lease-race, receive-rejection and publication controls remain banked; no new transport policy. |
-| `sidequest-protocol`, `sidequest-identity` | Accepted root/start/finish protocol and fold/refresh identity controls remain banked. Nested cone start now matches the frozen consumer; shared sparse pending-delete discovery remains a product limitation. |
+| `sidequest-protocol`, `sidequest-identity` | Accepted root/start/finish protocol and fold/refresh identity controls remain banked. Nested cone start matches the frozen consumer. Rust discovery and status preserve unmaterialized skip-worktree entries; the frozen writer retains its false-delete defect. |
 | `recovery-registry`, `pending-pack`, `historical-pack` | Accepted populated recovery/import, carried-conflict refusal/resolution, recipient, facet and historical selection controls remain banked. |
 | `file-history`, `history-stack` | Accepted operand, range, pickaxe, graph, binding and stack controls remain banked. |
 | `vdiff-static-export-retirement` | Approved retirement and refusal controls remain banked. The two historical golden departures are not matching cases. |
 | `ssh-auth` | Accepted bounded configuration, trust, credential and endpoint controls remain banked; unsupported OpenSSH forms remain explicit. |
-| `filter-policy`, `filter-integration`, `sdk-stage-clean`, `sdk-checkout-reset` | Accepted public and SDK conversion, identity, failure-order and rollback controls remain banked. The approved local git2 DRY_RUN setter enables one state-safe selection batch on healthy input, with ordered per-leaf policy replay on error. The unchanged four-case scaling test passes state controls. Decision539 accepts the measured local performance limit only; all other limitations remain. |
+| `filter-policy`, `filter-integration`, `sdk-stage-clean`, `sdk-checkout-reset` | Accepted public and SDK conversion, identity, failure-order and rollback controls remain banked. Ordinary-index sparse reset now selects from target patterns and retains skip flags in the named Git-CLI controls above. The approved local git2 DRY_RUN setter enables one state-safe selection batch on healthy input, with ordered per-leaf policy replay on error. The unchanged four-case scaling test passes state controls. Decision539 accepts the measured local performance limit only; all other limitations remain. |
 | `sidequest-policy`, `sidequest-processes` | Approved G8 process boundary and Windows controls remain banked. Unix G8 runtime proof requires a capable host; WSL cargo-not-found is not success. |
 | `parity-gate` | Accepted pending/conflict/stream/recovery/pack/publication and basic/journal/undo/redo/shelf scopes stand. Unknown fields are proved only at the explicitly named entry/history/operation/publication scopes, not every nested snapshot or manifest. Frozen post-refusal continuation, Windows real links and Unix executable/link/G8 proof remain unavailable. Local CI does not resolve these proof gaps. |
 | `closeout` | Local residuals and limitations are recorded here and in the active POR. No migration, adoption, shipping or automatic plan/POR completion follows. |

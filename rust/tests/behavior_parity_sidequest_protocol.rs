@@ -22,8 +22,8 @@ fn setup_controls(
 }
 
 #[test]
-fn sidequest_sparse_cone_public_consumers_match_reference() -> Result<(), Box<dyn std::error::Error>>
-{
+fn sidequest_sparse_cone_public_consumers_preserve_selection(
+) -> Result<(), Box<dyn std::error::Error>> {
     let oracle = verify_frozen_oracle()?;
     for selected in ["src", "src/cli"] {
         let mut states = Vec::new();
@@ -163,6 +163,7 @@ fn sidequest_sparse_cone_public_consumers_match_reference() -> Result<(), Box<dy
                 fs::read(child.join("src").join("cli").join("selected.txt"))?,
                 b"selected local\n"
             );
+            fs::remove_file(child.join("src").join("selected.txt"))?;
             {
                 let opened = fixture.run_public_at(
                     runtime,
@@ -176,27 +177,55 @@ fn sidequest_sparse_cone_public_consumers_match_reference() -> Result<(), Box<dy
                 let changes = envelope["data"]["changelists"]
                     .as_array()
                     .ok_or("opened changelists")?;
-                let mut paths = Vec::new();
+                let mut files = Vec::new();
                 for change in changes {
                     for file in change["files"].as_array().ok_or("opened files")? {
-                        paths.push(file["path"].as_str().ok_or("opened path")?);
+                        files.push((
+                            file["path"].as_str().ok_or("opened path")?,
+                            file["action"].as_str().ok_or("opened action")?,
+                        ));
                     }
                 }
-                paths.sort_unstable();
-                assert_eq!(
-                    paths,
-                    if selected == "src" {
-                        vec!["docs/guide.txt", "src/cli/selected.txt"]
-                    } else {
-                        vec![
-                            "docs/guide.txt",
-                            "src/cli/selected.txt",
-                            "src/other/hidden.txt",
-                        ]
-                    },
-                    "shared sparse discovery limitation"
-                );
+                files.sort_unstable();
+                let mut expected = vec![
+                    ("src/cli/selected.txt", "edit"),
+                    ("src/selected.txt", "delete"),
+                ];
+                if matches!(runtime, ControlRuntime::Oracle) {
+                    // Retain the frozen writer's defect, not its false-delete policy.
+                    expected.push(("docs/guide.txt", "delete"));
+                    if selected == "src/cli" {
+                        expected.push(("src/other/hidden.txt", "delete"));
+                    }
+                    expected.sort_unstable();
+                }
+                assert_eq!(files, expected, "sparse opened must preserve real changes");
                 println!("SPARSE_OPENED_CHARACTERIZATION runtime={runtime:?} selected={selected} data={envelope}");
+                assert_eq!(fs::read(repository.path().join("index"))?, index_bytes);
+                if matches!(runtime, ControlRuntime::Native) {
+                    let status = fixture.run_public_at(
+                        runtime,
+                        "sparse-status",
+                        &["status".into()],
+                        &child,
+                        &oracle,
+                    );
+                    assert!(status.success, "{status:?}");
+                    let envelope: Value = serde_json::from_str(&status.stdout)?;
+                    let actual = envelope["data"]["files"]
+                        .as_array()
+                        .ok_or("status files")?
+                        .iter()
+                        .map(|file| {
+                            Ok((
+                                file["path"].as_str().ok_or("status path")?,
+                                file["action"].as_str().ok_or("status action")?,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+                    assert_eq!(actual, expected);
+                    assert_eq!(fs::read(repository.path().join("index"))?, index_bytes);
+                }
             }
             assert!(unchanged_origin(&before, &fixture.snapshot_origin()));
             assert!(json_contains_canonical_path(

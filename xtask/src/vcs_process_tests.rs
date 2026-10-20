@@ -4,12 +4,12 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 fn sd() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    std::env::current_exe()
+        .expect("test executable")
         .parent()
-        .expect("workspace root")
-        .join("rust")
-        .join("target")
-        .join("debug")
+        .expect("test dependency directory")
+        .parent()
+        .expect("target profile directory")
         .join(if cfg!(windows) { "sd.exe" } else { "sd" })
 }
 

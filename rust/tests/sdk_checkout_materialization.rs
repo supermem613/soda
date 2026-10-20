@@ -973,135 +973,289 @@ fn sparse_git(fixture: &Fixture, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn sparse_reset_snapshot(
+    root: &Path,
+    directory: &Path,
+    files: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path == root.join(".git") {
+            continue;
+        }
+        if path.is_dir() {
+            sparse_reset_snapshot(root, &path, files);
+        } else {
+            files.insert(
+                path.strip_prefix(root).unwrap().to_owned(),
+                fs::read(path).unwrap(),
+            );
+        }
+    }
+}
+
 #[test]
-fn sdk_sparse_real_patterns_match_native_reset() {
+fn sdk_sparse_reset_matches_git_patterns_and_target_entries() {
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
     for cone in [false, true] {
-        let mut outcomes = Vec::new();
-        for native in [true, false] {
-            let fixture = Fixture::new(
-                &[
-                    ("root.txt", b"root old\n"),
-                    ("src/selected.txt", b"selected old\n"),
-                    ("src/excluded.txt", b"excluded old\n"),
-                    ("docs/guide.txt", b"guide old\n"),
-                ],
-                &[
-                    ("root.txt", b"root new\n"),
-                    ("src/selected.txt", b"selected new\n"),
-                    ("src/excluded.txt", b"excluded new\n"),
-                    ("docs/guide.txt", b"guide new\n"),
-                ],
-            );
-            fs::write(fixture.root().join("empty.gitconfig"), b"").unwrap();
-            sparse_git(
-                &fixture,
-                if cone {
+        for (materialized, directories) in [(false, false), (true, false), (true, true)] {
+            for native in [true, false] {
+                let fixture = Fixture::new(
                     &[
-                        "sparse-checkout",
-                        "set",
-                        "--cone",
-                        "--no-sparse-index",
-                        "src",
-                    ]
+                        ("root.txt", b"root old\n"),
+                        ("src/selected.txt", b"selected old\n"),
+                        ("src/excluded.txt", b"excluded old\n"),
+                        ("docs/guide.txt", b"guide old\n"),
+                        ("src/removed.txt", b"selected removed\n"),
+                        ("docs/removed.txt", b"excluded removed\n"),
+                    ],
+                    &[
+                        ("root.txt", b"root new\n"),
+                        ("src/selected.txt", b"selected new\n"),
+                        ("src/excluded.txt", b"excluded new\n"),
+                        ("docs/guide.txt", b"guide new\n"),
+                        ("src/new.txt", b"selected added\n"),
+                        ("docs/new.txt", b"excluded added\n"),
+                    ],
+                );
+                fs::write(fixture.root().join("empty.gitconfig"), b"").unwrap();
+                sparse_git(
+                    &fixture,
+                    if cone {
+                        &[
+                            "sparse-checkout",
+                            "set",
+                            "--cone",
+                            "--no-sparse-index",
+                            "src",
+                        ]
+                    } else {
+                        &[
+                            "sparse-checkout",
+                            "set",
+                            "--no-cone",
+                            "--no-sparse-index",
+                            "/src/*",
+                            "!/src/excluded.txt",
+                        ]
+                    },
+                );
+                let patterns_path = fixture
+                    .repository
+                    .path()
+                    .join("info")
+                    .join("sparse-checkout");
+                let patterns = fs::read(&patterns_path).unwrap();
+                assert_eq!(
+                    patterns,
+                    if cone {
+                        b"/*\n!/*/\n/src/\n".as_slice()
+                    } else {
+                        b"/src/*\n!/src/excluded.txt\n".as_slice()
+                    }
+                );
+                let sparse_repository = Repository::open(fixture.root()).unwrap();
+                let index = sparse_repository.index().unwrap();
+                for (path, skipped) in [
+                    ("root.txt", !cone),
+                    ("src/selected.txt", false),
+                    ("src/excluded.txt", !cone),
+                    ("docs/guide.txt", true),
+                ] {
+                    let entry = index.get_path(Path::new(path), 0).unwrap();
+                    assert_eq!(
+                        entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
+                        if skipped {
+                            git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
+                        } else {
+                            0
+                        },
+                        "initial {path}, cone={cone}"
+                    );
+                }
+                drop(index);
+                fs::write(fixture.root().join("protected.txt"), b"protected local\n").unwrap();
+                fs::write(fixture.root().join("src/selected.txt"), b"selected dirty\n").unwrap();
+                if materialized {
+                    fs::create_dir_all(fixture.root().join("docs")).unwrap();
+                    if directories {
+                        for path in ["docs/guide.txt", "docs/removed.txt"] {
+                            fs::create_dir_all(fixture.root().join(path)).unwrap();
+                            fs::write(
+                                fixture.root().join(path).join("keep.txt"),
+                                b"directory local\n",
+                            )
+                            .unwrap();
+                        }
+                    } else {
+                        fs::write(fixture.root().join("docs/guide.txt"), b"guide local\n").unwrap();
+                        fs::write(fixture.root().join("docs/removed.txt"), b"removed local\n")
+                            .unwrap();
+                    }
+                    fs::write(fixture.root().join("docs/new.txt"), b"new local\n").unwrap();
+                    fs::write(fixture.root().join("docs/keep.txt"), b"untracked local\n").unwrap();
+                }
+                if native {
+                    sparse_git(&fixture, &["reset", "--hard", &fixture.target.to_string()]);
                 } else {
+                    GitRepository::discover(fixture.root())
+                        .unwrap()
+                        .reset_hard(fixture.target)
+                        .unwrap();
+                }
+                assert_eq!(fs::read(patterns_path).unwrap(), patterns);
+                assert_eq!(
+                    fixture.repository.head().unwrap().target(),
+                    Some(fixture.target)
+                );
+                let index = index_identity(&Repository::open(fixture.root()).unwrap());
+                let mut files = std::collections::BTreeMap::new();
+                sparse_reset_snapshot(fixture.root(), fixture.root(), &mut files);
+                println!("SPARSE_RESET_STATE cone={cone} materialized={materialized} directories={directories} native={native} entries={index:?} files={files:?}");
+                let state = (cone, materialized, directories, index, files);
+                if native {
+                    expected.push(state);
+                } else {
+                    actual.push(state);
+                }
+                drop(sparse_repository);
+                fixture.cleanup();
+            }
+        }
+    }
+    assert_eq!(
+        actual, expected,
+        "sparse reset must match Git's complete state"
+    );
+}
+
+#[test]
+fn sdk_sparse_reset_pattern_forms_match_git() {
+    let forms: &[Option<&[u8]>] = &[
+        Some(b"/src/**\n!/src/private/**\n/src/private/keep.txt\n"),
+        Some(b"*.txt\n!/docs/\n"),
+        Some(b"/src/*\n!/src/\n"),
+        Some(b"!/src/\n/src/*\n"),
+        Some(b"/*\n!/*/\n/src/\n!/src/*/\n/src/private/\n"),
+        Some(b"\\!literal.txt\n\\#literal.txt\n# comment\n"),
+        Some(b"\xef\xbb\xbf/src/keep.txt   \r\n/space name.txt\r\n"),
+        Some(b"/src/**/keep.[t]xt\n"),
+        Some(b"/src/???p.txt\n"),
+        Some(b"/SRC/KEEP.TXT\n"),
+        Some(b"foo\\ \n"),
+        Some(b""),
+        None,
+    ];
+    for (form, patterns) in forms.iter().enumerate() {
+        for ignore_case in [false, true] {
+            let mut outcomes = Vec::new();
+            for native in [true, false] {
+                let fixture = Fixture::new(
                     &[
-                        "sparse-checkout",
-                        "set",
-                        "--no-cone",
-                        "--no-sparse-index",
-                        "/src/*",
-                        "!/src/excluded.txt",
-                    ]
-                },
+                        ("root.txt", b"old root\n"),
+                        ("src/keep.txt", b"old selected\n"),
+                    ],
+                    &[
+                        ("root.txt", b"new root\n"),
+                        ("src/keep.txt", b"new selected\n"),
+                        ("src/private/keep.txt", b"nested included\n"),
+                        ("src/private/drop.bin", b"nested excluded\n"),
+                        ("docs/keep.txt", b"other directory\n"),
+                        ("!literal.txt", b"exclamation\n"),
+                        ("#literal.txt", b"hash\n"),
+                        ("space name.txt", b"space\n"),
+                        ("foo", b"unescaped space control\n"),
+                    ],
+                );
+                fs::write(fixture.root().join("empty.gitconfig"), b"").unwrap();
+                fs::write(fixture.root().join("protected.txt"), b"untracked\n").unwrap();
+                let mut config = fixture.repository.config().unwrap();
+                config.set_bool("core.sparseCheckout", true).unwrap();
+                config.set_bool("core.sparseCheckoutCone", false).unwrap();
+                config.set_bool("core.ignoreCase", ignore_case).unwrap();
+                if let Some(patterns) = patterns {
+                    fs::write(
+                        fixture
+                            .repository
+                            .path()
+                            .join("info")
+                            .join("sparse-checkout"),
+                        patterns,
+                    )
+                    .unwrap();
+                }
+                if native {
+                    sparse_git(&fixture, &["reset", "--hard", &fixture.target.to_string()]);
+                } else {
+                    GitRepository::discover(fixture.root())
+                        .unwrap()
+                        .reset_hard(fixture.target)
+                        .unwrap();
+                }
+                let index = index_identity(&Repository::open(fixture.root()).unwrap());
+                let mut files = std::collections::BTreeMap::new();
+                sparse_reset_snapshot(fixture.root(), fixture.root(), &mut files);
+                outcomes.push((index, files));
+                drop(config);
+                fixture.cleanup();
+            }
+            assert_eq!(
+                outcomes[1], outcomes[0],
+                "form={form}, ignore_case={ignore_case}, patterns={patterns:?}"
             );
-            let patterns_path = fixture
+        }
+    }
+}
+
+#[test]
+fn sdk_sparse_reset_skips_excluded_conversion_policies() {
+    let mut outcomes = Vec::new();
+    for native in [true, false] {
+        let fixture = Fixture::new(
+            &[
+                ("src/selected.txt", b"old\n"),
+                ("docs/excluded.txt", b"old\n"),
+            ],
+            &[
+                ("src/selected.txt", b"new\n"),
+                ("docs/excluded.txt", b"new\n"),
+                (
+                    ".gitattributes",
+                    b"docs/* filter=missing working-tree-encoding=UNKNOWN-ENCODING\n",
+                ),
+            ],
+        );
+        fs::write(fixture.root().join("empty.gitconfig"), b"").unwrap();
+        let mut config = fixture.repository.config().unwrap();
+        config.set_bool("core.sparseCheckout", true).unwrap();
+        config.set_bool("core.sparseCheckoutCone", false).unwrap();
+        config.set_bool("filter.missing.required", true).unwrap();
+        fs::write(
+            fixture
                 .repository
                 .path()
                 .join("info")
-                .join("sparse-checkout");
-            let patterns = fs::read(&patterns_path).unwrap();
-            assert_eq!(
-                patterns,
-                if cone {
-                    b"/*\n!/*/\n/src/\n".as_slice()
-                } else {
-                    b"/src/*\n!/src/excluded.txt\n".as_slice()
-                }
-            );
-            let sparse_repository = Repository::open(fixture.root()).unwrap();
-            let index = sparse_repository.index().unwrap();
-            for (path, skipped) in [
-                ("root.txt", !cone),
-                ("src/selected.txt", false),
-                ("src/excluded.txt", !cone),
-                ("docs/guide.txt", true),
-            ] {
-                let entry = index.get_path(Path::new(path), 0).unwrap();
-                assert_eq!(
-                    entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
-                    if skipped {
-                        git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
-                    } else {
-                        0
-                    },
-                    "initial {path}, cone={cone}"
-                );
-            }
-            drop(index);
-            fs::write(fixture.root().join("protected.txt"), b"protected local\n").unwrap();
-            let result = if native {
-                let target = sparse_repository.find_commit(fixture.target).unwrap();
-                sparse_repository
-                    .reset(target.as_object(), git2::ResetType::Hard, None)
-                    .map_err(|error| error.to_string())
-            } else {
-                GitRepository::discover(fixture.root())
-                    .unwrap()
-                    .reset_hard(fixture.target)
-                    .map_err(|error| error.to_string())
-            };
-            assert!(result.is_ok(), "{result:?}");
-            assert_eq!(
-                fs::read(fixture.root().join("src/selected.txt")).unwrap(),
-                b"selected new\n"
-            );
-            assert_eq!(
-                fs::read(fixture.root().join("protected.txt")).unwrap(),
-                b"protected local\n"
-            );
-            assert_eq!(fs::read(patterns_path).unwrap(), patterns);
-            assert_eq!(
-                fixture.repository.head().unwrap().target(),
-                Some(fixture.target)
-            );
-            let index = index_identity(&Repository::open(fixture.root()).unwrap());
-            for (_, _, _, flags, extended) in &index {
-                assert_eq!(flags & git2::IndexEntryFlag::EXTENDED.bits(), 0);
-                assert_eq!(
-                    extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits(),
-                    0
-                );
-            }
-            let bytes = ["root.txt", "src/excluded.txt", "docs/guide.txt"]
-                .map(|path| fs::read(fixture.root().join(path)).unwrap());
-            assert_eq!(
-                bytes,
-                [
-                    b"root new\n".to_vec(),
-                    b"excluded new\n".to_vec(),
-                    b"guide new\n".to_vec()
-                ]
-            );
-            println!("SPARSE_RESET_STATE cone={cone} native={native} entries={index:?} otherBytes={bytes:?}");
-            outcomes.push((index, bytes));
-            drop(sparse_repository);
-            fixture.cleanup();
+                .join("sparse-checkout"),
+            b"/src/\n",
+        )
+        .unwrap();
+        if native {
+            sparse_git(&fixture, &["reset", "--hard", &fixture.target.to_string()]);
+        } else {
+            GitRepository::discover(fixture.root())
+                .unwrap()
+                .reset_hard(fixture.target)
+                .unwrap();
         }
-        assert_eq!(
-            outcomes[1], outcomes[0],
-            "actual sparse patterns, cone={cone}"
-        );
+        let index = index_identity(&Repository::open(fixture.root()).unwrap());
+        let mut files = std::collections::BTreeMap::new();
+        sparse_reset_snapshot(fixture.root(), fixture.root(), &mut files);
+        outcomes.push((index, files));
+        drop(config);
+        fixture.cleanup();
     }
+    assert_eq!(outcomes[1], outcomes[0]);
 }
 
 #[test]
