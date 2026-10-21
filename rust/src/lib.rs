@@ -32,6 +32,7 @@ pub mod merge;
 mod owned_process;
 pub mod path_policy;
 pub mod print;
+mod progress;
 pub mod reconcile;
 pub mod recovery;
 pub mod remote_sync;
@@ -505,6 +506,31 @@ pub fn output_to_stderr(args: &[String]) -> bool {
         .take_while(|arg| arg.as_str() != "--")
         .any(|arg| arg == "-h");
     help_requested
+}
+
+pub fn render_with_progress<I, S>(args: I) -> std::io::Result<CliOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw_args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let command = match preprocess_public_args(&raw_args) {
+        Ok(args) => match args.first().map(String::as_str) {
+            Some("clone") => Some("clone"),
+            Some("pull") => Some("pull"),
+            Some("push") => Some("push"),
+            Some("sync") => Some("sync"),
+            _ => None,
+        },
+        Err(_) => return Ok(render(raw_args)),
+    };
+    match command {
+        Some(command) => progress::terminal(command, || render(raw_args)),
+        None => Ok(render(raw_args)),
+    }
 }
 
 pub fn render<I, S>(args: I) -> CliOutput

@@ -123,7 +123,13 @@ fn main() -> ExitCode {
     }
 
     let write_to_stderr = output_to_stderr(&args);
-    write_cli_output(render(args), write_to_stderr)
+    match soda_rs::render_with_progress(args) {
+        Ok(output) => write_cli_output(output, write_to_stderr),
+        Err(error) => {
+            eprintln!("soda: could not display progress: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_vdiff_stdin(args: &[String]) -> ExitCode {
