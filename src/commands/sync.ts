@@ -163,6 +163,7 @@ export function registerSync(globals: SdGlobalOpts) {
                 { tag: "remote", value: remote },
                 { tag: "branch", value: boundBranch },
                 { tag: "tip", value: tip },
+                ...pulled.records.flatMap(({ fields }) => fields.filter(({ tag }) => tag === "pulled" || tag === "pushed")),
               ],
               `Synced stream ${stream} to ${remote}/${boundBranch} at ${tip}.`,
             );
