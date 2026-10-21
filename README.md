@@ -254,7 +254,8 @@ you as their final step, so a fresh clone is immediately soda-ready. For `sd clo
 omitting `dir` uses the remote's humanish repository name (for example,
 `dreaming` for `https://github.com/supermem613/dreaming`). `sd clone` and
 `sd connect` accept `https://`, `http://`, `ssh://`, and `git://` remote URLs
-on Windows as well as local repository paths. Every repo-scoped
+on Windows as well as local repository paths. HTTPS clones use the configured
+Git credential helpers, as pull and push do. Every repo-scoped
 command needs an adopted repo and fails loud with `run \`sd init\`` until
 then. The one exception is `sd status`: on an un-adopted repo it returns a
 git-only snapshot flagged `"initialized": false` and creates nothing. soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files.

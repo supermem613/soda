@@ -1023,14 +1023,63 @@ impl GitRepository {
         url: &str,
         destination: P,
     ) -> Result<Self, GitRepositoryError> {
+        let provider = if is_https_remote_url(url) {
+            let config = git2::Config::open_default()
+                .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+            Some(git_config_credential_provider(config))
+        } else {
+            None
+        };
+        Self::clone_repository_authenticated(url, destination, provider)
+    }
+
+    pub(crate) fn clone_repository_authenticated<P: AsRef<Path>>(
+        url: &str,
+        destination: P,
+        provider: Option<GitCredentialProvider>,
+    ) -> Result<Self, GitRepositoryError> {
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
                 code: "EmptyCloneSource".to_owned(),
                 message: "clone source must not be empty".to_owned(),
             }));
         }
-        Repository::clone(url, destination.as_ref())
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let failure = Rc::new(RefCell::new(None));
+        let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
+        let fetch_options = || {
+            let mut options = FetchOptions::new();
+            options.remote_callbacks(authentication_callbacks(
+                provider.clone(),
+                Rc::clone(&failure),
+                None,
+            ));
+            options
+        };
+        let result = git2::build::RepoBuilder::new()
+            .fetch_options(fetch_options())
+            .clone(url, destination.as_ref())
+            .map(|_| ());
+        #[cfg(windows)]
+        if let Some(provider) = &provider {
+            if let Some(header) =
+                winhttp_compatibility_header(&result, Some(url), provider, &failure)?
+            {
+                let mut options = fetch_options();
+                options
+                    .custom_headers(&[header.as_str()])
+                    .follow_redirects(git2::RemoteRedirect::None);
+                // libgit2 removes the incomplete clone before returning a fetch error.
+                map_winhttp_compatibility_result(
+                    git2::build::RepoBuilder::new()
+                        .fetch_options(options)
+                        .clone(url, destination.as_ref())
+                        .map(|_| ()),
+                    failure,
+                )?;
+                return Self::discover(destination);
+            }
+        }
+        map_authentication_result(result, failure)?;
         Self::discover(destination)
     }
 

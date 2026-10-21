@@ -3083,15 +3083,23 @@ mod tests {
             .target()
             .expect("HTTPS advertised main target");
         let capabilities = if service == "git-upload-pack" {
-            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta"
+            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta symref=HEAD:refs/heads/main"
         } else {
             "report-status"
+        };
+        let first_ref = if service == "git-upload-pack" {
+            "HEAD"
+        } else {
+            "refs/heads/main"
         };
         let mut response = pkt_line(format!("# service={service}\n").as_bytes());
         response.extend_from_slice(b"0000");
         response.extend_from_slice(&pkt_line(
-            format!("{target} refs/heads/main\0{capabilities}\n").as_bytes(),
+            format!("{target} {first_ref}\0{capabilities}\n").as_bytes(),
         ));
+        if service == "git-upload-pack" {
+            response.extend_from_slice(&pkt_line(format!("{target} refs/heads/main\n").as_bytes()));
+        }
         response.extend_from_slice(b"0000");
         response
     }
@@ -3206,6 +3214,123 @@ mod tests {
             git2::Indexer::new(Some(&odb), &pack_path, 0, true).expect("create HTTPS pack indexer");
         indexer.write_all(pack).expect("ingest HTTPS receive pack");
         indexer.commit().expect("commit HTTPS receive pack");
+    }
+
+    #[test]
+    fn native_https_clone_accepts_authenticated_challenges(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for challenge in [
+            None,
+            Some("Basic realm=\"GitHub\""),
+            Some("Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\""),
+        ] {
+            for existing_destination in [false, true] {
+                let temporary = TempRepository::new();
+                let bare_path = temporary.path().join("remote.git");
+                let seed_path = temporary.path().join("seed");
+                let destination = temporary.path().join("clone");
+                let bare = Repository::init_bare(&bare_path)?;
+                let seed = init_repository(&seed_path);
+                seed.remote("origin", bare_path.to_str().ok_or("clone remote path")?)?;
+                let expected = commit_file(&seed, "README.md", "clone\n", "clone");
+                push_branch(&seed, "main");
+                bare.set_head("refs/heads/main")?;
+                if existing_destination {
+                    std::fs::create_dir(&destination)?;
+                }
+                let server = HttpsGitServer::with_challenge(&bare_path, challenge)?;
+                let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+                    HTTPS_TEST_HOST,
+                    &server.certificate_der,
+                );
+                let source = server.url.clone();
+                let credential_url = source.clone();
+                let provider =
+                    crate::git_engine::GitCredentialProvider::new(move |url, _, allowed| {
+                        assert_eq!(url, credential_url);
+                        assert!(allowed.contains(git2::CredentialType::USER_PASS_PLAINTEXT));
+                        Ok(crate::git_engine::GitCredential::UsernamePassword {
+                            username: "soda".to_owned(),
+                            password: "fixture".to_owned(),
+                        })
+                    });
+                let result = crate::git_engine::GitRepository::clone_repository_authenticated(
+                    &source,
+                    &destination,
+                    Some(provider),
+                );
+                let counts = server.stop_with_counts()?;
+                let cloned = result.map_err(|error| {
+                    format!("authenticated clone failed: {error}; counts: {counts:?}")
+                })?;
+                assert_eq!(
+                    cloned.resolve_reference("refs/heads/main")?.target,
+                    Some(expected)
+                );
+                assert_eq!(
+                    std::fs::read_to_string(destination.join("README.md"))?
+                        .lines()
+                        .collect::<Vec<_>>(),
+                    ["clone"]
+                );
+                let repository = Repository::open(&destination)?;
+                assert_eq!(repository.head()?.name()?, "refs/heads/main");
+                assert_eq!(repository.find_remote("origin")?.url()?, source);
+                assert!(counts.upload_advertisement > 0);
+                assert!(counts.upload_pack > 0);
+                if challenge.is_some() {
+                    assert!(counts.authenticated_requests > 0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_https_clone_reports_compatibility_refusals(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        for (behavior, expected_error) in [
+            (
+                HttpsAuthBehavior::Reject,
+                "authentication compatibility request was not accepted",
+            ),
+            (HttpsAuthBehavior::Redirect, "redirect"),
+        ] {
+            let temporary = TempRepository::new();
+            let bare_path = temporary.path().join("remote.git");
+            let _bare = Repository::init_bare(&bare_path)?;
+            let server = HttpsGitServer::with_auth_behavior(
+                &bare_path,
+                Some("Basic realm=\"GitHub\" enterprise_hint=\"microsoft\" domain_hint=\"microsoft\""),
+                behavior,
+            )?;
+            let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+                HTTPS_TEST_HOST,
+                &server.certificate_der,
+            );
+            let provider = crate::git_engine::GitCredentialProvider::new(|_, _, _| {
+                Ok(crate::git_engine::GitCredential::UsernamePassword {
+                    username: "soda".to_owned(),
+                    password: "fixture".to_owned(),
+                })
+            });
+            let result = crate::git_engine::GitRepository::clone_repository_authenticated(
+                &server.url,
+                temporary.path().join("clone"),
+                Some(provider),
+            );
+            let counts = server.stop_with_counts()?;
+            let error = result
+                .err()
+                .ok_or("clone must report the authentication refusal")?;
+            assert!(
+                error.to_string().contains(expected_error),
+                "expected {expected_error}: {error}; counts: {counts:?}"
+            );
+            assert_eq!(counts.authenticated_requests, 1);
+        }
+        Ok(())
     }
 
     #[test]
