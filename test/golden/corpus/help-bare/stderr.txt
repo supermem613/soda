@@ -83,15 +83,16 @@ Commands:
     Merge a local stream into the current stream, or abort/continue an in-flight merge.
 
   - pull [options] [branch]
-    Pull the current stream inbound without publishing. An argumentless pull on any bound named
-    stream uses only its existing source branch, whether the stream is current in the main
-    worktree or a sidequest. Pulling the recorded PR target is explicit: `sd pull <target>` pulls
-    exactly that target from the bound remote and preserves the stream binding. A fast-forward may
-    report target-contained; a clean divergence finalizes immediately as a local two-parent merge
-    and leaves no transaction-owned files opened. Only conflicts require resolve and continue.
-    Another branch or remote is rejected before any fetch. On the reserved default stream, omit
-    the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and
-    points at `sd stream bind`.
+    Pull the current stream inbound without publishing. Completed pulls that integrate commits
+    report pulled, the number of incoming commits, excluding locally created merge commits and
+    replayed local commits. An argumentless pull on any bound named stream uses only its existing
+    source branch, whether the stream is current in the main worktree or a sidequest. Pulling the
+    recorded PR target is explicit: `sd pull <target>` pulls exactly that target from the bound
+    remote and preserves the stream binding. A fast-forward may report target-contained; a clean
+    divergence finalizes immediately as a local two-parent merge and leaves no transaction-owned
+    files opened. Only conflicts require resolve and continue. Another branch or remote is
+    rejected before any fetch. On the reserved default stream, omit the branch: argumentless `sd
+    pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`.
 
   - push [options] [branch]
     Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly
