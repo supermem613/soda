@@ -108,10 +108,10 @@ delta. `-n` is preview-only and requires `-a`; an empty aggregate delta creates
 no changelist. This is a focused unpublished-history recovery flow, not
 arbitrary base selection or upstream integration.
 
-Before comparing worktree bytes with the old tip, `sd unsubmit` applies the
-path's checkout-form policy to the old-tip content. The guard therefore compares
-worktree-form bytes with worktree-form bytes, not checkout bytes with raw blob
-bytes. This comparison does not change explicit chunk-owner assignments.
+During recovery, `sd unsubmit` compares each raw old-tip blob with the Git-clean
+form of the actual worktree bytes. This accepts Git-clean-equivalent worktree
+images, such as CRLF bytes that clean to the old LF blob, without rewriting the
+local bytes. This comparison does not change explicit chunk-owner assignments.
 
 ### Unsubmit preview and mutation boundary
 

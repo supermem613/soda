@@ -758,6 +758,9 @@ fn assert_worktree_matches_old_tip(
     for entry in &transaction.expected {
         let actual = repository
             .read_worktree_bytes(Path::new(&entry.path))
+            .map_err(git_error)?
+            .map(|bytes| repository.clean_worktree_form(Path::new(&entry.path), &bytes))
+            .transpose()
             .map_err(git_error)?;
         let expected = entry
             .old_blob
@@ -767,7 +770,7 @@ fn assert_worktree_matches_old_tip(
             .map_err(|error| {
                 UnsubmitError::Failed(format!("invalid old blob for {}: {error}", entry.path))
             })?
-            .map(|oid| repository.read_blob_worktree_form(oid, Path::new(&entry.path)))
+            .map(|oid| repository.read_blob(oid))
             .transpose()
             .map_err(git_error)?;
         if actual != expected {

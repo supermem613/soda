@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "soda-rs"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "boa_engine",
  "crossterm",

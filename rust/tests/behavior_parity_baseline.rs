@@ -35,7 +35,7 @@ fn baseline_frozen_oracle_fixture_controls_pass() {
             record.runtime, record.stdout, record.stderr
         );
         let expected_version = match runtime {
-            ControlRuntime::Native => "1.0.3",
+            ControlRuntime::Native => "1.0.4",
             ControlRuntime::Oracle => "0.50.4",
         };
         assert!(

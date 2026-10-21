@@ -292,7 +292,7 @@ fn whole_file_shelf_cleanup_case() -> bool {
 
 fn unsubmit_crlf_new_file_case() -> bool {
     let repository = DisposableRepository::with_initial_files(&[
-        (".gitattributes", b"new.txt text eol=crlf\n"),
+        (".gitattributes", b"new.txt text eol=lf\n"),
         ("tracked.txt", b"tracked content\n"),
     ]);
     repository.initialize_soda();
@@ -320,11 +320,17 @@ fn unsubmit_crlf_new_file_case() -> bool {
     .expect("write Windows-style CRLF worktree image");
 
     let unsubmit = repository.invoke(&["unsubmit"]);
-    require_expected_command_error(
-        &unsubmit,
-        "worktree path new.txt no longer matches old tip",
-        "unsubmit",
-    )
+    assert_eq!(
+        unsubmit.exit_code, 0,
+        "CRLF unsubmit failed: {}{}",
+        unsubmit.stdout, unsubmit.stderr
+    );
+    assert_eq!(
+        fs::read(repository.root.join("new.txt")).expect("read unsubmitted CRLF worktree image"),
+        b"first line\r\nsecond line\r\n",
+        "unsubmit changed the CRLF worktree image"
+    );
+    true
 }
 
 #[test]
