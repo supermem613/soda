@@ -260,6 +260,11 @@ command needs an adopted repo and fails loud with `run \`sd init\`` until
 then. The one exception is `sd status`: on an un-adopted repo it returns a
 git-only snapshot flagged `"initialized": false` and creates nothing. soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files.
 
+`sd clone`, `sd pull`, `sd push`, and `sd sync` show the current phase and an
+animated spinner on terminal stderr while they run. Animation continues during
+blocking operations. Redirected stderr and library calls stay quiet, and the
+final result format is unchanged.
+
 Building requires a Rust toolchain and Git. Cargo installs the native binary
 directly.
 

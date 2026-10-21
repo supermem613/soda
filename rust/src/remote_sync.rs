@@ -224,6 +224,7 @@ pub fn run_with_hook_journal(
             )))
         }
     };
+    crate::progress::phase("Inspecting workspace");
     let timestamp = timestamp_now()?;
     let context = cli_workspace_for_transaction_recovery(requested_root, timestamp.clone())
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -399,6 +400,7 @@ fn pull_core(
         )));
     };
 
+    crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
     let ahead = repository
         .rev_list_count(theirs, target.ours)
@@ -533,6 +535,7 @@ fn pull_unbound_named_stream(
         .flatten();
     let remote_name = remote.unwrap_or("local").to_owned();
 
+    crate::progress::phase("Reconciling local changes");
     if options.preview {
         let local_base = context
             .repository
@@ -1342,6 +1345,7 @@ fn push_core(
         });
     };
 
+    crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
     let ahead = repository
         .rev_list_count(remote_tip, target.ours)
@@ -1528,6 +1532,7 @@ fn fetch_branch(
     remote: &str,
     branch: &str,
 ) -> Result<Option<Oid>, RemoteSyncError> {
+    crate::progress::phase("Fetching remote changes");
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
     match repository.fetch_remote(remote, &[refspec.as_str()]) {
         Ok(_) => {}
@@ -1549,6 +1554,7 @@ fn push_ref(
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    crate::progress::phase("Pushing local changes");
     let prefix = if lease.is_some() { "+" } else { "" };
     let refspec = format!("{prefix}{}:refs/heads/{}", target.source_ref, target.branch);
     match lease {
@@ -1571,6 +1577,7 @@ fn run_pre_push_guard(
     remote_tip: Option<Oid>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<(), RemoteSyncError> {
+    crate::progress::phase("Running pre-push hooks");
     let remote = context
         .repository
         .list_remotes()
@@ -1613,6 +1620,7 @@ fn update_target(
     target: &StreamTarget,
     new_tip: Oid,
 ) -> Result<(), RemoteSyncError> {
+    crate::progress::phase("Updating worktree");
     context
         .repository
         .update_reference_cas(&target.target_ref, new_tip, Some(target.ours))
@@ -1646,6 +1654,7 @@ fn merge_remote(
     target: &StreamTarget,
     theirs: Oid,
 ) -> Result<Outcome, RemoteSyncError> {
+    crate::progress::phase("Merging remote changes");
     let base = context
         .repository
         .merge_base(target.ours, theirs)
@@ -2223,6 +2232,83 @@ mod tests {
         bare.set_head("refs/heads/main")?;
         crate::workspace_init::initialize(&client_path, "push-block-test")?;
         Ok((temporary, bare, client, client_path))
+    }
+
+    #[test]
+    fn remote_commands_report_progress_phases() -> Result<(), Box<dyn std::error::Error>> {
+        let (temporary, bare, client, source_root) = push_block_fixture()?;
+        let root = temporary.path().join("progress-client");
+        let source = source_root.to_str().ok_or("remote path")?;
+        let destination = root.to_str().ok_or("clone destination")?;
+        let (cloned, phases) = crate::progress::capture("clone", || {
+            crate::render_at(temporary.path(), ["clone", source, destination])
+        });
+        assert_eq!(
+            phases,
+            ["Cloning repository", "Initializing workspace"],
+            "{}",
+            cloned.stdout
+        );
+        assert_eq!(cloned.exit_code, 0, "{}", cloned.stdout);
+        let repository = Repository::open(&root)?;
+        repository.remote_set_url("origin", bare.path().to_str().ok_or("bare remote path")?)?;
+
+        let incoming = commit_file(&client, "incoming.txt", "incoming\n", "incoming");
+        push_branch(&client, "main");
+        let (pulled, phases) =
+            crate::progress::capture("pull", || crate::render_at(&root, ["pull"]));
+        assert_eq!(
+            phases,
+            [
+                "Inspecting workspace",
+                "Fetching remote changes",
+                "Comparing local and remote history",
+                "Updating worktree",
+            ]
+        );
+        assert_eq!(pulled.exit_code, 0, "{}", pulled.stdout);
+        assert_eq!(repository.head()?.target(), Some(incoming));
+
+        let local = commit_file(&repository, "local.txt", "local\n", "local");
+        let (pushed, phases) =
+            crate::progress::capture("push", || crate::render_at(&root, ["push"]));
+        assert_eq!(
+            phases,
+            [
+                "Inspecting workspace",
+                "Fetching remote changes",
+                "Comparing local and remote history",
+                "Running pre-push hooks",
+                "Pushing local changes",
+            ]
+        );
+        assert_eq!(pushed.exit_code, 0, "{}", pushed.stdout);
+        assert_eq!(
+            bare.find_reference("refs/heads/main")?.target(),
+            Some(local)
+        );
+
+        let synced = commit_file(&repository, "sync.txt", "sync\n", "sync");
+        let (output, phases) =
+            crate::progress::capture("sync", || crate::render_at(&root, ["sync"]));
+        assert_eq!(
+            phases,
+            [
+                "Inspecting workspace",
+                "Fetching remote changes",
+                "Comparing local and remote history",
+                "Fetching remote changes",
+                "Comparing local and remote history",
+                "Running pre-push hooks",
+                "Pushing local changes",
+            ]
+        );
+        assert_eq!(output.exit_code, 0, "{}", output.stdout);
+        assert_eq!(
+            bare.find_reference("refs/heads/main")?.target(),
+            Some(synced)
+        );
+        Ok(())
     }
 
     fn policy_cli(root: &Path, args: &[&str]) -> Result<Value, Box<dyn std::error::Error>> {

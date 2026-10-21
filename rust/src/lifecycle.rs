@@ -104,6 +104,7 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
     validate_clone_destination(&destination)?;
     let destination_was_present = destination.exists();
 
+    crate::progress::phase("Cloning repository");
     let repository = match GitRepository::clone_repository(&source, &destination) {
         Ok(repository) => repository,
         Err(error) => {
@@ -116,6 +117,7 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
         .worktree
         .clone()
         .ok_or_else(|| failed("cloned repository has no worktree".to_owned()))?;
+    crate::progress::phase("Initializing workspace");
     let metadata = match initialize(&repository_root) {
         Ok(metadata) => metadata,
         Err(error) => {
