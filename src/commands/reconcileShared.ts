@@ -550,7 +550,10 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     s.lastReconcileAt = new Date().toISOString();
   });
 
-  return buildResult(result, label, opts.publish);
+  const pulled = label === "pull" && result.worktreeUpdated
+    ? (head.sha && result.upstreamTip ? revListCount(head.sha, result.upstreamTip, ctx.repoRoot) : 0)
+    : undefined;
+  return buildResult(result, label, opts.publish, undefined, pulled);
 }
 
 interface ReconcileDetailFields {
@@ -1369,6 +1372,9 @@ function defaultStreamBindingRecord(
     { tag: "tip", value: tip },
     { tag: "worktreeUpdated", value: worktreeUpdated },
     { tag: "published", value: published },
+    ...(label === "pull" && worktreeUpdated && detail?.behind !== undefined
+      ? [{ tag: "pulled", value: detail.behind }]
+      : []),
     ...extraFields,
   ];
   appendReconcileDetailFields(fields, detail);
@@ -1679,6 +1685,7 @@ async function integrateStreamBranch(
     action,
     worktreeUpdated,
     recordedTarget && action === "fast-forward",
+    action === "fast-forward" ? revListCount(ours, theirs, ctx.repoRoot) : 0,
   );
 }
 
@@ -2113,6 +2120,7 @@ async function finalizeCleanStreamDivergence(
       { tag: "current", value: ours },
       { tag: "incoming", value: theirs },
       { tag: "worktreeUpdated", value: true },
+      ...(opts.label === "pull" ? [{ tag: "pulled", value: revListCount(ours, theirs, ctx.repoRoot) }] : []),
       { tag: "conflicts", value: 0 },
     ],
     `Merged ${upstream} into stream ${stream} at ${merged}.`,
@@ -2218,6 +2226,7 @@ async function recordBranchDivergence(
         { tag: "current", value: ours },
         { tag: "incoming", value: theirs },
         { tag: "worktreeUpdated", value: true },
+        ...(opts.label === "pull" ? [{ tag: "pulled", value: revListCount(ours, theirs, ctx.repoRoot) }] : []),
         { tag: "conflicts", value: 0 },
       ],
       `Merged ${upstream} into stream ${stream} at ${commit}.`,
@@ -2374,6 +2383,7 @@ function streamIntegrateRecord(
   action: "up-to-date" | "ahead" | "fast-forward" | "refuse",
   worktreeUpdated: boolean,
   targetContained = false,
+  pulled = 0,
 ): ResultSet {
   const upstream = `${remote}/${target}`;
   const text = targetContained
@@ -2395,6 +2405,7 @@ function streamIntegrateRecord(
       { tag: "upstream", value: upstream },
       { tag: "tip", value: tip },
       { tag: "worktreeUpdated", value: worktreeUpdated },
+      ...(label === "pull" && worktreeUpdated ? [{ tag: "pulled", value: pulled }] : []),
     ],
     text,
   );
@@ -2867,7 +2878,10 @@ async function streamReconcile(ctx: SdContext, opts: ReconcileRunOpts, stream: s
       const paths = outcome.carryConflicts.map((c) => c.path);
       return streamCarriedConflictRecord(opts.label, stream, defaultBranch, newTip, ahead, paths);
     }
-    return streamRebasedRecord(opts.label, stream, defaultBranch, newTip, ahead, false);
+    return streamRebasedRecord(
+      opts.label, stream, defaultBranch, newTip, ahead, false,
+      revListCount(streamTip, defaultTip, ctx.repoRoot),
+    );
   });
 }
 
@@ -2913,6 +2927,7 @@ function streamRebasedRecord(
   tip: string | null,
   ahead: number,
   noop: boolean,
+  pulled = 0,
 ): ResultSet {
   const rs = new ResultSet(label);
   rs.addRecord(
@@ -2922,6 +2937,7 @@ function streamRebasedRecord(
       { tag: "onto", value: onto },
       { tag: "commit", value: tip ?? "" },
       { tag: "ahead", value: ahead },
+      ...(label === "pull" && !noop ? [{ tag: "pulled", value: pulled }] : []),
     ],
     noop
       ? `Stream ${stream} is up to date with ${onto}.`
@@ -3193,7 +3209,7 @@ function mapReconcileError<TUnparsed>(err: TUnparsed, label: string): Error {
   }
 }
 
-function buildResult(r: ReconcileOutcome, label: string, publish: boolean, stream?: string): ResultSet {
+function buildResult(r: ReconcileOutcome, label: string, publish: boolean, stream?: string, pulled?: number): ResultSet {
   const rs = new ResultSet(label);
   const combined = r.oursOnlyPaths.length + r.theirsOnlyPaths.length;
   const fields = [
@@ -3203,6 +3219,7 @@ function buildResult(r: ReconcileOutcome, label: string, publish: boolean, strea
     { tag: "remote", value: r.remote },
     { tag: "upstream", value: r.upstreamLabel },
     { tag: "commit", value: r.newSha },
+    ...(pulled !== undefined ? [{ tag: "pulled", value: pulled }] : []),
     // `pushed` only makes sense on the publishing path. sd pull never pushes,
     // so emitting an always-false field there is just noise.
     ...(publish ? [{ tag: "pushed", value: r.pushed }] : []),
