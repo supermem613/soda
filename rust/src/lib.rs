@@ -2551,7 +2551,8 @@ fn run_revert(
     }
     let records = targets
         .into_iter()
-        .map(|target| {
+        .map(|result| {
+            let target = result.target;
             json!({
                 "path": state_relative_path(repo_root, &target.file.workspace_path),
                 "action": "reverted",
@@ -5273,7 +5274,7 @@ fn verify_shelf_cleanup(
     context: &WorkspaceContext,
     source_cl: &str,
     archive: &ShelfArchive,
-    targets: &[crate::workspace_ops::RevertTarget],
+    targets: &[crate::workspace_ops::RevertResult],
 ) -> Result<(), String> {
     let state = context
         .store
@@ -5314,21 +5315,19 @@ fn verify_shelf_cleanup(
                     .ok_or_else(|| {
                         format!("tracked file {} is missing after cleanup", file.depot_path)
                     })?;
-                // Carried work retains its opening revision when HEAD advances.
                 let target = targets
                     .iter()
-                    .find(|target| target.file.depot_path == file.depot_path)
+                    .find(|result| result.target.file.depot_path == file.depot_path)
                     .ok_or_else(|| format!("no reverted target for {}", file.depot_path))?;
-                let revision = target.file.have_rev.parse::<git2::Oid>().map_err(|error| {
-                    format!("invalid recorded revision for {}: {error}", file.depot_path)
+                let expected = target.replacement.as_deref().ok_or_else(|| {
+                    format!(
+                        "tracked file {} has no replacement receipt after cleanup",
+                        file.depot_path
+                    )
                 })?;
-                let expected = context
-                    .repository
-                    .read_blob_worktree_form(revision, path)
-                    .map_err(|error| error.to_string())?;
-                if actual != expected {
+                if actual.as_slice() != expected {
                     return Err(format!(
-                        "tracked file {} does not match restored recorded-revision bytes",
+                        "tracked file {} does not match restored replacement bytes",
                         file.depot_path
                     ));
                 }

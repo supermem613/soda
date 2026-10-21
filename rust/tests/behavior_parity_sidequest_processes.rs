@@ -1305,7 +1305,7 @@ fn run_bootstrap_case(
     if !version.success
         || !version.stdout.contains(match runtime {
             ControlRuntime::Oracle => "0.50.4",
-            ControlRuntime::Native => "1.0.2",
+            ControlRuntime::Native => "1.0.3",
         })
     {
         problems.push(format!(
@@ -1600,7 +1600,7 @@ fn run_finish_case(
     if !version.success
         || !version.stdout.contains(match runtime {
             ControlRuntime::Oracle => "0.50.4",
-            ControlRuntime::Native => "1.0.2",
+            ControlRuntime::Native => "1.0.3",
         })
     {
         problems.push(format!(

@@ -235,7 +235,9 @@ Malformed conflict state is an error, not permission to package conflict markers
 After you edit the conflict and run `sd resolve <path>`, the change can be packed
 or shelved. Shelf cleanup restores whole-file tracked edits to their recorded
 opening revision, which can differ from HEAD after carried work moves to a new
-commit. A refused shelf
+commit. When another chunk in the same file has since advanced HEAD, cleanup
+validates against the current HEAD's worktree-form bytes rather than stale
+opening bytes. A refused shelf
 does not publish an archive or clear the source change.
 
 ### `pack --from-diff` input

@@ -565,7 +565,7 @@ impl WorkspaceStore {
         changelist: Option<&str>,
         all: bool,
         timestamp: &str,
-    ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError> {
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
         self.revert_opened_files_with_pending_writer(
             repo_root,
             paths,
@@ -584,7 +584,7 @@ impl WorkspaceStore {
         all: bool,
         timestamp: &str,
         write_pending: F,
-    ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError>
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError>
     where
         F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
     {
@@ -693,7 +693,7 @@ impl WorkspaceStore {
                 }
 
                 let mut planned_state = state.clone();
-                let mut planned_files = original_files.clone();
+                let mut planned_files = std::collections::BTreeMap::new();
                 for target in &targets {
                     let path = repo_root.join(&target.file.workspace_path);
                     let recorded_path = Path::new(&target.file.workspace_path);
@@ -702,7 +702,10 @@ impl WorkspaceStore {
                     } else {
                         target.file.workspace_path.replace('\\', "/")
                     };
-                    let current = planned_files.get(&path).cloned().flatten();
+                    let current = planned_files
+                        .get(&path)
+                        .or_else(|| original_files.get(&path))
+                        .and_then(Option::as_deref);
                     let replacement = if target.file.action == "add" {
                         None
                     } else if target.file.action == "edit"
@@ -750,7 +753,7 @@ impl WorkspaceStore {
                             &target.changelist,
                             &target.file,
                             Some(&head),
-                            Some(&current),
+                            Some(current),
                         );
                         let fallback = if visible {
                             DEFAULT_CHANGELIST
@@ -759,7 +762,7 @@ impl WorkspaceStore {
                         };
                         let replacement = crate::chunks::materialize_excluding_ownership(
                             &head,
-                            &current,
+                            current,
                             &assignments,
                             &target.changelist,
                             fallback,
@@ -810,19 +813,51 @@ impl WorkspaceStore {
                     planned_files.insert(path, replacement);
                 }
 
-                let backups = original_files
-                    .into_iter()
-                    .map(|(path, before)| {
-                        let replacement =
-                            planned_files.get(&path).cloned().unwrap_or(before.clone());
-                        (path, before, replacement)
-                    })
-                    .collect::<Vec<_>>();
-                let original_files = backups
+                let mut result_indices = std::collections::BTreeMap::<PathBuf, Vec<usize>>::new();
+                let mut results = Vec::with_capacity(targets.len());
+                for target in targets.iter().cloned() {
+                    let path = repo_root.join(&target.file.workspace_path);
+                    let index = results.len();
+                    result_indices.entry(path.clone()).or_default().push(index);
+                    results.push(workspace_ops::RevertResult {
+                        target,
+                        replacement: None,
+                    });
+                }
+                for (path, indices) in &result_indices {
+                    let mut replacement = planned_files.remove(path).ok_or_else(|| {
+                        MutationError::Git(format!(
+                            "could not determine planned replacement for {}.",
+                            results[indices[0]].target.file.workspace_path
+                        ))
+                    })?;
+                    let last_index = indices.len() - 1;
+                    for (position, index) in indices.iter().copied().enumerate() {
+                        results[index].replacement = if position == last_index {
+                            replacement.take()
+                        } else {
+                            replacement.clone()
+                        };
+                    }
+                }
+                let original_files = original_files.into_iter().collect::<Vec<_>>();
+                let backup_result_indices = original_files
                     .iter()
-                    .map(|(path, before, _)| (path.clone(), before.clone()))
-                    .collect::<Vec<_>>();
-                for (path, _, replacement) in &backups {
+                    .map(|(path, _)| {
+                        result_indices
+                            .get(path)
+                            .and_then(|indices| indices.first())
+                            .copied()
+                            .ok_or_else(|| {
+                                MutationError::Git(format!(
+                                    "could not determine planned replacement for {}.",
+                                    path.display()
+                                ))
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                for ((path, _), result_index) in original_files.iter().zip(backup_result_indices) {
+                    let replacement = &results[result_index].replacement;
                     let result = match replacement {
                         Some(bytes) => fs::write(path, bytes),
                         None => fs::remove_file(path),
@@ -845,7 +880,7 @@ impl WorkspaceStore {
                     Self::restore_files(&original_files)?;
                     return Err(MutationError::Sidecar(error));
                 }
-                Ok(targets)
+                Ok(results)
             },
         ))
     }

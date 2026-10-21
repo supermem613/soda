@@ -360,7 +360,7 @@ fn collect_root_case(oracle: &VerifiedOracle, relative: bool) -> RootCaseOutcome
 
     let (candidate_version, candidate_init) =
         setup_controls(&candidate, ControlRuntime::Native, oracle);
-    let candidate_setup_valid = setup_succeeded(&candidate_version, &candidate_init, "1.0.2");
+    let candidate_setup_valid = setup_succeeded(&candidate_version, &candidate_init, "1.0.3");
     let candidate_before = candidate.snapshot_origin();
     let candidate_start = (candidate_setup_valid
         && reference_start.as_ref().is_some_and(|start| start.success))
@@ -635,7 +635,7 @@ fn sidequest_start_json_matches_reference() {
 
     let (candidate_version, candidate_init) =
         setup_controls(&candidate, ControlRuntime::Native, &oracle);
-    let candidate_setup_valid = setup_succeeded(&candidate_version, &candidate_init, "1.0.2");
+    let candidate_setup_valid = setup_succeeded(&candidate_version, &candidate_init, "1.0.3");
     let candidate_before = candidate.snapshot_origin();
     let candidate_start = (candidate_setup_valid
         && reference_start.as_ref().is_some_and(|start| start.success))

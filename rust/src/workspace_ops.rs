@@ -145,6 +145,12 @@ pub struct RevertTarget {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevertResult {
+    pub target: RevertTarget,
+    pub replacement: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubmitTarget {
     pub changelist: String,
     pub file: OpenedFile,

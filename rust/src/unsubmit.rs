@@ -767,7 +767,7 @@ fn assert_worktree_matches_old_tip(
             .map_err(|error| {
                 UnsubmitError::Failed(format!("invalid old blob for {}: {error}", entry.path))
             })?
-            .map(|oid| repository.read_blob(oid))
+            .map(|oid| repository.read_blob_worktree_form(oid, Path::new(&entry.path)))
             .transpose()
             .map_err(git_error)?;
         if actual != expected {
