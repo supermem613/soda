@@ -278,6 +278,10 @@ fn resolve_clone_source(invocation_root: &Path, raw: &str) -> Result<String, Lif
 }
 
 fn local_source_path(invocation_root: &Path, raw: &str) -> Result<Option<PathBuf>, LifecycleError> {
+    // Windows rejects URL syntax as a filename before remote resolution can run.
+    if raw.contains("://") && is_supported_remote(raw) {
+        return Ok(None);
+    }
     let candidate = if let Some(path) = raw.strip_prefix("file://") {
         if path.is_empty() {
             return Err(invalid("file URL must include a path".to_owned()));
@@ -620,6 +624,49 @@ pub(crate) mod tests {
         assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
         assert_eq!(output_value(&output)["ok"], false);
         assert!(!destination.exists());
+    }
+
+    #[test]
+    fn remote_urls_resolve_for_clone_and_connect() {
+        let repository = TestRepository::new("remote-sources");
+        for source in [
+            "https://github.com/marcusm_microsoft/industry",
+            "http://example.invalid/team/repository.git",
+            "ssh://git@example.invalid/team/repository.git",
+            "git://example.invalid/team/repository.git",
+        ] {
+            assert_eq!(
+                resolve_clone_source(&repository.root, source)
+                    .expect("resolve remote clone source"),
+                source
+            );
+            assert_eq!(
+                resolve_remote_source(&repository.root, source)
+                    .expect("resolve remote connect source"),
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn remote_url_connect_preserves_origin() {
+        let repository = TestRepository::new("remote-connect");
+        let source = "https://github.com/marcusm_microsoft/industry";
+        let connected = render_at(&repository.root, ["connect", source]);
+        assert_eq!(
+            connected.exit_code, SUCCESS_EXIT_CODE,
+            "{}",
+            connected.stdout
+        );
+        assert_eq!(output_value(&connected)["data"][0]["originUrl"], source);
+        let repository = Repository::open(&repository.root).expect("open connected repository");
+        assert_eq!(
+            repository
+                .find_remote("origin")
+                .expect("read connected origin")
+                .url(),
+            Ok(source)
+        );
     }
 
     #[test]
