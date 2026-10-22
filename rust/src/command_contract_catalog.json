@@ -143,7 +143,7 @@
       "path": [
         "merge"
       ],
-      "help": "Usage: sd merge [options] [command] [stream]\n\nMerge a local stream into the current stream, or abort / continue an in-flight\nmerge\n\nOptions:\n  -f        force the merge even with opened files\n  -h        display help for command\n\nCommands:\n  abort     Abort an in-flight merge and restore the pre-merge state\n  continue  Finalize an in-flight merge once its conflicts are resolved\n",
+      "help": "Usage: sd merge [options] [command] [stream]\n\nMerge a local stream into the current stream, record remote ancestry without\nchanging the current tree, or abort / continue an in-flight merge\n\nOptions:\n  -f        force the merge even with opened files\n  -h        display help for command\n\nCommands:\n  abort     Abort an in-flight merge and restore the pre-merge state\n  ancestry  Record a remote branch as ancestry while retaining the current tree\n  continue  Finalize an in-flight merge once its conflicts are resolved\n",
       "arguments": [
         {
           "name": "stream",
@@ -167,6 +167,20 @@
       ],
       "help": "Usage: sd merge continue [options]\n\nFinalize an in-flight merge once its conflicts are resolved\n\nOptions:\n  -h  display help for command\n",
       "arguments": []
+    },
+    {
+      "path": [
+        "merge",
+        "ancestry"
+      ],
+      "help": "Usage: sd merge ancestry [options] <source>\n\nRecord a fetched remote branch as the second parent while retaining the current\ntree exactly\n\nOptions:\n  -n        preview without changing history\n  -d <text> explain why the ancestry is being recorded\n  -h        display help for command\n",
+      "arguments": [
+        {
+          "name": "source",
+          "required": true,
+          "variadic": false
+        }
+      ]
     },
     {
       "path": [
