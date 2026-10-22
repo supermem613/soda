@@ -183,6 +183,11 @@ named changelist with `sd assign -c <cl> ...`, or pack it with `sd pack <cl> -o
 <file>.dpk` when it needs to be portable. New investigation or repair work then
 starts in a separate changelist.
 
+Before sealing verification scope, inspect named-changelist diffs and shared-file
+hunk owners. Move default-owned shared-file hunks into their actual slices
+without changing file bytes. Never assign a whole shared file when that would
+absorb another slice.
+
 This is mandatory after a phase-level verification, before a swarm replan, and
 before trying a speculative fix that might need to be abandoned. Do not keep
 layering unrelated attempts into `default` after a verified state exists.
