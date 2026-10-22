@@ -95,15 +95,17 @@ Commands:
     pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`.
 
   - push [options] [branch]
-    Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly
-    establishes or changes the stream binding, while argumentless `sd push` publishes using the
-    stored branch and remote binding. `sd push -t <target>` records explicit target provenance in
-    the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded
-    target; only a stream with no recorded target falls back to the repository default and records
-    repo-default provenance. Push branch and remote arguments follow push binding/publication
-    rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull
-    before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind
-    with `sd stream bind origin/<branch>` then run argumentless `sd push`.
+    Completed pushes report pushed, the number of commits added to the target branch, or zero when
+    it is already current. The default stream reads the remote tip without fetching; named streams
+    reuse their fetched tip. Push publishes a sidequest stream through its binding: `sd push
+    <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push`
+    publishes using the stored branch and remote binding. `sd push -t <target>` records explicit
+    target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an
+    existing recorded target; only a stream with no recorded target falls back to the repository
+    default and records repo-default provenance. Push branch and remote arguments follow push
+    binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes
+    applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>`
+    refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.
 
   - rewind [options] <path@rev>
     Rewind tracked file selectors to a past revision (HEAD unmoved).
@@ -112,11 +114,14 @@ Commands:
     List streams, or manage them with create/switch/delete/compact.
 
   - sync [options]
-    Run the ordinary pull then push workflow. A bound named stream, whether it is current in the
-    main worktree or inside a PR-backed sidequest, pulls and then pushes on its stored branch and
-    remote; after conflicts are resolved, `sd continue` completes the pull and publishes the
-    result on that stored branch and remote. An unbound named stream is refused until it is bound
-    with `sd push <branch>`.
+    Run the ordinary pull then push workflow. Completed sync results report numeric pulled and
+    pushed commit counts, including zero when nothing moved. pushed is a count, not the former
+    boolean. Incoming counts exclude locally created merge commits; outgoing counts include merge
+    commits that were published. A bound named stream, whether it is current in the main worktree
+    or inside a PR-backed sidequest, pulls and then pushes on its stored branch and remote; after
+    conflicts are resolved, `sd continue` completes the pull and publishes the result on that
+    stored branch and remote. An unbound named stream is refused until it is bound with `sd push
+    <branch>`.
 
   - uninit [options]
     Remove soda-managed git interlock state and the repo workspace. Restores prior core.hooksPath

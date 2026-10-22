@@ -7,7 +7,7 @@ import { readHeadDirect } from "../git/head.js";
 import { pushFfAsync, pushForceWithLeaseAsync, pushFailedMessage, fetchUpstream,
   fetchUpstreamAsync } from "../git/divergence.js";
 import { productionHost } from "../platform/host.js";
-import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
+import { revParse, revListCount, countCommits, isAncestor, remoteRefTip } from "../git/plumbing.js";
 import { readStreams, currentStream, mutateStreams, updateStreamPrBinding } from "../workspace/streams.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
 import { hasConfiguredOrigin, type SdContext } from "../context.js";
@@ -124,6 +124,8 @@ async function runPush(
       });
       try {
         renderer.emit({ command: "push", phase: "push", message: `publishing to ${remote}/${target}`, attempt: 1 });
+        // Tracking refs can be stale even when this push is already up to date.
+        const remoteTip = remoteRefTip(remote, `refs/heads/${target}`, ctx.repoRoot);
         const pr = await pushFfAsync(remote, ours, target, ctx.repoRoot);
         if (pr.kind === "retry") {
           throw new SodaError({
@@ -152,6 +154,7 @@ async function runPush(
             { tag: "remote", value: remote },
             { tag: "upstream", value: `${remote}/${target}` },
             { tag: "commit", value: ours },
+            { tag: "pushed", value: remoteTip ? revListCount(remoteTip, ours, ctx.repoRoot) : countCommits(ours, ctx.repoRoot) },
           ],
           `Pushed ${target} to ${remote}/${target} at ${ours}.`,
         );
@@ -370,6 +373,7 @@ let pushed: PushedValueContract;
         { tag: "remote", value: remote },
         { tag: "upstream", value: `${remote}/${target}` },
         { tag: "commit", value: ours },
+        { tag: "pushed", value: remoteTip ? revListCount(remoteTip, ours, ctx.repoRoot) : countCommits(ours, ctx.repoRoot) },
       ],
       `Published stream ${stream} to ${remote}/${target} at ${ours}.`,
     );

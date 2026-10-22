@@ -550,10 +550,7 @@ async function runReconcileInner(ctx: SdContext, opts: ReconcileRunOpts): Promis
     s.lastReconcileAt = new Date().toISOString();
   });
 
-  const pulled = label === "pull" && result.worktreeUpdated
-    ? (head.sha && result.upstreamTip ? revListCount(head.sha, result.upstreamTip, ctx.repoRoot) : 0)
-    : undefined;
-  return buildResult(result, label, opts.publish, undefined, pulled);
+  return buildResult(result, label, opts.publish, ctx.repoRoot, head.sha);
 }
 
 interface ReconcileDetailFields {
@@ -1375,6 +1372,14 @@ function defaultStreamBindingRecord(
     ...(label === "pull" && worktreeUpdated && detail?.behind !== undefined
       ? [{ tag: "pulled", value: detail.behind }]
       : []),
+    ...(label === "sync" && detail?.behind !== undefined
+      ? [
+        { tag: "pulled", value: worktreeUpdated ? detail.behind : 0 },
+        { tag: "pushed", value: published
+          ? (detail.incoming ? revListCount(detail.incoming, tip, ctx.repoRoot) : countCommits(tip, ctx.repoRoot))
+          : 0 },
+      ]
+      : []),
     ...extraFields,
   ];
   appendReconcileDetailFields(fields, detail);
@@ -1529,7 +1534,7 @@ async function reconcileBoundSidequestStream(
     st.lastReconcileAt = new Date().toISOString();
   });
 
-  return buildResult(result, opts.label, true, stream);
+  return buildResult(result, opts.label, true, ctx.repoRoot, streamTip, stream);
 }
 
 /**
@@ -3162,6 +3167,7 @@ function upToDate(label: string, branch: string, upstreamLabel: string, stream?:
       ...(stream ? [{ tag: "stream", value: stream }] : []),
       { tag: "branch", value: branch },
       { tag: "upstream", value: upstreamLabel },
+      ...(label === "sync" ? [{ tag: "pulled", value: 0 }, { tag: "pushed", value: 0 }] : []),
     ],
     `${branch} is up to date with ${upstreamLabel}.`,
   );
@@ -3209,8 +3215,20 @@ function mapReconcileError<TUnparsed>(err: TUnparsed, label: string): Error {
   }
 }
 
-function buildResult(r: ReconcileOutcome, label: string, publish: boolean, stream?: string, pulled?: number): ResultSet {
+function buildResult(
+  r: ReconcileOutcome,
+  label: string,
+  publish: boolean,
+  repoRoot: string,
+  currentTip: string | null,
+  stream?: string,
+): ResultSet {
   const rs = new ResultSet(label);
+  const includePulled = label === "sync" || (label === "pull" && r.worktreeUpdated);
+  const pulled = includePulled && currentTip && r.upstreamTip ? revListCount(currentTip, r.upstreamTip, repoRoot) : 0;
+  const pushed = r.pushed
+    ? (r.upstreamTip ? revListCount(r.upstreamTip, r.newSha, repoRoot) : countCommits(r.newSha, repoRoot))
+    : 0;
   const combined = r.oursOnlyPaths.length + r.theirsOnlyPaths.length;
   const fields = [
     { tag: "status", value: r.status },
@@ -3219,10 +3237,10 @@ function buildResult(r: ReconcileOutcome, label: string, publish: boolean, strea
     { tag: "remote", value: r.remote },
     { tag: "upstream", value: r.upstreamLabel },
     { tag: "commit", value: r.newSha },
-    ...(pulled !== undefined ? [{ tag: "pulled", value: pulled }] : []),
+    ...(includePulled ? [{ tag: "pulled", value: pulled }] : []),
     // `pushed` only makes sense on the publishing path. sd pull never pushes,
     // so emitting an always-false field there is just noise.
-    ...(publish ? [{ tag: "pushed", value: r.pushed }] : []),
+    ...(publish ? [{ tag: "pushed", value: label === "sync" ? pushed : r.pushed }] : []),
     { tag: "worktree", value: r.worktreeUpdated },
     { tag: "attempts", value: r.attempts },
     { tag: "unioned", value: r.unionedPaths.length },
