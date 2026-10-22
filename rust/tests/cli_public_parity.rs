@@ -542,6 +542,13 @@ fn crlf_opened_lists_each_changelists_owned_file() {
             json!({"cl": "cl-a", "paths": ["tracked.txt"]}),
         ]
     );
+    let all = repo.run_sd(&["opened", "-a"]);
+    require_ok(&all, "inspect all shared opened files");
+    assert_eq!(
+        parse_json(&all, "all shared opened files")["data"],
+        output["data"],
+        "opened -a remains a compatibility alias for the all-changelist view"
+    );
 }
 
 #[test]

@@ -409,7 +409,7 @@ Commands:
   history                              Read native submitted commit history
   label <name>                          Create, annotate, or delete a label
   labels [pattern]                      Read native git tag names matching pattern
-  opened [-c <changelist>]              Read opened files
+  opened [-a] [-c <changelist>]         Read opened files
   print [-q] <path>[@<rev>]...          Read tracked file contents at a revision
   reopen -c <changelist> <path>         Move an opened file to a changelist
   shelf save [cl]                       Save a pending changelist as a shelf
@@ -4753,15 +4753,22 @@ fn opened_workspace_type(
 }
 
 fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let changelist = match args {
-        [] => None,
-        [flag, name] if flag == "-c" => Some(name.as_str()),
-        _ => {
-            return Err(CliCommandError::Invalid(
-                "usage: opened [-c <changelist>]".to_owned(),
-            ));
+    let mut changelist = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-a" => index += 1,
+            "-c" if index + 1 < args.len() => {
+                changelist = Some(args[index + 1].as_str());
+                index += 2;
+            }
+            _ => {
+                return Err(CliCommandError::Invalid(
+                    "usage: opened [-a] [-c <changelist>]".to_owned(),
+                ));
+            }
         }
-    };
+    }
     let context = workspace_context(repo_root)?;
     let state = context
         .store
@@ -6123,7 +6130,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-a] [-c <changelist>]         Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace("sd v0.1.0", &format!("sd v{}", super::VERSION));
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",

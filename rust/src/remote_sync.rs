@@ -112,6 +112,8 @@ struct Outcome {
     theirs: Option<Oid>,
     ahead: usize,
     behind: usize,
+    pulled: usize,
+    pushed: usize,
     conflicts: usize,
     action: Option<String>,
 }
@@ -144,23 +146,31 @@ impl Outcome {
                 "attempts": 1,
                 "unioned": 0,
                 "combined": 0,
+                "pulled": self.pulled,
             }]);
         }
-        self.value()
+        let mut value = self.value();
+        if matches!(self.status.as_str(), "fast-forward" | "merged" | "rebased") {
+            value[0]["pulled"] = json!(self.pulled);
+        }
+        value
     }
 
     fn push_value(&self) -> Value {
-        if self.stream != DEFAULT_STREAM && self.status == "published" {
-            return json!([{
+        let mut value = if self.stream != DEFAULT_STREAM && self.status == "published" {
+            json!([{
                 "status": self.status,
                 "stream": self.stream,
                 "branch": self.branch,
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
                 "commit": self.ours.to_string(),
-            }]);
-        }
-        self.value()
+            }])
+        } else {
+            self.value()
+        };
+        value[0]["pushed"] = json!(self.pushed);
+        value
     }
 
     fn value(&self) -> Value {
@@ -317,6 +327,8 @@ fn run_sync(
         "pushStatus": pushed.status,
         "pullAction": pulled.action,
         "pushAction": pushed.action,
+        "pulled": pulled.pulled,
+        "pushed": pushed.pushed,
     }]))
 }
 
@@ -360,6 +372,8 @@ fn pull_core(
             theirs: None,
             ahead: 0,
             behind: 0,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: Some("no-remote".to_owned()),
         });
@@ -388,6 +402,8 @@ fn pull_core(
             theirs: None,
             ahead: 0,
             behind: 0,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: Some("missing".to_owned()),
         };
@@ -420,6 +436,8 @@ fn pull_core(
             theirs: Some(theirs),
             ahead,
             behind,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: Some("fetch".to_owned()),
         });
@@ -452,6 +470,8 @@ fn pull_core(
             theirs: Some(theirs),
             ahead,
             behind,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: Some(status.to_owned()),
         });
@@ -468,6 +488,8 @@ fn pull_core(
             theirs: Some(theirs),
             ahead,
             behind,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: None,
         },
@@ -481,6 +503,8 @@ fn pull_core(
             theirs: Some(theirs),
             ahead,
             behind,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: None,
         },
@@ -496,11 +520,13 @@ fn pull_core(
                 theirs: Some(theirs),
                 ahead,
                 behind,
+                pulled: behind,
+                pushed: 0,
                 conflicts: 0,
                 action: None,
             }
         }
-        "diverged" => merge_remote(context, timestamp, &target, theirs)?,
+        "diverged" => merge_remote(context, timestamp, &target, theirs, behind)?,
         _ => unreachable!(),
     };
 
@@ -560,6 +586,7 @@ fn pull_unbound_named_stream(
                 head,
                 status: "preview",
                 action: Some(action),
+                pulled: 0,
                 conflicts: 0,
             },
         );
@@ -612,6 +639,7 @@ fn pull_unbound_named_stream(
                         head: old_head,
                         status: action,
                         action: None,
+                        pulled: 0,
                         conflicts: 0,
                     },
                 );
@@ -709,6 +737,7 @@ struct UnboundComparison<'a> {
     head: Oid,
     status: &'a str,
     action: Option<&'a str>,
+    pulled: usize,
     conflicts: usize,
 }
 
@@ -735,6 +764,8 @@ fn unbound_stream_outcome(
             .repository
             .rev_list_count(comparison.head, comparison.base)
             .map_err(git_error)?,
+        pulled: comparison.pulled,
+        pushed: 0,
         conflicts: comparison.conflicts,
         action: comparison.action.map(str::to_owned),
     })
@@ -931,6 +962,10 @@ fn rebase_unbound_stream(
     } else {
         "rebased"
     };
+    let pulled = context
+        .repository
+        .rev_list_count(old_head, base)
+        .map_err(git_error)?;
     unbound_stream_outcome(
         context,
         binding,
@@ -941,6 +976,7 @@ fn rebase_unbound_stream(
             head: new_head,
             status,
             action: Some(action),
+            pulled,
             conflicts: conflict_count,
         },
     )
@@ -1304,6 +1340,7 @@ fn push_core(
     validate_remote(context, &target.remote)?;
     let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
     let Some(remote_tip) = remote_tip else {
+        let pushed = commit_count_from_root(context, target.ours)?;
         if options.preview {
             return Ok(Outcome {
                 status: "preview".to_owned(),
@@ -1313,8 +1350,10 @@ fn push_core(
                 target_ref: target.target_ref,
                 ours: target.ours,
                 theirs: None,
-                ahead: commit_count_from_root(context, target.ours)?,
+                ahead: pushed,
                 behind: 0,
+                pulled: 0,
+                pushed: 0,
                 conflicts: 0,
                 action: Some("create".to_owned()),
             });
@@ -1340,6 +1379,8 @@ fn push_core(
             theirs: None,
             ahead: 0,
             behind: 0,
+            pulled: 0,
+            pushed,
             conflicts: 0,
             action: Some("create".to_owned()),
         });
@@ -1382,6 +1423,8 @@ fn push_core(
             theirs: Some(remote_tip),
             ahead,
             behind,
+            pulled: 0,
+            pushed: 0,
             conflicts: 0,
             action: Some(action.to_owned()),
         });
@@ -1420,6 +1463,8 @@ fn push_core(
         theirs: Some(remote_tip),
         ahead,
         behind,
+        pulled: 0,
+        pushed: if action == "up-to-date" { 0 } else { ahead },
         conflicts: 0,
         action: Some(action.to_owned()),
     })
@@ -1653,6 +1698,7 @@ fn merge_remote(
     timestamp: &str,
     target: &StreamTarget,
     theirs: Oid,
+    pulled: usize,
 ) -> Result<Outcome, RemoteSyncError> {
     crate::progress::phase("Merging remote changes");
     let base = context
@@ -1810,6 +1856,8 @@ fn merge_remote(
             theirs: Some(theirs),
             ahead: 0,
             behind: 0,
+            pulled,
+            pushed: 0,
             conflicts: 0,
             action: Some("merge".to_owned()),
         });
@@ -1824,20 +1872,21 @@ fn merge_remote(
         theirs: Some(theirs),
         ahead: 0,
         behind: 0,
+        pulled: 0,
+        pushed: 0,
         conflicts: result.conflicts.len(),
         action: Some("merge".to_owned()),
     })
 }
 
 fn commit_count_from_root(context: &WorkspaceContext, ours: Oid) -> Result<usize, RemoteSyncError> {
-    let first = context
-        .repository
-        .first_commit()
-        .map_err(git_error)?
-        .unwrap_or(ours);
+    let Some(first) = context.repository.first_commit().map_err(git_error)? else {
+        return Ok(1);
+    };
     context
         .repository
         .rev_list_count(first, ours)
+        .map(|count| count + 1)
         .map_err(git_error)
 }
 
@@ -2056,6 +2105,8 @@ mod tests {
             theirs: Some(Oid::from_str("2222222222222222222222222222222222222222")?),
             ahead: 2,
             behind: 3,
+            pulled: 3,
+            pushed: 2,
             conflicts: 0,
             action: None,
         })
@@ -2116,6 +2167,7 @@ mod tests {
                 "attempts": 1,
                 "unioned": 0,
                 "combined": 0,
+                "pulled": 3,
             }])
         );
         Ok(())
@@ -2133,11 +2185,12 @@ mod tests {
                 "remote": "origin",
                 "upstream": "origin/topic",
                 "commit": "1111111111111111111111111111111111111111",
+                "pushed": 2,
             }])
         );
         assert_eq!(outcome.pull_value(false), outcome.value());
         let default = public_shape_outcome("published", super::DEFAULT_STREAM)?;
-        assert_eq!(default.push_value(), default.value());
+        assert_eq!(default.push_value()[0]["pushed"], 2);
         Ok(())
     }
 
@@ -3737,6 +3790,8 @@ mod tests {
                 .expect("HTTPS push status"),
             "published"
         );
+        assert_eq!(result[0]["pulled"], 1);
+        assert_eq!(result[0]["pushed"], 2);
         assert_eq!(
             bare.find_reference("refs/heads/main")
                 .expect("read HTTPS remote main")
@@ -3915,6 +3970,7 @@ mod tests {
         let published =
             super::run("push", &["feature".to_owned()], &client_path).expect("publish stream");
         assert_eq!(status(&published), "published");
+        assert_eq!(published[0]["pushed"], 1);
         assert_eq!(
             bare.find_reference("refs/heads/feature")
                 .expect("read published stream")
@@ -3942,6 +3998,7 @@ mod tests {
         let before_fast_forward = client.head().expect("read client head").target();
         let fast_forward = super::run("pull", &[], &client_path).expect("pull fast-forward");
         assert_eq!(status(&fast_forward), "fast-forward");
+        assert_eq!(fast_forward[0]["pulled"], 1);
         assert_ne!(
             before_fast_forward,
             client.head().expect("read fast-forwarded head").target()
@@ -3957,6 +4014,7 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()?;
         let merged = super::run("pull", &[], &client_path).expect("merge clean divergence");
         assert_eq!(status(&merged), "merged");
+        assert_eq!(merged[0]["pulled"], 1);
         let merged_repository = Repository::open(&client_path)?;
         let merged_tip = merged_repository
             .head()?
