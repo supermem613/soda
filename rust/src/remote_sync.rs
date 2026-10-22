@@ -1572,7 +1572,7 @@ fn ensure_no_pending_merge(
     Ok(())
 }
 
-fn fetch_branch(
+pub(crate) fn fetch_branch(
     repository: &GitRepository,
     remote: &str,
     branch: &str,
