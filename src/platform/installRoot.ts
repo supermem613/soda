@@ -2,6 +2,10 @@ import { fs } from "./hostFs.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+interface SodaBuildGlobal {
+  __SODA_BUILD_VERSION__?: string;
+}
+
 // Resolve the soda install root by walking up from a starting directory to the
 // nearest ancestor whose package.json declares name "soda". A fixed number of
 // ".." segments cannot serve every build layout. The tsc dist output places
@@ -39,5 +43,11 @@ export function moduleDir(moduleUrl: string): string {
 export function readSodaVersion(startDir: string): string {
   const root = findSodaRoot(startDir);
   const pkg = /* SAFETY: asserted as { version: string }. */ JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8")) as { version: string };
-  return pkg.version;
+  const buildVersion = /* SAFETY: the bundle defines only this optional string property on globalThis. */ (globalThis as SodaBuildGlobal).__SODA_BUILD_VERSION__;
+  if (buildVersion !== undefined && buildVersion !== pkg.version) {
+    throw new Error(
+      `stale Soda bundle: executable was built for ${buildVersion}, but package metadata reports ${pkg.version}. Run 'npm run build:bundle' in ${root} or reinstall Soda.`,
+    );
+  }
+  return buildVersion ?? pkg.version;
 }
