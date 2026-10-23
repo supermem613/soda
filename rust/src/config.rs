@@ -339,15 +339,19 @@ pub struct GritsConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidequestConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparse: Option<String>,
-    #[serde(default, rename = "finishCheck")]
+    #[serde(
+        default,
+        rename = "finishCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub finish_check: Option<String>,
 }
 

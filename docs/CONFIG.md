@@ -21,6 +21,34 @@ version still uses strict native validation. A native settings update retains
 `profileDir` and writes the current config version, so the workspace keeps its
 profile route.
 
+### Sidequest config compatibility
+
+Native 1.1.1 reads null optional sidequest values without rewriting them on
+read, and omits unset sidequest fields when it writes config. Native 1.1.0 can
+write null fields that legacy JavaScript 0.50.7 rejects. Reads alone do not
+migrate the config.
+
+For an existing workspace whose configured `sidequest.enabled` value is the
+string `false`, an explicit same-value rewrite removes null sidequest fields
+while preserving other populated settings. This is not a general migration for
+incompatible keys. Obtain authorization before changing a target checkout.
+Check that `sd -V` reports native 1.1.1 or later; if `PATH` selects an older
+binary, use the newly built native binary explicitly. Then run:
+
+```bash
+sd config get sidequest.enabled
+```
+
+Only if that confirms the workspace value is already the string `false`, run:
+
+```bash
+sd config set sidequest.enabled false
+```
+
+The rewrite preserves pending merge transaction state and resolved file bytes.
+Retry the original continuation entrypoint only after confirming the pending
+transaction origin is `remote-pull`; a `remote-pull` continuation is local-only.
+
 Effective values resolve in this order:
 
 ```text
