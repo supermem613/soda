@@ -46,6 +46,38 @@ describe("chunk-full / submit drains across changelists", () => {
   });
 });
 
+describe("chunk-full / assign a chunk-owned file to its current changelist", () => {
+  it("assigning a chunk-owned file to its current changelist converts it to one whole-file owner", async () => {
+    const r = makeRepo();
+    try {
+      const cl = await r.newCl("cl-owner");
+      assert.equal((await r.runSd(["chunk", "-c", cl, "f.txt:2-2"])).status, 0);
+      const beforeAssign = r.readBytes("f.txt");
+
+      const assign = await r.runSd(["assign", "-c", cl, "f.txt"]);
+      assert.equal(assign.status, 0, assign.stderr);
+      assert.deepEqual(r.readBytes("f.txt"), beforeAssign);
+
+      const opened = await r.runSd(["opened", "-c", cl]);
+      assert.equal(opened.status, 0, opened.stderr);
+      // SAFETY: asserted as { data: unknown }; the data field is only serialized for matching.
+      const openedData = JSON.parse(opened.stdout) as { data: unknown };
+      const openedTargets = JSON.stringify(openedData.data).match(/"f\.txt"/g) ?? [];
+
+      const chunks = await r.runSd(["chunks", "f.txt"]);
+      assert.equal(chunks.status, 0, chunks.stderr);
+      // SAFETY: asserted as { data: Array<{ path: string; cl: string }> }; records are read by path and cl.
+      const chunksData = JSON.parse(chunks.stdout) as { data: Array<{ path: string; cl: string }> };
+      assert.ok(
+        openedTargets.length === 1 && !chunksData.data.some((chunk) => chunk.cl === cl),
+        "expected exactly one opened record and no target-owned chunk assignments after assign",
+      );
+    } finally {
+      r.destroy();
+    }
+  });
+});
+
 describe("chunk-full / pack and apply round-trip", () => {
 });
 
