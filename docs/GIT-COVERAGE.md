@@ -166,6 +166,9 @@ on its own.
 | Land just one changelist | `sd submit -c <cl> -d "…"` |
 | Create / edit / delete a changelist shell | `sd change` |
 
+Explicitly assigning a chunk-owned file with `sd assign -c <cl> <file>` converts
+it to whole-file ownership in the target changelist.
+
 git's single index cannot hold two independent in-progress stages at once; `sd`
 changelists are exactly that. See [`AGENTIC.md`](./AGENTIC.md) for the
 one-changelist-per-step workflow this enables.

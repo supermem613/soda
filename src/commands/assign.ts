@@ -1,11 +1,10 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
-import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
+import { ensureChangelist, mutatePending, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
-import { dropAssignments } from "../chunks/ownership.js";
-import type { SdGlobalOpts } from "../domain/types.js";
+import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { invocationWorkingDir } from "./pathPolicy.js";
 
@@ -72,12 +71,63 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
       }
       seen.add(key);
 
-      const opened = findOpenedFile(state, abs);
+      const matches: Array<{ cl: string; file: OpenedFile }> = [];
+      for (const [cl, changelist] of Object.entries(state.changelists)) {
+        for (const file of changelist.files) {
+          if (normalizePath(file.workspacePath) === key) {
+            matches.push({ cl, file });
+          }
+        }
+      }
+      const opened = matches[0];
       if (!opened) {
         throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
       }
 
-      if (opened.cl === target) {
+      const alreadyInTarget = opened.cl === target;
+      const chunkAssignments = state.chunkOwnership?.[opened.file.depotPath];
+      if (matches.length === 1 && alreadyInTarget && (!chunkAssignments || chunkAssignments.length === 0)) {
+        rs.addRecord(
+          [{ tag: "info", value: `${depotToRepoRel(opened.file.depotPath)} - already in change ${target}` }],
+          `${opened.file.depotPath} - already in change ${target}`,
+        );
+        continue;
+      }
+
+      let keptCanonical = false;
+      for (const [cl, changelist] of Object.entries(state.changelists)) {
+        const before = changelist.files.length;
+        changelist.files = changelist.files.filter((file) => {
+          if (normalizePath(file.workspacePath) !== key) {
+            return true;
+          }
+          if (cl === target && file === opened.file && !keptCanonical) {
+            keptCanonical = true;
+            return true;
+          }
+          return false;
+        });
+        if (changelist.files.length !== before) {
+          changelist.updatedAt = new Date().toISOString();
+        }
+      }
+
+      if (!keptCanonical) {
+        state.changelists[target].files.push(opened.file);
+        state.changelists[target].updatedAt = new Date().toISOString();
+      }
+      for (const match of matches) {
+        if (state.chunkOwnership) {
+          delete state.chunkOwnership[match.file.depotPath];
+        }
+      }
+
+      // Clear auto flag on promotion. The user is explicitly placing
+      // this entry in a CL, so it's now user-promised intent and must
+      // survive subsequent auto-discovery cleanups.
+      opened.file.auto = false;
+
+      if (alreadyInTarget) {
         rs.addRecord(
           [{ tag: "info", value: `${depotToRepoRel(opened.file.depotPath)} - already in change ${target}` }],
           `${opened.file.depotPath} - already in change ${target}`,
@@ -86,21 +136,6 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
       }
 
       assignedAny = true;
-
-      // Pull the file out of its current CL.
-      const src = state.changelists[opened.cl];
-      src.files = src.files.filter((f) => normalizePath(f.workspacePath) !== key);
-      src.updatedAt = new Date().toISOString();
-      dropAssignments(state.chunkOwnership, opened.file.depotPath, opened.cl);
-
-      // Clear auto flag on promotion. The user is explicitly placing
-      // this entry in a CL, so it's now user-promised intent and must
-      // survive subsequent auto-discovery cleanups.
-      opened.file.auto = false;
-
-      // Push into target CL.
-      state.changelists[target].files.push(opened.file);
-      state.changelists[target].updatedAt = new Date().toISOString();
 
       rs.addRecord(
         [
