@@ -250,6 +250,20 @@ export function fileHasVisibleChunksForChangelist(
   return fileVisibleForChangelist(pending, repoRoot, cl, file);
 }
 
+export function pendingRecordBlocksDefaultDiscovery(
+  pending: PendingState,
+  repoRoot: string,
+  cl: string,
+  file: Pick<OpenedFile, "workspacePath" | "depotPath" | "action" | "type">,
+): boolean {
+  if (cl === DEFAULT_CL) {
+    return true;
+  }
+  return file.action !== "edit" ||
+    file.type !== "text" ||
+    !fileHasVisibleChunksForChangelist(pending, repoRoot, DEFAULT_CL, file);
+}
+
 export function normalizePath(p: string): string {
   // Unicode NFC so café (NFC) and café (NFD) compare equal. Case-insensitive
   // on Windows; case-sensitive elsewhere. Always forward-slash.

@@ -3,7 +3,7 @@ import { depotToRepoRel, repoRelative, resolveFileArg, runReadCommand } from "..
 import { resolveFileType } from "../domain/fileType.js";
 import { createProgressRenderer } from "../cli/progress.js";
 import { productionHost } from "../platform/host.js";
-import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics, writeJsonAtomic } from "../workspace/pending.js";
+import { fileVisibleForChangelist, normalizePath, pendingRecordBlocksDefaultDiscovery, readPending, readPendingStaleOpenedDiagnostics, writeJsonAtomic } from "../workspace/pending.js";
 import { pendingPath } from "../workspace/paths.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { conflictOwners } from "./conflictView.js";
@@ -133,14 +133,17 @@ export function registerOpened(globals: SdGlobalOpts) {
       // are emitted only after the progress line closes. Emitting a warning
       // while the spinner is still live would interleave with or overwrite it.
       const pending = readPending(ctx.workspaceDir, ctx.wtName);
-      // Every file already in a pending changelist is skipped by streamed
-      // discovery so no file is listed twice. Depot paths are skipped as well as
-      // workspace paths so a file whose directory moved is still recognized as
-      // the same already-open file rather than re-discovered into default.
+      // Skip only records that block default discovery. Workspace paths avoid
+      // duplicate listings, while depot paths keep a moved file associated with
+      // its existing owner. Named chunk records with visible default-owned
+      // changes stay discoverable so historical records cannot hide fallbacks.
       const skipKeys = new Set<string>();
       const skipDepots = new Set<string>();
-      for (const ch of Object.values(pending.changelists)) {
+      for (const [cl, ch] of Object.entries(pending.changelists)) {
         for (const f of ch.files) {
+          if (!pendingRecordBlocksDefaultDiscovery(pending, ctx.repoRoot, cl, f)) {
+            continue;
+          }
           skipKeys.add(normalizePath(f.workspacePath));
           skipDepots.add(f.depotPath);
         }

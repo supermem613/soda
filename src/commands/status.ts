@@ -15,7 +15,7 @@ import { mainGitDir, readHeadDirect, worktreeName } from "../git/head.js";
 import { originUrl, phantomEditPathsFromStatus, repositoryFromRemoteUrl, revListCount, caseCollidingEntries, dirtyCollisionVariant } from "../git/plumbing.js";
 import type { StatusV2EditMetadata } from "../git/plumbing.js";
 import type { CaseCollision } from "../git/caseCollision.js";
-import { fileVisibleForChangelist, normalizePath, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
+import { fileVisibleForChangelist, normalizePath, pendingRecordBlocksDefaultDiscovery, readPending, readPendingStaleOpenedDiagnostics } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
 import { readStreams } from "../workspace/streams.js";
 import { resolveBindingRemoteTip } from "../workspace/remoteTip.js";
@@ -740,9 +740,10 @@ async function readStatusGitState(repoRoot: string, pending: PendingState, optio
   // Keys throughout this function are repo-relative (see discoveredEntryKey), so
   // pending entries are folded into the same space before they are compared.
   const alreadyOpened = statusPerfSpan("status:already-opened-index", () => new Set(
-    Object.values(pending.changelists)
-      .flatMap((ch) => ch.files)
-      .map((file) => statusFileKey(repoRoot, file.workspacePath)),
+    Object.entries(pending.changelists)
+      .flatMap(([cl, ch]) => ch.files
+        .filter((file) => pendingRecordBlocksDefaultDiscovery(pending, repoRoot, cl, file))
+        .map((file) => statusFileKey(repoRoot, file.workspacePath))),
   ));
 
   let upstream = "";

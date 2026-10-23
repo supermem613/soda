@@ -287,6 +287,11 @@ stable anchor; the engine rebinds by content signature when positions drift.
 `sd chunks` always reports the *current* worktree coordinates, so the
 visualizer never has to track this itself.
 
+Changed chunks without a matching live assignment use `default`, keeping them
+discoverable after default submission even when named pending records remain;
+unchanged live assignments keep their original owner. Read inspection preserves
+source bytes and does not automatically repair historical metadata.
+
 ---
 
 ## Write — `sd chunk` (reassign a chunk)

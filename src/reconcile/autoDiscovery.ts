@@ -4,7 +4,7 @@ import { lookupBlobsAtBatch, phantomEditPaths, caseCollidingEntries, dirtyCollis
 import { pal } from "../git/pal.js";
 import { statusPorcelainV1ZStream, statusPorcelainV1ZScopedStream } from "../git/ops.js";
 import { readHeadDirect, worktreeName } from "../git/head.js";
-import { mutatePendingIfChanged, normalizePath, readPending, writeJsonAtomic } from "../workspace/pending.js";
+import { mutatePendingIfChanged, normalizePath, pendingRecordBlocksDefaultDiscovery, readPending, writeJsonAtomic } from "../workspace/pending.js";
 import { workspaceToDepot } from "../domain/depotPath.js";
 import { pendingPath, repoWorkspaceDir } from "../workspace/paths.js";
 import { guessTypeByExtension, resolveFileType } from "../domain/fileType.js";
@@ -119,9 +119,10 @@ export async function autoDiscoverUnknownPending(
 ): Promise<void> {
   const pending = readPending(workspaceDir, wtName);
   const known = new Set(
-    Object.values(pending.changelists)
-      .flatMap((changelist) => changelist.files)
-      .map((file) => normalizePath(file.workspacePath)),
+    Object.entries(pending.changelists)
+      .flatMap(([cl, changelist]) => changelist.files
+        .filter((file) => pendingRecordBlocksDefaultDiscovery(pending, repoRoot, cl, file))
+        .map((file) => normalizePath(file.workspacePath))),
   );
   const discovery = collectAutoDiscovery(repoRoot, undefined, undefined, known);
   if (!discovery) {
@@ -284,7 +285,6 @@ function applyAutoDiscovery(
   headBlobs: Map<string, string | null>,
   options: { preserveMissingAuto?: boolean } = {},
 ): ApplyAutoDiscoveryResultContract {
-  void repoRoot;
   const explicit = new Set<string>();
   const discoveredByDepot = new Map<string, DiscoveredEntry>();
   for (const d of byKey.values()) {
@@ -306,7 +306,9 @@ function applyAutoDiscovery(
         changed = true;
         rebasedExplicit = true;
       }
-      explicit.add(normalizePath(f.workspacePath));
+      if (pendingRecordBlocksDefaultDiscovery(state, repoRoot, cl, f)) {
+        explicit.add(normalizePath(f.workspacePath));
+      }
     }
   }
 

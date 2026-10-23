@@ -464,12 +464,9 @@ export async function buildDiffResultSet(
   });
 
   const renderedTargets = renderClDiffTargets(diffTargets, ctx.repoRoot, opts);
-  const renderedDiffTargets = diffTargets.map((target) => {
-    const rendered = renderedTargets.find(
-      (item) => item.depotPath === target.depotPath && item.action === target.action,
-    );
-    return rendered ?? fallbackRenderedTarget(target);
-  });
+  const renderedDiffTargets = diffTargets.map(
+    (target, index) => renderedTargets[index] ?? fallbackRenderedTarget(target),
+  );
 
   // Offline bundle: prepend a base anchor so a viewer with no checkout or
   // workspace still knows the HEAD the diff is against.
