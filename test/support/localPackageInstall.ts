@@ -10,8 +10,18 @@ interface OpenedFileRecord {
 }
 
 export interface LocalInstallConversionResult {
+  preAssignOwnerCount: number;
+  preAssignChunkCount: number;
   openedFiles: OpenedFileRecord[];
   chunkOwnership: Record<string, unknown[]>;
+}
+
+export interface StaleBundleVersionResult {
+  builtVersion: string;
+  runtimeVersion: string;
+  status: number;
+  stdout: string;
+  stderr: string;
 }
 
 function run(tool: string, args: string[], cwd: string): string {
@@ -61,6 +71,14 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
     run(process.execPath, [cli, "init"], repoRoot);
     fs.writeFileSync(path.join(repoRoot, "f.txt"), "1\nB\n3\n", "utf8");
     run(process.execPath, [cli, "chunk", "-c", "cl-owner", "f.txt:2-2"], repoRoot);
+    // SAFETY: asserted as the persisted pending file and ownership fields used by the package contract.
+    const beforeAssign = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, ".sd", "worktrees", "main", "pending.json"), "utf8"),
+    ) as {
+      changelists: Record<string, { files: Array<{ depotPath: string }> }>;
+      chunkOwnership?: Record<string, unknown[]>;
+    };
+    const depotPath = "//depot/f.txt";
     run(process.execPath, [cli, "assign", "-c", "cl-owner", "f.txt"], repoRoot);
 
     // SAFETY: asserted as the public opened envelope; the harness reads only changelist file records.
@@ -75,8 +93,46 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
     };
 
     return {
+      preAssignOwnerCount: Object.values(beforeAssign.changelists)
+        .flatMap((changelist) => changelist.files)
+        .filter((file) => file.depotPath === depotPath).length,
+      preAssignChunkCount: beforeAssign.chunkOwnership?.[depotPath]?.length ?? 0,
       openedFiles: opened.data.changelists.flatMap((changelist) => changelist.files),
       chunkOwnership: pending.chunkOwnership ?? {},
+    };
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+}
+
+export function runStaleBundleVersionFixture(root: string): StaleBundleVersionResult {
+  const fixtureParent = path.join(root, "test-results");
+  fs.mkdirSync(fixtureParent, { recursive: true });
+  const fixtureRoot = fs.mkdtempSync(path.join(fixtureParent, "soda-stale-bundle-"));
+  const bundleRoot = path.join(fixtureRoot, "dist", "bundle");
+  try {
+    const sourcePackage = /* SAFETY: asserted as the package identity fields read by this fixture. */ JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
+      name: string;
+      version: string;
+    };
+    fs.writeFileSync(path.join(fixtureRoot, "package.json"), `${JSON.stringify(sourcePackage, null, 2)}\n`, "utf8");
+    run(process.execPath, [path.join(root, "scripts", "bundle.mjs"), "--outdir", bundleRoot], root);
+
+    const [major, minor, patch] = sourcePackage.version.split(".").map(Number);
+    const runtimeVersion = `${major}.${minor}.${patch + 1}`;
+    fs.writeFileSync(
+      path.join(fixtureRoot, "package.json"),
+      `${JSON.stringify({ ...sourcePackage, version: runtimeVersion }, null, 2)}\n`,
+      "utf8",
+    );
+
+    const result = runCheck(process.execPath, [path.join(bundleRoot, "cli.js"), "schema"], fixtureRoot);
+    return {
+      builtVersion: sourcePackage.version,
+      runtimeVersion,
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
     };
   } finally {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });

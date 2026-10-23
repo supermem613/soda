@@ -135,6 +135,10 @@
       "spawns": 0,
       "pin": "local-folder package lifecycle builds the current CLI and preserves chunk-to-whole-file assign conversion"
     },
+    "test/contracts/package/linked-bundle-version.test.ts": {
+      "spawns": 0,
+      "pin": "linked package metadata cannot claim a newer version than the executable bundle"
+    },
     "test/contracts/runner/descendant-git-probe.test.ts": {
       "spawns": 0,
       "pin": "descendant sd git; zero-git plain seed SETUP"
