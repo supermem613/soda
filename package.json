@@ -1,6 +1,6 @@
 {
   "name": "soda",
-  "version": "0.50.9",
+  "version": "0.50.10",
   "description": "Agent-first version control for ordinary git repos: the sd CLI wraps git with chunk-level changelists, branchless streams, first-class conflicts, and JSON-only output.",
   "type": "module",
   "bin": {
@@ -24,6 +24,7 @@
     "vscode:install": "npm --prefix extensions/vscode install --no-audit --no-fund && npm --prefix extensions/vscode run dogfood --",
     "obsidian:install": "npm --prefix extensions/obsidian install --no-audit --no-fund && node extensions/obsidian/scripts/install-local.mjs",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "prepare": "npm run build:bundle",
     "prepack": "npm run clean && npm run build"
   },
   "keywords": [],
