@@ -1,6 +1,6 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-10-21",
+  "measuredOn": "2026-10-23",
   "laneSpawns": 44,
   "files": {
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
@@ -130,6 +130,10 @@
     "test/contracts/git/real-sd-repo-plain-seed.test.ts": {
       "spawns": 0,
       "pin": "RealSdRepo seed:plain plus bare/upstream materialize with zero git spawns"
+    },
+    "test/contracts/package/local-folder-install.test.ts": {
+      "spawns": 0,
+      "pin": "local-folder package lifecycle builds the current CLI and preserves chunk-to-whole-file assign conversion"
     },
     "test/contracts/runner/descendant-git-probe.test.ts": {
       "spawns": 0,
