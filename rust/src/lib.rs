@@ -3040,7 +3040,9 @@ fn reconcile_auto_discovered_files(
         if state.changelists[DEFAULT_CHANGELIST]
             .files
             .iter()
-            .any(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+            .any(|file| {
+                state_relative_path(&context.repo_root, &file.workspace_path) == normalized_path
+            })
         {
             continue;
         }
@@ -3050,7 +3052,9 @@ fn reconcile_auto_discovered_files(
             .iter()
             .filter(|(name, _)| name.as_str() != DEFAULT_CHANGELIST)
             .flat_map(|(_, changelist)| changelist.files.iter())
-            .filter(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+            .filter(|file| {
+                state_relative_path(&context.repo_root, &file.workspace_path) == normalized_path
+            })
             .collect::<Vec<_>>();
         let action = if status.contains(Status::WT_RENAMED) {
             "move"

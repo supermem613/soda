@@ -113,6 +113,11 @@ form of the actual worktree bytes. This accepts Git-clean-equivalent worktree
 images, such as CRLF bytes that clean to the old LF blob, without rewriting the
 local bytes. This comparison does not change explicit chunk-owner assignments.
 
+Absolute and relative pending paths share the same repository-relative
+identity. Reverting the returned changelist therefore restores its files
+without creating duplicate entries owned by `default`, while preserving
+unrelated real edits.
+
 ### Unsubmit preview and mutation boundary
 
 `sd unsubmit -a -n` is a read-only check. The JSON may include
