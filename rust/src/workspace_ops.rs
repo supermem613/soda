@@ -253,7 +253,30 @@ pub fn select_revert_targets(
     } else {
         for path in paths {
             let normalized = normalize_workspace_path(path);
-            if !seen.insert(normalized.clone()) {
+            let recursive_prefix = if normalized == "." || normalized == "..." {
+                Some("")
+            } else {
+                normalized.strip_suffix("/...")
+            };
+            if let Some(prefix) = recursive_prefix {
+                for (name, value) in &state.changelists {
+                    if changelist.is_some_and(|requested| requested != name) {
+                        continue;
+                    }
+                    for file in &value.files {
+                        let file_path = normalize_workspace_path(&file.workspace_path);
+                        let matches = prefix.is_empty()
+                            || file_path
+                                .strip_prefix(prefix)
+                                .is_some_and(|suffix| suffix.starts_with('/'));
+                        if matches && seen.insert((name.clone(), file_path)) {
+                            targets.push(RevertTarget {
+                                changelist: name.clone(),
+                                file: file.clone(),
+                            });
+                        }
+                    }
+                }
                 continue;
             }
             let Some((name, file)) = state.changelists.iter().find_map(|(name, value)| {
@@ -267,6 +290,9 @@ pub fn select_revert_targets(
             }) else {
                 return Err(WorkspaceOpError::FileNotOpened(path.clone()));
             };
+            if !seen.insert((name.clone(), normalized)) {
+                continue;
+            }
             targets.push(RevertTarget {
                 changelist: name,
                 file,
@@ -1201,6 +1227,46 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn revert_directory_selectors_preserve_each_changelist_owner() {
+        let mut state = default_pending_state("seed");
+        for name in ["feature", "other"] {
+            create_changelist(&mut state, name, "", "seed").required("create selector owner");
+            state
+                .changelists
+                .get_mut(name)
+                .required("selector owner")
+                .files
+                .push(OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "seed".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                });
+        }
+        let targets = select_revert_targets(
+            &state,
+            &[
+                ".".to_owned(),
+                "src/...".to_owned(),
+                "src/main.rs".to_owned(),
+            ],
+            None,
+            false,
+        )
+        .required("select each directory owner once");
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.changelist.as_str())
+                .collect::<Vec<_>>(),
+            vec!["feature", "other"]
+        );
+    }
 
     struct TestRepository {
         path: PathBuf,

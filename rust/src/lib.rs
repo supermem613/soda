@@ -2061,6 +2061,36 @@ fn state_relative_path(repo_root: &Path, workspace_path: &str) -> String {
     normalize_workspace_path(&git_relative_path(repo_root, workspace_path))
 }
 
+fn revert_relative_argument(
+    repo_root: &Path,
+    working_dir: &Path,
+    argument: &str,
+) -> Result<String, CliCommandError> {
+    if argument.trim().is_empty() {
+        return Err(CliCommandError::Invalid(
+            "file path must not be empty".to_owned(),
+        ));
+    }
+    let supplied = argument.replace('\\', "/");
+    if supplied.split('/').any(|component| component == "..") {
+        return Err(CliCommandError::Invalid(format!(
+            "path '{argument}' must stay inside the repository"
+        )));
+    }
+    let resolved =
+        crate::path_policy::resolve_repo_worktree_path(working_dir, Path::new(&supplied));
+    let relative = rel_repo_path(&resolved, repo_root);
+    if relative.is_empty() {
+        return Ok(".".to_owned());
+    }
+    let normalized = repo_relative_argument(repo_root, &relative)?;
+    if Path::new(&supplied) == Path::new(".") {
+        Ok(format!("{normalized}/..."))
+    } else {
+        Ok(normalized)
+    }
+}
+
 fn collect_git_tree_path_keys(
     repository: &Repository,
     tree: &git2::Tree<'_>,
@@ -2390,7 +2420,7 @@ fn run_revert(
                     "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
                 ));
             }
-            path => paths.push(repo_relative_argument(repo_root, path)?),
+            path => paths.push(path.to_owned()),
         }
         index += 1;
     }
@@ -2412,20 +2442,38 @@ fn run_revert(
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
-    if !all && changelist.is_none() && paths.len() == 1 {
-        let candidate = &paths[0];
+    let supplied_paths = paths;
+    let paths = supplied_paths
+        .iter()
+        .map(|path| revert_relative_argument(&context.repo_root, repo_root, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    if force
+        && paths
+            .iter()
+            .any(|path| crate::path_policy::is_repo_file_set_selector(path))
+    {
+        return Err(CliCommandError::Invalid(
+            "-f is only valid when reverting one submitted change".to_owned(),
+        ));
+    }
+    if !all
+        && changelist.is_none()
+        && paths.len() == 1
+        && !crate::path_policy::is_repo_file_set_selector(&paths[0])
+    {
+        let candidate = repo_relative_argument(&context.repo_root, &supplied_paths[0])?;
         let state = context
             .store
             .read(timestamp.clone())
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-        let opened = find_opened_file(&state, candidate).is_some();
-        if state.changelists.contains_key(candidate) {
+        let opened = find_opened_file(&state, &paths[0]).is_some();
+        if state.changelists.contains_key(&candidate) {
             return Err(CliCommandError::Failed(format!(
                 "cannot revert pending changelist '{candidate}' as a submitted change"
             )));
         }
-        let resolved = if force || looks_like_revision(candidate) {
-            Some(context.repository.resolve_commitish(candidate))
+        let resolved = if force || looks_like_revision(&candidate) {
+            Some(context.repository.resolve_commitish(&candidate))
         } else {
             None
         };
@@ -2461,7 +2509,7 @@ fn run_revert(
                     "paths": result.paths,
                 }]));
             }
-            Some(Err(error)) if looks_like_revision(candidate) => {
+            Some(Err(error)) if looks_like_revision(&candidate) => {
                 return Err(CliCommandError::Failed(error.to_string()));
             }
             Some(Err(_)) if force => {
@@ -12524,6 +12572,221 @@ mod tests {
             .read("verify")
             .required("read restored tracked edit state");
         assert!(persisted.changelists[DEFAULT_CHANGELIST].files.is_empty());
+    }
+
+    #[test]
+    fn revert_directory_root_restores_pending_files_and_undo_restores_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open directory revert repository");
+        fs::write(root.join("deleted.txt"), b"tracked baseline\n")
+            .required("write directory revert baseline");
+        let mut index = git.index().required("read directory revert index");
+        index
+            .add_path(Path::new("deleted.txt"))
+            .required("stage directory revert baseline");
+        index.write().required("persist directory revert index");
+        repository.commit_current_index("directory revert baseline");
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::write(root.join("src/main.rs"), b"edited work\n")
+            .required("write directory revert edit");
+        fs::write(root.join("added.txt"), b"added work\n")
+            .required("write directory revert addition");
+        fs::remove_file(root.join("deleted.txt")).required("delete directory revert file");
+
+        let reverted = assert_success(&render_at(root, ["revert", "."]), "revert");
+        let mut actions = reverted["data"]
+            .as_array()
+            .required("directory revert records")
+            .iter()
+            .map(|record| {
+                (
+                    record["path"].as_str().required("reverted path"),
+                    record["was"].as_str().required("reverted action"),
+                )
+            })
+            .collect::<Vec<_>>();
+        actions.sort();
+        assert_eq!(
+            actions,
+            vec![
+                ("added.txt", "add"),
+                ("deleted.txt", "delete"),
+                ("src/main.rs", "edit"),
+            ]
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read reverted edit"),
+            b"a\nb\nc\n"
+        );
+        assert_eq!(
+            fs::read(root.join("deleted.txt")).required("read restored delete"),
+            b"tracked baseline\n"
+        );
+        let context = cli_workspace(root, "verify").required("open reverted directory workspace");
+        let pending = context
+            .store
+            .read("verify")
+            .required("read reverted pending");
+        assert!(pending.changelists.values().all(|cl| cl.files.is_empty()));
+        let event_id = read_history(context.store.undo_history_path())
+            .required("read directory revert history")
+            .undo
+            .last()
+            .required("directory revert undo entry")
+            .event_id
+            .clone();
+        assert_success(&render_at(root, ["undo", event_id.as_str()]), "undo");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read recovered edit"),
+            b"edited work\n"
+        );
+        assert_eq!(
+            fs::read(root.join("added.txt")).required("read recovered addition"),
+            b"added work\n"
+        );
+    }
+
+    #[test]
+    fn revert_directory_selects_descendants_from_root_and_nested_invocations() {
+        for (nested, argument) in [
+            (false, "src/..."),
+            (false, "./src/..."),
+            (false, ".\\src\\..."),
+            (true, "."),
+            (true, "./"),
+            (true, ".\\"),
+            (true, "..."),
+        ] {
+            let repository = TestRepository::new();
+            let root = repository.path.as_path();
+            assert_success(&render_at(root, ["change", "feature"]), "change");
+            fs::write(root.join("src/main.rs"), b"selected work\n")
+                .required("write selected directory edit");
+            fs::create_dir(root.join("src-other")).required("create sibling directory");
+            fs::write(root.join("src-other/keep.txt"), b"sibling work\n")
+                .required("write sibling directory addition");
+            let working_dir = if nested {
+                root.join("src")
+            } else {
+                root.to_path_buf()
+            };
+
+            let reverted = assert_success(&render_at(&working_dir, ["revert", argument]), "revert");
+            assert_eq!(reverted["data"].as_array().map(Vec::len), Some(1));
+            assert_eq!(reverted["data"][0]["was"], "edit");
+            assert_eq!(
+                fs::read(root.join("src/main.rs")).required("read selected baseline"),
+                b"a\nb\nc\n"
+            );
+            assert_eq!(
+                fs::read(root.join("src-other/keep.txt")).required("read preserved sibling"),
+                b"sibling work\n"
+            );
+            let pending = cli_workspace(root, "verify")
+                .required("open scoped directory workspace")
+                .store
+                .read("verify")
+                .required("read scoped directory pending");
+            let files = pending
+                .changelists
+                .values()
+                .flat_map(|cl| cl.files.iter())
+                .map(|file| file.workspace_path.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(files, vec!["src-other/keep.txt"]);
+        }
+    }
+
+    #[test]
+    fn revert_directory_root_aliases_respect_changelist_and_overlapping_selectors() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let absolute = root.to_string_lossy().into_owned();
+        for argument in [".", "./", ".\\", "...", absolute.as_str()] {
+            assert_success(&render_at(root, ["change", "feature"]), "change");
+            fs::write(root.join("src/main.rs"), b"feature work\n")
+                .required("write scoped directory edit");
+            fs::write(root.join("src/keep.txt"), b"other work\n")
+                .required("write other changelist addition");
+            assert_success(
+                &render_at(root, ["assign", "-c", "feature", "src/main.rs"]),
+                "assign",
+            );
+
+            let reverted = assert_success(
+                &render_at(
+                    root,
+                    [
+                        "revert",
+                        "-c",
+                        "feature",
+                        argument,
+                        "src/...",
+                        "src/main.rs",
+                    ],
+                ),
+                "revert",
+            );
+            assert_eq!(reverted["data"].as_array().map(Vec::len), Some(1));
+            assert_eq!(reverted["data"][0]["cl"], "feature");
+            assert_eq!(
+                fs::read(root.join("src/main.rs")).required("read scoped baseline"),
+                b"a\nb\nc\n"
+            );
+            assert_eq!(
+                fs::read(root.join("src/keep.txt")).required("read other changelist work"),
+                b"other work\n"
+            );
+        }
+    }
+
+    #[test]
+    fn revert_directory_restores_a_deleted_subtree() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        fs::remove_file(root.join("src/main.rs")).required("delete subtree file");
+        fs::remove_dir(root.join("src")).required("delete subtree directory");
+
+        let reverted = assert_success(&render_at(root, ["revert", "src/..."]), "revert");
+        assert_eq!(reverted["data"][0]["was"], "delete");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read restored subtree"),
+            b"a\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn revert_directory_invalid_arguments_preserve_pending_work() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let outside = root
+            .parent()
+            .required("repository parent")
+            .join("outside-revert-target")
+            .to_string_lossy()
+            .into_owned();
+        for arguments in [
+            vec!["revert", "-f", "."],
+            vec!["revert", "-a", "."],
+            vec!["revert", "../outside-revert-target"],
+            vec!["revert", outside.as_str()],
+            vec!["revert", "src"],
+        ] {
+            fs::write(root.join("src/main.rs"), b"preserved work\n")
+                .required("write protected directory edit");
+            let output = render_at(root, arguments.clone());
+            assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE, "{arguments:?}");
+            let result: Value =
+                serde_json::from_str(&output.stdout).required("parse invalid revert");
+            assert_eq!(result["command"], "revert");
+            assert_eq!(
+                fs::read(root.join("src/main.rs")).required("read protected directory work"),
+                b"preserved work\n"
+            );
+        }
     }
 
     #[test]

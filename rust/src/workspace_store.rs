@@ -856,14 +856,21 @@ impl WorkspaceStore {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                let mut created_directories = Vec::new();
                 for ((path, _), result_index) in original_files.iter().zip(backup_result_indices) {
                     let replacement = &results[result_index].replacement;
                     let result = match replacement {
-                        Some(bytes) => fs::write(path, bytes),
+                        Some(bytes) => {
+                            created_directories.extend(Self::missing_parent_directories(path));
+                            path.parent()
+                                .map(fs::create_dir_all)
+                                .transpose()
+                                .and_then(|_| fs::write(path, bytes))
+                        }
                         None => fs::remove_file(path),
                     };
                     if let Err(source) = result {
-                        Self::restore_files(&original_files)?;
+                        Self::restore_files_and_directories(&original_files, &created_directories)?;
                         return Err(MutationError::Filesystem {
                             path: path.clone(),
                             source,
@@ -873,11 +880,11 @@ impl WorkspaceStore {
                 if let Err(error) =
                     workspace_ops::remove_reverted_files(&mut state, &targets, timestamp)
                 {
-                    Self::restore_files(&original_files)?;
+                    Self::restore_files_and_directories(&original_files, &created_directories)?;
                     return Err(MutationError::Workspace(error));
                 }
                 if let Err(error) = write_pending(&pending_path, &state) {
-                    Self::restore_files(&original_files)?;
+                    Self::restore_files_and_directories(&original_files, &created_directories)?;
                     return Err(MutationError::Sidecar(error));
                 }
                 Ok(results)
