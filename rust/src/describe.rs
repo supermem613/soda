@@ -37,10 +37,16 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DescribeErro
     } else if changelist.len() == 40 {
         match Oid::from_str(changelist) {
             Ok(oid) => oid,
-            Err(_) => return Ok(json!([{ "error": format!("unknown changelist {changelist}") }])),
+            Err(_) => {
+                return Err(DescribeError::Failed(format!(
+                    "unknown changelist {changelist}"
+                )))
+            }
         }
     } else {
-        return Ok(json!([{ "error": format!("unknown changelist {changelist}") }]));
+        return Err(DescribeError::Failed(format!(
+            "unknown changelist {changelist}"
+        )));
     };
 
     let commit_record = repository
@@ -49,7 +55,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DescribeErro
         .into_iter()
         .next();
     let Some(commit_record) = commit_record else {
-        return Ok(json!([{ "error": format!("unknown changelist {changelist}") }]));
+        return Err(DescribeError::Failed(format!(
+            "unknown changelist {changelist}"
+        )));
     };
     let body = commit_body(&repository, &commit_record)?;
 

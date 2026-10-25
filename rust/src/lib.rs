@@ -8036,11 +8036,17 @@ mod tests {
         assert!(body.contains("workspace command test"));
         assert!(body.contains("src/main.rs"));
         assert!(!root.join(".sd").exists());
-        let unknown = assert_success(&render_at(root, ["describe", "deadbeef"]), "describe");
-        assert!(unknown["data"][0]["error"]
-            .as_str()
-            .required("describe unknown error")
-            .contains("unknown changelist"));
+        for changelist in [
+            "deadbeef",
+            "20261025-044444",
+            "gggggggggggggggggggggggggggggggggggggggg",
+        ] {
+            let unknown = assert_failed(&render_at(root, ["describe", changelist]), "describe");
+            assert!(unknown["error"]
+                .as_str()
+                .required("describe unknown error")
+                .contains(&format!("unknown changelist {changelist}")));
+        }
         assert_invalid(&render_at(root, ["describe"]), "describe");
     }
 

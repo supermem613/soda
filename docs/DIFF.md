@@ -227,6 +227,47 @@ file, and one `kind:"chunk"` record per chunk (the same ownership `sd chunks`
 returns). See "The bundle" below for the full stream; this section documents the
 `file` tile fields.
 
+### Small review views
+
+Narrow the selection first, then project the successful JSON envelope for
+display. `data` is an array of kind-discriminated records. The default
+full-content output stays unchanged; this review view omits chunk records and
+full-image facets. It is not a preservation or apply bundle. Keep the full
+bundle when reconstructing or preserving changes.
+
+```javascript
+function reviewDiff(result) {
+  if (result.ok !== true) {
+    throw new Error(result.error);
+  }
+
+  return {
+    ...result,
+    data: result.data
+      .filter(
+        (record) => record.kind === "meta" || record.kind === "file",
+      )
+      .map((record) => {
+        if (record.kind === "meta") {
+          return record;
+        }
+
+        const {
+          kind,
+          path,
+          action,
+          cl,
+          additions,
+          deletions,
+          diff,
+        } = record;
+
+        return { kind, path, action, cl, additions, deletions, diff };
+      }),
+  };
+}
+```
+
 ### File tile fields (`kind:"file"`)
 
 One `file` record per file (per CL in grouped output), carrying `kind` plus:

@@ -293,6 +293,9 @@ sd journal       # inspect the local event journal and recovery metadata
 sd describe <cl> # full description and file list of a changelist
 ```
 
+An unresolved `sd describe <cl>` returns `ok:false` and exits with code `1`.
+Check `ok` before reading `data`.
+
 ## Where packs live
 
 Write step packs **outside any repo working tree** — e.g. `~/soda-steps/<project>/`
