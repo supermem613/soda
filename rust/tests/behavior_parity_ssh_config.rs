@@ -586,6 +586,16 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: Case) -> Valu
     } else {
         &["pull", "-e"]
     };
+    let expected_pushed = if push && matches!(runtime, ControlRuntime::Native) {
+        let mut history = repository.revwalk().expect("owned push history");
+        history.push(tip).expect("owned push history tip");
+        let count = history
+            .try_fold(0_u64, |count, commit| commit.map(|_| count + 1))
+            .expect("owned push commit count");
+        Some(count)
+    } else {
+        None
+    };
     let result = public(&fixture, runtime, oracle, &init, args, &endpoint.config);
     let after = fixture.snapshot_origin();
     let fetch_remote_after = refs(&bare);
@@ -607,7 +617,7 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: Case) -> Valu
             .collect::<Vec<_>>()
     });
     let payload: Value = serde_json::from_str(&result.stdout).expect("public envelope");
-    let data = if push {
+    let mut data = if push {
         json!([{
             "status": "published", "stream": "ssh-config-control", "branch": "topic",
             "remote": "origin", "upstream": "origin/topic", "commit": tip.to_string(),
@@ -618,6 +628,9 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: Case) -> Valu
             "behind": 1, "worktreeUpdated": false, "published": false,
         }])
     };
+    if let Some(pushed) = expected_pushed {
+        data[0]["pushed"] = json!(pushed);
+    }
     let mut expected_remote = remote_before.clone();
     if push {
         expected_remote.insert("refs/heads/topic".to_owned(), Some(tip.to_string()));

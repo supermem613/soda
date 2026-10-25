@@ -467,6 +467,22 @@ fn measure(
         config
             .set_str("branch.main.merge", "refs/heads/main")
             .expect("owned merge ref");
+        if matches!(runtime, ControlRuntime::Oracle) {
+            config
+                .set_str(
+                    "core.sshCommand",
+                    &format!(
+                        "\"{}\" -F \"{}\" -i \"{}\" -o BatchMode=yes",
+                        ssh_tool("ssh").display(),
+                        server.config.display(),
+                        fixture.home.join(".ssh").join("id_rsa").display()
+                    ),
+                )
+                .expect("owned Oracle SSH command");
+            config
+                .set_str("ssh.variant", "ssh")
+                .expect("owned Oracle SSH variant");
+        }
     }
     setup(fixture.run(runtime, ControlCommand::Init, oracle));
     let remote_tip = match operation {
@@ -497,6 +513,37 @@ fn measure(
         Operation::Pull => &["pull"],
         Operation::Push => &["push", "topic"],
     };
+    let expected_pushed =
+        if matches!(runtime, ControlRuntime::Native) && matches!(operation, Operation::Push) {
+            let source = Repository::open(&fixture.cwd).expect("owned push source");
+            let tip = Oid::from_str(
+                before.refs["refs/sd/streams/ssh-auth-control"]
+                    .as_ref()
+                    .expect("owned push source tip"),
+            )
+            .expect("owned push source OID");
+            let mut history = source.revwalk().expect("owned push history");
+            history.push(tip).expect("owned push history tip");
+            let count = history
+                .try_fold(0_u64, |count, commit| commit.map(|_| count + 1))
+                .expect("owned push commit count");
+            Some(count)
+        } else {
+            None
+        };
+    let expected_pulled =
+        if matches!(runtime, ControlRuntime::Native) && matches!(operation, Operation::Pull) {
+            let remote = Repository::open_bare(&bare).expect("owned pull source");
+            let mut history = remote.revwalk().expect("owned pull history");
+            history.push(remote_tip).expect("owned pull history tip");
+            history.hide(base).expect("owned pull history base");
+            let count = history
+                .try_fold(0_u64, |count, commit| commit.map(|_| count + 1))
+                .expect("owned pull commit count");
+            Some(count)
+        } else {
+            None
+        };
     let result = public(&fixture, runtime, oracle, args);
     let after = fixture.snapshot_origin();
     let remote_after = refs(&bare);
@@ -528,7 +575,7 @@ fn measure(
     };
     let state_protected = protected(&before, &after) && remote_before == remote_after;
     let payload: Value = serde_json::from_str(&result.stdout).expect("public JSON envelope");
-    let expected_data = match operation {
+    let mut expected_data = match operation {
         Operation::Fetch => json!([{
             "status": "fetched", "remote": "origin", "upstream": "origin/main",
             "fetched": remote_tip.to_string(), "behind": 1,
@@ -545,6 +592,12 @@ fn measure(
             "commit": before.refs["refs/sd/streams/ssh-auth-control"],
         }]),
     };
+    if let Some(pushed) = expected_pushed {
+        expected_data[0]["pushed"] = json!(pushed);
+    }
+    if let Some(pulled) = expected_pulled {
+        expected_data[0]["pulled"] = json!(pulled);
+    }
     let envelope_valid = payload["ok"] == result.success
         && payload["command"] == args[0]
         && payload["schemaVersion"] == 2
