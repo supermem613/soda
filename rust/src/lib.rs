@@ -2756,10 +2756,10 @@ fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
     before.deleted_worktree_files.is_empty()
         && after.deleted_worktree_files.is_empty()
         && before.worktree_files.iter().any(|before_reference| {
-            after
-                .worktree_files
-                .iter()
-                .any(|after_reference| after_reference.rel == before_reference.rel)
+            after.worktree_files.iter().any(|after_reference| {
+                after_reference.rel == before_reference.rel
+                    && after_reference.state_hash != before_reference.state_hash
+            })
         })
 }
 
@@ -4724,18 +4724,45 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         }
     };
     let context = workspace_context(repo_root)?;
-    let state = context
+    let timestamp = timestamp_now()?;
+    let mut state = context
         .store
-        .read(timestamp_now()?)
+        .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    reconcile_auto_discovered_files(&context, &mut state, &timestamp)?;
+    let status = crate::status::run(&[], repo_root).map_err(|error| match error {
+        crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
+        crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
+    })?;
+    let live_files = status["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            file["path"]
+                .as_str()
+                .map(|path| (normalize_workspace_path(path), file.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
     let mut files = BTreeMap::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
-            if file.action == "edit" && file.file_type == "text" {
-                let path = state_relative_path(repo_root, &file.workspace_path);
-                files
-                    .entry(path)
-                    .or_insert_with(|| (file.depot_path.clone(), file.clone()));
+            let path =
+                normalize_workspace_path(&state_relative_path(repo_root, &file.workspace_path));
+            let Some(live_file) = live_files.get(&path) else {
+                continue;
+            };
+            if live_file["action"].as_str() != Some("edit") {
+                continue;
+            }
+            let file_type = opened_workspace_type(
+                repo_root,
+                "edit",
+                &path,
+                live_file["type"].as_str().unwrap_or(&file.file_type),
+            )?;
+            if file_type == "text" {
+                files.entry(path).or_insert_with(|| file.depot_path.clone());
             }
         }
     }
@@ -4748,7 +4775,7 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
 
     let mut records = Vec::new();
-    for (path, (depot_path, _file)) in files {
+    for (path, depot_path) in files {
         if filter.as_ref().is_some_and(|value| value != &path) {
             continue;
         }
@@ -4839,46 +4866,66 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
         crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
     })?;
+    let live_files = status["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            file["path"]
+                .as_str()
+                .map(|path| (normalize_workspace_path(path), file.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
     let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut pending_paths = BTreeSet::new();
     for (name, value) in &state.changelists {
         for file in &value.files {
-            let path = state_relative_path(repo_root, &file.workspace_path);
-            pending_paths.insert(path.clone());
-            if changelist.is_some_and(|requested| requested != name)
-                || !crate::workspace_ops::file_visible_for_changelist_from_repository(
-                    &state,
-                    name,
-                    file,
-                    &context.repository,
-                )
-                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            let path =
+                normalize_workspace_path(&state_relative_path(repo_root, &file.workspace_path));
+            let Some(live_file) = live_files.get(&path) else {
+                continue;
+            };
+            let action = live_file["action"]
+                .as_str()
+                .unwrap_or(&file.action)
+                .to_owned();
+            let status_type = live_file["type"].as_str().unwrap_or(&file.file_type);
+            let mut visible_file = file.clone();
+            visible_file.action = action.clone();
+            visible_file.file_type = status_type.to_owned();
+            if !crate::workspace_ops::file_visible_for_changelist_from_repository(
+                &state,
+                name,
+                &visible_file,
+                &context.repository,
+            )
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
             {
                 continue;
             }
-            let file_type = opened_workspace_type(repo_root, &file.action, &path, &file.file_type)?;
+            pending_paths.insert(path.clone());
+            if changelist.is_some_and(|requested| requested != name) {
+                continue;
+            }
+            let file_type = opened_workspace_type(repo_root, &action, &path, status_type)?;
             files_by_cl.entry(name.clone()).or_default().push(json!({
                 "path": path,
                 "cl": name,
-                "rev": if file.action == "add" { "1" } else { "head" },
-                "action": file.action,
+                "rev": if action == "add" { "1" } else { "head" },
+                "action": action,
                 "type": file_type,
             }));
         }
     }
-    for file in status["files"].as_array().cloned().unwrap_or_default() {
-        if file["path"]
-            .as_str()
-            .is_some_and(|path| pending_paths.contains(path))
-        {
+    for (path, file) in &live_files {
+        if pending_paths.contains(path) {
             continue;
         }
-        let file_changelist = file["cl"].as_str().unwrap_or(DEFAULT_CHANGELIST);
+        let file_changelist = DEFAULT_CHANGELIST;
         if changelist.is_some_and(|name| name != file_changelist) {
             continue;
         }
         let action = file["action"].as_str().unwrap_or_default();
-        let path = file["path"].as_str().unwrap_or("");
         let file_type = opened_workspace_type(
             repo_root,
             action,
@@ -4905,7 +4952,7 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             .entry(file_changelist.to_owned())
             .or_default()
             .push(json!({
-                "path": file["path"],
+                "path": path,
                 "cl": file_changelist,
                 "rev": if action == "add" { "1" } else { "head" },
                 "action": action,
@@ -5304,7 +5351,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
 
     let targets = context
         .store
-        .revert_opened_files(&context.repo_root, &[], Some(&source_cl), true, &timestamp)
+        .clear_shelved_files(&context.repo_root, &source_cl, &archive, &timestamp)
         .map_err(|error| {
             CliCommandError::Failed(format!(
                 "shelf {shelf_id} was published but cleanup failed: {error}"
@@ -11039,7 +11086,7 @@ mod tests {
     }
 
     #[test]
-    fn revert_unlinks_added_file_and_clears_pending_state() {
+    fn revert_preserves_added_file_bytes_and_clears_pending_state() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         assert_success(&render_at(root, ["change", "feature"]), "change");
@@ -11075,7 +11122,10 @@ mod tests {
                 "was": "add",
             }])
         );
-        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read preserved reverted addition"),
+            b"new file\n"
+        );
     }
 
     #[test]
@@ -11192,7 +11242,10 @@ mod tests {
             "redo-event"
         );
         assert!(retained_stash.exists());
-        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read addition after reverted undo history"),
+            b"new file\n"
+        );
     }
 
     #[test]
@@ -11411,7 +11464,10 @@ mod tests {
         assert_eq!(redo["data"]["restoredWorkspaceChanges"], "snapshot");
         assert_eq!(redo["data"]["wouldStashWorkspaceChanges"], false);
         assert_eq!(redo["data"]["undoneBy"], "sd undo");
-        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read addition after redo"),
+            b"added file\n"
+        );
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read main after redo"),
             b"drift\n"
@@ -12341,8 +12397,14 @@ mod tests {
             "revert",
         );
         assert_eq!(result["data"].as_array().map(Vec::len), Some(1));
-        assert!(!feature_path.exists());
-        assert!(other_path.exists());
+        assert_eq!(
+            fs::read(&feature_path).required("read preserved scoped addition"),
+            b"feature\n"
+        );
+        assert_eq!(
+            fs::read(&other_path).required("read preserved other addition"),
+            b"other\n"
+        );
 
         let persisted = crate::workspace_init::cli_workspace(root, "verify")
             .required("reopen scoped revert workspace")
@@ -12595,6 +12657,10 @@ mod tests {
         fs::remove_file(root.join("deleted.txt")).required("delete directory revert file");
 
         let reverted = assert_success(&render_at(root, ["revert", "."]), "revert");
+        assert_eq!(
+            fs::read(root.join("added.txt")).required("read retained directory addition"),
+            b"added work\n"
+        );
         let mut actions = reverted["data"]
             .as_array()
             .required("directory revert records")

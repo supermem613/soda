@@ -455,14 +455,22 @@ fn render_pending_file_metadata(
     let file = record
         .as_object_mut()
         .ok_or_else(|| DiffError::Failed("diff file record is not an object".to_owned()))?;
+    let action = file
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or(&opened_file.action)
+        .to_owned();
+    let file_type = file
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or(&opened_file.file_type)
+        .to_owned();
     let workspace_path = repo_root.join(path).to_string_lossy().into_owned();
-    file.insert("action".to_owned(), json!(opened_file.action));
     file.insert("ocd".to_owned(), json!(""));
     file.insert("depotSpec".to_owned(), json!(opened_file.depot_path));
     file.insert("baseRev".to_owned(), Value::Null);
     file.insert("mappedSpec".to_owned(), json!(workspace_path));
     file.insert("readOnly".to_owned(), json!(false));
-    file.insert("type".to_owned(), json!(opened_file.file_type));
     file.remove("cl");
     let source = file
         .get_mut("source")
@@ -474,8 +482,8 @@ fn render_pending_file_metadata(
         "recordIndex": record_index,
         "workspacePath": workspace_path,
         "depotPath": opened_file.depot_path,
-        "action": opened_file.action,
-        "type": opened_file.file_type,
+        "action": action,
+        "type": file_type,
     });
     file.insert("context".to_owned(), context);
     for key in ["orig", "changed"] {

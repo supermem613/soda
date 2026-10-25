@@ -90,8 +90,18 @@ matches the pack's base bytes, which is the normal case for a rewind.
 
 `sd apply` only touches the paths contained in the pack. If a later step
 added a brand-new file that the target step did not have, `sd revert -a`
-already restored tracked files to HEAD, but an untracked add may remain on
-disk. Delete it explicitly if a clean rewind needs it gone.
+restores tracked files to HEAD but leaves the added file's bytes on disk.
+Reverting a pending addition keeps its file bytes and cancels its recorded ownership.
+Automatic discovery remains enabled, so retained files can appear again as
+additions in `default`. The `sd status` and `sd opened` lists reflect actual
+current changes, not stale saved records. To explicitly delete a retained
+untracked file, preview with `sd clean -n`, then run `sd clean`; it writes a
+recovery archive before removing untracked files.
+
+`sd shelf save` writes a shelf archive before it clears selected work, including
+added files. This differs from `sd revert`, which keeps additions on disk.
+If selected files no longer match the archive, cleanup stops and preserves the
+archive and current work.
 
 ## Replay a step on another machine
 

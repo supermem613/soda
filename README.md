@@ -557,6 +557,18 @@ keep its changelist, type, and revision, and clear its old text-chunk assignment
 the file explicitly. Explicit missing-workspace repair retains its HEAD
 restoration behavior for stale edit records.
 
+Reverting a pending addition keeps its file bytes and cancels its recorded ownership.
+Automatic discovery remains enabled, so retained files can appear again as
+additions in `default`. The `sd status` and `sd opened` lists reflect actual
+current changes, not stale saved records. To explicitly delete an untracked
+retained file, preview with `sd clean -n`, then run `sd clean`; it writes a
+recovery archive before removing untracked files.
+
+`sd shelf save` writes a shelf archive before it clears selected work, including
+added files. This differs from `sd revert`, which keeps additions on disk.
+If selected files no longer match the archive, cleanup stops and preserves the
+archive and current work.
+
 Submit resolves canonical Git file names before it checks staged changes. A
 refused submit leaves existing staged contents untouched.
 

@@ -553,37 +553,38 @@ fn project_files(
     repo_root: &Path,
 ) -> Vec<Value> {
     let mut files_by_path = BTreeMap::new();
-    for (changelist, value) in &pending.changelists {
-        for file in &value.files {
-            let path = workspace_path(repo_root, &file.workspace_path);
-            files_by_path.entry(path.clone()).or_insert_with(|| {
-                json!({
-                    "cl": changelist,
-                    "action": file.action,
-                    "path": path,
-                    "type": file.file_type,
-                    "auto": file.auto.unwrap_or(false),
-                })
-            });
-        }
-    }
     for file in native_files {
-        files_by_path
-            .entry(file.path.clone())
-            .and_modify(|entry| {
-                if file.action == "delete" {
-                    entry["action"] = json!(file.action);
-                }
-            })
-            .or_insert_with(|| {
-                json!({
-                    "cl": "default",
-                    "action": file.action,
-                    "path": file.path,
-                    "type": project_native_file_type(&file.file_type),
-                    "auto": true,
-                })
-            });
+        let pending_file = pending.changelists.iter().find_map(|(changelist, value)| {
+            value
+                .files
+                .iter()
+                .find(|opened| workspace_path(repo_root, &opened.workspace_path) == file.path)
+                .map(|opened| (changelist, opened))
+        });
+        let (changelist, file_type, auto) = pending_file.map_or_else(
+            || ("default", project_native_file_type(&file.file_type), true),
+            |(changelist, opened)| {
+                (
+                    changelist.as_str(),
+                    if opened.file_type.is_empty() {
+                        project_native_file_type(&file.file_type)
+                    } else {
+                        opened.file_type.as_str()
+                    },
+                    opened.auto.unwrap_or(false),
+                )
+            },
+        );
+        files_by_path.insert(
+            file.path.clone(),
+            json!({
+                "cl": changelist,
+                "action": file.action,
+                "path": file.path,
+                "type": file_type,
+                "auto": auto,
+            }),
+        );
     }
     let mut files: Vec<Value> = files_by_path.into_values().collect();
     files.sort_by(|left, right| {
