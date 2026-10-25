@@ -203,6 +203,13 @@ range to the named files. `-i` cannot be combined with `-c`, `-s`, or
 a DPK source, and `-t` requires `-i`. Because it never inspects the
 working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
 
+The native output identifies the resolved base and tip in its meta record.
+File records carry the committed old and new images and remain read-only.
+Pending changes and index contents do not enter the range. Multiple selectors
+can narrow the range. Exact paths, recursive `dir/...` selectors, and
+wildcards follow the existing path rules. `.` and `...` resolve from the
+invocation directory.
+
 `-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
 changed content facets. It is read-only and never touches the working tree or a

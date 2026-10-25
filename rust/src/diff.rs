@@ -32,6 +32,9 @@ impl fmt::Display for DiffError {
 impl std::error::Error for DiffError {}
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
+    if let Some(range) = parse_revision_range(args)? {
+        return render_committed_range(&range, requested_root);
+    }
     if let Some(path) = parse_dpk_path(args)? {
         return dpk_diff::render(&path, requested_root).map_err(|error| match error {
             dpk_diff::DpkDiffError::Invalid(message) => DiffError::Invalid(message),
@@ -51,6 +54,68 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
         return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
     }
     render_worktree_diff(requested_root, None, None)
+}
+
+struct RevisionRange {
+    base: String,
+    tip: Option<String>,
+    selectors: Vec<String>,
+}
+
+fn parse_revision_range(args: &[String]) -> Result<Option<RevisionRange>, DiffError> {
+    let has_range_option = args
+        .iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .any(|argument| matches!(argument.as_str(), "-i" | "-t"));
+    if !has_range_option {
+        return Ok(None);
+    }
+
+    let mut base = None;
+    let mut tip = None;
+    let mut selectors = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index].as_str();
+        if argument == "--" {
+            selectors.extend(args[index + 1..].iter().cloned());
+            break;
+        }
+        match argument {
+            "-i" | "-t" => {
+                let is_base = argument == "-i";
+                let endpoint = if is_base { &mut base } else { &mut tip };
+                if endpoint.is_some() {
+                    return Err(DiffError::Invalid("usage: diff".to_owned()));
+                }
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .ok_or_else(|| DiffError::Invalid(format!("{argument} requires a revision")))?;
+                *endpoint = Some(value.clone());
+                index += 1;
+            }
+            "-c" | "--changelist" | "-s" | "--stream" | "-p" | "--from-dpk" => {
+                return Err(DiffError::Invalid(
+                    "range diff cannot be combined with -c, -s, or -p".to_owned(),
+                ));
+            }
+            value if value.starts_with('-') => {
+                return Err(DiffError::Invalid("usage: diff".to_owned()));
+            }
+            _ => selectors.push(argument.to_owned()),
+        }
+        index += 1;
+    }
+
+    let Some(base) = base else {
+        return Err(DiffError::Invalid("-t requires -i".to_owned()));
+    };
+    Ok(Some(RevisionRange {
+        base,
+        tip,
+        selectors,
+    }))
 }
 
 fn render_worktree_diff(
@@ -146,14 +211,184 @@ fn render_committed_diff(
         .diff_commit_from_first_parent(commit)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
     let changelist = commit.to_string();
-    let mut records = vec![json!({
-        "kind": "meta",
-        "head": changelist,
-        "previewKind": "commit",
-        "readOnly": true,
-    })];
+    render_committed_entries(
+        repository,
+        entries,
+        &changelist,
+        CommittedDiffMode::Commit { path_filter },
+    )
+}
+
+enum CommittedDiffMode<'a> {
+    Commit {
+        path_filter: Option<&'a (String, bool)>,
+    },
+    Range {
+        base: &'a str,
+        selectors: &'a [String],
+    },
+}
+
+fn render_committed_range(
+    range: &RevisionRange,
+    requested_root: &Path,
+) -> Result<Value, DiffError> {
+    let discovered = GitRepository::discover(requested_root)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let base = discovered.resolve_commitish(&range.base).map_err(|error| {
+        DiffError::Invalid(format!("cannot resolve revision {}: {error}", range.base))
+    })?;
+    let tip_name = range.tip.as_deref().unwrap_or("HEAD");
+    let tip = discovered.resolve_commitish(tip_name).map_err(|error| {
+        DiffError::Invalid(format!("cannot resolve revision {tip_name}: {error}"))
+    })?;
+    let entries = discovered
+        .diff_commits(base, tip)
+        .map_err(|error| DiffError::Failed(error.to_string()))?;
+    let base_paths = committed_blob_paths(&discovered, base)?;
+    let tip_paths = committed_blob_paths(&discovered, tip)?;
+    let mut selectors = Vec::new();
+    for selector in &range.selectors {
+        let pattern = range_selector_pattern(
+            selector,
+            &discovered,
+            requested_root,
+            &base_paths,
+            &tip_paths,
+        )?;
+        if !selectors.contains(&pattern) {
+            selectors.push(pattern);
+        }
+    }
+    let base_name = base.to_string();
+    let tip_name = tip.to_string();
+    render_committed_entries(
+        &discovered,
+        entries,
+        &tip_name,
+        CommittedDiffMode::Range {
+            base: &base_name,
+            selectors: &selectors,
+        },
+    )
+}
+
+fn committed_blob_paths(repository: &GitRepository, commit: Oid) -> Result<Vec<String>, DiffError> {
+    repository
+        .list_tree(commit)
+        .map_err(|error| DiffError::Failed(error.to_string()))
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+                .map(|entry| normalize_path(&entry.path))
+                .collect()
+        })
+}
+
+fn range_selector_pattern(
+    raw_selector: &str,
+    repository: &GitRepository,
+    requested_root: &Path,
+    base_paths: &[String],
+    tip_paths: &[String],
+) -> Result<String, DiffError> {
+    let normalized = raw_selector.replace('\\', "/");
+    let selector = normalized.strip_prefix("./").unwrap_or(&normalized);
+    if selector.is_empty() || selector == "." || selector == "..." {
+        let prefix = range_repo_relative_literal(".", repository, requested_root)?;
+        return Ok(if prefix.is_empty() {
+            "...".to_owned()
+        } else {
+            format!("{prefix}/...")
+        });
+    }
+    let explicit_directory = selector.ends_with('/');
+    let selector = selector
+        .strip_suffix('/')
+        .filter(|_| explicit_directory)
+        .unwrap_or(selector);
+    if selector.is_empty() {
+        return range_repo_relative_literal(&normalized, repository, requested_root);
+    }
+    if let Some(prefix) = selector.strip_suffix("/...") {
+        let prefix = if prefix.is_empty() { "." } else { prefix };
+        let relative = range_repo_relative_literal(prefix, repository, requested_root)?;
+        return Ok(if relative.is_empty() {
+            "...".to_owned()
+        } else {
+            format!("{relative}/...")
+        });
+    }
+    if selector.contains('*') || selector.contains('?') || selector.contains("...") {
+        return range_repo_relative_literal(selector, repository, requested_root);
+    }
+
+    let relative = range_repo_relative_literal(selector, repository, requested_root)?;
+    if relative.is_empty() {
+        return Ok("...".to_owned());
+    }
+    let prefix = format!("{relative}/");
+    if explicit_directory
+        || base_paths
+            .iter()
+            .chain(tip_paths)
+            .any(|path| path.starts_with(&prefix))
+    {
+        return Err(DiffError::Invalid(format!(
+            "a bare directory is not a selector; use {raw_selector}/..."
+        )));
+    }
+    Ok(relative)
+}
+
+fn range_repo_relative_literal(
+    path: &str,
+    repository: &GitRepository,
+    requested_root: &Path,
+) -> Result<String, DiffError> {
+    crate::files::repo_relative_literal(path, repository, requested_root).map_err(|error| {
+        match error {
+            crate::files::FilesError::Invalid(message) => DiffError::Invalid(message),
+            crate::files::FilesError::Failed(message) => DiffError::Failed(message),
+        }
+    })
+}
+
+fn render_committed_entries(
+    repository: &GitRepository,
+    entries: Vec<GitDiffEntry>,
+    head: &str,
+    mode: CommittedDiffMode<'_>,
+) -> Result<Value, DiffError> {
+    let mut records = match &mode {
+        CommittedDiffMode::Commit { .. } => vec![json!({
+            "kind": "meta",
+            "head": head,
+            "previewKind": "commit",
+            "readOnly": true,
+        })],
+        CommittedDiffMode::Range { base, .. } => vec![json!({
+            "kind": "meta",
+            "head": head,
+            "base": base,
+            "tip": head,
+            "previewKind": "range",
+            "readOnly": true,
+        })],
+    };
     for (record_index, entry) in entries.iter().enumerate() {
-        if is_workspace_path(entry) || !path_matches_filter(&entry_key(entry), path_filter) {
+        let path = entry_key(entry);
+        let selected = match &mode {
+            CommittedDiffMode::Commit { path_filter } => path_matches_filter(&path, *path_filter),
+            CommittedDiffMode::Range { selectors, .. } => {
+                selectors.is_empty()
+                    || selectors
+                        .iter()
+                        .any(|selector| crate::files::glob_match(selector, &path))
+            }
+        };
+        if is_workspace_path(entry) || !selected {
             continue;
         }
         let old_bytes = entry
@@ -171,16 +406,29 @@ fn render_committed_diff(
             entry,
             record_index,
             Some(&patch),
-            &changelist,
+            head,
             old_bytes,
             new_bytes,
         )?;
-        record["source"]["origin"] = json!("commit");
-        record["context"] = json!({
-            "recordIndex": record_index,
-            "commit": changelist,
-            "readOnly": true,
-        });
+        match &mode {
+            CommittedDiffMode::Commit { .. } => {
+                record["source"]["origin"] = json!("commit");
+                record["context"] = json!({
+                    "recordIndex": record_index,
+                    "commit": head,
+                    "readOnly": true,
+                });
+            }
+            CommittedDiffMode::Range { base, .. } => {
+                record["source"]["origin"] = json!("range");
+                record["context"] = json!({
+                    "recordIndex": record_index,
+                    "base": base,
+                    "tip": head,
+                    "readOnly": true,
+                });
+            }
+        }
         records.push(record);
     }
     Ok(Value::Array(records))

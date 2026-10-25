@@ -193,7 +193,7 @@ enum GlobToken {
     Literal(u16),
 }
 
-fn glob_match(pattern: &str, value: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, value: &str) -> bool {
     let mut tokens = Vec::new();
     let mut remaining = pattern;
     while !remaining.is_empty() {
