@@ -1167,6 +1167,90 @@
     },
     {
       "path": [
+        "merge",
+        "ancestry"
+      ],
+      "summary": "Record remote ancestry while retaining the current tree.",
+      "effect": "local",
+      "input": {
+        "positionals": [
+          {
+            "name": "source",
+            "required": true
+          }
+        ],
+        "flags": [
+          {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "Preview without changing local history."
+          },
+          {
+            "name": "-d",
+            "type": "string",
+            "summary": "Explain why the ancestry is being recorded."
+          }
+        ]
+      },
+      "output": {
+        "documented": false
+      },
+      "examples": [
+        "merge ancestry origin/main -n",
+        "merge ancestry origin/main -d \"Record resolved upstream ancestry\""
+      ],
+      "arguments": [
+        {
+          "name": "source",
+          "summary": "Remote branch in remote/branch form."
+        }
+      ],
+      "aliases": [],
+      "description": "Fetch a remote branch and record it as the second parent without changing the current tree.",
+      "labeledExamples": [
+        {
+          "label": "Preview",
+          "command": "merge ancestry origin/main -n",
+          "explanation": "Fetch the remote branch and preview the ancestry operation."
+        },
+        {
+          "label": "Record",
+          "command": "merge ancestry origin/main -d \"Record resolved upstream ancestry\"",
+          "explanation": "Record the remote parent while retaining the current tree."
+        }
+      ],
+      "criticalCases": [
+        "Requires a clean worktree, no opened files, and no active merge or unsubmit transaction.",
+        "Execution requires non-empty -d text. Preview does not require -d.",
+        "Preview fetches the remote branch but does not change local history.",
+        "Execution retains the current tree exactly."
+      ],
+      "pitfalls": [
+        "This records ancestry. It does not merge incoming content."
+      ],
+      "seeAlso": [
+        {
+          "label": "merge",
+          "command": "sd merge"
+        },
+        {
+          "label": "help",
+          "command": "sd help merge ancestry"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": 0,
+          "summary": "Command completed successfully."
+        },
+        {
+          "code": 1,
+          "summary": "The command failed."
+        }
+      ]
+    },
+    {
+      "path": [
         "stream"
       ],
       "summary": "List streams, or manage them with create/switch/delete/compact.",
