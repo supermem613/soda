@@ -12,6 +12,7 @@ interface DiffRecord {
   kind?: string;
   path?: string;
   diff?: string;
+  cl?: string;
 }
 
 // A 7-line file edited in three SEPARATED spots (lines 2, 4, 6 -> B, D, F) so
@@ -60,18 +61,56 @@ describe("chunk-full / assign a chunk-owned file to its current changelist", () 
 
       const opened = await r.runSd(["opened", "-c", cl]);
       assert.equal(opened.status, 0, opened.stderr);
-      // SAFETY: asserted as { data: unknown }; the data field is only serialized for matching.
-      const openedData = JSON.parse(opened.stdout) as { data: unknown };
-      const openedTargets = JSON.stringify(openedData.data).match(/"f\.txt"/g) ?? [];
+      // SAFETY: In-process public `opened` succeeds; `data.changelists[].cl` and `.files[].path` match its documented envelope.
+      const openedData = JSON.parse(opened.stdout) as {
+        data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
+      };
+      assert.deepEqual(
+        openedData.data.changelists.flatMap((changelist) =>
+          changelist.files.map((file) => [changelist.cl, file.path]),
+        ),
+        [[cl, "f.txt"]],
+      );
+
+      const status = await r.runSd(["status"]);
+      assert.equal(status.status, 0, status.stderr);
+      // SAFETY: In-process public `status` succeeds; `data.files[].{path,cl}` matches its documented envelope.
+      const statusData = JSON.parse(status.stdout) as {
+        data: { files: Array<{ path: string; cl: string }> };
+      };
+      assert.deepEqual(statusData.data.files.map((file) => [file.cl, file.path]), [[cl, "f.txt"]]);
 
       const chunks = await r.runSd(["chunks", "f.txt"]);
       assert.equal(chunks.status, 0, chunks.stderr);
-      // SAFETY: asserted as { data: Array<{ path: string; cl: string }> }; records are read by path and cl.
-      const chunksData = JSON.parse(chunks.stdout) as { data: Array<{ path: string; cl: string }> };
-      assert.ok(
-        openedTargets.length === 1 && !chunksData.data.some((chunk) => chunk.cl === cl),
-        "expected exactly one opened record and no target-owned chunk assignments after assign",
+      // SAFETY: In-process public `chunks` succeeds; `data[].{path,cl,worktreeStart}` matches its documented envelope.
+      const chunksData = JSON.parse(chunks.stdout) as {
+        data: Array<{ path: string; cl: string; worktreeStart: number }>;
+      };
+      const fileChunks = chunksData.data.filter((chunk) => chunk.path === "f.txt");
+      assert.deepEqual(
+        fileChunks
+          .map(({ worktreeStart, cl: owner }) => ({ worktreeStart, cl: owner }))
+          .sort((left, right) => left.worktreeStart - right.worktreeStart),
+        [
+          { worktreeStart: 2, cl },
+          { worktreeStart: 4, cl },
+          { worktreeStart: 6, cl },
+        ],
       );
+
+      for (const args of [["diff", "-c", cl], ["diff", "f.txt"]]) {
+        const diff = await r.runSd(args);
+        assert.equal(diff.status, 0, diff.stderr);
+        // SAFETY: In-process public `diff` succeeds; `data[].{kind,path,diff,cl}` matches its documented envelope.
+        const diffData = JSON.parse(diff.stdout) as { data: DiffRecord[] };
+        const file = diffData.data.find((record) => record.kind === "file" && record.path === "f.txt");
+        assert.ok(file, "f.txt file diff is present");
+        assert.match(file.diff!, /\+B/, "f.txt diff must include +B");
+        assert.match(file.diff!, /\+D/, "f.txt diff must include +D");
+        assert.match(file.diff!, /\+F/, "f.txt diff must include +F");
+        const diffChunks = diffData.data.filter((record) => record.kind === "chunk" && record.path === "f.txt");
+        assert.deepEqual(diffChunks.map((chunk) => chunk.cl), [cl, cl, cl]);
+      }
     } finally {
       r.destroy();
     }

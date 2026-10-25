@@ -287,10 +287,13 @@ stable anchor; the engine rebinds by content signature when positions drift.
 `sd chunks` always reports the *current* worktree coordinates, so the
 visualizer never has to track this itself.
 
-Changed chunks without a matching live assignment use `default`, keeping them
-discoverable after default submission even when named pending records remain;
-unchanged live assignments keep their original owner. Read inspection preserves
-source bytes and does not automatically repair historical metadata.
+When there are no chunk assignments, all changed chunks belong to the file's
+whole-file changelist. For a split file, changed chunks without a matching live
+assignment use `default`, keeping them discoverable after default submission
+even when named pending records remain; unchanged live assignments keep their
+original owner. The `sd diff` bundle's chunk records follow the same rule.
+Read inspection preserves source bytes and does not automatically repair
+historical metadata.
 
 ---
 

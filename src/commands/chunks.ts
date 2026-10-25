@@ -3,10 +3,10 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../runtime.js";
 import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
-import { readPending } from "../workspace/pending.js";
+import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { chunkViews } from "../chunks/ownership.js";
-import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
+import { DEFAULT_CL, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { invocationWorkingDir } from "./pathPolicy.js";
 
@@ -15,10 +15,11 @@ import { invocationWorkingDir } from "./pathPolicy.js";
  *
  * The structured read that pairs with the `sd chunk` write: for every change
  * chunk of an opened, edited text file it reports the worktree line range, the
- * HEAD anchor, and the owning changelist (default when unassigned). A visual
- * layer renders these and feeds the worktree range back into `sd chunk -c <cl>
- * <file>:<a>-<b>`. Only edit-on-text files appear: adds, deletes, and binaries
- * are whole-file and have no sub-file chunks.
+ * HEAD anchor, and the owning changelist (the whole-file owner when unsplit,
+ * default for an unassigned split remainder). A visual layer renders these and
+ * feeds the worktree range back into `sd chunk -c <cl> <file>:<a>-<b>`. Only
+ * edit-on-text files appear: adds, deletes, and binaries are whole-file and
+ * have no sub-file chunks.
  */
 export function registerChunks(globals: SdGlobalOpts) {
   return async (file: string | undefined) => {
@@ -71,8 +72,11 @@ export function registerChunks(globals: SdGlobalOpts) {
         }
         const workBytes = fs.readFileSync(f.workspacePath);
         const assignments = pending.chunkOwnership?.[depot] ?? [];
+        const fallbackCl = assignments.length > 0
+          ? DEFAULT_CL
+          : findOpenedFile(pending, f.workspacePath)?.cl ?? DEFAULT_CL;
         const repoRel = depotToRepoRel(depot);
-        for (const c of chunkViews(headBytes, workBytes, assignments)) {
+        for (const c of chunkViews(headBytes, workBytes, assignments, fallbackCl)) {
           rs.addRecord(
             [
               { tag: "path", value: repoRel },
