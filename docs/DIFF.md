@@ -186,6 +186,8 @@ actions that funnel through the conflict-resolution contract in
 ```bash
 sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
+sd diff -- <path>
+sd diff -c <cl> -- <path>
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
 sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
@@ -193,6 +195,10 @@ sd diff -i <a> -t <b>          # committed delta between two revisions (read-onl
 sd diff -i <a> -t <b> src/...  # narrow the range diff to a pathspec
 sd diff -p <file.dpk>          # diff the reconstructed contents of a portable pack (read-only)
 ```
+
+For ordinary diffs and `-c` selections, `--` ends option parsing. One path
+may follow it, including a name that starts with a dash. Omit the path to keep
+the current mode's normal selection.
 
 `-i <rev>` switches `sd diff` into a read-only two-revision mode: it reports
 the committed delta from `<rev>` to `-t <rev>`, defaulting `-t` to `HEAD`.

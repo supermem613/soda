@@ -44,14 +44,23 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DiffError> {
     if let Some((changelist, path)) = parse_changelist_selector(args)? {
         return render_worktree_diff(requested_root, Some(changelist), path);
     }
-    if let [path] = args {
-        if path.starts_with('-') {
+    let (arguments, terminated_paths) = args
+        .iter()
+        .position(|argument| argument == "--")
+        .map_or((args, None), |index| {
+            (&args[..index], Some(&args[index + 1..]))
+        });
+    let path = match (arguments, terminated_paths) {
+        ([], Some([])) | ([], None) => None,
+        ([path], None) if !path.starts_with('-') => Some(path),
+        ([], Some([path])) => Some(path),
+        ([path], Some([])) if !path.starts_with('-') => Some(path),
+        _ => {
             return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
         }
+    };
+    if let Some(path) = path {
         return render_pending_path_diff(path, requested_root);
-    }
-    if !args.is_empty() {
-        return Err(DiffError::Invalid("usage: diff [<path>]".to_owned()));
     }
     render_worktree_diff(requested_root, None, None)
 }
@@ -530,11 +539,17 @@ fn buffer_patch(
 }
 
 fn parse_changelist_selector(args: &[String]) -> Result<Option<(&str, Option<&str>)>, DiffError> {
-    let selected = match args {
+    let (arguments, terminated_paths) = args
+        .iter()
+        .position(|argument| argument == "--")
+        .map_or((args, None), |index| {
+            (&args[..index], Some(&args[index + 1..]))
+        });
+    let selected = match arguments {
         [flag, cl] if flag == "-c" => Some((cl.as_str(), None)),
         [flag, cl, path] if flag == "-c" => Some((cl.as_str(), Some(path.as_str()))),
         [path, flag, cl] if flag == "-c" => Some((cl.as_str(), Some(path.as_str()))),
-        _ if args.iter().any(|arg| arg == "-c") => {
+        _ if arguments.iter().any(|arg| arg == "-c") => {
             return Err(DiffError::Invalid(
                 "usage: diff [<path>] -c <cl>".to_owned(),
             ));
@@ -542,18 +557,29 @@ fn parse_changelist_selector(args: &[String]) -> Result<Option<(&str, Option<&st
         _ => None,
     };
     if let Some((cl, path)) = selected {
+        let (path, path_terminated) = match (path, terminated_paths) {
+            (None, Some([])) | (None, None) => (None, false),
+            (None, Some([path])) => (Some(path.as_str()), true),
+            (Some(path), None) | (Some(path), Some([])) => (Some(path), false),
+            _ => {
+                return Err(DiffError::Invalid(
+                    "usage: diff [<path>] -c <cl>".to_owned(),
+                ));
+            }
+        };
         if cl.trim().is_empty() || cl.starts_with('-') {
             return Err(DiffError::Invalid(
                 "-c requires a changelist or revision".to_owned(),
             ));
         }
-        if path.is_some_and(|value| value.starts_with('-')) {
+        if !path_terminated && path.is_some_and(|value| value.starts_with('-')) {
             return Err(DiffError::Invalid(
                 "usage: diff [<path>] -c <cl>".to_owned(),
             ));
         }
+        return Ok(Some((cl, path)));
     }
-    Ok(selected)
+    Ok(None)
 }
 
 fn selected_path_filter(
@@ -833,6 +859,14 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
     let mut dpk_path = None;
     let mut index = 0;
     while index < args.len() {
+        if args[index] == "--" {
+            if dpk_path.is_some() {
+                return Err(DiffError::Invalid(
+                    "-p cannot be combined with other diff source selectors".to_owned(),
+                ));
+            }
+            return Ok(None);
+        }
         match args[index].as_str() {
             "-p" | "--from-dpk" => {
                 if dpk_path.is_some() {

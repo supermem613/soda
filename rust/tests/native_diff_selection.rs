@@ -892,3 +892,167 @@ fn committed_range_reports_invalid_inputs_without_mutation() -> TestResult {
     assert_eq!(fixture.snapshot()?, before);
     Ok(())
 }
+
+#[test]
+fn native_diff_path_terminator_preserves_modes_and_state() -> TestResult {
+    let committed = Fixture::new()?;
+    let commit = committed.commit("Commit changed files")?;
+    let repository = Repository::open(&committed.root)?;
+    fs::write(
+        committed.root.join("docs").join("CONFIG.md"),
+        "staged config\n",
+    )?;
+    let mut index = repository.index()?;
+    index.add_path(Path::new("docs/CONFIG.md"))?;
+    index.write()?;
+    fs::write(
+        committed.root.join("docs").join("CONFIG.md"),
+        "later worktree config\n",
+    )?;
+    let committed_before = committed.snapshot()?;
+    let committed_config_before = fs::read(committed.root.join(".git").join("config"))?;
+
+    let output = committed.output(&["diff", "-c", commit.as_str(), "--", "docs/CONFIG.md"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "committed delimiter diff must succeed: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let response: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(response["ok"], true);
+    let records = response
+        .get("data")
+        .ok_or("committed delimiter diff must include data")?;
+    let assert_committed_selection = |records: &Value| -> TestResult {
+        assert_range_files(
+            records,
+            &[("docs/CONFIG.md", "old config\n", "new config\n")],
+        )?;
+        let rows = records
+            .as_array()
+            .ok_or("committed delimiter diff must emit a native record array")?;
+        let meta = rows
+            .iter()
+            .find(|row| row["kind"] == "meta")
+            .ok_or("committed delimiter diff must include commit context")?;
+        assert_eq!(meta["head"], commit);
+        assert_eq!(meta["previewKind"], "commit");
+        let file = rows
+            .iter()
+            .find(|row| row["kind"] == "file" && row["path"] == "docs/CONFIG.md")
+            .ok_or("committed delimiter diff must include docs/CONFIG.md")?;
+        assert_eq!(file["cl"], commit);
+        assert_eq!(file["readOnly"], true);
+        assert_eq!(file["source"]["origin"], "commit");
+        assert_eq!(file["context"]["commit"], commit);
+        assert_eq!(file["context"]["readOnly"], true);
+        Ok(())
+    };
+    assert_committed_selection(records)?;
+    for selector in [commit.as_str(), "HEAD"] {
+        let records = committed.cli(&["diff", "-c", selector, "--", "docs/CONFIG.md"])?;
+        assert_committed_selection(&records)?;
+    }
+    let records = committed.cli(&["diff", "-c", commit.as_str(), "--", "docs/..."])?;
+    assert_committed_selection(&records)?;
+    assert_eq!(committed.snapshot()?, committed_before);
+    assert_eq!(
+        fs::read(committed.root.join(".git").join("config"))?,
+        committed_config_before
+    );
+
+    let pending = Fixture::new()?;
+    let pending_before = pending.snapshot()?;
+    let pending_config_before = fs::read(pending.root.join(".git").join("config"))?;
+
+    let records = pending.cli(&["diff", "-c", "named", "--", "docs/CONFIG.md"])?;
+    assert_range_files(
+        &records,
+        &[("docs/CONFIG.md", "old config\n", "new config\n")],
+    )?;
+    let rows = records.as_array().ok_or("diff must emit a record array")?;
+    let files: Vec<_> = rows.iter().filter(|row| row["kind"] == "file").collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["cl"], "named");
+    assert_eq!(files[0]["context"]["pendingCl"], "named");
+    assert_eq!(files[0]["readOnly"], true);
+
+    let records = pending.cli(&["diff", "--", "other.txt"])?;
+    assert_range_files(&records, &[("other.txt", "old other\n", "new other\n")])?;
+    let rows = records.as_array().ok_or("diff must emit a record array")?;
+    let files: Vec<_> = rows.iter().filter(|row| row["kind"] == "file").collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["cl"], "default");
+
+    let records = pending.cli(&["diff", "-c", "named", "--"])?;
+    let named_files = [
+        ("Cargo.lock", "old lock\n", "new lock\n"),
+        ("docs/CONFIG.md", "old config\n", "new config\n"),
+    ];
+    assert_range_files(&records, &named_files)?;
+    let rows = records.as_array().ok_or("diff must emit a record array")?;
+    for file in rows.iter().filter(|row| row["kind"] == "file") {
+        assert_eq!(file["cl"], "named");
+        assert_eq!(file["context"]["pendingCl"], "named");
+        assert_eq!(file["readOnly"], true);
+    }
+
+    let records = pending.cli(&["diff", "--"])?;
+    assert_range_files(
+        &records,
+        &[
+            ("Cargo.lock", "old lock\n", "new lock\n"),
+            ("docs/CONFIG.md", "old config\n", "new config\n"),
+            ("other.txt", "old other\n", "new other\n"),
+        ],
+    )?;
+    let rows = records.as_array().ok_or("diff must emit a record array")?;
+    for (path, owner) in [
+        ("Cargo.lock", "named"),
+        ("docs/CONFIG.md", "named"),
+        ("other.txt", "default"),
+    ] {
+        let file = rows
+            .iter()
+            .find(|row| row["kind"] == "file" && row["path"] == path)
+            .ok_or("diff must include each dirty file")?;
+        assert_eq!(file["cl"], owner);
+        assert_eq!(file["readOnly"], true);
+    }
+    assert_eq!(pending.snapshot()?, pending_before);
+    assert_eq!(
+        fs::read(pending.root.join(".git").join("config"))?,
+        pending_config_before
+    );
+
+    fs::write(pending.root.join("-literal.txt"), "literal bytes\n")?;
+    let literal_before = pending.snapshot()?;
+    let literal_config_before = fs::read(pending.root.join(".git").join("config"))?;
+    let assert_literal = |records: &Value| -> TestResult {
+        let rows = records
+            .as_array()
+            .ok_or("literal path diff must emit a native record array")?;
+        let files: Vec<_> = rows.iter().filter(|row| row["kind"] == "file").collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["path"], "-literal.txt");
+        assert_eq!(files[0]["changed"]["content"], "literal bytes\n");
+        assert_eq!(files[0]["cl"], "default");
+        Ok(())
+    };
+    let records = pending.cli(&["diff", "-c", "default", "--", "-literal.txt"])?;
+    assert_literal(&records)?;
+    let records = pending.cli(&["diff", "--", "-literal.txt"])?;
+    assert_literal(&records)?;
+    assert_eq!(
+        fs::read(pending.root.join("-literal.txt"))?,
+        b"literal bytes\n"
+    );
+    assert_eq!(pending.snapshot()?, literal_before);
+    assert_eq!(
+        fs::read(pending.root.join(".git").join("config"))?,
+        literal_config_before
+    );
+    Ok(())
+}
