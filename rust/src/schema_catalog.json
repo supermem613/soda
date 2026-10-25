@@ -4098,7 +4098,8 @@
       "path": [
         "describe"
       ],
-      "summary": "Describe changelist(s).",
+      "usage": "describe <cls...>",
+      "summary": "Describe one or more submitted changelists.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -4114,25 +4115,25 @@
         "schema": "ChangeDescription[]"
       },
       "examples": [
-        "describe 1234.5"
+        "describe <cl>"
       ],
       "arguments": [
         {
           "name": "cls",
-          "summary": "One or more changelists or revisions to describe."
+          "summary": "Submitted changelist IDs to describe."
         }
       ],
       "aliases": [],
-      "description": "Describe changelist(s).",
+      "description": "Describe one or more submitted changelists.",
       "labeledExamples": [
         {
           "label": "Run",
-          "command": "describe 1234.5",
-          "explanation": "Describe changelist(s)."
+          "command": "describe <cl>",
+          "explanation": "Describe one or more submitted changelists."
         }
       ],
       "criticalCases": [
-        "Describe changelist(s)."
+        "Describe one or more submitted changelists."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."

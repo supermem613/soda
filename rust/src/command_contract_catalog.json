@@ -581,7 +581,7 @@
       "path": [
         "describe"
       ],
-      "help": "Usage: sd describe [options] <cls...>\n\nDescribe one or more changelists (submitted = commit)\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd describe [options] <cls...>\n\nDescribe one or more submitted changelists.\n\nOptions:\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "cls",

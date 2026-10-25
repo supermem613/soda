@@ -290,10 +290,11 @@ semantics are in [`CONFLICTS.md`](./CONFLICTS.md).
 sd opened        # files open in this workspace, grouped by pending CL
 sd history       # stream-first history view for submitted changelists
 sd journal       # inspect the local event journal and recovery metadata
-sd describe <cl> # full description and file list of a changelist
+sd describe <cl> # full description and file list of a submitted CL
 ```
 
-An unresolved `sd describe <cl>` returns `ok:false` and exits with code `1`.
+`sd describe <cl> [<cl>...]` accepts submitted CL IDs from `sd history`.
+If any CL cannot be resolved, the command returns `ok:false` and exits with code `1`.
 Check `ok` before reading `data`.
 
 ## Where packs live
