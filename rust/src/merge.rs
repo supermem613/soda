@@ -214,7 +214,9 @@ fn ancestry_locked(
         .repository
         .require_commit_allowed()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let reason = reason.expect("execution reason was validated");
+    let reason = reason.ok_or_else(|| {
+        MergeError::Invalid("merge ancestry requires -d <text> (or pass -n to preview)".to_owned())
+    })?;
     let signature = configured_signature(context)?;
     let commit = context
         .repository

@@ -125,10 +125,11 @@ fn main() -> ExitCode {
     let write_to_stderr = output_to_stderr(&args);
     match soda_rs::render_with_progress(args) {
         Ok(output) => write_cli_output(output, write_to_stderr),
-        Err(error) => {
-            eprintln!("soda: could not display progress: {error}");
-            ExitCode::from(1)
-        }
+        Err(error) => write_output(soda_rs::CliOutput {
+            stdout: String::new(),
+            stderr: format!("soda: could not display progress: {error}\n"),
+            exit_code: 1,
+        }),
     }
 }
 

@@ -186,10 +186,10 @@ mod tests {
         };
         let (first, second) = with_writer("clone", frames, 80, || {
             phase("Cloning repository");
-            let first = receiver.recv_timeout(deadline).expect("first frame");
-            let second = receiver.recv_timeout(deadline).expect("timer-driven frame");
-            (first, second)
-        })?;
+            let first = receiver.recv_timeout(deadline).map_err(io::Error::other)?;
+            let second = receiver.recv_timeout(deadline).map_err(io::Error::other)?;
+            Ok::<_, io::Error>((first, second))
+        })??;
         assert_eq!(
             (first.as_slice(), second.as_slice()),
             (
@@ -226,7 +226,7 @@ mod tests {
             phase("Pushing local changes");
             42
         })?;
-        let text = String::from_utf8(bytes).expect("UTF-8 progress");
+        let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, 42);
         assert!(text.contains("sd sync Fetching remote changes"));
         assert!(text.contains("sd sync Pushing local changes"));
@@ -241,7 +241,7 @@ mod tests {
             phase("Running pre-push hooks");
             Err::<(), _>("hook refused")
         })?;
-        let text = String::from_utf8(bytes).expect("UTF-8 progress");
+        let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, Err("hook refused"));
         assert!(text.contains("sd push Running pre-push hooks"));
         assert!(text.ends_with('\n'));

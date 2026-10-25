@@ -661,13 +661,15 @@ pub(crate) mod tests {
             connected.stdout
         );
         assert_eq!(output_value(&connected)["data"][0]["originUrl"], source);
-        let repository = Repository::open(&repository.root).expect("open connected repository");
         assert_eq!(
-            repository
-                .find_remote("origin")
-                .expect("read connected origin")
-                .url(),
-            Ok(source)
+            Repository::open(&repository.root)
+                .and_then(|repository| {
+                    repository
+                        .find_remote("origin")
+                        .and_then(|remote| remote.url().map(str::to_owned))
+                })
+                .map_err(|error| error.to_string()),
+            Ok(source.to_owned())
         );
     }
 
