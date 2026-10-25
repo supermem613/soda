@@ -36,9 +36,19 @@ The branch only changes once, when the finished work is submitted.
 
 ## The loop
 
-`soda` auto-discovers working-tree edits into the `default` changelist at the
-start of every `sd` command. You never run `sd edit` first; just edit files,
-then snapshot.
+Live working-tree additions, edits, and deletions are discovered automatically.
+Use `sd status` and `sd opened -a` to see their current owners; no
+mark-for-edit step is required.
+
+Saved `pending.json` alone is not a complete live ownership view. Read-only
+views need not persist automatic records. An explicit same-owner assign can
+materialize saved records while reporting action `already`; that action does
+not prove the command made no writes.
+
+When comparing ownership on Windows, resolve case aliases through filesystem
+identity first, while retaining case-collision checks. A preservation workflow
+must keep staged-index, chunk-owner, transaction, file-mode, and byte-stability
+checks. A complete snapshot with hazards is not a passing preservation gate.
 
 Before any of this, the repo must be adopted once. `sd init` (or `sd clone` /
 `sd connect`, which adopt as their final step) creates the `.sd` workspace. No

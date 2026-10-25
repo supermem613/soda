@@ -822,3 +822,192 @@ fn staged_index_only_work_remains_visible_with_its_diagnostic() {
         "live-state filtering must not erase real index-only work"
     );
 }
+
+#[test]
+fn automatic_owners_are_live_until_explicit_same_owner_assign() {
+    let workspace = Workspace::new();
+    let pending_path = workspace.pending_path();
+    let state_path = pending_path.with_file_name("state.json");
+    seed_live_changes(&workspace);
+
+    let pending_before = fs::read(&pending_path).expect("snapshot pending sidecar");
+    let state_before = fs::read(&state_path).expect("snapshot state sidecar");
+    let repository = Repository::open(&workspace.root).expect("open ownership fixture");
+    let git_dir = repository.path().to_path_buf();
+    let head = repository.head().expect("read fixture HEAD");
+    let head_ref = head.name().expect("fixture HEAD ref name").to_owned();
+    let commit = head.peel_to_commit().expect("read fixture HEAD commit");
+    let tracked_rev = |path: &str| {
+        commit
+            .tree()
+            .expect("read fixture HEAD tree")
+            .get_path(Path::new(path))
+            .expect("find tracked fixture blob")
+            .id()
+            .to_string()
+    };
+    let edited_rev = tracked_rev("src/main.rs");
+    let deleted_rev = tracked_rev("tracked-delete.txt");
+    let protected_paths = [
+        git_dir.join("HEAD"),
+        git_dir.join(head_ref),
+        git_dir.join("index"),
+        git_dir.join("config"),
+        workspace.root.join("raw-add.txt"),
+        workspace.root.join("src/main.rs"),
+    ];
+    let snapshot = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|path| fs::read(path).expect("snapshot immutable bytes"))
+            .collect::<Vec<_>>()
+    };
+    let protected_before = snapshot(&protected_paths);
+    let expected_actions = [
+        ("raw-add.txt", "add"),
+        ("src/main.rs", "edit"),
+        ("tracked-delete.txt", "delete"),
+    ];
+    let assert_views = || {
+        let status = workspace.ok(&["status"]);
+        assert_path_actions(&status, &expected_actions);
+        let files = status["data"]["files"]
+            .as_array()
+            .expect("status file records");
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|file| file["cl"] == "default"));
+        let opened = workspace.ok(&["opened", "-a"]);
+        assert!(opened["data"]["changelists"].is_array());
+        assert_path_actions(&opened, &expected_actions);
+        let mut records = Vec::new();
+        collect_opened(&opened, None, &mut records);
+        records.sort();
+        let expected = [
+            ("raw-add.txt", "add", "default"),
+            ("src/main.rs", "edit", "default"),
+            ("tracked-delete.txt", "delete", "default"),
+        ]
+        .map(|(path, action, cl)| (path.to_owned(), action.to_owned(), cl.to_owned()));
+        assert_eq!(records, expected);
+    };
+
+    assert_views();
+    assert_eq!(
+        fs::read(&pending_path).expect("read pending after public views"),
+        pending_before
+    );
+    assert_eq!(
+        fs::read(&state_path).expect("read state after public views"),
+        state_before
+    );
+    assert_eq!(snapshot(&protected_paths), protected_before);
+
+    let args = if cfg!(windows) {
+        ["RAW-ADD.TXT", "SRC/MAIN.RS", "TRACKED-DELETE.TXT"]
+    } else {
+        ["raw-add.txt", "src/main.rs", "tracked-delete.txt"]
+    };
+    let assigned = workspace.ok(&["assign", "-c", "default", args[0], args[1], args[2]]);
+    let mut rows = assigned["data"]
+        .as_array()
+        .expect("assignment result rows")
+        .iter()
+        .map(|row| {
+            let path = normalized_path(row["path"].as_str().expect("assignment row path"));
+            (
+                if cfg!(windows) {
+                    path.to_lowercase()
+                } else {
+                    path
+                },
+                row["action"]
+                    .as_str()
+                    .expect("assignment row action")
+                    .to_owned(),
+                row["cl"].as_str().expect("assignment row owner").to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort();
+    let expected_rows = [
+        ("raw-add.txt", "already", "default"),
+        ("src/main.rs", "already", "default"),
+        ("tracked-delete.txt", "already", "default"),
+    ]
+    .map(|(path, action, cl)| (path.to_owned(), action.to_owned(), cl.to_owned()))
+    .to_vec();
+    assert_eq!(rows, expected_rows);
+
+    let normalize_identity = |path: &str| {
+        let path = Path::new(path);
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            workspace.root.join(path)
+        };
+        let path = normalized_path(path.to_string_lossy().as_ref());
+        if cfg!(windows) {
+            path.to_lowercase()
+        } else {
+            path
+        }
+    };
+    let expected_saved = [
+        ("raw-add.txt", "add", "0"),
+        ("src/main.rs", "edit", edited_rev.as_str()),
+        ("tracked-delete.txt", "delete", deleted_rev.as_str()),
+    ];
+    let pending_after_assign = fs::read(&pending_path).expect("read assigned pending sidecar");
+    let pending: Value =
+        serde_json::from_slice(&pending_after_assign).expect("parse assigned pending sidecar");
+    let files = pending["changelists"]["default"]["files"]
+        .as_array()
+        .expect("saved default file records");
+    assert_eq!(files.len(), 3);
+    let mut saved = files
+        .iter()
+        .map(|file| {
+            (
+                normalize_identity(
+                    file["workspacePath"]
+                        .as_str()
+                        .expect("saved workspace filesystem identity"),
+                ),
+                file["action"]
+                    .as_str()
+                    .expect("saved file action")
+                    .to_owned(),
+                file["haveRev"]
+                    .as_str()
+                    .expect("saved file revision")
+                    .to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    saved.sort();
+    let mut expected = expected_saved
+        .iter()
+        .map(|(path, action, revision)| {
+            (
+                normalize_identity(path),
+                (*action).to_owned(),
+                (*revision).to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(saved, expected);
+
+    assert_eq!(snapshot(&protected_paths), protected_before);
+    let state_after_assign = fs::read(&state_path).expect("snapshot assigned state sidecar");
+    assert_views();
+    assert_eq!(
+        fs::read(&pending_path).expect("read pending after repeated views"),
+        pending_after_assign
+    );
+    assert_eq!(
+        fs::read(&state_path).expect("read state after repeated views"),
+        state_after_assign
+    );
+    assert_eq!(snapshot(&protected_paths), protected_before);
+}
