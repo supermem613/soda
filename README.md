@@ -294,8 +294,13 @@ adopted repo.
 soda has no mark-for-edit step: edit, add, or delete files normally and the
 change auto-tracks into the `default` changelist.
 
+Ignored files need an explicit `sd add -f <path>`. A directory path includes
+its contents recursively. This records additions in the default changelist
+without changing `.gitignore` or staging the Git index.
+
 | Command | What it does |
 | --- | --- |
+| `sd add [-f] <paths...>` | Open new files in the default changelist. Directory paths recurse. `-f` includes ignored files under the supplied paths. Existing changelist ownership is preserved. |
 | `sd opened [<path>]` | Lists opened files grouped by pending changelist (each CL header followed by its files), including per-CL `blockedOperations` when submit is protected. Pass a path to scope to one subtree: only that subtree is walked and only its opened files are shown. A directory with more than 1024 opened files collapses to a single `{ dir, count }` summary; drill in with `sd opened <dir>`. |
 | `sd change [<name>] [-b <cl>] [-a <cl>] [-d <reason>] [delete <cl>]` | Create a named pending CL (`sd change <name>`), delete one (`delete <cl>`), or protect/unprotect a CL from submit with `-b` / `-a`. The optional reason is recorded with the block. |
 | `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). `.`, `...`, globs, and `dir/...` match against opened files under the invocation directory. |

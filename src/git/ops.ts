@@ -942,6 +942,20 @@ export function statusPorcelainV1ZScoped(cwd: string, pathspecs: readonly string
   return git(args, { cwd });
 }
 
+export function statusPorcelainWithIgnoreRulesV1Z(cwd: string, pathspecs: readonly string[], includeIgnored: boolean): GitResult {
+  const args = ["-c", "core.longpaths=true", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"];
+  if (includeIgnored) {
+    args.push("--ignored");
+  }
+  if (pathspecs.length > 0) {
+    args.push("--", ...pathspecs.map((spec) => `:(literal)${spec}`));
+  }
+  return git(
+    args,
+    { cwd },
+  );
+}
+
 export function statusPorcelainIgnoredV1Z(cwd: string): GitResult {
   return git(
     ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=all"],

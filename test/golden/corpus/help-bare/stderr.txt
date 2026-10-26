@@ -30,6 +30,12 @@ Commands:
   - abort [options]
     Abort the active conflict transaction and restore the pre-transaction worktree.
 
+  - add [options] <paths...>
+    Opens new files in the default changelist without staging the Git index. Directory paths
+    include their contents recursively. Normal add respects Git ignore rules; -f includes ignored
+    files only under the supplied paths. Existing changelist ownership is preserved. Use assign to
+    move additions to another changelist.
+
   - assign [options] <files...>
     Move opened files between pending changelists.
 
