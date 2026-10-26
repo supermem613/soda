@@ -1,7 +1,7 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-10-23",
-  "laneSpawns": 44,
+  "measuredOn": "2026-10-26",
+  "laneSpawns": 47,
   "files": {
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
       "spawns": 6,
@@ -10,6 +10,10 @@
     "test/contracts/git/filelog-line-history-contract.test.ts": {
       "spawns": 5,
       "pin": "two production Git line-history cases: moving-range limit/error plus merge and detected rename"
+    },
+    "test/contracts/reconcile/windows-long-path-fast-forward.test.ts": {
+      "spawns": 3,
+      "pin": "Windows long-path pull; direct fast-import setup plus PRODUCT fetch and merge"
     },
     "test/contracts/git/diff-noindex-parity.test.ts": {
       "spawns": 3,

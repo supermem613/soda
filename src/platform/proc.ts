@@ -618,9 +618,21 @@ export function resolveRepoHooksPath(cwd: string): string {
  * original hooks path so prior managers run in place. Checkout and merge keep
  * the empty-hooks bypass because soda runs those lifecycle hooks itself.
  */
+function sodaGitPlatformArgs(): string[] {
+  // Git for Windows requires this per-process override to materialize repository
+  // paths beyond the legacy Windows path limit. Do not persist user config.
+  return process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+}
+
 function trustedGitArgs(configuredHooksPath: string | null): string[] {
   const hooksPath = configuredHooksPath ?? disabledGitHooksPath();
-  return ["-c", `core.hooksPath=${hooksPath}`, "-c", "soda.gitInterlock.allow=true"];
+  return [
+    ...sodaGitPlatformArgs(),
+    "-c",
+    `core.hooksPath=${hooksPath}`,
+    "-c",
+    "soda.gitInterlock.allow=true",
+  ];
 }
 
 function trustedGitPrefix(cwd: string): string[] {
@@ -938,7 +950,7 @@ export function initRepository(repoRoot: string, opts: ProcRunOpts = { cwd: repo
     return { status: 0, stdout: "", stderr: "" };
   }
   warnGitSpawn(["init", "--initial-branch=main"]);
-  return commandResult(spawnSync("git", ["init", "--initial-branch=main"], hiddenSpawnSyncOptions({
+  return commandResult(spawnSync("git", [...sodaGitPlatformArgs(), "init", "--initial-branch=main"], hiddenSpawnSyncOptions({
     cwd: root,
     env: opts.env ?? process.env,
     input: opts.stdin,
@@ -953,7 +965,7 @@ export function cloneRepository(repoUrl: string, targetPath: string, opts: ProcR
     return backend.clone(repoUrl, targetPath, opts);
   }
   warnGitSpawn(["clone", repoUrl, targetPath]);
-  return commandResult(spawnSync("git", ["clone", repoUrl, targetPath], hiddenSpawnSyncOptions({
+  return commandResult(spawnSync("git", [...sodaGitPlatformArgs(), "clone", repoUrl, targetPath], hiddenSpawnSyncOptions({
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     input: opts.stdin,
@@ -1013,7 +1025,11 @@ export function selfUpdate(repoRoot: string): CommandResult {
     return backend.selfUpdate(repoRoot);
   }
   warnGitSpawn(["pull", "--ff-only"]);
-  const r = spawnSync("git", ["pull", "--ff-only"], hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: maxGitBuffer }));
+  const r = spawnSync(
+    "git",
+    [...sodaGitPlatformArgs(), "pull", "--ff-only"],
+    hiddenSpawnSyncOptions({ cwd: repoRoot, maxBuffer: maxGitBuffer }),
+  );
   return commandResult(r);
 }
 
