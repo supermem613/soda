@@ -3,7 +3,11 @@
   "interop": [],
   "platformExcludes": {
     "win32": [],
-    "linux": [],
-    "darwin": []
+    "linux": [
+      "test/contracts/reconcile/windows-long-path-fast-forward.test.ts"
+    ],
+    "darwin": [
+      "test/contracts/reconcile/windows-long-path-fast-forward.test.ts"
+    ]
   }
 }
