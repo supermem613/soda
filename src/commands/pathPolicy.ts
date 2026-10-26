@@ -2,6 +2,7 @@ import path from "node:path";
 import { SodaError } from "../errors.js";
 
 export const PATH_POLICY_FAMILY_NAMES = [
+  "new-file-set",
   "opened-file-set",
   "tracked-file-set",
   "single-repo-file",
@@ -55,6 +56,12 @@ function isRepoFileSetSelector(value: string): boolean {
 }
 
 export const PATH_POLICY_FAMILIES = {
+  "new-file-set": {
+    family: "new-file-set",
+    dotMeaning: "new files under the invocation working directory",
+    ellipsisMeaning: "literal filesystem path segment, not a recursive selector",
+    bareDirectoryMeaning: "accepted as a recursive directory selector for new files, including ignored files with -f",
+  },
   "opened-file-set": {
     family: "opened-file-set",
     dotMeaning: "opened files under the invocation working directory",
@@ -106,6 +113,7 @@ export const PATH_POLICY_FAMILIES = {
 };
 
 export const COMMAND_PATH_POLICIES: CommandPathPolicy[] = [
+  { command: ["add"], argument: "paths", family: "new-file-set" },
   { command: ["schema"], argument: "path", family: "identifier" },
   { command: ["revert"], argument: "file", family: "opened-file-set" },
   { command: ["revert"], argument: "change", family: "identifier" },

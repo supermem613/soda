@@ -58,6 +58,7 @@ the generator instead.
 
 | Git command | Intent | sd surface | Coverage |
 | --- | --- | --- | --- |
+| `git add -f -- <paths>` | Include ignored new files under explicit file or directory paths. | `sd add -f <paths>` | ✅ full |
 | `git blame` | Attribute each line of a file to the commit that last changed it. | `sd annotate` | ✅ full |
 | `git blame <rev> -- <path>` | Blame a file as of a specific revision. | `sd annotate <path>@<rev>` | ✅ full |
 | `git branch` | List the working lines of development and see which one is current. | `sd stream` | ✅ full |

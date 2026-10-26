@@ -8,6 +8,15 @@ export function buildRouteProgram(globals: SdGlobalOpts): Command {
   const program = createRouteProgram();
 
   program
+    .command("add <paths...>")
+    .description("Open new files for add, including directory contents")
+    .option("-f", "include ignored files")
+    .action(lazyAction(async () => {
+      const { registerAdd } = await import("../commands/add.js");
+      return /* SAFETY: asserted as CommandAction. */ registerAdd(globals) as CommandAction;
+    }));
+
+  program
     .command("revert [files...]")
     .description("Discard pending changes for file(s)")
     .option("-c <cl>", "filter by changelist")

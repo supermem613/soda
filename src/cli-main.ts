@@ -209,6 +209,9 @@ const opts = /* SAFETY: asserted as AssertionContract. */ extractCommandOpts(arg
     .command("revert [files...]")
     .description("Discard pending changes for file(s)");
   program
+    .command("add <paths...>")
+    .description("Open new files for add, including directory contents");
+  program
     .command("assign <files...>")
     .description("Move opened files between pending changelists");
   program
