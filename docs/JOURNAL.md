@@ -135,9 +135,12 @@ transaction versions.
 Unsubmit preview records are read-only evidence. A `previewBlockers` field
 identifies preconditions that still prevent the history rewrite; an otherwise
 successful preview does not prove that mutation is ready. Index-only staged
-data is preserved in this state, and the journal must not describe it as
-cleared or recovered. While it remains present, sidequest recovery and
-sidequest refresh remain blocked, and actual unsubmit remains blocked.
+data is preserved by preview, and the journal must not describe preview as
+clearing or recovering it. Actual mutating commands save an exact index
+backup and unstage it without changing worktree bytes during cleanup. Recovery
+validates the original index before it is cleared, so normalization cannot
+hide index drift from its checks. Sidequest recovery,
+refresh and unsubmit still validate their remaining preconditions.
 
 ### Submit snapshots
 

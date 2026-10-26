@@ -32,6 +32,12 @@ impl fmt::Display for RemoteSyncError {
 
 impl std::error::Error for RemoteSyncError {}
 
+impl From<GitRepositoryError> for RemoteSyncError {
+    fn from(error: GitRepositoryError) -> Self {
+        git_error(error)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum Operation {
     Pull,
@@ -1666,34 +1672,35 @@ fn update_target(
     new_tip: Oid,
 ) -> Result<(), RemoteSyncError> {
     crate::progress::phase("Updating worktree");
+    if target.stream == DEFAULT_STREAM && !target.target_ref.starts_with("refs/heads/") {
+        return Err(RemoteSyncError::Failed(
+            "default stream target is not a local branch".to_owned(),
+        ));
+    }
     context
         .repository
-        .update_reference_cas(&target.target_ref, new_tip, Some(target.ours))
-        .map_err(git_error)?;
-    if target.stream == DEFAULT_STREAM {
-        context
-            .repository
-            .checkout_branch(
-                target
-                    .target_ref
-                    .strip_prefix("refs/heads/")
-                    .ok_or_else(|| {
-                        RemoteSyncError::Failed(
-                            "default stream target is not a local branch".to_owned(),
-                        )
-                    })?,
-            )
-            .map_err(git_error)?;
-    } else {
-        context
-            .repository
-            .checkout_detached(new_tip)
-            .map_err(git_error)?;
-    }
-    Ok(())
+        .checkout_reference_cas(
+            &target.target_ref,
+            target.ours,
+            new_tip,
+            target.stream == DEFAULT_STREAM,
+        )
+        .map_err(git_error)
 }
 
 fn merge_remote(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    target: &StreamTarget,
+    theirs: Oid,
+    pulled: usize,
+) -> Result<Outcome, RemoteSyncError> {
+    context
+        .repository
+        .with_index_transaction(|| merge_remote_locked(context, timestamp, target, theirs, pulled))
+}
+
+fn merge_remote_locked(
     context: &WorkspaceContext,
     timestamp: &str,
     target: &StreamTarget,
@@ -1830,19 +1837,13 @@ fn merge_remote(
             .map_err(git_error)?;
         context
             .repository
-            .update_reference_cas(&target.target_ref, commit, Some(target.ours))
+            .checkout_reference_cas(
+                &target.target_ref,
+                target.ours,
+                commit,
+                target.stream == DEFAULT_STREAM,
+            )
             .map_err(git_error)?;
-        if target.stream == DEFAULT_STREAM {
-            context
-                .repository
-                .checkout_branch(target.target_ref.trim_start_matches("refs/heads/"))
-                .map_err(git_error)?;
-        } else {
-            context
-                .repository
-                .checkout_detached(commit)
-                .map_err(git_error)?;
-        }
         fs_remove(&transaction_path)?;
         conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), Vec::new())
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
@@ -2285,6 +2286,97 @@ mod tests {
         bare.set_head("refs/heads/main")?;
         crate::workspace_init::initialize(&client_path, "push-block-test")?;
         Ok((temporary, bare, client, client_path))
+    }
+
+    #[test]
+    fn pull_index_lock_preserves_default_and_named_fast_forward_and_merge(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        fn saved(path: &Path) -> Result<Option<Vec<u8>>, std::io::Error> {
+            match fs::read(path) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+        for named in [false, true] {
+            for diverged in [false, true] {
+                let (temporary, bare, client, root) = push_block_fixture()?;
+                client.config()?.set_bool("core.autocrlf", false)?;
+                if named {
+                    policy_cli(&root, &["stream", "create", "topic"])?;
+                    policy_cli(&root, &["stream", "bind", "origin/main"])?;
+                }
+                if diverged {
+                    fs::write(root.join("local.txt"), b"local\n")?;
+                    policy_cli(&root, &["submit", "-d", "Local change"])?;
+                }
+                let other = git2::build::RepoBuilder::new()
+                    .remote_create(|repository, name, url| {
+                        repository.config()?.set_bool("core.autocrlf", false)?;
+                        repository.remote(name, url)
+                    })
+                    .clone(
+                        bare.path().to_str().ok_or("remote path")?,
+                        &temporary.path().join("other"),
+                    )?;
+                commit_file(&other, "incoming.txt", "incoming\n", "Incoming change");
+                push_branch(&other, "main");
+                let context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+                    &root,
+                    "pull-index-publication",
+                )?;
+                let target = super::resolve_target(
+                    &context,
+                    "pull-index-publication",
+                    None,
+                    None,
+                    false,
+                    true,
+                )?;
+                let old_head = client.head()?.target();
+                let old_ref = client.refname_to_id(&target.target_ref)?;
+                let old_index = fs::read(client.path().join("index"))?;
+                let old_bytes = fs::read(root.join("README.md"))?;
+                let paths =
+                    crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root());
+                let transaction_path = paths.merge_transaction_path(&context.worktree);
+                let conflict_path = paths.conflicts_path(&context.worktree);
+                let old_transaction = saved(&transaction_path)?;
+                let old_conflicts = saved(&conflict_path)?;
+                let lock_path = client.path().join("index.lock");
+                fs::write(&lock_path, b"another index writer\n")?;
+                let output = crate::render_at(&root, ["pull"]);
+                assert_eq!(
+                    output.exit_code,
+                    crate::COMMAND_ERROR_EXIT_CODE,
+                    "{}",
+                    output.stdout
+                );
+                assert!(output.stdout.contains("locked"), "{}", output.stdout);
+                assert_eq!(client.head()?.target(), old_head);
+                assert_eq!(client.refname_to_id(&target.target_ref)?, old_ref);
+                assert_eq!(fs::read(client.path().join("index"))?, old_index);
+                assert_eq!(fs::read(root.join("README.md"))?, old_bytes);
+                assert_eq!(saved(&transaction_path)?, old_transaction);
+                assert_eq!(saved(&conflict_path)?, old_conflicts);
+                assert_eq!(fs::read(&lock_path)?, b"another index writer\n");
+                assert_eq!(
+                    policy_cli(&root, &["status"])?["data"]["summary"]["clean"],
+                    true
+                );
+                fs::remove_file(&lock_path)?;
+                let outcome = policy_cli(&root, &["pull"])?;
+                assert_eq!(
+                    outcome["data"][0]["status"],
+                    if diverged { "merged" } else { "fast-forward" }
+                );
+                assert_eq!(fs::read(root.join("incoming.txt"))?, b"incoming\n");
+                if diverged {
+                    assert_eq!(fs::read(root.join("local.txt"))?, b"local\n");
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

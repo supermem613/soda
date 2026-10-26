@@ -17,6 +17,16 @@ const NEW_WORK: &[u8] = b"new\r\n";
 const USER_WORK: &[u8] = b"user\r\n";
 const ATTRIBUTES: &[u8] = b"*.txt text eol=crlf\n";
 
+fn index_snapshot(index: &git2::Index) -> Value {
+    json!(index
+        .iter()
+        .map(|entry| json!({
+            "path": entry.path, "mode": entry.mode, "oid": entry.id.to_string(),
+            "stage": (entry.flags >> 12) & 3,
+        }))
+        .collect::<Vec<_>>())
+}
+
 fn snapshot(fixture: &DisposableFixture) -> Result<Value, Box<dyn Error>> {
     let repository = Repository::open(&fixture.cwd)?;
     let origin = fixture.snapshot_origin();
@@ -26,10 +36,7 @@ fn snapshot(fixture: &DisposableFixture) -> Result<Value, Box<dyn Error>> {
     users.retain(|path, _| !path.starts_with(".sd/") && path != "tracked.txt");
     Ok(json!({
         "head": origin.head, "refs": origin.refs,
-        "index": index.iter().map(|entry| json!({
-            "path": entry.path, "mode": entry.mode, "oid": entry.id.to_string(),
-            "stage": (entry.flags >> 12) & 3,
-        })).collect::<Vec<_>>(),
+        "index": index_snapshot(&index),
         "users": users, "profile": origin.profile, "registry": origin.registry,
         "config": fs::read(repository.path().join("config"))?,
     }))
@@ -173,6 +180,18 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
             ),
         )?;
         let before = snapshot(&fixture)?;
+        let staging_recovery =
+            matches!(runtime, ControlRuntime::Native) && case.starts_with("staged");
+        let mut expected_after = before.clone();
+        let original_index = if staging_recovery {
+            let repository = Repository::open(&fixture.cwd)?;
+            let mut baseline = git2::Index::new()?;
+            baseline.read_tree(&repository.head()?.peel_to_tree()?)?;
+            expected_after["index"] = index_snapshot(&baseline);
+            Some(fs::read(repository.path().join("index"))?)
+        } else {
+            None
+        };
         let tracked_before = fs::read(fixture.cwd.join("tracked.txt"))?;
         let mut args = vec![
             "apply".to_owned(),
@@ -189,6 +208,8 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
         let diagnostic = format!("{}{}", applied.stdout, applied.stderr);
         let refusal = if filtering {
             diagnostic.contains("owned smudge refusal")
+        } else if staging_recovery {
+            applied.stdout.contains("already opened in a changelist")
         } else {
             [
                 "already opened",
@@ -197,7 +218,7 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
                 "local changes",
             ]
             .iter()
-            .any(|message| diagnostic.contains(message))
+            .any(|message| applied.stdout.contains(message))
         };
         let expected_bytes = if should_succeed {
             NEW_WORK
@@ -216,8 +237,30 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
             && final_bytes.as_deref() == Some(expected_bytes);
         commands.push(applied);
         let after = snapshot(&fixture)?;
+        let index_backup = if let Some(original_index) = original_index {
+            let repository = Repository::open(&fixture.cwd)?;
+            let mut recovered = false;
+            for entry in fs::read_dir(repository.path())? {
+                let path = entry?.path();
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with("index.doctor-") && name.ends_with(".backup")
+                    })
+                    && fs::read(path)? == original_index
+                {
+                    recovered = true;
+                }
+            }
+            recovered
+        } else {
+            true
+        };
         Ok(json!({
-            "protected": before == after, "before": before, "after": after,
+            "protected": expected_after == after && index_backup,
+            "before": before, "after": after, "expectedAfter": expected_after,
+            "indexBackup": index_backup,
             "expectedState": expected_state, "expectedSuccess": should_succeed,
             "actualBytes": final_bytes, "expectedBytes": expected_bytes,
         }))

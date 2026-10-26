@@ -108,7 +108,7 @@ report `target-contained` as an allowed fast-forward outcome, and its following
 argumentless `sd push` may make the review empty.
 
 No partial resolution may finalize. `sd continue` must refuse while any
-conflict record, unresolved chunk, invalid marker edit, staged-only change, or
+conflict record, unresolved chunk, invalid marker edit, or
 untracked overwrite remains inside the transaction. Abort restores the
 pre-transaction state, and all writes remain inside the mutation boundary. A
 staleStateMetadata check must fail closed before finalization when any observed
@@ -116,6 +116,11 @@ tip, token, binding, lease, or remote compare-and-swap has moved. Locking and
 journalOrdering are mandatory, and the partialResolutionGuardrails block any
 finalize attempt that would commit unresolved content or advance an undeclared
 ref.
+
+Mutating commands back up and unstage Git index changes without changing
+worktree bytes during cleanup. Resolution reads conflict inputs first, then
+unstages its result. Cleanup alone does not resolve conflict markers or Soda
+conflict records.
 
 ## Standard flow
 

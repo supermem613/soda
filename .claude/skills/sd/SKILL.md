@@ -58,6 +58,13 @@ Soda has no staging step: changed files are already opened into a changelist, so
 `git credential fill` is authentication, not version control, and has no `sd`
 equivalent; skills keep it as git in both modes.
 
+Mutating commands automatically back up the index and unstage all staged paths
+without changing worktree bytes. Read-only commands and previews leave the index
+unchanged and warn on stderr only, not in JSON. `sd doctor` detects staging;
+`sd doctor fix` backs up and unstages it. Keep the reported index backup.
+Conflict inputs and recovery state are read and validated before cleanup.
+No mutating command is exempt from unstaging.
+
 `scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
 through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
 directory.
@@ -264,9 +271,9 @@ recovery ref and run `sd unsubmit` again to resume the recorded operation.
 `sd unsubmit -a -n` is read-only. Read `previewBlockers` in its JSON result as
 the list of conditions that still prevent the real rewrite; a successful
 preview does not authorize actual mutation. If the blocker is index-only
-staged data, preserve it and do not claim that recovery proceeds by clearing
-staged content. In that state, sidequest recovery and sidequest refresh remain
-blocked, and actual unsubmit remains blocked.
+staged data, preview preserves it and warns on stderr. Actual mutating commands
+back up and unstage it. Active recovery validates its original index state
+before cleanup. Unstaging does not discard worktree edits.
 
 ## Stream binding for pull and push
 

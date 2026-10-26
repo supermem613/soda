@@ -4374,6 +4374,18 @@ impl GitRepository {
         attribute_commit: Option<Oid>,
         sparse: Option<&BTreeSet<PathBuf>>,
     ) -> Result<(), GitRepositoryError> {
+        self.with_index_transaction(|| {
+            self.materialize_checkout_locked(target, scope, attribute_commit, sparse)
+        })
+    }
+
+    fn materialize_checkout_locked(
+        &self,
+        target: Oid,
+        scope: &Path,
+        attribute_commit: Option<Oid>,
+        sparse: Option<&BTreeSet<PathBuf>>,
+    ) -> Result<(), GitRepositoryError> {
         let root = self
             .info
             .worktree
@@ -4381,7 +4393,8 @@ impl GitRepository {
             .ok_or_else(|| index_input_error("checkout requires a working tree"))?;
         let native = Repository::open(&self.info.git_dir)
             .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
-        let original = native
+        let original = self
+            ._repository
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let tree = native
@@ -4690,6 +4703,105 @@ impl GitRepository {
         Ok(())
     }
 
+    pub(crate) fn with_index_transaction<T, E>(
+        &self,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<GitRepositoryError> + fmt::Display,
+    {
+        let mut original = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let index_path = self._repository.path().join("index");
+        // Nested checkouts use the reserved private index, not another index.lock.
+        if original.path() != Some(index_path.as_path()) {
+            return operation();
+        }
+        let result = write_index_transaction(self._repository.path(), |temporary_index, _| {
+            let mut private = git2::Index::open(temporary_index)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            self._repository
+                .set_index(&mut private)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let edited = operation();
+            let restored = self
+                ._repository
+                .set_index(&mut original)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)));
+            match (edited, restored) {
+                (Err(error), Err(restore)) => Err(index_input_error(&format!(
+                    "{error}; restoring the repository index handle failed: {restore}"
+                ))
+                .into()),
+                (Err(error), Ok(())) => Err(error),
+                (Ok(_), Err(error)) => Err(error.into()),
+                (Ok(value), Ok(())) => Ok(value),
+            }
+        });
+        if result.is_ok() {
+            original
+                .read(true)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        result
+    }
+
+    pub(crate) fn checkout_reference_cas(
+        &self,
+        reference_name: &str,
+        expected: Oid,
+        target: Oid,
+        attached: bool,
+    ) -> Result<(), GitRepositoryError> {
+        self.with_index_transaction(|| {
+            let mut transaction = self
+                ._repository
+                .transaction()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            transaction
+                .lock_ref("HEAD")
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            transaction
+                .lock_ref(reference_name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let reference = self
+                ._repository
+                .find_reference(reference_name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if reference.target() != Some(expected) || self.head_commit()? != expected {
+                return Err(GitRepositoryError::Head(GitErrorDetails {
+                    code: "HeadTipMismatch".to_owned(),
+                    message: format!("HEAD or {reference_name} no longer points to {expected}"),
+                }));
+            }
+            self.checkout_clean_admission()?;
+            self.materialize_checkout(target, Path::new(""), Some(target))?;
+            transaction
+                .set_target(reference_name, target, None, "pull")
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if attached {
+                transaction.set_symbolic_target("HEAD", reference_name, None, "pull")
+            } else {
+                transaction.set_target("HEAD", target, None, "pull")
+            }
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            transaction
+                .commit()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+        })
+    }
+
+    pub(crate) fn backup_index(&self) -> Result<PathBuf, GitRepositoryError> {
+        let git_dir = self._repository.path();
+        let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
+        write_index_transaction(git_dir, |_temporary_index, bytes| {
+            write_index_backup(&backup_path, bytes)
+        })?;
+        Ok(backup_path)
+    }
+
     pub(crate) fn unstage_index_paths(
         &self,
         paths: &[String],
@@ -4700,15 +4812,7 @@ impl GitRepository {
         let git_dir = self._repository.path();
         let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
         let publish = write_index_transaction(git_dir, |temporary_index, bytes| {
-            let mut backup = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&backup_path)
-                .map_err(|error| index_file_error(&backup_path, error))?;
-            backup
-                .write_all(bytes)
-                .and_then(|()| backup.sync_all())
-                .map_err(|error| index_file_error(&backup_path, error))?;
+            write_index_backup(&backup_path, bytes)?;
             let mut baseline = git2::Index::new()
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             if let Some(head) = self.info().head.as_deref() {
@@ -5137,6 +5241,26 @@ impl GitRepository {
         } else {
             Ok(status)
         }
+    }
+
+    pub(crate) fn staged_index_paths(&self) -> Result<Vec<String>, GitRepositoryError> {
+        let mut options = StatusOptions::new();
+        options
+            .show(git2::StatusShow::Index)
+            .include_untracked(false)
+            .update_index(false);
+        let statuses = self
+            ._repository
+            .statuses(Some(&mut options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        statuses
+            .iter()
+            .map(|entry| {
+                std::str::from_utf8(entry.path_bytes())
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)
+            })
+            .collect()
     }
 
     pub(crate) fn staged_index_issues(
@@ -7028,36 +7152,72 @@ fn index_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
     })
 }
 
-fn write_index_transaction(
+fn write_index_backup(path: &Path, bytes: &[u8]) -> Result<(), GitRepositoryError> {
+    let mut backup = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| index_file_error(path, error))?;
+    backup
+        .write_all(bytes)
+        .and_then(|()| backup.sync_all())
+        .map_err(|error| index_file_error(path, error))
+}
+
+fn write_index_transaction<T, E>(
     git_dir: &Path,
-    edit: impl FnOnce(&Path, &[u8]) -> Result<(), GitRepositoryError>,
-) -> Result<(), GitRepositoryError> {
+    edit: impl FnOnce(&Path, &[u8]) -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<GitRepositoryError> + fmt::Display,
+{
     let index_path = git_dir.join("index");
     let lock_path = git_dir.join("index.lock");
     let mut lock = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&lock_path)
-        .map_err(|error| index_file_error(&lock_path, error))?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                GitRepositoryError::Index(GitErrorDetails {
+                    code: "Locked".to_owned(),
+                    message: format!("the index is locked: {}", lock_path.display()),
+                })
+            } else {
+                index_file_error(&lock_path, error)
+            }
+        })?;
     let temporary_dir = git_dir.join(format!("index.doctor-{}.tmp", uuid::Uuid::new_v4()));
     let temporary_index = temporary_dir.join("index");
     let mut owns_temporary_dir = false;
     // libgit2 replaces the index it writes. Keep that replacement inside our
     // private directory, not on Git's lock pathname, which excludes other writers.
-    let write = (|| {
-        let bytes =
-            std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
+    let write: Result<T, E> = (|| {
+        let bytes = match std::fs::read(&index_path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(index_file_error(&index_path, error).into()),
+        };
         std::fs::create_dir(&temporary_dir)
             .map_err(|error| index_file_error(&temporary_dir, error))?;
         owns_temporary_dir = true;
-        std::fs::write(&temporary_index, &bytes)
-            .map_err(|error| index_file_error(&temporary_index, error))?;
-        edit(&temporary_index, &bytes)?;
+        if let Some(bytes) = &bytes {
+            std::fs::write(&temporary_index, bytes)
+                .map_err(|error| index_file_error(&temporary_index, error))?;
+        } else {
+            let mut index = git2::Index::open(&temporary_index)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        let value = edit(&temporary_index, bytes.as_deref().unwrap_or(&[]))?;
         let mut completed = std::fs::File::open(&temporary_index)
             .map_err(|error| index_file_error(&temporary_index, error))?;
         std::io::copy(&mut completed, &mut lock)
             .and_then(|_| lock.sync_all())
-            .map_err(|error| index_file_error(&lock_path, error))
+            .map_err(|error| index_file_error(&lock_path, error))?;
+        Ok(value)
     })();
     drop(lock);
     let mut cleanup_errors = Vec::new();
@@ -7073,26 +7233,30 @@ fn write_index_transaction(
             cleanup_errors.push(format!("{}: {error}", temporary_dir.display()));
         }
     }
-    let publish = write.and_then(|()| {
+    let publish = write.and_then(|value| {
         if !cleanup_errors.is_empty() {
-            return Err(index_input_error("temporary index cleanup failed"));
+            return Err(index_input_error("temporary index cleanup failed").into());
         }
         std::fs::rename(&lock_path, &index_path)
-            .map_err(|error| index_file_error(&index_path, error))
+            .map_err(|error| index_file_error(&index_path, error))?;
+        Ok(value)
     });
-    if let Err(error) = publish {
-        if let Err(cleanup) = std::fs::remove_file(&lock_path) {
-            cleanup_errors.push(format!("{}: {cleanup}", lock_path.display()));
+    match publish {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            if let Err(cleanup) = std::fs::remove_file(&lock_path) {
+                cleanup_errors.push(format!("{}: {cleanup}", lock_path.display()));
+            }
+            if !cleanup_errors.is_empty() {
+                return Err(GitRepositoryError::Index(GitErrorDetails {
+                    code: "IndexWriteCleanup".to_owned(),
+                    message: format!("{error}; cleanup failed: {}", cleanup_errors.join(", ")),
+                })
+                .into());
+            }
+            Err(error)
         }
-        if !cleanup_errors.is_empty() {
-            return Err(GitRepositoryError::Index(GitErrorDetails {
-                code: "IndexWriteCleanup".to_owned(),
-                message: format!("{error}; cleanup failed: {}", cleanup_errors.join(", ")),
-            }));
-        }
-        return Err(error);
     }
-    Ok(())
 }
 
 fn rollback_conflict_error(message: &str) -> GitRepositoryError {

@@ -1353,7 +1353,7 @@ fn restore_preimage_forms_use_base_attributes_before_archive_changes() {
 }
 
 #[test]
-fn restore_preserves_real_pending_and_staged_refusals() {
+fn restore_recovers_staged_index_and_preserves_real_pending_refusals() {
     for case in ["dirty", "opened", "staged", "conflict"] {
         let fixture = Fixture::new(Some("file.txt text eol=crlf\n"));
         fixture.change();
@@ -1424,25 +1424,83 @@ fn restore_preserves_real_pending_and_staged_refusals() {
             &restored,
             ["apply", fixture.archive().to_str().required("archive")],
         );
-        assert_eq!(result.exit_code, 1, "{case}: {}", result.stdout);
-        let diagnostic = match case {
-            "dirty" | "opened" => "already opened",
-            "conflict" => "Git index state is conflicted",
-            _ => "Git index state is staged",
-        };
-        assert!(
-            result.stdout.contains(diagnostic),
+        assert_eq!(
+            result.exit_code,
+            if case == "conflict" { 0 } else { 1 },
             "{case}: {}",
             result.stdout
         );
-        for (path, bytes) in protected {
-            assert_eq!(fs::read(path).required("preserved state"), bytes, "{case}");
+        if case != "conflict" {
+            assert!(
+                result.stdout.contains("already opened"),
+                "{case}: {}",
+                result.stdout
+            );
         }
-        assert_eq!(
-            read_optional(&context.store.pending_path()).required("preserved pending"),
-            pending,
-            "{case}"
-        );
+        for (path, bytes) in protected {
+            if path == repo.path().join("index") && matches!(case, "staged" | "conflict") {
+                let backup = fs::read_dir(repo.path())
+                    .required("read index backup directory")
+                    .map(|entry| entry.required("read index backup entry").path())
+                    .find(|path| {
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| {
+                                name.starts_with("index.doctor-") && name.ends_with(".backup")
+                            })
+                    })
+                    .required("find original index backup");
+                assert_eq!(
+                    fs::read(backup).required("read original index backup"),
+                    bytes
+                );
+                let mut index = repo.index().required("read recovered index");
+                index.read(true).required("reload recovered index");
+                assert_eq!(
+                    index.write_tree().required("read recovered index tree"),
+                    repo.head()
+                        .required("read recovered HEAD")
+                        .peel_to_tree()
+                        .required("read recovered HEAD tree")
+                        .id()
+                );
+            } else if case == "conflict" && path == restored.join("file.txt") {
+                assert_eq!(
+                    fs::read(path).required("read recovered apply file"),
+                    b"final\r\n"
+                );
+            } else {
+                assert_eq!(fs::read(path).required("preserved state"), bytes, "{case}");
+            }
+        }
+        if matches!(case, "staged" | "conflict") {
+            let output: serde_json::Value =
+                serde_json::from_str(&result.stdout).required("read recovered apply output");
+            let change = if case == "conflict" {
+                output["data"][0]["cl"]
+                    .as_str()
+                    .required("read recovered apply CL")
+            } else {
+                "default"
+            };
+            let state = context
+                .store
+                .read("after")
+                .required("read recovered pending");
+            assert!(state
+                .changelists
+                .get(change)
+                .required("read recovered apply change")
+                .files
+                .iter()
+                .any(|file| file.workspace_path == "file.txt"));
+        } else {
+            assert_eq!(
+                read_optional(&context.store.pending_path()).required("preserved pending"),
+                pending,
+                "{case}"
+            );
+        }
     }
 }
 
@@ -1856,8 +1914,7 @@ fn restore_configured_filter_preimages_keep_exact_a1_and_recipient_guards() {
             "oneshot-configured" | "process-configured" | "oneshot-clean-equivalent" => {
                 Some("file.txt base revision mismatch; use -f to override")
             }
-            "dirty" | "opened" => Some("file.txt is already opened in a changelist"),
-            "staged" => Some("Git index state is staged"),
+            "dirty" | "opened" | "staged" => Some("file.txt is already opened in a changelist"),
             "required-smudge-failure" => {
                 Some("filter 'owned' smudge failed: exit 23: owned required filter failed")
             }
@@ -1872,16 +1929,63 @@ fn restore_configured_filter_preimages_keep_exact_a1_and_recipient_guards() {
                 assert_eq!(error, format!("soda: {expected}"), "{case}");
             }
             for (path, bytes) in &protected {
+                if case == "staged" && *path == repo.path().join("index") {
+                    let backup = fs::read_dir(repo.path())
+                        .required("read configured index backup directory")
+                        .map(|entry| entry.required("read configured index backup entry").path())
+                        .find(|path| {
+                            path.file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| {
+                                    name.starts_with("index.doctor-") && name.ends_with(".backup")
+                                })
+                        })
+                        .required("find configured original-index backup");
+                    assert_eq!(
+                        fs::read(backup).required("read configured index backup"),
+                        *bytes
+                    );
+                    let mut index = repo.index().required("read configured recovered index");
+                    index
+                        .read(true)
+                        .required("reload configured recovered index");
+                    assert_eq!(
+                        repo.find_blob(
+                            index
+                                .get_path(Path::new("file.txt"), 0)
+                                .required("read configured recovered entry")
+                                .id
+                        )
+                        .required("read configured recovered blob")
+                        .content(),
+                        b"base\n"
+                    );
+                } else {
+                    assert_eq!(
+                        fs::read(path).required("preserved configured state"),
+                        *bytes
+                    );
+                }
+            }
+            if case == "staged" {
+                let state = context
+                    .store
+                    .read("after")
+                    .required("read configured recovered pending");
+                assert!(state
+                    .changelists
+                    .get("default")
+                    .required("read configured recovered default")
+                    .files
+                    .iter()
+                    .any(|file| file.workspace_path == "file.txt"));
+            } else {
                 assert_eq!(
-                    fs::read(path).required("preserved configured state"),
-                    *bytes
+                    read_optional(&context.store.pending_path()).required("preserved owners"),
+                    pending,
+                    "{case}"
                 );
             }
-            assert_eq!(
-                read_optional(&context.store.pending_path()).required("preserved owners"),
-                pending,
-                "{case}"
-            );
         } else {
             assert_eq!(result.exit_code, 0, "{case}: {}", result.stdout);
             assert_eq!(

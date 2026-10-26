@@ -276,13 +276,13 @@ current HEAD. The operator cookbook lives in
 `sd recovery import -i <file>` to restore one, then run `sd recovery scan`
 or `sd doctor` to confirm the workspace state.
 
-### Staged index data blocks recovery and refresh
+### Staged index recovery
 
 An unsubmit preview is read-only and may report `previewBlockers`. When the
-blocker is index-only staged data, that data is preserved; recovery does not
-proceed by clearing it. Preview success does not make the sidequest ready for
-mutation: sidequest recovery and sidequest refresh remain blocked until the
-staged-data blocker is resolved, and actual unsubmit remains blocked.
+blocker is index-only staged data, preview preserves it and warns on stderr.
+Actual mutating commands save an exact index backup and unstage all paths
+without changing worktree bytes. Preview success does not waive the remaining
+sidequest recovery, refresh or unsubmit preconditions.
 
 ---
 

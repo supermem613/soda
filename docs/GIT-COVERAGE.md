@@ -124,8 +124,10 @@ unrelated real edits.
 `previewBlockers`, which reports a condition that would prevent the real
 history rewrite. Preview success means only that the candidate was calculated;
 it does not mean actual unsubmit can proceed. Index-only staged data is
-preserved, not cleared, and keeps the mutation blocked. Therefore, actual
-unsubmit remains blocked until the reported blocker is resolved.
+preserved during preview. Actual mutating commands back up and unstage
+the index, but active recovery validates its original index state before
+cleanup. Unstaging does not remove real worktree edits or resolve transaction
+conflicts.
 
 ---
 
@@ -471,7 +473,7 @@ driver to enlarge that accepted set. For an expected-text target whose raw
 bytes classify as binary, an explicit working-tree encoding is decoded before
 text classification. Malformed encoding and decoded binary content still fail.
 Real apply
-discovers local edits first and refuses opened or staged targets, even with
+backs up and unstages the index, then discovers local edits and refuses opened targets, even with
 `-f`. It converts and writes changed payloads in archive order, so filters can
 read files applied by earlier records. A conversion or write failure restores
 the original user-file bytes. Dry-run does not execute smudge filters.
@@ -668,18 +670,20 @@ runtime check or proof that all current semantic findings are clean.
 
 ## Staged-index diagnostics
 
-`sd status` includes staged-path guidance in its `diagnostics` strings.
+Read-only commands leave the index unchanged and warn about staging on stderr,
+not in the JSON envelope. `sd status` retains its existing `diagnostics` strings.
 `sd doctor` reports each staged or conflicted path under `git-index-staged`.
 The `issueKind` describes Git's status deltas: `staged` means an index change
 without an index-to-worktree delta, `staged-and-worktree` means both deltas,
 `staged-delete` means a staged deletion, `staged-typechange` means a file-type
-change, and `conflicted` means unresolved index stages. These states do not
-certify safe unstaging, byte equality, or consent to remove a staged snapshot.
+change, and `conflicted` means unresolved index stages.
 
-`sd submit` still refuses selected staged non-delete files, with a hint to
-run `sd doctor fix`. Submit preserves staging; doctor fix explicitly backs up
-and unstages the reported paths. Moving a file between Soda changelists does
-not clear Git staging.
+Soda does not use Git staging. Mutating commands back up the original index
+and unstage all staged paths without changing worktree bytes during cleanup.
+Conflict inputs are read and recovery state is validated before clearing the
+index. No mutating command is exempt. This includes submit and changelist assignment. The backup path
+is reported on stderr. Preview commands only warn. `sd doctor fix` uses the
+same backed-up repair and retains its structured repair records.
 
 ## Phantom-dirty paths and fast-forward
 
@@ -717,7 +721,7 @@ exact original-index backup in the worktree's Git directory and reports its
 files or Soda changelist assignments. Staged additions become untracked,
 staged deletions become unstaged deletions, and conflicted stages are removed
 without rewriting conflict markers. Without HEAD, it removes the staged entries.
-Plain doctor and submit do not unstage anything. Doctor reports the current
+Plain doctor does not unstage anything. Doctor reports the current
 worktree's `index.lock`. `sd doctor fix` removes a regular index lock whose
 last-write age meets `doctor.indexLockStaleHours` (default: 24 hours), then
 continues index repair. Set it with `sd config set doctor.indexLockStaleHours 48`;

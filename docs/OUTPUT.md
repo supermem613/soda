@@ -70,9 +70,12 @@ single-CAS/checkout path reports one attempt and zero merge-plan path counts.
 A successful named-stream publication reports `status`, `stream`, `branch`,
 `remote`, `upstream`, and `commit`. These shapes do not depend on the transport.
 
-Staged-index submit refusals keep the existing error text and carry an actionable
-`hint` to run `sd doctor fix`, rather than a generic usage hint. `status` retains
-`diagnostics: string[]` and adds staged-path guidance. Doctor emits flat issue
+Mutating commands back up and unstage index changes. Conflict-input reads and
+recovery validation happen before clearing index data needed by the command.
+Commands also clear any staging produced by their own work.
+Read-only commands preserve it and warn on stderr only. Warnings and automatic
+unstaging backup paths do not add JSON fields. `status` retains its existing
+`diagnostics: string[]` staged-path guidance. Doctor emits flat issue
 records with `name: "git-index-staged"`, `ok: false`, an absolute `path`,
 `issueKind` (`staged`, `staged-and-worktree`, `staged-delete`,
 `staged-typechange`, or `conflicted`), and an `action` to run `sd doctor fix`.

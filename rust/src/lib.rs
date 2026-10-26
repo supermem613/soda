@@ -665,12 +665,15 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             exit_code: SUCCESS_EXIT_CODE,
         };
     }
-    if args.first().is_some_and(|command| command == "vdiff")
-        && crate::review_vdiff::is_static_export_request(&args[1..])
-    {
-        return render_vdiff_at(repo_root.as_ref(), &args[1..], None);
-    }
-    if let Err(error) = crate::command_contract::validate(&args) {
+    let static_export = args.first().is_some_and(|command| command == "vdiff")
+        && crate::review_vdiff::is_static_export_request(&args[1..]);
+    if let Err(error) = crate::command_contract::validate(&args).or_else(|error| {
+        if static_export {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }) {
         return CliOutput {
             stdout: commander_error_envelope(
                 &error.command,
@@ -682,6 +685,148 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             exit_code: INVALID_INPUT_EXIT_CODE,
         };
     }
+    let staging_message = match prepare_staged_index(repo_root.as_ref(), &args, false) {
+        Ok(message) => message,
+        Err(error) if staging_is_read_only(&args) => Some(format!(
+            "warning: could not inspect staged index content: {error}"
+        )),
+        Err(error) => {
+            return CliOutput {
+                stdout: error_envelope(
+                    &args[0],
+                    &format!("soda: {error}"),
+                    Some("Run `sd doctor` to inspect the index."),
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+    };
+    let cleanup_args = (!staging_is_read_only(&args)).then(|| args.clone());
+    let mut output = render_validated_at(repo_root.as_ref(), args, started_at);
+    if let Some(message) = &staging_message {
+        output.stderr.push_str("soda: ");
+        output.stderr.push_str(message);
+        output.stderr.push('\n');
+    }
+    if let Some(args) = cleanup_args {
+        match prepare_staged_index(repo_root.as_ref(), &args, true) {
+            Ok(Some(message)) if Some(&message) != staging_message.as_ref() => {
+                output.stderr.push_str("soda: ");
+                output.stderr.push_str(&message);
+                output.stderr.push('\n');
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let message = format!("{} finished, but index unstaging failed: {error}", args[0]);
+                if output.exit_code == SUCCESS_EXIT_CODE {
+                    output.stdout = error_envelope(
+                        &args[0],
+                        &format!("soda: {message}"),
+                        Some("Run `sd doctor` to inspect the index."),
+                        started_at.elapsed().as_millis(),
+                    );
+                } else {
+                    output.stderr.push_str(&format!("soda: {message}\n"));
+                }
+                output.exit_code = COMMAND_ERROR_EXIT_CODE;
+            }
+        }
+    }
+    output
+}
+
+fn staging_is_read_only(args: &[String]) -> bool {
+    let command = args.first().map(String::as_str).unwrap_or_default();
+    let subcommand = args.get(1).map(String::as_str).unwrap_or_default();
+    match command {
+        "" | "-h" | "-V" | "help" | "schema" | "clone" | "doctor" | "annotate" | "chunks"
+        | "conflicts" | "describe" | "diff" | "filelog" | "files" | "history" | "journal"
+        | "labels" | "materialize" | "opened" | "pack" | "print" | "report" | "status"
+        | "tdiff" | "vdiff" => true,
+        "config" => matches!(subcommand, "" | "get" | "list" | "path"),
+        "stream" => matches!(subcommand, "" | "list" | "show"),
+        "shelf" => matches!(subcommand, "" | "list" | "show"),
+        "sidequest" => {
+            matches!(
+                subcommand,
+                "" | "list" | "path" | "status" | "history" | "inspect" | "review" | "diagnose"
+            ) || (subcommand == "metadata" && args.len() <= 3)
+        }
+        "hooks" => matches!(subcommand, "" | "status"),
+        "dev" => args.get(2).is_none_or(|arg| arg == "status"),
+        "recovery" => matches!(subcommand, "" | "scan"),
+        "review" => matches!(
+            subcommand,
+            "" | "list" | "show" | "inbox" | "navigate" | "mcp"
+        ),
+        _ => false,
+    }
+}
+
+fn prepare_staged_index(
+    repo_root: &Path,
+    args: &[String],
+    after_command: bool,
+) -> Result<Option<String>, GitRepositoryError> {
+    if args.is_empty()
+        || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
+        || (args[0] == "doctor" && args.get(1).is_some_and(|arg| arg == "fix"))
+    {
+        return Ok(None);
+    }
+    let repository = match GitRepository::discover(repo_root) {
+        Ok(repository) => repository,
+        Err(GitRepositoryError::Discover(ref details)) if details.code == "NotFound" => {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
+    };
+    let paths = repository.staged_index_paths()?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let preview = crate::command_contract::has_flag(args, "-n").map_err(|message| {
+        GitRepositoryError::Index(crate::git_engine::GitErrorDetails {
+            code: "InvalidCommandCatalog".to_owned(),
+            message,
+        })
+    })?;
+    if staging_is_read_only(args) || preview {
+        return Ok(Some(format!(
+            "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
+            paths.len()
+        )));
+    }
+    if !after_command
+        && (args[0] == "resolve"
+            || crate::workspace_init::index_recovery_pending(&repository).map_err(|error| {
+                GitRepositoryError::Index(crate::git_engine::GitErrorDetails {
+                    code: "IndexRecovery".to_owned(),
+                    message: error.to_string(),
+                })
+            })?)
+    {
+        let backup = repository.backup_index()?;
+        return Ok(Some(format!(
+            "original index backup: {}; unstaging follows conflict-input reads and recovery validation",
+            backup.display()
+        )));
+    }
+    let backup = repository.unstage_index_paths(&paths)?;
+    Ok(Some(format!(
+        "unstaged {} path(s) without changing worktree files; original index backup: {}",
+        paths.len(),
+        backup.display()
+    )))
+}
+
+fn render_validated_at<P: AsRef<Path>>(
+    repo_root: P,
+    args: Vec<String>,
+    started_at: Instant,
+) -> CliOutput {
     if args.first().is_some_and(|command| command == "vdiff") {
         return render_vdiff_at(repo_root.as_ref(), &args[1..], None);
     }
@@ -7719,6 +7864,8 @@ mod tests {
                 .required("add resolve conflict stage");
         }
         index.write().required("write resolve conflict index");
+        let original_index =
+            fs::read(git.path().join("index")).required("read original conflict index");
         fs::write(root.join(path), b"<<<<<<< ours\nconflict\n").required("write resolve markers");
 
         let output = render_at(root, ["resolve", "conflict.txt", "-u"]);
@@ -7735,16 +7882,28 @@ mod tests {
             fs::read(root.join(path)).required("read resolved worktree"),
             b"ours\n"
         );
-        let entries = Repository::open(root)
+        let recovered = Repository::open(root)
             .required("reopen resolved repository")
             .index()
             .required("read resolved index")
-            .iter()
-            .filter(|entry| entry.path == b"conflict.txt")
-            .collect::<Vec<_>>();
-        assert_eq!(entries.len(), 1);
-        assert_eq!((entries[0].flags >> 12) & 0x3, 0);
-        assert_eq!(entries[0].id, ours);
+            .write_tree()
+            .required("read unstaged resolution tree");
+        assert_eq!(
+            recovered,
+            git.head()
+                .required("read resolved HEAD")
+                .peel_to_tree()
+                .required("read resolved HEAD tree")
+                .id()
+        );
+        assert!(fs::read_dir(git.path())
+            .required("read conflict index backup directory")
+            .map(|entry| entry.required("read conflict index backup entry").path())
+            .filter(|path| path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("index.doctor-") && name.ends_with(".backup")))
+            .any(|path| fs::read(path).required("read conflict index backup") == original_index));
     }
 
     #[test]
@@ -7754,8 +7913,7 @@ mod tests {
             ("-b", "base", b"base\n".as_slice()),
         ] {
             let repository = TestRepository::new();
-            let (base, _ours, theirs) = seed_index_conflict(&repository);
-            let selected = if flag == "-i" { theirs } else { base };
+            seed_index_conflict(&repository);
 
             let value = assert_success(
                 &render_at(repository.path.as_path(), ["resolve", "conflict.txt", flag]),
@@ -7773,16 +7931,21 @@ mod tests {
                 fs::read(repository.path.join("conflict.txt")).required("read selected side"),
                 expected
             );
-            let entries = Repository::open(&repository.path)
-                .required("reopen selected-side repository")
+            let git =
+                Repository::open(&repository.path).required("reopen selected-side repository");
+            let recovered = git
                 .index()
                 .required("read selected-side index")
-                .iter()
-                .filter(|entry| entry.path == b"conflict.txt")
-                .collect::<Vec<_>>();
-            assert_eq!(entries.len(), 1);
-            assert_eq!((entries[0].flags >> 12) & 0x3, 0);
-            assert_eq!(entries[0].id, selected);
+                .write_tree()
+                .required("read unstaged selected-side tree");
+            assert_eq!(
+                recovered,
+                git.head()
+                    .required("read selected-side HEAD")
+                    .peel_to_tree()
+                    .required("read selected-side HEAD tree")
+                    .id()
+            );
         }
     }
 
@@ -10416,7 +10579,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn submit_preserves_legacy_case_index_on_refusal() {
+    fn submit_recovers_legacy_case_staged_index() {
         let repository = legacy_case_submit_repository();
         let root = repository.path.as_path();
         let git = Repository::open(root).required("open canonical staged repository");
@@ -10427,35 +10590,36 @@ mod tests {
             .required("stage canonical bytes");
         index.write().required("persist canonical staging index");
         fs::write(root.join("README.md"), b"working\n").required("write separate working bytes");
-        let before = index
-            .iter()
-            .map(|entry| (entry.path, entry.id))
-            .collect::<Vec<_>>();
-        let output = render_at(root, ["submit", "-d", "Reject staged canonical path"]);
-        let mut after_index = git.index().required("read index after canonical refusal");
-        after_index
-            .read(true)
-            .required("reload index after canonical refusal");
-        let after = after_index
-            .iter()
-            .map(|entry| (entry.path, entry.id))
-            .collect::<Vec<_>>();
+        let output = render_at(root, ["submit", "-d", "Recover staged canonical path"]);
+        let result = assert_success(&output, "submit");
+        let commit = Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("read canonical recovered commit"),
+        )
+        .required("parse canonical recovered commit");
         assert_eq!(
-            (
-                output.exit_code,
-                json_output(&output)["error"].clone(),
-                after
-            ),
-            (
-                COMMAND_ERROR_EXIT_CODE,
-                json!("soda: //depot/readme.md - has staged changes in the git index."),
-                before,
-            )
+            submitted_paths(&git, commit),
+            vec!["Cargo.lock", "Cargo.toml", "README.md"]
+        );
+        assert_eq!(
+            git.find_commit(commit)
+                .required("read canonical recovered commit")
+                .tree()
+                .required("read canonical recovered tree")
+                .get_path(Path::new("README.md"))
+                .required("read canonical recovered path")
+                .to_object(&git)
+                .required("read canonical recovered object")
+                .peel_to_blob()
+                .required("read canonical recovered blob")
+                .content(),
+            b"working\n"
         );
     }
 
     #[test]
-    fn submit_rejects_opened_staged_index_changes_without_mutation() {
+    fn submit_recovers_opened_staged_index_changes() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let git = Repository::open(root).required("open staged submit repository");
@@ -10491,38 +10655,30 @@ mod tests {
             .required("stage opened submit file");
         index.write().required("write staged submit index");
 
-        let pending_before =
-            fs::read(context.store.pending_path()).required("read pending before staged refusal");
-        let head_before = git
-            .head()
-            .required("read HEAD before staged refusal")
-            .target()
-            .required("HEAD before staged refusal has an object id");
         let output = render_at(root, ["submit", "-d", "Staged edit"]);
-        assert_failed(&output, "submit");
-        assert_eq!(
-            json_output(&output)["error"],
-            "soda: //depot/src/main.rs - has staged changes in the git index."
-        );
-        assert_eq!(
-            json_output(&output)["hint"],
-            "Run 'sd doctor fix' to back up the Git index and unstage its changes without changing worktree files. Soda submits changelists, not Git staging."
-        );
-        assert_eq!(
-            fs::read(context.store.pending_path()).required("read pending after staged refusal"),
-            pending_before
-        );
+        let result = assert_success(&output, "submit");
+        let commit = Oid::from_str(
+            result["data"][0]["commit"]
+                .as_str()
+                .required("read recovered submit commit"),
+        )
+        .required("parse recovered submit commit");
+        assert_eq!(submitted_paths(&git, commit), vec!["src/main.rs"]);
         assert_eq!(
             git.head()
-                .required("read HEAD after staged refusal")
+                .required("read HEAD after recovered submit")
                 .target()
-                .required("HEAD after staged refusal has an object id"),
-            head_before
+                .required("HEAD after recovered submit has an object id"),
+            commit
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read recovered submit worktree"),
+            b"staged\n"
         );
     }
 
     #[test]
-    fn submit_allows_unrelated_staged_index_changes() {
+    fn submit_unstages_unrelated_index_changes_and_preserves_their_changelist() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let git = Repository::open(root).required("open unrelated staged submit repository");
@@ -10537,24 +10693,10 @@ mod tests {
             .required("write unrelated staged submit file");
         fs::write(root.join("src/unrelated.rs"), b"unrelated\n")
             .required("write unrelated staged path");
-        let context = crate::workspace_init::cli_workspace(root, "seed")
-            .required("open unrelated staged submit workspace");
-        context
-            .store
-            .open_file(
-                DEFAULT_CHANGELIST,
-                OpenedFile {
-                    workspace_path: "src/main.rs".to_owned(),
-                    depot_path: "//depot/src/main.rs".to_owned(),
-                    action: "edit".to_owned(),
-                    file_type: "text".to_owned(),
-                    have_rev: "1".to_owned(),
-                    opened_at: "seed".to_owned(),
-                    auto: None,
-                },
-                "seed",
-            )
-            .required("open unrelated staged submit file");
+        assert_success(
+            &render_at(root, ["assign", "-c", "selected", "src/main.rs"]),
+            "assign",
+        );
         let mut index = git.index().required("read unrelated staged submit index");
         index
             .add_path(Path::new("src/unrelated.rs"))
@@ -10564,7 +10706,16 @@ mod tests {
             .required("write unrelated staged submit index");
 
         let result = assert_success(
-            &render_at(root, ["submit", "-d", "Submit with unrelated staged path"]),
+            &render_at(
+                root,
+                [
+                    "submit",
+                    "-c",
+                    "selected",
+                    "-d",
+                    "Submit with unrelated staged path",
+                ],
+            ),
             "submit",
         );
         let commit_id = result["data"][0]["commit"]
@@ -10578,13 +10729,24 @@ mod tests {
             .required("find unrelated staged submit commit")
             .tree()
             .required("read unrelated staged submit tree");
-        assert!(tree.get_path(Path::new("src/main.rs")).is_ok());
-        assert!(tree.get_path(Path::new("src/unrelated.rs")).is_err());
-        assert!(git
+        let mut index = git
             .index()
-            .required("read index after unrelated staged submit")
-            .get_path(Path::new("src/unrelated.rs"), 0)
-            .is_some());
+            .required("read index after unrelated staged submit");
+        index.read(true).required("reload recovered submit index");
+        assert_eq!(
+            index.write_tree().required("read recovered index tree"),
+            tree.id()
+        );
+        assert_eq!(
+            fs::read(root.join("src/unrelated.rs")).required("read unrelated worktree"),
+            b"unrelated\n"
+        );
+        let opened = assert_success(&render_at(root, ["opened", "-c", "default"]), "opened");
+        assert_eq!(opened["data"]["changelists"][0]["cl"], "default");
+        assert_eq!(
+            opened["data"]["changelists"][0]["files"][0]["path"],
+            "src/unrelated.rs"
+        );
     }
 
     #[test]
@@ -12277,7 +12439,7 @@ mod tests {
     }
 
     #[test]
-    fn revert_submitted_rejects_opened_staged_and_untracked_barriers() {
+    fn revert_submitted_recovers_staged_index_and_retains_other_barriers() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         let git = Repository::open(root).required("open barrier submitted repository");
@@ -12329,14 +12491,28 @@ mod tests {
             .add_path(Path::new("src/main.rs"))
             .required("stage staged barrier file");
         index.write().required("persist staged barrier index");
-        let staged = assert_failed(
+        let recovered = assert_success(
             &render_at(root, ["revert", target.to_string().as_str()]),
             "revert",
         );
-        assert!(staged["error"]
-            .as_str()
-            .required("staged barrier error")
-            .contains("staged changes"));
+        assert_eq!(recovered["data"][0]["revertOf"], target.to_string());
+        let base = git
+            .find_commit(target)
+            .required("read recovered revert target")
+            .parent(0)
+            .required("read recovered revert parent")
+            .tree()
+            .required("read recovered revert base")
+            .get_path(Path::new("src/main.rs"))
+            .required("read recovered revert baseline path")
+            .to_object(&git)
+            .required("read recovered revert baseline object")
+            .peel_to_blob()
+            .required("read recovered revert baseline blob");
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read recovered reverted file"),
+            base.content()
+        );
 
         let delete_repository = TestRepository::new();
         let delete_root = delete_repository.path.as_path();
