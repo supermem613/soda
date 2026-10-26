@@ -180,6 +180,7 @@ removes nothing.
 
 Undo snapshots exclude the repository soda workspace (`.sd`) from pending
 worktree payloads. That filter prevents recursive capture of soda-owned state.
+Undo snapshots exclude `.sd/sidequests`, registered sidequests inside the workspace, and nested Git worktrees. Undo and redo preserve their current source and dependency files, including when an old snapshot contains copies of these files. Ordinary changelist metadata still restores. Empty metadata directories are not undo state.
 It does not rewrite or delete reachable historical snapshots. Existing pending
 records whose workspace path is inside `.sd` are a doctor repair, not an undo
 rewrite: `sd doctor` reports them as `sidecar-opened`, and `sd doctor fix` drops

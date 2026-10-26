@@ -887,7 +887,9 @@ function rehashBeforeSnapshot(ctx: SnapshotContext, eventId: string, stateInfo: 
 }
 
 function snapshotEntries(ctx: SnapshotContext, command?: string, options: SnapshotWriteOptions = {}): SnapshotEntry[] {
-  const workspaceEntries = workspaceFiles(ctx.workspaceDir).flatMap((rel): SnapshotEntry[] => {
+  // Capture and restore use the same protected roots so omitted operational
+  // children are neither hashed nor removed by replay.
+  const workspaceEntries = workspaceFiles(ctx.workspaceDir, protectedWorkspaceRoots(ctx)).flatMap((rel): SnapshotEntry[] => {
     const sourcePath = path.join(ctx.workspaceDir, rel);
     if (isExcludedRegisteredTempResidue(sourcePath, ctx)) {
       return [];
@@ -1160,7 +1162,7 @@ async function restoreUndoSnapshot(
 
   const currentStreams = safeReadStreams(ctx.workspaceDir);
   const currentHead = readHeadDirect(ctx.repoRoot).sha;
-  replaceWorkspaceFiles(ctx.workspaceDir, file);
+  replaceWorkspaceFiles(ctx, file);
   const restoredStreams = safeReadStreams(ctx.workspaceDir);
   restoreStreamRefs(ctx.repoRoot, currentStreams, restoredStreams);
   if (worktreeScope && worktreeScope.length > 0 && currentHead === manifest.head) {
@@ -1173,22 +1175,46 @@ async function restoreUndoSnapshot(
   await restoreSidequests(ctx, file);
 }
 
-function replaceWorkspaceFiles(workspaceDir: string, snapshotDir: string): void {
-  if (fs.existsSync(workspaceDir)) {
-    for (const entry of fs.readdirSync(workspaceDir, { withFileTypes: true })) {
-      // Preserve everything the snapshot deliberately omits (repo identity, init
-      // descriptor, interlock install, locks, derived state, undo bookkeeping).
-      // Wiping an omitted entry would destroy it, since restore never re-creates it.
-      if (NON_UNDOABLE_WORKSPACE_ENTRIES.has(entry.name)) {
+function replaceWorkspaceFiles(ctx: SnapshotContext, snapshotDir: string): void {
+  const protectedRoots = protectedWorkspaceRoots(ctx);
+  // SAFETY: workspaceFiles records only absolute directory paths in this empty array.
+  const observed = { worktrees: new Set<string>(), directories: [] as string[] };
+  const currentFiles = workspaceFiles(ctx.workspaceDir, protectedRoots, observed);
+  const completeProtectedRoots = [...protectedRoots, ...observed.worktrees];
+  // Remove only ordinary files the capture traversal could have recorded.
+  for (const rel of currentFiles) {
+    fs.rmSync(path.join(ctx.workspaceDir, ...rel.split("/")), { force: true });
+  }
+  // Files can leave a directory empty when the saved image replaces it with a
+  // file. Prune only directories this traversal observed, deepest first, and
+  // never recurse through or remove an operational/worktree container.
+  for (const directory of observed.directories) {
+    try {
+      const stat = fs.lstatSync(directory);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) {
         continue;
       }
-      fs.rmSync(path.join(workspaceDir, entry.name), { recursive: true, force: true });
+      if (fs.readdirSync(directory).length === 0) {
+        fs.rmdirSync(directory);
+      }
+    } catch (err) {
+      // SAFETY: the try block contains only filesystem calls that expose Node errno codes.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "ENOTDIR") {
+        throw err;
+      }
     }
   }
   const sourceRoot = path.join(snapshotDir, "workspace");
-  for (const rel of listSnapshotFiles(sourceRoot)) {
+  const snapshotProtectedRoots = completeProtectedRoots.map((root) => {
+    const rel = path.relative(path.resolve(ctx.workspaceDir), path.resolve(root));
+    return path.join(sourceRoot, rel);
+  });
+  // Legacy images can contain operational children that capture now omits;
+  // apply the same protected-root and nested-worktree rules before copying.
+  for (const rel of workspaceFiles(sourceRoot, snapshotProtectedRoots)) {
     assertSafeArchivePath(rel);
-    const dest = path.join(workspaceDir, rel);
+    const dest = path.join(ctx.workspaceDir, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(sourceRoot, ...rel.split("/")), dest);
   }
@@ -1371,8 +1397,13 @@ function pendingWorktreeRels(
   return rels;
 }
 
-function workspaceFiles(workspaceDir: string): string[] {
+function workspaceFiles(
+  workspaceDir: string,
+  protectedRoots: string[] = [],
+  observation?: { worktrees: Set<string>; directories: string[] },
+): string[] {
   const out: string[] = [];
+  const resolvedProtectedRoots = protectedRoots.map((root) => path.resolve(root));
   const walk = (dir: string, prefix: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       // `journal`/`carry-guard` are undo bookkeeping. `git-hooks` is the git
@@ -1392,8 +1423,16 @@ function workspaceFiles(workspaceDir: string): string[] {
       }
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       const abs = path.join(dir, entry.name);
+      if (resolvedProtectedRoots.some((root) => isPathWithinRoot(root, abs))) {
+        continue;
+      }
       if (entry.isDirectory()) {
+        if (containsGitMarker(abs)) {
+          observation?.worktrees.add(path.resolve(abs));
+          continue;
+        }
         walk(abs, rel);
+        observation?.directories.push(path.resolve(abs));
       } else if (entry.isFile()) {
         if (
           NON_UNDOABLE_WORKSPACE_ENTRIES.has(entry.name)
@@ -1409,6 +1448,38 @@ function workspaceFiles(workspaceDir: string): string[] {
     walk(workspaceDir, "");
   }
   return out.sort();
+}
+
+function protectedWorkspaceRoots(ctx: SnapshotContext): string[] {
+  const workspaceRoot = path.resolve(ctx.workspaceDir);
+  const roots = new Set<string>([path.resolve(workspaceRoot, "sidequests")]);
+  const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
+  const sidequests = scopedSidequests(ctx.homeDir, mainRepoRoot);
+  for (const entry of Object.values(sidequests.sidequests)) {
+    const root = path.resolve(entry.path);
+    if (isStrictlyWithinPath(workspaceRoot, root)) {
+      roots.add(root);
+    }
+  }
+  return [...roots];
+}
+
+function isPathWithinRoot(root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative === ""
+    || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function isStrictlyWithinPath(root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative !== ""
+    && relative !== ".."
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative);
+}
+
+function containsGitMarker(dir: string): boolean {
+  return fs.existsSync(path.join(dir, ".git"));
 }
 
 function scopedSidequests(homeDir: string, repoRoot: string): ReturnType<typeof readGlobalSidequests> {

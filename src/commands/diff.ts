@@ -520,8 +520,11 @@ export async function buildDiffResultSet(
       }
       const workBytes = fs.readFileSync(t.abs);
       const assignments = pending.chunkOwnership?.[t.depot] ?? [];
+      const fallbackCl = assignments.length > 0
+        ? DEFAULT_CL
+        : findOpenedFile(pending, t.abs)?.cl ?? DEFAULT_CL;
       const repoRel = depotToRepoRel(t.depot);
-      const chunkRecords = [...chunkViews(headBytes, workBytes, assignments)];
+      const chunkRecords = [...chunkViews(headBytes, workBytes, assignments, fallbackCl)];
       if (chunkRecords.length === 0 && !headBytes.equals(workBytes)) {
         chunkRecords.push({
           index: 0,
@@ -529,7 +532,7 @@ export async function buildDiffResultSet(
           worktreeLines: 1,
           headStart: 1,
           headLines: 1,
-          cl: t.change ?? DEFAULT_CL,
+          cl: fallbackCl,
         });
       }
       for (const c of chunkRecords) {

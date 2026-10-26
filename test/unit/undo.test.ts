@@ -118,3 +118,88 @@ test("undo snapshots exclude the repository Soda workspace from pending worktree
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });
+
+test("sidequest payload changes preserve undo snapshot identity", () => {
+  const { rootDir, repoRoot, workspaceDir, wtName, homeDir } = createTempRepoContext();
+  try {
+    const streamsBytes = JSON.stringify({
+      schemaVersion: 4,
+      streams: { default: { name: "default", createdAt: new Date(0).toISOString() } },
+      current: {},
+    }, null, 2) + "\n";
+    fs.writeFileSync(path.join(workspaceDir, "streams.json"), streamsBytes, "utf8");
+
+    const exampleDir = path.join(workspaceDir, "sidequests", "sample", "node_modules", "example");
+    const firstPayloadPath = path.join(exampleDir, "index.js");
+    fs.mkdirSync(exampleDir, { recursive: true });
+    fs.writeFileSync(firstPayloadPath, "module.exports = 'first payload';\n", "utf8");
+
+    const ctx = { repoRoot, workspaceDir, wtName, homeDir };
+    const first = writeUndoSnapshot(ctx, "evt-sidequest-payload-1", "before");
+
+    fs.writeFileSync(firstPayloadPath, "module.exports = 'mutated payload';\n", "utf8");
+    const secondPayloadDir = path.join(workspaceDir, "sidequests", "sample", "node_modules", "another-example");
+    fs.mkdirSync(secondPayloadDir, { recursive: true });
+    fs.writeFileSync(path.join(secondPayloadDir, "index.js"), "module.exports = 'added payload';\n", "utf8");
+
+    const second = writeUndoSnapshot(ctx, "evt-sidequest-payload-2", "before");
+
+    assert.equal(second.stateHash, first.stateHash, "sidequest payload must not change undo snapshot identity");
+
+    const firstManifest = /* SAFETY: asserted as { workspaceFiles: number }. */ JSON.parse(
+      fs.readFileSync(path.join(first.file, "manifest.json"), "utf8"),
+    ) as {
+      workspaceFiles: number;
+    };
+    const secondManifest = /* SAFETY: asserted as { workspaceFiles: number }. */ JSON.parse(
+      fs.readFileSync(path.join(second.file, "manifest.json"), "utf8"),
+    ) as {
+      workspaceFiles: number;
+    };
+    assert.equal(secondManifest.workspaceFiles, firstManifest.workspaceFiles);
+    assert.equal(fs.readFileSync(path.join(first.file, "workspace", "streams.json"), "utf8"), streamsBytes);
+    assert.equal(fs.readFileSync(path.join(second.file, "workspace", "streams.json"), "utf8"), streamsBytes);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("linked Git-marker payloads do not change undo snapshot identity", () => {
+  const { rootDir, repoRoot, workspaceDir, wtName, homeDir } = createTempRepoContext();
+  try {
+    const streamsBytes = JSON.stringify({
+      schemaVersion: 4,
+      streams: { default: { name: "default", createdAt: new Date(0).toISOString() } },
+      current: {},
+    }, null, 2) + "\n";
+    fs.writeFileSync(path.join(workspaceDir, "streams.json"), streamsBytes, "utf8");
+
+    const unregisteredRepoDir = path.join(workspaceDir, "unregistered-repo");
+    const independentGitDir = path.join(rootDir, "independent-gitdir");
+    fs.mkdirSync(unregisteredRepoDir, { recursive: true });
+    fs.mkdirSync(independentGitDir, { recursive: true });
+    fs.writeFileSync(path.join(independentGitDir, "HEAD"), "ref: refs/heads/main\n", "utf8");
+    const markerPath = path.join(unregisteredRepoDir, ".git");
+    fs.symlinkSync(independentGitDir, markerPath, process.platform === "win32" ? "junction" : "dir");
+    const payloadPath = path.join(unregisteredRepoDir, "a.txt");
+    fs.writeFileSync(payloadPath, "before payload\n", "utf8");
+    assert.equal(fs.existsSync(markerPath), true);
+
+    const ctx = { repoRoot, workspaceDir, wtName, homeDir };
+    const first = writeUndoSnapshot(ctx, "evt-linked-marker-1", "before");
+
+    fs.writeFileSync(payloadPath, "changed payload\n", "utf8");
+    fs.writeFileSync(path.join(unregisteredRepoDir, "another.txt"), "added payload\n", "utf8");
+    const second = writeUndoSnapshot(ctx, "evt-linked-marker-2", "before");
+
+    assert.equal(
+      second.stateHash,
+      first.stateHash,
+      "linked Git-marker payload must not change undo snapshot identity",
+    );
+    assert.equal(fs.readFileSync(path.join(first.file, "workspace", "streams.json"), "utf8"), streamsBytes);
+    assert.equal(fs.readFileSync(path.join(second.file, "workspace", "streams.json"), "utf8"), streamsBytes);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
