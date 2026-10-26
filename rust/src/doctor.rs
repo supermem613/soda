@@ -1111,7 +1111,10 @@ fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
     match meta.as_ref() {
         None => issues.push("repo metadata file is missing".to_owned()),
         Some(meta) => {
-            if meta.repo_path != repo_root.to_string_lossy() {
+            if !interlock::paths_equal(
+                &interlock::normalize_path(Path::new(&meta.repo_path)),
+                &interlock::normalize_path(repo_root),
+            ) {
                 issues.push(format!(
                     "repo meta repoPath {} does not match current repo root {}",
                     meta.repo_path,

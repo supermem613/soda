@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -126,11 +126,13 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
         Err(error) => return Err(error),
     };
     let mut adopted = Vec::new();
+    let mut validated_legacy_roots = BTreeSet::new();
     let mut issue = None;
     for root in &roots {
         let workspace = WorkspacePaths::from_repo_root(&root.repo_root);
         let hooks_dir = workspace.git_interlock_hooks_dir();
         let metadata_path = workspace.git_interlock_meta_path();
+        let mut metadata_missing = false;
         let metadata_exists = match fs::symlink_metadata(&metadata_path) {
             Ok(metadata) if metadata.file_type().is_file() => true,
             Ok(_) => {
@@ -142,7 +144,10 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 });
                 true
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                metadata_missing = true;
+                false
+            }
             Err(error) => {
                 issue.get_or_insert_with(|| {
                     format!(
@@ -152,6 +157,21 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 });
                 false
             }
+        };
+        let validated_legacy = if metadata_missing {
+            match interlock::legacy_hooks_dir(&root.repo_root) {
+                Ok(Some(_)) => {
+                    validated_legacy_roots.insert(root.repo_root.clone());
+                    true
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    issue.get_or_insert_with(|| error.to_string());
+                    false
+                }
+            }
+        } else {
+            false
         };
         let hooks_exist = match fs::symlink_metadata(&hooks_dir) {
             Ok(metadata) if metadata.file_type().is_dir() => true,
@@ -193,7 +213,10 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 repo_root: root.repo_root.clone(),
                 worktree: root.worktree.clone(),
             });
-            if !metadata_exists && (has_dispatcher || configured_here || inherited_managed) {
+            if !metadata_exists
+                && !validated_legacy
+                && (has_dispatcher || configured_here || inherited_managed)
+            {
                 issue.get_or_insert_with(|| {
                     format!(
                         "missing Git interlock provenance at {}; restore the original provenance, or run `sd doctor fix -p <baseline> -o <external-backup>` to capture an explicit new baseline",
@@ -209,6 +232,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
             if adopted
                 .iter()
                 .any(|worktree| worktree.repo_root == root.repo_root)
+                && !validated_legacy_roots.contains(&root.repo_root)
             {
                 if let Err(error) = validate_prior_graph(root) {
                     issue = Some(error);

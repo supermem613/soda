@@ -275,6 +275,90 @@ pub(crate) fn ensure_git_interlock(
     })
 }
 
+pub(crate) fn legacy_hooks_dir(
+    repository_root: &Path,
+) -> Result<Option<PathBuf>, GitInterlockError> {
+    let (repository, current_root) = open_repository(repository_root)?;
+    if !non_redirected_directory(&current_root, false)? {
+        return Ok(None);
+    }
+    let current_workspace = WorkspacePaths::from_repo_root(&current_root);
+    if !non_redirected_directory(current_workspace.root(), true)? {
+        return Ok(None);
+    }
+    if !provenance_record_missing(&current_workspace.git_interlock_meta_path())? {
+        return Ok(None);
+    }
+
+    let Some(configured) = repository
+        .local_config_value("core.hooksPath")?
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let configured_path = normalize_configured_path(&current_root, &configured);
+    let worktrees = repository.list_worktrees()?;
+    if !worktrees
+        .iter()
+        .any(|worktree| paths_equal(&normalize_path(&worktree.path), &current_root))
+    {
+        return Ok(None);
+    }
+    let owners = worktrees
+        .iter()
+        .filter(|worktree| {
+            paths_equal(
+                &configured_path,
+                &normalize_path(
+                    &WorkspacePaths::from_repo_root(&worktree.path).git_interlock_hooks_dir(),
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let [owner] = owners.as_slice() else {
+        return Ok(None);
+    };
+    let owner_root = normalize_path(&owner.path);
+    let owner_repository = GitRepository::discover(&owner_root)?;
+    let owner_repository_root = owner_repository
+        .info()
+        .worktree
+        .as_deref()
+        .map(normalize_path)
+        .ok_or_else(|| GitInterlockError::Invalid("repository has no worktree".to_owned()))?;
+    if !paths_equal(&owner_repository_root, &owner_root)
+        || !paths_equal(
+            &normalize_path(&repository.info().common_git_dir),
+            &normalize_path(&owner_repository.info().common_git_dir),
+        )
+    {
+        return Ok(None);
+    }
+
+    let owner_workspace = WorkspacePaths::from_repo_root(&owner_root);
+    if !non_redirected_directory(&owner_root, false)? {
+        return Ok(None);
+    }
+    if !non_redirected_directory(owner_workspace.root(), true)? {
+        return Ok(None);
+    }
+    if !provenance_record_missing(&owner_workspace.git_interlock_meta_path())? {
+        return Ok(None);
+    }
+    let owner_hooks_dir = owner_workspace.git_interlock_hooks_dir();
+    if !legacy_hook_directory_healthy(&owner_hooks_dir, true)?.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    if !paths_equal(&owner_root, &current_root) {
+        let current_hooks_dir = current_workspace.git_interlock_hooks_dir();
+        if !legacy_hook_directory_healthy(&current_hooks_dir, false)?.unwrap_or(true) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(owner_hooks_dir))
+}
+
 fn install_git_interlock_unlocked(
     repository_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
@@ -759,17 +843,10 @@ fn inspect_repository(
             validate_rebind_prior_pointer(&workspace, &prior)?;
         }
         Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            // TypeScript records provenance only when it adopts prior hooks.
-            // Reuse needs no restoration history, but repair must still require it.
-            if !inspection.healthy || !inspection.is_managed {
+            let inherited_legacy = legacy_hooks_dir(repo_root)?
+                .is_some_and(|path| paths_equal(&path, &inspection.hooks_dir));
+            if !inherited_legacy {
                 preflight_managed_installation_provenance(&workspace)?;
-            } else {
-                let pointer = inspection.hooks_dir.join("prior.path");
-                match fs::symlink_metadata(&pointer) {
-                    Ok(_) => preflight_managed_installation_provenance(&workspace)?,
-                    Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-                    Err(source) => return Err(io_error(&pointer, source)),
-                }
             }
         }
         Err(error) => return Err(error.into()),
@@ -796,13 +873,96 @@ fn require_regular_hook_path(path: &Path, directory: bool) -> Result<(), GitInte
     }
 }
 
+fn non_redirected_directory(path: &Path, missing_ok: bool) -> Result<bool, GitInterlockError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(true),
+        Ok(_) => Err(GitInterlockError::Invalid(format!(
+            "Git interlock path must be a non-redirected directory: {}",
+            path.display()
+        ))),
+        Err(source) if source.kind() == io::ErrorKind::NotFound && missing_ok => Ok(false),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+fn provenance_record_missing(path: &Path) -> Result<bool, GitInterlockError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(false),
+        Ok(_) => Err(GitInterlockError::Invalid(format!(
+            "Git interlock provenance must be a non-redirected regular file: {}",
+            path.display()
+        ))),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+fn legacy_hook_directory_healthy(
+    hooks_dir: &Path,
+    owner: bool,
+) -> Result<Option<bool>, GitInterlockError> {
+    if !non_redirected_directory(hooks_dir, true)? {
+        return Ok(None);
+    }
+
+    let mut entries = std::collections::BTreeSet::new();
+    let mut eligible = true;
+    let mut matching_bodies = true;
+    for entry in fs::read_dir(hooks_dir).map_err(|source| io_error(hooks_dir, source))? {
+        let entry = entry.map_err(|source| io_error(hooks_dir, source))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|source| io_error(&path, source))?;
+        if !file_type.is_file() {
+            return Err(GitInterlockError::Invalid(format!(
+                "Git interlock guard must be a non-redirected regular file: {}",
+                path.display()
+            )));
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            eligible = false;
+            continue;
+        };
+        entries.insert(name.clone());
+        if name == "prior.path" || name == ".developer-disabled" || name == ".disabled" {
+            eligible = false;
+        } else if name == ".lock" {
+            continue;
+        } else if REQUIRED_HOOKS
+            .iter()
+            .any(|(required_name, _, _)| *required_name == name)
+        {
+            let body = fs::read_to_string(&path).map_err(|source| io_error(&path, source))?;
+            if body != hook_body_for(&name) {
+                matching_bodies = false;
+            }
+        } else {
+            eligible = false;
+        }
+    }
+
+    let hook_count = REQUIRED_HOOKS
+        .iter()
+        .filter(|(name, _, _)| entries.contains(*name))
+        .count();
+    let all_hooks = hook_count == REQUIRED_HOOKS.len() && matching_bodies;
+    let healthy = eligible
+        && if owner {
+            all_hooks
+        } else {
+            hook_count == 0 || all_hooks
+        };
+    Ok(Some(healthy))
+}
+
 fn inspect_repository_hooks(
     repository: &GitRepository,
     repo_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
     let workspace = WorkspacePaths::from_repo_root(repo_root);
-    let hooks_dir = workspace.git_interlock_hooks_dir();
-    require_regular_hook_path(&hooks_dir, true)?;
+    let local_hooks_dir = workspace.git_interlock_hooks_dir();
+    require_regular_hook_path(&local_hooks_dir, true)?;
     let configured_value = repository.local_config_value("core.hooksPath")?;
     let configured_hooks_path = configured_value.clone().map(PathBuf::from);
     let is_managed = configured_value
@@ -811,9 +971,22 @@ fn inspect_repository_hooks(
         .is_some_and(|value| {
             paths_equal(
                 &normalize_configured_path(repo_root, value),
-                &absolute_path_without_io(&hooks_dir),
+                &absolute_path_without_io(&local_hooks_dir),
             )
         });
+    let legacy_hooks_dir = legacy_hooks_dir(repo_root)?;
+    let inherited_legacy = legacy_hooks_dir.as_ref().is_some_and(|path| {
+        !is_managed
+            && configured_value.as_deref().is_some_and(|configured| {
+                paths_equal(
+                    &normalize_configured_path(repo_root, configured),
+                    &normalize_path(path),
+                )
+            })
+    });
+    let hooks_dir = legacy_hooks_dir
+        .filter(|_| inherited_legacy)
+        .unwrap_or(local_hooks_dir);
 
     let mut hooks = Vec::with_capacity(REQUIRED_HOOKS.len());
     for (name, _, _) in REQUIRED_HOOKS {
@@ -860,7 +1033,7 @@ fn inspect_repository_hooks(
         .is_none_or(|value| value.trim().is_empty())
     {
         GitInterlockStatus::MissingCoreHooksPath
-    } else if !is_managed && !shared_protection {
+    } else if !is_managed && !shared_protection && !inherited_legacy {
         GitInterlockStatus::UserOwnedHooksPath
     } else if !missing_hooks.is_empty() || !stale_hooks.is_empty() {
         GitInterlockStatus::MissingStaleManagedHooks
@@ -1103,12 +1276,21 @@ pub(crate) fn resolve_adopted_prior_hooks_path(
                     owner_root.display()
                 )));
         }
+        let metadata_path = owner_workspace.git_interlock_meta_path();
         for directory in [
             owner_workspace.root().to_path_buf(),
             owner_workspace.git_interlock_hooks_dir(),
         ] {
-            let metadata =
-                fs::symlink_metadata(&directory).map_err(|source| io_error(&directory, source))?;
+            let metadata = fs::symlink_metadata(&directory).map_err(|source| {
+                if source.kind() == io::ErrorKind::NotFound {
+                    GitInterlockError::Invalid(format!(
+                        "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks",
+                        metadata_path.display()
+                    ))
+                } else {
+                    io_error(&directory, source)
+                }
+            })?;
             if !metadata.file_type().is_dir() {
                 return Err(GitInterlockError::Invalid(format!(
                     "unsafe managed dispatcher directory: {}",
@@ -1116,21 +1298,37 @@ pub(crate) fn resolve_adopted_prior_hooks_path(
                 )));
             }
         }
-        let metadata_path = owner_workspace.git_interlock_meta_path();
-        let file = fs::symlink_metadata(&metadata_path)
-            .map_err(|source| io_error(&metadata_path, source))?;
+        let file = fs::symlink_metadata(&metadata_path).map_err(|source| {
+            if source.kind() == io::ErrorKind::NotFound {
+                GitInterlockError::Invalid(format!(
+                    "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks",
+                    metadata_path.display()
+                ))
+            } else {
+                io_error(&metadata_path, source)
+            }
+        })?;
         if !file.file_type().is_file() {
             return Err(GitInterlockError::Invalid(format!(
                 "unsafe Git interlock provenance file: {}",
                 metadata_path.display()
             )));
         }
-        let metadata = read_interlock_provenance(&metadata_path).map_err(|error| {
-            GitInterlockError::Invalid(format!(
-                "managed dispatcher provenance is missing or invalid at {}: {error}",
-                metadata_path.display()
-            ))
-        })?;
+        let metadata = match read_interlock_provenance(&metadata_path) {
+            Ok(metadata) => metadata,
+            Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return Err(GitInterlockError::Invalid(format!(
+                    "missing Git interlock provenance at {}; restore the original provenance before adopting or repairing managed hooks",
+                    metadata_path.display()
+                )))
+            }
+            Err(error) => {
+                return Err(GitInterlockError::Invalid(format!(
+                    "invalid Git interlock provenance at {}: {error}",
+                    metadata_path.display()
+                )))
+            }
+        };
         if !valid_provenance(
             &metadata,
             &owner_root,
@@ -1431,7 +1629,7 @@ fn absolute_path_without_io(path: &Path) -> PathBuf {
     }
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
