@@ -25,6 +25,7 @@ export function undoRedoCoverageSpecs(): UndoRedoCoverageSpec[] {
 export const UNDO_REDO_COVERAGE = {
   "cycle-covered": {
     commands: [
+      { command: "add", test: { file: "test/component/add.test.ts", name: "undoes and redoes a forced addition while preserving the file bytes" } },
       { command: "submit", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes a submitted changelist by restoring HEAD and pending state" } },
       { command: "assign", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes changelist metadata operations" } },
       { command: "stream", test: { file: "test/component/undo-redo.test.ts", name: "undoes and redoes stream switches" } },

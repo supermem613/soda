@@ -288,7 +288,7 @@ export function hashObjectWriteBatch(repoRelPaths: string[], cwd: string): strin
   for (const p of repoRelPaths) {
     assertRepoRelativePath(p);
   }
-  const r = gitBuf(["hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  const r = gitBuf(["-c", "core.longpaths=true", "hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
   if (r.status !== 0) {
     throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
   }
@@ -314,7 +314,7 @@ export async function hashObjectWriteBatchAsync(repoRelPaths: string[], cwd: str
   for (const p of repoRelPaths) {
     assertRepoRelativePath(p);
   }
-  const r = await gitBufAsync(["hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  const r = await gitBufAsync(["-c", "core.longpaths=true", "hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
   if (r.status !== 0) {
     throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
   }

@@ -194,6 +194,7 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git init` / adopt a repo | `sd init` (one-time; `sd clone` / `sd connect` adopt for you) |
 | `git status` | `sd status` |
 | `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd assign -c <cl> <f>` to group them |
+| `git add -f -- <path>` (include ignored new files) | `sd add -f <path>` (directory paths recurse; records in `default` without staging the Git index) |
 | `git commit -m "…"` | `sd submit -d "…"` |
 | `git reset HEAD^` (take back the last local commit but keep its changes) | `sd unsubmit` for the current unpublished single-parent tip; use `sd unsubmit -a [-n]` for an unpublished range |
 | `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |

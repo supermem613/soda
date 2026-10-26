@@ -11,6 +11,7 @@ export const CAPTURE_EXEMPT = new Set<string>(
 );
 
 export const CAPTURED_SAMPLES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["add", ["add", "README.md"]],
   ["abort", ["abort"]],
   ["apply", ["apply", "nonexistent.dpk"]],
   ["annotate", ["annotate", "README.md"]],
