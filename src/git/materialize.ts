@@ -3,7 +3,17 @@ import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { mainGitDir } from "./head.js";
 import { readLoose } from "./objectdb.js";
-import { catBlob, catFileFiltered, catFileFilteredAsync, hashObjectForPath, hashObjectWrite, lookupBlobAt } from "./plumbing.js";
+import {
+  assertRepoRelativePath,
+  catBlob,
+  catFileFiltered,
+  catFileFilteredAsync,
+  forEachFilteredBlob,
+  hashObjectForPath,
+  hashObjectWrite,
+  isGitAttributesPath,
+  lookupBlobAt,
+} from "./plumbing.js";
 import { pal } from "./pal.js";
 
 /**
@@ -89,6 +99,90 @@ export async function worktreeFormAsync(repoRoot: string, repoRel: string, src: 
 /** Materialize a blob whose object type was validated by a batch caller. */
 export async function worktreeFormAsyncValidatedBlob(repoRoot: string, repoRel: string, blobSha: string): Promise<Buffer> {
   return catFileFilteredAsync(blobSha, repoRel, repoRoot);
+}
+
+/** Stream checkout-form content for worktree writes while preserving entry order. */
+export async function forEachWorktreeForm<T extends { path: string; bytes: Buffer | null }>(
+  repoRoot: string,
+  entries: readonly T[],
+  consume: (entry: T, bytes: Buffer | null) => void,
+): Promise<void> {
+  for (const entry of entries) {
+    assertRepoRelativePath(entry.path);
+  }
+
+  const requests: Array<{ oid: string; path: string }> = [];
+  const attributeBoundaries: number[] = [];
+  for (const entry of entries) {
+    const isAttributePath = isGitAttributesPath(entry.path);
+    if (isAttributePath) {
+      attributeBoundaries.push(requests.length);
+    }
+    if (entry.bytes !== null) {
+      requests.push({ oid: hashObjectWrite(entry.bytes, repoRoot), path: entry.path });
+    }
+    if (isAttributePath) {
+      attributeBoundaries.push(requests.length);
+    }
+  }
+
+  let entryIndex = 0;
+  let requestIndex = 0;
+  const consumeDeletes = (): void => {
+    while (entryIndex < entries.length && entries[entryIndex]!.bytes === null) {
+      consume(entries[entryIndex]!, null);
+      entryIndex += 1;
+    }
+  };
+  const consumeFiltered = (request: { oid: string; path: string }, bytes: Buffer): void => {
+    const expected = requests[requestIndex];
+    const entry = entries[entryIndex];
+    if (
+      !expected ||
+      expected.oid !== request.oid ||
+      expected.path !== request.path ||
+      !entry ||
+      entry.bytes === null ||
+      entry.path !== request.path
+    ) {
+      throw new Error(`filtered worktree form callback order mismatch for ${request.path}`);
+    }
+    consume(entry, bytes);
+    entryIndex += 1;
+    requestIndex += 1;
+    consumeDeletes();
+  };
+  const consumeRequestSlice = async (start: number, end: number): Promise<void> => {
+    if (start === end) {
+      return;
+    }
+    if (end - start === 1) {
+      const request = requests[start]!;
+      // Hashing establishes blob type; one request keeps the existing singular fast path.
+      consumeFiltered(
+        request,
+        await worktreeFormAsyncValidatedBlob(repoRoot, request.path, request.oid),
+      );
+      return;
+    }
+    await forEachFilteredBlob(requests.slice(start, end), repoRoot, consumeFiltered);
+  };
+
+  consumeDeletes();
+  let sliceStart = 0;
+  for (const boundary of attributeBoundaries) {
+    consumeDeletes();
+    await consumeRequestSlice(sliceStart, boundary);
+    consumeDeletes();
+    sliceStart = boundary;
+  }
+  consumeDeletes();
+  await consumeRequestSlice(sliceStart, requests.length);
+  consumeDeletes();
+
+  if (entryIndex !== entries.length || requestIndex !== requests.length) {
+    throw new Error("filtered worktree form did not consume every entry");
+  }
 }
 
 /**

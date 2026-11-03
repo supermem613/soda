@@ -253,7 +253,7 @@ export function hashObjectStdin(content: Buffer, cwd: string): string {
   return r.stdout.toString("utf8").trim();
 }
 
-function assertRepoRelativePath(repoRelPath: string): void {
+export function assertRepoRelativePath(repoRelPath: string): void {
   if (
     repoRelPath === "" ||
     path.isAbsolute(repoRelPath) ||
@@ -1414,13 +1414,13 @@ export function phantomEditPathsFromStatus(cwd: string, edits: StatusV2EditMetad
  * stored blob, so a caller comparing against the working tree must read them
  * through the smudge filter instead of raw.
  *
- * Deciding this is worth one spawn because reading through the filter is not
- * batchable: `cat-file --filters` resolves the filter from the path it is given,
- * one path at a time, while the raw readers resolve many paths at once. On a
- * repo with no eol conversion, no LFS and no attribute-driven filter the smudge
- * is the identity, so the raw batched read is already correct and the caller
- * keeps it. `check-attr` answers for every path in a single invocation, so the
- * probe costs a fixed spawn rather than one per path.
+ * Deciding this is worth one spawn because `cat-file --batch --filters` can
+ * stream path-specific requests; paths unsafe for its newline/whitespace
+ * framing still use the per-file reader. On a repo with no eol conversion, no
+ * LFS and no attribute-driven filter the smudge is the identity, so the raw
+ * batched read is already correct and the caller keeps it. `check-attr` answers
+ * for every path in a single invocation, so the probe costs a fixed spawn
+ * rather than one per path.
  *
  * A path is affected when a filter or ident attribute applies, when an eol or
  * text attribute applies (git converts line endings on checkout for those), or
@@ -1793,6 +1793,311 @@ export async function catFileFilteredAsync(sha: string, repoRelPath: string, cwd
     throw new Error(`git cat-file --filters failed for ${repoRelPath}@${sha}: ${r.stderr}`);
   }
   return r.stdout;
+}
+
+async function readValidatedFilteredFallback(
+  entry: { oid: string; path: string },
+  cwd: string,
+): Promise<Buffer> {
+  const result = await gitBufAsync(["cat-file", "-t", entry.oid], { cwd });
+  if (result.status !== 0) {
+    throw new Error(`git cat-file -t failed for ${entry.oid} at ${entry.path}: ${result.stderr}`);
+  }
+  const type = result.stdout.toString("utf8").trim();
+  if (type !== "blob") {
+    throw new Error(`git cat-file --filters returned non-blob object ${entry.oid} for ${entry.path}: ${type}`);
+  }
+  return catFileFilteredAsync(entry.oid, entry.path, cwd);
+}
+
+/**
+ * Stream checkout-form blobs for path-specific requests. The batch protocol is
+ * size-framed, but Git reports stored size even under `--filters`; stream only
+ * when attributes and config prove identity output. Paths that cannot be
+ * represented safely use the validated per-file reader instead.
+ */
+export async function forEachFilteredBlob(
+  entries: readonly { oid: string; path: string }[],
+  cwd: string,
+  consume: (entry: { oid: string; path: string }, bytes: Buffer) => void,
+): Promise<void> {
+  if (entries.length === 0) {
+    return;
+  }
+  const backend = requireGitBackend();
+  for (const entry of entries) {
+    assertRepoRelativePath(entry.path);
+    if (!CONCRETE_OBJECT_ID.test(entry.oid)) {
+      throw new Error(`invalid git object id for ${entry.path}: ${entry.oid}`);
+    }
+  }
+
+  const usePerFile = backend.hasRepo?.(cwd) === true;
+  if (usePerFile) {
+    for (const entry of entries) {
+      consume(entry, await readValidatedFilteredFallback(entry, cwd));
+    }
+    return;
+  }
+
+  let group: Array<{ oid: string; path: string }> = [];
+  const flush = async (): Promise<void> => {
+    if (group.length === 0) {
+      return;
+    }
+    const current = group;
+    group = [];
+    const identity = nativeFilteredGroupIdentity(current, cwd);
+    if (identity === null) {
+      for (const entry of current) {
+        consume(entry, await readValidatedFilteredFallback(entry, cwd));
+      }
+      return;
+    }
+    let index = 0;
+    while (index < current.length) {
+      if (!identity[index]) {
+        const entry = current[index]!;
+        consume(entry, await readValidatedFilteredFallback(entry, cwd));
+        index += 1;
+        continue;
+      }
+      let end = index + 1;
+      while (end < current.length && identity[end]) {
+        end += 1;
+      }
+      await streamFilteredBlobGroup(current.slice(index, end), cwd, consume);
+      index = end;
+    }
+  };
+
+  for (const entry of entries) {
+    if (
+      isGitAttributesPath(entry.path) ||
+      entry.path.includes("\n") ||
+      entry.path.includes("\r") ||
+      /^\s/.test(entry.path)
+    ) {
+      await flush();
+      consume(entry, await readValidatedFilteredFallback(entry, cwd));
+      await flush();
+    } else {
+      group.push(entry);
+    }
+  }
+  await flush();
+}
+
+const FILTER_IDENTITY_ATTRIBUTES = [
+  "filter",
+  "ident",
+  "text",
+  "eol",
+  "working-tree-encoding",
+  "crlf",
+] as const;
+const FILTER_IDENTITY_ATTRIBUTE_SET = new Set<string>(FILTER_IDENTITY_ATTRIBUTES);
+
+/** Match the .gitattributes basename without assuming a separator style. */
+export function isGitAttributesPath(repoRelPath: string): boolean {
+  const basename = repoRelPath.split(/[\\/]/).at(-1);
+  return basename?.toLowerCase() === ".gitattributes";
+}
+
+/**
+ * Return per-request eligibility for the size-framed filtered batch protocol.
+ * Null means the metadata could not be trusted and every request must use the
+ * validated singular reader.
+ */
+function nativeFilteredGroupIdentity(
+  entries: readonly { oid: string; path: string }[],
+  cwd: string,
+): boolean[] | null {
+  const paths = [...new Set(entries.map((entry) => entry.path))];
+  try {
+    const result = git(
+      ["check-attr", "-z", "--stdin", ...FILTER_IDENTITY_ATTRIBUTES],
+      { cwd, stdin: Buffer.from(paths.map((repoRelPath) => `${repoRelPath}\0`).join(""), "utf8") },
+    );
+    if (result.status !== 0) {
+      return null;
+    }
+
+    const fields = result.stdout.split("\0");
+    if (fields.pop() !== "" || fields.length !== paths.length * FILTER_IDENTITY_ATTRIBUTES.length * 3) {
+      return null;
+    }
+    const attributesByPath = new Map<string, Map<string, string>>(
+      paths.map((repoRelPath) => [repoRelPath, new Map<string, string>()]),
+    );
+    for (let index = 0; index < fields.length; index += 3) {
+      const repoRelPath = fields[index]!;
+      const attribute = fields[index + 1]!;
+      const value = fields[index + 2]!;
+      const pathAttributes = attributesByPath.get(repoRelPath);
+      if (
+        !pathAttributes ||
+        !FILTER_IDENTITY_ATTRIBUTE_SET.has(attribute) ||
+        pathAttributes.has(attribute)
+      ) {
+        return null;
+      }
+      pathAttributes.set(attribute, value);
+    }
+    for (const pathAttributes of attributesByPath.values()) {
+      if (pathAttributes.size !== FILTER_IDENTITY_ATTRIBUTES.length) {
+        return null;
+      }
+    }
+
+    const unsetOrUnspecified = (value: string): boolean => value === "unset" || value === "unspecified";
+    let autocrlfIsIdentity: boolean | null = null;
+    return entries.map((entry) => {
+      const attributes = attributesByPath.get(entry.path);
+      if (!attributes) {
+        return false;
+      }
+      const filter = attributes.get("filter")!;
+      const ident = attributes.get("ident")!;
+      const encoding = attributes.get("working-tree-encoding")!;
+      if (![filter, ident, encoding].every(unsetOrUnspecified)) {
+        return false;
+      }
+
+      const text = attributes.get("text")!;
+      const eol = attributes.get("eol")!;
+      const crlf = attributes.get("crlf")!;
+      if (text === "unset" || eol === "lf") {
+        return true;
+      }
+      if (![text, eol, crlf].every(unsetOrUnspecified)) {
+        return false;
+      }
+
+      if (autocrlfIsIdentity === null) {
+        const config = bootstrapConfigEntry(cwd, "core.autocrlf");
+        autocrlfIsIdentity =
+          config === null || /^(?:false|no|off|0|input)$/i.test(config.value.trim());
+      }
+      return autocrlfIsIdentity;
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function streamFilteredBlobGroup(
+  entries: readonly { oid: string; path: string }[],
+  cwd: string,
+  consume: (entry: { oid: string; path: string }, bytes: Buffer) => void,
+): Promise<void> {
+  let recordIndex = 0;
+  let state: "header" | "body" | "trailer" = "header";
+  let headerParts: Buffer[] = [];
+  let headerBytes = 0;
+  let bodyParts: Buffer[] = [];
+  let bodyBytes = 0;
+  let bodySize = 0;
+
+  const processChunk = (chunk: Buffer): void => {
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (recordIndex >= entries.length) {
+        throw new Error("git cat-file --batch --filters returned trailing bytes after the final record");
+      }
+      const entry = entries[recordIndex]!;
+      if (state === "header") {
+        const newline = chunk.indexOf(0x0a, offset);
+        if (newline < 0) {
+          const fragment = chunk.subarray(offset);
+          if (fragment.length > 0) {
+            headerParts.push(fragment);
+            headerBytes += fragment.length;
+          }
+          return;
+        }
+        if (newline > offset) {
+          const fragment = chunk.subarray(offset, newline);
+          headerParts.push(fragment);
+          headerBytes += fragment.length;
+        }
+        const header = Buffer.concat(headerParts, headerBytes).toString("utf8");
+        headerParts = [];
+        headerBytes = 0;
+        offset = newline + 1;
+
+        const match = header.match(/^([0-9a-f]{40,64}) (\S+) (\d+)$/);
+        if (!match) {
+          throw new Error(`invalid git cat-file --batch --filters header for ${entry.path}: ${header}`);
+        }
+        const [, oid, type, sizeText] = match;
+        if (oid !== entry.oid) {
+          throw new Error(
+            `git cat-file --batch --filters returned oid ${oid} for ${entry.path}, expected ${entry.oid}`,
+          );
+        }
+        if (type !== "blob") {
+          throw new Error(
+            `git cat-file --batch --filters returned non-blob object ${oid} for ${entry.path}: ${type}`,
+          );
+        }
+        bodySize = Number(sizeText);
+        if (!Number.isSafeInteger(bodySize) || bodySize < 0) {
+          throw new Error(`invalid git cat-file --batch --filters size for ${entry.path}: ${sizeText}`);
+        }
+        bodyParts = [];
+        bodyBytes = 0;
+        state = bodySize === 0 ? "trailer" : "body";
+        continue;
+      }
+
+      if (state === "body") {
+        const take = Math.min(bodySize - bodyBytes, chunk.length - offset);
+        if (take > 0) {
+          bodyParts.push(chunk.subarray(offset, offset + take));
+          bodyBytes += take;
+          offset += take;
+        }
+        if (bodyBytes === bodySize) {
+          state = "trailer";
+        }
+        continue;
+      }
+
+      if (chunk[offset] !== 0x0a) {
+        throw new Error(`invalid git cat-file --batch --filters record newline for ${entry.path}`);
+      }
+      offset += 1;
+      const bytes = Buffer.concat(bodyParts, bodySize);
+      bodyParts = [];
+      bodyBytes = 0;
+      bodySize = 0;
+      state = "header";
+      recordIndex += 1;
+      consume(entry, bytes);
+    }
+  };
+  const parserState = (): string => state;
+
+  const request = Buffer.from(entries.map((entry) => `${entry.oid} ${entry.path}\n`).join(""), "utf8");
+  const result = await runGitStreamAsync(["cat-file", "--batch", "--filters"], { cwd, stdin: request }, processChunk);
+  if (result.status !== 0) {
+    throw new Error(`git cat-file --batch --filters failed: ${result.stderr}`);
+  }
+  if (parserState() === "body") {
+    throw new Error(`truncated git cat-file --batch --filters body for ${entries[recordIndex]!.path}`);
+  }
+  if (parserState() === "trailer") {
+    throw new Error(`missing git cat-file --batch --filters record newline for ${entries[recordIndex]!.path}`);
+  }
+  if (headerBytes > 0) {
+    throw new Error(`truncated git cat-file --batch --filters header for ${entries[recordIndex]!.path}`);
+  }
+  if (recordIndex !== entries.length) {
+    throw new Error(
+      `git cat-file --batch --filters returned ${recordIndex} of ${entries.length} records`,
+    );
+  }
 }
 
 /**
