@@ -9,7 +9,7 @@ import { hasConfiguredOrigin, type SdContext } from "../context.js";
 import { readHeadDirect } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { revParse, revListCount, countCommits, isAncestor } from "../git/plumbing.js";
-import { writeWorktreeFiltered } from "../git/materialize.js";
+import { forEachWorktreeForm } from "../git/materialize.js";
 import { mutateState, readPending } from "../workspace/pending.js";
 import { readStreams, currentStream, mutateStreams, reviewRef, updateStreamPrBinding } from "../workspace/streams.js";
 import { scratchIndexPath, ensureRepoLayout } from "../workspace/paths.js";
@@ -1887,33 +1887,21 @@ export async function recordMerge(
     // conflict markers, then flip viewFlushed. Each write carries its file mode so
     // an exec bit survives the merge.
     const deletedPaths = new Set<string>();
-    for (const w of merge.cleanWrites) {
+    // Keep clean writes before cache-hit writes. Cache-hit resolutions are already
+    // durable in partialTree, so their worktree sync is not the source of truth.
+    await forEachWorktreeForm(ctx.repoRoot, [...merge.cleanWrites, ...cachedWrites], (w, bytes) => {
       const abs = path.join(ctx.repoRoot, w.path);
-      if (w.bytes === null) {
+      if (bytes === null) {
         if (fs.existsSync(abs)) {
           fs.rmSync(abs);
           deletedPaths.add(w.path.split("\\").join("/"));
         }
       } else {
-        writeWorktreeFiltered(ctx.repoRoot, w.path, { bytes: w.bytes });
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, bytes);
         applyFileMode(abs, w.mode);
       }
-    }
-    // Sync the auto-applied cache-hit paths into the worktree too. The resolution
-    // is already durable in partialTree, so this write is a best-effort working-copy
-    // sync, not the source of truth for finalize.
-    for (const w of cachedWrites) {
-      const abs = path.join(ctx.repoRoot, w.path);
-      if (w.bytes === null) {
-        if (fs.existsSync(abs)) {
-          fs.rmSync(abs);
-          deletedPaths.add(w.path.split("\\").join("/"));
-        }
-      } else {
-        writeWorktreeFiltered(ctx.repoRoot, w.path, { bytes: w.bytes });
-        applyFileMode(abs, w.mode);
-      }
-    }
+    });
     pruneEmptyDirs(ctx.repoRoot, [...deletedPaths]);
     await awaitConflictBarrier(ctx.workspaceDir);
     for (const u of unresolved) {

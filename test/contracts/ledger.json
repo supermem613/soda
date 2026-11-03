@@ -1,8 +1,12 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-10-26",
-  "laneSpawns": 52,
+  "measuredOn": "2026-11-03",
+  "laneSpawns": 78,
   "files": {
+    "test/contracts/materialize/filtered-batch-parity.test.ts": {
+      "spawns": 21,
+      "pin": "native EOL/binary/filter/encoding; ordered attributes; legacy crlf; path and error bytes"
+    },
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
       "spawns": 6,
       "pin": "three production Git pickaxe cases: count changes, rename-follow limit, and path scoping"
@@ -14,6 +18,10 @@
     "test/contracts/git/filelog-line-history-contract.test.ts": {
       "spawns": 5,
       "pin": "two production Git line-history cases: moving-range limit/error plus merge and detected rename"
+    },
+    "test/contracts/materialize/reconcile-filtered-batch.test.ts": {
+      "spawns": 5,
+      "pin": "real conflicted merge; two clean LF-filtered writes; exactly one filtered batch from tiny graph"
     },
     "test/contracts/reconcile/windows-long-path-fast-forward.test.ts": {
       "spawns": 3,
