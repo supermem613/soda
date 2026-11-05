@@ -125,7 +125,7 @@ async function inProcessRun(
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) {
       delete process.env[key];
-    } else {
+    } else if (process.env[key] !== value) {
       process.env[key] = value;
     }
   }
@@ -151,7 +151,7 @@ async function inProcessRun(
     for (const [key, value] of previousValues) {
       if (value === undefined) {
         delete process.env[key];
-      } else {
+      } else if (process.env[key] !== value) {
         process.env[key] = value;
       }
     }
