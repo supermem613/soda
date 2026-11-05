@@ -1,19 +1,11 @@
 import { fs } from "../platform/hostFs.js";
-import path from "node:path";
-import { readHeadWorktreeForm } from "./reconstruct.js";
-import { formatOwnedRanges, ownedChunkRanges, unresolvedAssignments } from "./ownership.js";
-import { DEFAULT_CL, type ChunkOwnership } from "../domain/types.js";
+import { checkpointChunkViews, formatOwnedRanges } from "./ownership.js";
+import { readOwnershipResolution } from "./store.js";
+import type { PendingState } from "../domain/types.js";
 import { depotToRepoRel, depotToWorkspace } from "../domain/depotPath.js";
 
-/**
- * For a chunk-split text file, the compact worktree line ranges changelist `cl`
- * owns (e.g. "2" or "2-4,7"), shared by opened, opened -p, and status. Returns
- * null when the file has no chunk ownership so a whole-file entry renders
- * unchanged. Best-effort: a missing HEAD blob or unreadable worktree file
- * simply omits the annotation.
- */
 export function ownedChunksLabel(
-  chunkOwnership: ChunkOwnership | undefined,
+  ownership: PendingState["ownership"],
   repoRoot: string,
   depotPath: string,
   workspacePath: string,
@@ -21,52 +13,34 @@ export function ownedChunksLabel(
   type: string,
   cl: string,
 ): string | null {
-  if (action !== "edit" || type !== "text") {
+  if (action !== "edit" || type !== "text" || ownership?.[depotPath] === undefined || !fs.existsSync(workspacePath)) {
     return null;
   }
-  const assignments = chunkOwnership?.[depotPath];
-  if (!assignments || assignments.length === 0) {
-    return null;
+  const resolution = readOwnershipResolution(repoRoot, depotPath);
+  if (resolution.regions === null) {
+    return "unresolved";
   }
-  const rel = path.relative(repoRoot, workspacePath).split(path.sep).join("/");
-  const headBytes = readHeadWorktreeForm(repoRoot, rel);
-  if (headBytes === null || !fs.existsSync(workspacePath)) {
-    return null;
-  }
-  const workBytes = fs.readFileSync(workspacePath);
-  const ranges = ownedChunkRanges(headBytes, workBytes, assignments, cl, DEFAULT_CL);
-  return ranges.length > 0 ? formatOwnedRanges(ranges) : null;
+  const views = checkpointChunkViews(resolution);
+  const ranges = views.flatMap((view) => view.status === "resolved" && view.cl === cl
+    ? [{ start: view.worktreeStart, count: view.worktreeLines }] : []);
+  const unresolved = views.some((view) => view.status === "unresolved" && view.claims.some((claim) => claim.cl === cl));
+  const label = formatOwnedRanges(ranges);
+  return unresolved ? [label, "unresolved"].filter(Boolean).join(",") : label || null;
 }
 
-/**
- * Warnings for chunk assignments that no longer match any current change (the
- * user edited the chunk's content, so its signature and anchor both drifted).
- * Surfaced by opened so an agent learns the assignment fell back to default
- * rather than silently losing it.
- */
-export function unresolvedChunkWarnings(chunkOwnership: ChunkOwnership | undefined, repoRoot: string): string[] {
+export function unresolvedChunkWarnings(ownership: PendingState["ownership"], repoRoot: string): string[] {
   const out: string[] = [];
-  for (const depotPath of Object.keys(chunkOwnership ?? {})) {
-    const assignments = chunkOwnership![depotPath];
-    let abs: string;
-    try {
-      abs = depotToWorkspace(depotPath, repoRoot);
-    } catch {
+  for (const depotPath of Object.keys(ownership ?? {})) {
+    const abs = depotToWorkspace(depotPath, repoRoot);
+    if (!fs.existsSync(abs)) {
+      out.push(`soda: ownership for ${depotToRepoRel(depotPath)} is retained, but its working file is missing.`);
       continue;
     }
-    const rel = path.relative(repoRoot, abs).split(path.sep).join("/");
-    const headBytes = readHeadWorktreeForm(repoRoot, rel);
-    if (headBytes === null || !fs.existsSync(abs)) {
-      continue;
-    }
-    const workBytes = fs.readFileSync(abs);
-    const unresolved = unresolvedAssignments(headBytes, workBytes, assignments);
-    if (unresolved.length > 0) {
-      const cls = [...new Set(unresolved.map((a) => a.cl))].join(", ");
-      out.push(
-        `soda: chunk assignment(s) for ${depotToRepoRel(depotPath)} no longer match any change ` +
-          `(${cls}); those chunks fell back to default. Reassign with sd chunk.`,
-      );
+    const resolution = readOwnershipResolution(repoRoot, depotPath);
+    if (resolution.status === "unresolved") {
+      const cls = [...new Set(resolution.diagnostics.flatMap((diagnostic) => diagnostic.claims.map((claim) => claim.cl)))];
+      out.push(`soda: ownership for ${resolution.path} is unresolved (${cls.join(", ")}). `
+        + "Inspect the full-file diff, then explicitly assign a complete region or the whole file.");
     }
   }
   return out;

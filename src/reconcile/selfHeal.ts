@@ -6,8 +6,10 @@ import { readHeadDirect } from "../git/head.js";
 import { readPending, mutatePendingIfChanged, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
 import { isLockHeld, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { submitAtomicDir } from "../workspace/paths.js";
-import { dropAssignments } from "../chunks/ownership.js";
 import type { OpenedFile, PendingState } from "../domain/types.js";
+import type { OwnershipCheckpoint } from "../chunks/checkpoint.js";
+import { worktreeForm } from "../git/materialize.js";
+import { SodaError } from "../errors.js";
 
 export interface StaleOpenedRecord {
   clName: string;
@@ -94,7 +96,9 @@ export async function repairSidecarOpened(
         if (!isInsideRepoWorkspace(f.workspacePath, workspaceDir)) {
           return true;
         }
-        dropAssignments(state.chunkOwnership, f.depotPath, clName);
+        if (state.ownership?.[f.depotPath] !== undefined) {
+          return true;
+        }
         result.removed.push(toSidecarOpenedRecord(clName, f));
         return false;
       });
@@ -172,7 +176,9 @@ export async function auditStaleOpened(
       }
       const headBlobSha = headBlobs.get(rel) ?? null;
       const record = toStaleOpenedRecord(clName, f);
-      if (isConsumedByHead(f, rel, headBlobSha, repoRoot)) {
+      const checkpoint = state.ownership?.[f.depotPath];
+      if (checkpoint === undefined ? isConsumedByHead(f, rel, headBlobSha, repoRoot)
+        : isCheckpointConsumed(f, checkpoint, rel, headBlobSha, repoRoot)) {
         safe.push(record);
       } else {
         unsafe.push(record);
@@ -237,11 +243,13 @@ export async function repairStaleOpened(
           return true;
         }
         const headBlobSha = headBlobs.get(rel) ?? null;
-        if (!isConsumedByHead(f, rel, headBlobSha, repoRoot)) {
+        const checkpoint = state.ownership?.[f.depotPath];
+        const consumed = checkpoint === undefined ? isConsumedByHead(f, rel, headBlobSha, repoRoot)
+          : isCheckpointConsumed(f, checkpoint, rel, headBlobSha, repoRoot);
+        if (!consumed) {
           retained.push(toStaleOpenedRecord(clName, f));
           return true;
         }
-        dropAssignments(state.chunkOwnership, f.depotPath, clName);
         result.removed.push(toStaleOpenedRecord(clName, f));
         return false;
       });
@@ -255,6 +263,26 @@ export async function repairStaleOpened(
       for (const rec of retained) {
         result.retained.push(rec);
       }
+    }
+    for (const removed of result.removed) {
+      const file = { workspacePath: removed.workspacePath, action: removed.action, type: "text" };
+      const checkpoint = state.ownership?.[removed.depotPath];
+      const rel = rels.get(removed.workspacePath);
+      if (checkpoint !== undefined && (rel === undefined ||
+        !isCheckpointConsumed(file, checkpoint, rel, headBlobs.get(rel) ?? null, repoRoot))) {
+        throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: "Work changed before consumed ownership cleanup." });
+      }
+    }
+    if (readHeadDirect(repoRoot).sha !== headSha) {
+      throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: "HEAD changed before consumed ownership cleanup." });
+    }
+    for (const removed of result.removed) {
+      if (state.ownership !== undefined) {
+        delete state.ownership[removed.depotPath];
+      }
+    }
+    if (state.ownership !== undefined && Object.keys(state.ownership).length === 0) {
+      delete state.ownership;
     }
     pruneEmptyNamedChangelists(state);
     return changed || Object.keys(state.changelists).length !== beforeClCount;
@@ -321,6 +349,22 @@ function isConsumedByHead(
     }
   }
   return worktreeBlob(f.workspacePath, rel, repoRoot) === headBlobSha;
+}
+
+function isCheckpointConsumed(
+  file: Pick<OpenedFile, "workspacePath" | "action" | "type">,
+  checkpoint: OwnershipCheckpoint,
+  rel: string,
+  headBlob: string | null,
+  repoRoot: string,
+): boolean {
+  if (checkpoint.kind !== "text" || file.action !== "edit" || file.type !== "text" || headBlob === null ||
+    checkpoint.baseIdentity.blob === headBlob || !isRegularFile(file.workspacePath)) {
+    return false;
+  }
+  const postImage = Buffer.from(checkpoint.work, "base64");
+  return fs.readFileSync(file.workspacePath).equals(postImage) &&
+    worktreeForm(repoRoot, rel, { blobSha: headBlob }).equals(postImage);
 }
 
 function worktreeBlob(absPath: string, rel: string, repoRoot: string): string {

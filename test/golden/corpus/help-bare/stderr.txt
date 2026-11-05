@@ -224,7 +224,8 @@ Commands:
     Inspect, export, or import the local journal operation history.
 
   - recovery [options] [op]
-    Inspect, export, import, or repair soda recovery state.
+    Inspect, export, import, repair stale checkout metadata, or adopt interrupted ownership
+    metadata.
 
   - repair [options]
     Preview or execute a safe default-stream repair transaction.

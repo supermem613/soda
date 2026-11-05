@@ -14,6 +14,27 @@ command writes to stdout is one JSON envelope.
 Companion docs: [`PRINCIPLES.md`](./PRINCIPLES.md) (engineering charter),
 [`DIFF.md`](./DIFF.md) (the one deliberately flat render stream).
 
+### Ownership diagnostics
+
+`OWNERSHIP_UNRESOLVED` preserves prior claims and evidence. It does not mean
+those changes now belong to `default`. Inspect the full union or follow the
+response's explicit complete-selection repair. `OWNERSHIP_CHANGED` refuses a
+prepared source that changed before publication. `OWNERSHIP_RECOVERY_REQUIRED`
+retains an unfinished operation for inspection and recorded-command replay.
+
+`sd recovery scan` includes `ownershipOperations` with the operation ID,
+worktree, command, ordered arguments, resume command and adoption command.
+A successful `submit` or merge record can include `cleanupError`: its `commit`
+is durable, but index or metadata cleanup is incomplete. Keep the custody
+records and retry cleanup. `continue` refuses to publish or finish a sidequest
+until that cleanup succeeds.
+
+Shared-file shelf restoration reports `OWNERSHIP_UNRESOLVED` for overlapping
+regions or edit anchors, including with `-f`. It retains the archive and all live
+owners. An interrupted restore can report `OWNERSHIP_RECOVERY_REQUIRED` with
+the recorded `shelf` command and arguments. Retry that request. The archive is
+consumed only after work and ownership publication are verified.
+
 ---
 
 ## 1. The envelope

@@ -1,4 +1,5 @@
 import { pal } from "./pal.js";
+import type { GitResult } from "./plumbing.js";
 
 const NULL_OID = "0000000000000000000000000000000000000000";
 
@@ -11,6 +12,19 @@ function indexRefreshBackoffMs(attempt: number): number {
 
 function sleepForContention(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const INDEX_REFRESH_ATTEMPTS = 6;
+
+export async function retryIndexWrite(write: () => GitResult): Promise<GitResult> {
+  let result: GitResult;
+  for (let attempt = 0; ; attempt += 1) {
+    result = write();
+    if (result.status === 0 || attempt === INDEX_REFRESH_ATTEMPTS - 1) {
+      return result;
+    }
+    await sleepForContention(indexRefreshBackoffMs(attempt));
+  }
 }
 
 /**
@@ -88,20 +102,12 @@ export async function refreshUserIndexFromCommit(repoRoot: string, commit: strin
   }
   const indexInfo = `${lines.join("\n")}\n`;
 
-  const attempts = 6;
-  let lastStderr = "";
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const r = pal.index.updateIndexInfo(indexInfo, { cwd: repoRoot });
-    if (r.status === 0) {
-      return;
-    }
-    lastStderr = r.stderr.trim();
-    if (attempt < attempts - 1) {
-      await sleepForContention(indexRefreshBackoffMs(attempt));
-    }
+  const result = await retryIndexWrite(() => pal.index.updateIndexInfo(indexInfo, { cwd: repoRoot }));
+  if (result.status === 0) {
+    return;
   }
   process.stderr.write(
-    `soda: warning: could not refresh the git index for path(s) after ${attempts} attempts: ` +
-      `${lastStderr || "unknown error"}. Run 'git reset -- ${paths.join(" ")}' to clear any stale index entry.\n`,
+    `soda: warning: could not refresh the git index for path(s) after ${INDEX_REFRESH_ATTEMPTS} attempts: ` +
+      `${result.stderr.trim() || "unknown error"}. Run 'git reset -- ${paths.join(" ")}' to clear any stale index entry.\n`,
   );
 }

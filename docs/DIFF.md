@@ -28,6 +28,32 @@ once. `sd diff` renders the textual change; `sd chunks` reports the ownership;
 `sd chunk` moves a chunk between CLs. The visualizer renders diff + ownership
 together and lets the user reassign chunks.
 
+### Safety checks for split files
+
+If a stored chunk claim no longer matches the current HEAD/worktree diff,
+Soda refuses `submit`, `revert`, `pack`, `shelf save`, and `materialize` for
+that file. The command exits 1 with `detail.code: "OWNERSHIP_UNRESOLVED"`;
+the operation journal records the same error code. Revert checks all selected
+files before restoring any file. Pack and shelf save check before publishing
+an archive. A failed check preserves the current file bytes and chunk claims.
+An already-submitted retry receipt remains a valid success.
+
+Keep a copy of the current file and inspect `sd diff <path>`. If one CL must
+own **all edits in that file**, explicitly use `sd assign -c <cl> <path>`.
+This also takes edits from sibling CLs and `default`. Do not use it as a
+partial-range repair.
+
+Range assignment, including the live review action, requires an existing text
+edit. Binary files, symlinks, and whole-file actions such as adds or deletes
+are rejected with `detail.code: "CHUNK_UNSUPPORTED_FILE"`. Use whole-file
+ownership for supported whole-file changes. Soda cannot round-trip symlinks.
+
+These are containment checks, not a new ownership model. Read-only diff,
+opened, and chunk views still use the current matcher and can show a stale
+claim's edit under `default`. That display does not authorize publication or
+revert. Re-edit, split/merge, and duplicate-content ownership continuity remain
+separate limitations.
+
 ---
 
 ## Canonical change-bundle record
@@ -281,19 +307,30 @@ and have no sub-file chunks — represent those at file granularity from `sd dif
 pass back to `sd chunk` (see below). For a pure deletion (`worktreeLines = 0`),
 target the single line where the deletion sits: `worktreeStart-worktreeStart`.
 
-Ownership is **content-anchored**: a chunk keeps its CL even when edits
-elsewhere in the file shift its line numbers. `headStart`/`headLines` are the
-stable anchor; the engine rebinds by content signature when positions drift.
-`sd chunks` always reports the *current* worktree coordinates, so the
-visualizer never has to track this itself.
+Ownership uses persisted **regions**, not display hunk boundaries or content
+signatures. Regions keep their owners through line shifts and unambiguous
+re-edits. One displayed hunk can contain several owner regions. `sd chunks`
+reports their current worktree coordinates.
 
-When there are no chunk assignments, all changed chunks belong to the file's
-whole-file changelist. For a split file, changed chunks without a matching live
-assignment use `default`, keeping them discoverable after default submission
-even when named pending records remain; unchanged live assignments keep their
-original owner. The `sd diff` bundle's chunk records follow the same rule.
-Read inspection preserves source bytes and does not automatically repair
-historical metadata.
+Before a file is split, its whole-file changelist owns its edits. The first
+region assignment preserves that ownership for the other edits. In a split
+file, new edits in pristine text or at an owner boundary belong to `default`.
+An edit strictly inside one known owner region keeps that owner. Ambiguous
+correspondences retain the prior claims and evidence. They do not become
+`default` because attribution failed. Scoped writes refuse unresolved ownership;
+full-file inspection remains available. Reads change neither bytes nor stored
+checkpoints.
+
+`sd shelf restore` can restore one changelist's saved regions into a file that
+still has sibling or default edits. It transports the shelf from its saved base
+to current HEAD, then composes non-overlapping owner regions. It refuses shared
+spans or edit anchors with `OWNERSHIP_UNRESOLVED` before writes or conflict
+markers. `-f` cannot replace sibling/default regions. The shelf remains available
+until the restored bytes and ownership are verified. Retry an interrupted restore
+with the same shelf ID, target changelist and options.
+Projected archive facets declare blob form in `BlobFormChangedPaths` provenance.
+Restore applies checkout filters to those facets once. It preserves raw
+worktree facets without another filter pass.
 
 ---
 
@@ -304,9 +341,10 @@ sd chunk -c <cl> <file>:<a>-<b>   # assign the chunk(s) in worktree lines a..b t
 sd chunk -d <file>:<a>-<b>        # unassign those chunk(s) back to default
 ```
 
-- The range selects **whole chunks**: any change chunk whose worktree lines
-  intersect `a..b` is assigned in full. soda never splits a chunk, so a sloppy
-  range that grazes a chunk still moves the whole chunk.
+- The range selects **whole ownership regions**, not a whole display hunk.
+  Existing owner boundaries remain separate when adjacent edits share a hunk.
+  An unresolved component needs an explicit complete selection; the refusal
+  reports that selection and the claims it replaces.
 - Assigning to a named CL opens the file in that CL while leaving its other
   chunks where they were. A file can be open in `default` and several named CLs
   simultaneously.
@@ -317,6 +355,16 @@ There is intentionally **no glob form** of `sd chunk`: a line range is
 inherently per-file. It requires one concrete repo file and rejects selectors
 such as `.`, `...`, `dir/...`, `*`, and `?`. The visualizer always issues one
 `sd chunk` per file.
+
+### Storage and upgrade
+
+Normal commands read and write only `pending.json` version 3. Older pending
+state requires `sd doctor fix`: it verifies a raw backup, retains changelist
+headers and protection, and resets old ownership to `default`. It does not infer
+old labels. Worktree bytes, the Git index and history are not rewritten.
+Carry custody uses version 2 and has the same explicit doctor-only migration.
+Do not run an older Soda writer against upgraded state. A backup can restore
+captured state; a version number cannot prevent an old executable from writing it.
 
 ---
 

@@ -1,7 +1,7 @@
 import { ResultSet } from "../domain/ResultSet.js";
 import { runCommand } from "../runtime.js";
 import { ensureChangelist, mutatePending, readPending } from "../workspace/pending.js";
-import { dropAllAssignmentsForCl } from "../chunks/ownership.js";
+import { checkpointChangelists } from "../chunks/ownership.js";
 import { SodaError, invalidPendingClName } from "../errors.js";
 import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { SdGlobalOpts } from "../domain/types.js";
@@ -143,23 +143,26 @@ async function deleteChange(workspaceDir: string, wtName: string, cl: string): P
   if (cl === DEFAULT_CL) {
     throw new SodaError({ sdMessage: "Default change can't be deleted." });
   }
-  const pending = readPending(workspaceDir, wtName);
-  const target = pending.changelists[cl];
-  if (!target) {
-    throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
-  }
-  if (target.files && target.files.length > 0) {
-    const n = target.files.length;
-    throw new SodaError({
-      sdMessage: `Change ${cl} has ${n} opened file(s) associated with it and can't be deleted.`,
-      hint: `Run 'sd revert -c ${cl} ...' to release the files first.`,
-    });
-  }
   await mutatePending(workspaceDir, wtName, (state) => {
+    const target = state.changelists[cl];
+    if (!target) {
+      throw new SodaError({ sdMessage: `Change ${cl} unknown.` });
+    }
+    if (target.files && target.files.length > 0) {
+      const n = target.files.length;
+      throw new SodaError({
+        sdMessage: `Change ${cl} has ${n} opened file(s) associated with it and can't be deleted.`,
+        hint: `Run 'sd revert -c ${cl} ...' to release the files first.`,
+      });
+    }
+    if (Object.values(state.ownership ?? {}).some((checkpoint) => checkpointChangelists(checkpoint).has(cl))) {
+      throw new SodaError({
+        code: "OWNERSHIP_UNRESOLVED",
+        sdMessage: `Change ${cl} still has ownership claims and can't be deleted.`,
+        hint: "Resolve or explicitly reassign its file ownership first.",
+      });
+    }
     delete state.changelists[cl];
-    // Defensive: clear any chunk assignments naming this CL so deletion can
-    // never leave ownership pointing at a gone changelist.
-    dropAllAssignmentsForCl(state.chunkOwnership, cl);
   });
   const rs = new ResultSet("change");
   rs.addRecord(

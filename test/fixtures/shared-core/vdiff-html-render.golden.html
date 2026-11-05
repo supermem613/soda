@@ -2049,6 +2049,45 @@ function parseDiffRows(diff){
   return rows;
 }
 
+function ownershipRegionsForRow(fileRecord,line){
+  var file=String(fileRecord&&fileRecord.path||'');
+  var scopedCl=fileRecord&&typeof fileRecord.cl==='string'&&fileRecord.cl
+    ? String(fileRecord.cl):null;
+  return data.filter(function(record){
+    if(!record||record.kind!=='chunk'||String(record.path||'')!==file)return false;
+    if(scopedCl&&record.displayRanges===undefined&&
+      ((typeof record.regionRef==='string'&&record.regionRef)||
+       (typeof record.sourceToken==='string'&&record.sourceToken)))return false;
+    var range=record;
+    if(scopedCl&&record.displayRanges!==undefined){
+      var ranges=record.displayRanges;
+      if(!ranges||typeof ranges!=='object'||Array.isArray(ranges)||!Object.prototype.hasOwnProperty.call(ranges,scopedCl)){
+        return false;
+      }
+      range=ranges[scopedCl];
+      if(!range||typeof range!=='object'||Array.isArray(range))return false;
+    }
+    var start=Number(range.worktreeStart),count=Number(range.worktreeLines);
+    if(!isFinite(start)||!isFinite(count)||start<1||count<0)return false;
+    return count===0?line===start:line>=start&&line<start+count;
+  });
+}
+
+function setOwnershipRegionData(row,fileRecord,line){
+  if(fileRecord&&typeof fileRecord.cl==='string')row.setAttribute('data-display-cl',fileRecord.cl);
+  var regions=ownershipRegionsForRow(fileRecord,line);
+  row.setAttribute('data-ownership-region-count',String(regions.length));
+  if(regions.length===1&&typeof regions[0].regionRef==='string'&&regions[0].regionRef&&
+    typeof regions[0].sourceToken==='string'&&regions[0].sourceToken){
+    row.setAttribute('data-region-ref',regions[0].regionRef);
+    row.setAttribute('data-source-token',regions[0].sourceToken);
+    row.setAttribute('data-region-status',String(regions[0].status||'unknown'));
+    row.setAttribute('data-region-owner',regions[0].cl==null?'unknown':String(regions[0].cl||'default'));
+  }else if(regions.length>1){
+    row.setAttribute('data-ownership-region-ambiguous','true');
+  }
+}
+
 var CONTEXT_RADIUS=10;
 
 function appendRows(tbl,rows,f,lang,blameData){
@@ -2132,6 +2171,7 @@ function buildRow(row,f,lang,group,showBlame,blameEntry,blockSpan,isLead){
     tr.setAttribute('data-file',String(f.path));
     tr.setAttribute('data-cl',String(f.cl||'default'));
     tr.setAttribute('data-work-line',workLine);
+    setOwnershipRegionData(tr,f,Number(workLine));
     // Keep data-line for navigate targets and note anchors.
     tr.setAttribute('data-line',workLine);
   }
@@ -2328,6 +2368,7 @@ function buildSplitRow(pair,f,lang,group){
     tr.setAttribute('data-file',String(f.path));
     tr.setAttribute('data-cl',String(f.cl||'default'));
     tr.setAttribute('data-work-line',workLine);
+    setOwnershipRegionData(tr,f,Number(workLine));
     tr.setAttribute('data-line',workLine);
   }
   appendSplitHalf(tr,pair.left,pair.kind==='chg'?'del':'ctx',f,lang);
@@ -2795,9 +2836,8 @@ document.addEventListener('contextmenu',function(e){
   e.preventDefault();
   var fp=tr.getAttribute('data-file');
   var cl=tr.getAttribute('data-cl');
-  var workLine=tr.getAttribute('data-work-line')||'1';
   showCommandMenu(e,[
-    {label:'Move to CL',submenu:moveChunkClItems(fp,workLine)},
+    {label:'Move to CL',submenu:moveChunkClItems(fp,ownershipRegionsForContextRow(tr))},
     null,
     {label:'Revert file',run:function(){revertFiles([String(fp)],revertCommand(cl,fp));}},
     {label:'Copy sd revert',cmd:'sd revert '+fp}
@@ -2821,12 +2861,59 @@ function moveFileClItems(selection){
   return items;
 }
 
-function moveChunkClItems(fp,line){
-  var items=clChoices().map(function(cl){
-    return {label:cl,run:function(){moveChunkToCl(fp,line,cl);}};
+function ownershipRegionsForContextRow(row){
+  var fp=row.getAttribute('data-file')||'';
+  var regionRef=row.getAttribute('data-region-ref')||'';
+  var sourceToken=row.getAttribute('data-source-token')||'';
+  var fileRecord={path:fp};
+  var displayCl=row.getAttribute('data-display-cl');
+  if(displayCl!==null)fileRecord.cl=displayCl;
+  var regions=ownershipRegionsForRow(fileRecord,Number(row.getAttribute('data-work-line')||'1'));
+  if(regionRef&&sourceToken){
+    return regions.filter(function(record){
+      return record.regionRef===regionRef&&record.sourceToken===sourceToken;
+    });
+  }
+  return regions;
+}
+
+function isSourceBoundRegion(region){
+  return !!(region&&typeof region.regionRef==='string'&&region.regionRef&&
+    typeof region.sourceToken==='string'&&region.sourceToken);
+}
+
+function regionMenuLabel(region){
+  var status=String(region.status||'unknown');
+  var owner=region.cl==null?'unknown owner':'owner '+String(region.cl||'default');
+  return 'Region '+String(region.regionRef)+' ('+status+', '+owner+')';
+}
+
+function moveChunkClItems(fp,regions){
+  if(!regions.length||regions.some(function(region){return !isSourceBoundRegion(region);})){
+    return [{label:'Ownership region unavailable; refresh this diff',run:function(){
+      toast('A full source-bound region is required; refresh this diff before moving ownership');
+    }}];
+  }
+  var choices=clChoices();
+  if(regions.length===1){
+    var region=regions[0];
+    var items=choices.map(function(cl){
+      return {label:cl,run:function(){moveChunkToCl(fp,cl,region);}};
+    });
+    items.push(null,{label:'New…',run:function(){moveChunkToNewCl(fp,region);}});
+    return items;
+  }
+  var separate=[];
+  regions.forEach(function(region){
+    var label=regionMenuLabel(region);
+    for(var i=0;i<choices.length;i++){
+      (function(cl){
+        separate.push({label:label+' → '+cl,run:function(){moveChunkToCl(fp,cl,region);}});
+      })(choices[i]);
+    }
+    separate.push(null,{label:label+' → New…',run:function(){moveChunkToNewCl(fp,region);}});
   });
-  items.push(null,{label:'New…',run:function(){moveChunkToNewCl(fp,line);}});
-  return items;
+  return separate;
 }
 
 function moveFilesToNewCl(selection){
@@ -2845,18 +2932,21 @@ function moveFilesToCl(selection,cl){
   }
 }
 
-function moveChunkToNewCl(fp,line){
+function moveChunkToNewCl(fp,region){
   var cl=promptForCl();
   if(!cl)return;
-  moveChunkToCl(fp,line,cl);
+  moveChunkToCl(fp,cl,region);
 }
 
-function moveChunkToCl(fp,line,cl){
-  if(!cl)return;
+function moveChunkToCl(fp,cl,region){
+  if(!cl||!isSourceBoundRegion(region))return;
   if(liveActionUrl){
-    executeAction({action:'chunk',cl:cl,file:String(fp),line:Number(line)});
+    executeAction({
+      action:'chunk',cl:cl,file:String(fp),
+      regionRef:String(region.regionRef),sourceToken:String(region.sourceToken)
+    });
   }else{
-    var spec=q(String(fp)+':'+line+'-'+line);
+    var spec=q(String(fp)+':@'+String(region.regionRef));
     copyGenerated(cl==='default'?'sd chunk -d '+spec:'sd chunk -c '+q(cl)+' '+spec);
   }
 }

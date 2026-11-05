@@ -90,13 +90,14 @@ test("safeRelease rethrows an unexpected release failure so a real stale lock is
   );
 });
 
-for (const mode of ["exclusive", "shared"] as const) {
-  test(`${mode} unsubmit guard heartbeat survives a blocked main thread`, async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-long-submit-"));
-    const workspaceDir = path.join(root, "workspace");
-    const contenderResult = path.join(root, "contender.json");
-    try {
-      await withUnsubmitGuard(workspaceDir, async () => {
+test("exclusive and shared unsubmit guard heartbeats survive a blocked main thread", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-long-submit-"));
+  const workspaceDir = path.join(root, "workspace");
+  const contenderResult = path.join(root, "contender.json");
+  try {
+    // Independent workspaces can share the same blocked-thread observation.
+    await withUnsubmitGuard(path.join(workspaceDir, "exclusive"), async () => {
+      await withUnsubmitGuard(path.join(workspaceDir, "shared"), async () => {
         // Journal event 6a6d618b-5688-4098-aea3-acefae3316dc records a valid
         // submit that ran for 1,189,461 ms while synchronous undo snapshot work
         // blocked the main event loop. The contender polls for either a heartbeat
@@ -112,8 +113,10 @@ for (const mode of ["exclusive", "shared"] as const) {
               "import fs from 'node:fs';",
               "import path from 'node:path';",
               "const { withUnsubmitGuard } = await import(process.argv[1]);",
-              "const guard = path.join(process.argv[2], 'unsubmit-guard');",
-              "const marker = process.argv[5] === 'shared'",
+              "const results = await Promise.all(['exclusive', 'shared'].map(async (mode) => {",
+              "const workspaceDir = path.join(process.argv[2], mode);",
+              "const guard = path.join(workspaceDir, 'unsubmit-guard');",
+              "const marker = mode === 'shared'",
               "  ? path.join(guard, 'readers', fs.readdirSync(path.join(guard, 'readers'))[0], '.lock.lock')",
               "  : path.join(guard, '.lock.lock');",
               "const staleMs = Number(process.argv[4]);",
@@ -129,40 +132,45 @@ for (const mode of ["exclusive", "shared"] as const) {
               "let code = null;",
               "let message = null;",
               "try {",
-              "  await withUnsubmitGuard(process.argv[2], async () => { entered = true; });",
+              "  await withUnsubmitGuard(workspaceDir, async () => { entered = true; });",
               "} catch (err) {",
               "  code = err?.code ?? null;",
               "  message = err?.sdMessage ?? null;",
               "}",
-              "fs.writeFileSync(process.argv[3], JSON.stringify({ entered, code, message, heartbeatAdvanced }));",
+              "return { mode, entered, code, message, heartbeatAdvanced };",
+              "}));",
+              "fs.writeFileSync(process.argv[3], JSON.stringify(results));",
             ].join("\n"),
             carryJournalModule,
             workspaceDir,
             contenderResult,
             String(LOCK_STALE_MS),
-            mode,
           ],
           process.cwd(),
         );
         assert.equal(contender.status, 0, contender.stderr);
-      }, mode);
-      const result = /* SAFETY: asserted as the fixture result. */ JSON.parse(fs.readFileSync(contenderResult, "utf8")) as {
-        entered: boolean;
-        code: string | null;
-        message: string | null;
-        heartbeatAdvanced: boolean;
-      };
-      assert.deepEqual(result, {
-        entered: false,
-        code: "ELOCKED",
-        message: "soda: this repository is busy with another sd operation.",
-        heartbeatAdvanced: true,
-      });
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
+      }, "shared");
+    }, "exclusive");
+    const result = /* SAFETY: asserted as the fixture result. */ JSON.parse(fs.readFileSync(contenderResult, "utf8")) as {
+      mode: string;
+      entered: boolean;
+      code: string | null;
+      message: string | null;
+      heartbeatAdvanced: boolean;
+    }[];
+    assert.deepEqual(result, ["exclusive", "shared"].map((mode) => ({
+      mode,
+      entered: false,
+      code: "ELOCKED",
+      message: "soda: this repository is busy with another sd operation.",
+      heartbeatAdvanced: true,
+    })));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
+for (const mode of ["exclusive", "shared"] as const) {
   test(`${mode} unsubmit guard recovers through the normal stale window after its owner exits`, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsubmit-guard-crash-recovery-"));
     const workspaceDir = path.join(root, "workspace");

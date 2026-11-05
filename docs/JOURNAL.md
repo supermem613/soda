@@ -198,6 +198,26 @@ elapsed-time, RSS, and truncation fields. It is not part of `npm test`.
 
 ## Public commands
 
+### Ownership custody
+
+Pending version 3 snapshots include owner regions, exact checkpoint images,
+retained evidence references and any prepared ownership transition. Undo/redo
+restores these with the changelist memberships, not just displayed diff hunks.
+Incompatible historical pending or carry formats are refused before restoration,
+not implicitly migrated. Ordinary reads do not migrate them.
+
+A pending transition holds a source-bound mutation through work, ref/index and
+metadata publication. A pull instead uses its carry journal as its sole custody
+record. The carry snapshot and prepared frames are evidence roots for state
+export/import and verified migration backups. Keep both records if damaged
+state contains both; one operation cannot consume the other's transition.
+
+`sd recovery scan` lists unfinished ownership operations with their operation
+ID, recorded command/arguments, resume command and explicit adoption command.
+A committed submit or merge can report `cleanupError` while retaining custody.
+Retry cleanup rather than create another commit. Merge custody remains until
+the selected index and ownership metadata are durable.
+
 - `sd history` — stream-first history view.
 - `sd journal` — inspect the local journal and query events.
 - `sd undo <event-id>` / `sd redo <event-id>` — replay snapshot-backed recovery

@@ -35,6 +35,12 @@ interface VdiffFileContext {
   [key: string]: JsonValue | undefined;
 }
 
+export interface VdiffChunkDisplayRange {
+  worktreeStart: number;
+  worktreeLines: number;
+  [key: string]: JsonValue | undefined;
+}
+
 export interface VdiffFileRecord {
   kind: "file";
   path?: string;
@@ -69,7 +75,13 @@ export interface VdiffChunkRecord {
   worktreeLines: number;
   headStart: number;
   headLines: number;
-  cl: string;
+  regionId?: string;
+  regionRef?: string;
+  sourceToken?: string;
+  status?: "resolved" | "unresolved";
+  claims?: Array<{ id: string; cl: string }>;
+  displayRanges?: Record<string, VdiffChunkDisplayRange>;
+  cl: string | null;
   [key: string]: JsonValue | undefined;
 }
 

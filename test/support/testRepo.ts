@@ -19,6 +19,7 @@ import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { runCheck } from "../../src/platform/proc.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import type { PendingState, SdGlobalOpts } from "../../src/domain/types.js";
 import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
 
@@ -81,7 +82,7 @@ async function inProcessRun(
   args: string[],
   home: string,
   env: NodeJS.ProcessEnv,
-  cliOverrides: JsonObject = {},
+  cliOverrides: JsonObject | Partial<SdGlobalOpts> = {},
 ): Promise<RunResult> {
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
@@ -125,7 +126,7 @@ async function inProcessRun(
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) {
       delete process.env[key];
-    } else {
+    } else if (process.env[key] !== value) {
       process.env[key] = value;
     }
   }
@@ -151,7 +152,7 @@ async function inProcessRun(
     for (const [key, value] of previousValues) {
       if (value === undefined) {
         delete process.env[key];
-      } else {
+      } else if (process.env[key] !== value) {
         process.env[key] = value;
       }
     }
@@ -187,7 +188,7 @@ export interface RunOptions {
 export interface CliHarnessOptions extends RunOptions {
   cwd?: string;
   skipJournalContract?: boolean;
-  cliOverrides?: JsonObject;
+  cliOverrides?: JsonObject | Partial<SdGlobalOpts>;
 }
 
 export interface TestRepoOptions {
@@ -335,6 +336,17 @@ export class TestRepo {
     };
   }
 
+  private envOverrides(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    return {
+      HOME: this.home,
+      USERPROFILE: this.home,
+      LOCALAPPDATA: path.join(this.home, "AppData", "Local"),
+      GIT_CONFIG_GLOBAL: path.join(this.home, ".gitconfig-empty"),
+      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+      ...(extra ?? {}),
+    };
+  }
+
   /** Run a git command in the test repo via the in-memory backend. */
   runGit(args: string[], opts: RunOptions = {}): RunResult {
     return this.runGitIn(this.cwd, args, opts);
@@ -356,7 +368,7 @@ export class TestRepo {
   async runCliHarness(args: string[], opts: CliHarnessOptions = {}): Promise<RunResult> {
     const cwd = opts.cwd ?? this.cwd;
     await this.ensureAutoInit(cwd, firstCommand(args));
-    const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv), opts.cliOverrides ?? {});
+    const result = await inProcessRun(cwd, args, this.home, this.envOverrides(opts.extraEnv), opts.cliOverrides ?? {});
     if (!opts.skipJournalContract) {
       this.assertJournalContract(args, result, cwd);
     }
@@ -399,7 +411,7 @@ export class TestRepo {
     }
 
     await this.ensureAutoInit(cwd, command);
-    const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv));
+    const result = await inProcessRun(cwd, args, this.home, this.envOverrides(opts.extraEnv));
     this.assertJournalContract(args, result, cwd);
     return result;
   }
@@ -581,7 +593,7 @@ export class TestRepo {
   /**
    * Read pending.json directly (bypasses locks). For inspection only.
    */
-  readPending(): { version: 2; changelists: Record<string, { description: string; files: Array<{ workspacePath: string; depotPath: string; action: string; type: string; haveRev: string; openedAt: string }>; createdAt: string; updatedAt: string }>; chunkOwnership?: Record<string, unknown[]> } {
+  readPending(): PendingState {
     return JSON.parse(fs.readFileSync(this.workspacePendingPath(), "utf8"));
   }
 

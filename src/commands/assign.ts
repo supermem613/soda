@@ -7,6 +7,7 @@ import { DEFAULT_CL, isValidPendingClName } from "../domain/types.js";
 import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { invocationWorkingDir } from "./pathPolicy.js";
+import { writeOwnershipEvidence } from "../chunks/evidence.js";
 
 /**
  * sd assign -c <cl> <files...> — move opened files between pending CLs.
@@ -41,7 +42,7 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
   const rs = new ResultSet("assign");
   let assignedAny = false;
 
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
+  await mutatePending(ctx.workspaceDir, ctx.wtName, async (state) => {
     ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
 
     // Expand wildcard args (*.ts, dir/...) against the opened-file set so
@@ -85,8 +86,8 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
       }
 
       const alreadyInTarget = opened.cl === target;
-      const chunkAssignments = state.chunkOwnership?.[opened.file.depotPath];
-      if (matches.length === 1 && alreadyInTarget && (!chunkAssignments || chunkAssignments.length === 0)) {
+      const checkpoint = state.ownership?.[opened.file.depotPath];
+      if (matches.length === 1 && alreadyInTarget && checkpoint === undefined) {
         rs.addRecord(
           [{ tag: "info", value: `${depotToRepoRel(opened.file.depotPath)} - already in change ${target}` }],
           `${opened.file.depotPath} - already in change ${target}`,
@@ -94,6 +95,8 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
         continue;
       }
 
+      const ownershipArchive = checkpoint === undefined ? undefined
+        : await writeOwnershipEvidence(ctx, { [opened.file.depotPath]: checkpoint });
       let keptCanonical = false;
       for (const [cl, changelist] of Object.entries(state.changelists)) {
         const before = changelist.files.length;
@@ -117,8 +120,8 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
         state.changelists[target].updatedAt = new Date().toISOString();
       }
       for (const match of matches) {
-        if (state.chunkOwnership) {
-          delete state.chunkOwnership[match.file.depotPath];
+        if (state.ownership) {
+          delete state.ownership[match.file.depotPath];
         }
       }
 
@@ -129,7 +132,10 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
 
       if (alreadyInTarget) {
         rs.addRecord(
-          [{ tag: "info", value: `${depotToRepoRel(opened.file.depotPath)} - already in change ${target}` }],
+          [
+            { tag: "info", value: `${depotToRepoRel(opened.file.depotPath)} - already in change ${target}` },
+            ...(ownershipArchive === undefined ? [] : [{ tag: "ownershipArchive", value: ownershipArchive }]),
+          ],
           `${opened.file.depotPath} - already in change ${target}`,
         );
         continue;
@@ -143,6 +149,7 @@ export async function assignFiles(ctx: SdContext, files: string[], cmdOpts: { c?
           { tag: "action", value: "assigned" },
           { tag: "cl", value: target },
           { tag: "from", value: opened.cl },
+          ...(ownershipArchive === undefined ? [] : [{ tag: "ownershipArchive", value: ownershipArchive }]),
         ],
         `${opened.file.depotPath}#have - assigned; change ${target}`,
       );

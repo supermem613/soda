@@ -30,6 +30,7 @@ import { applyIndexInfoViaFs } from "./indexWrite.js";
 import { parseFileLineHistory, type FileLineHistoryRevision } from "./lineHistory.js";
 
 import { fs } from "../platform/hostFs.js";
+import { isRuntimeString } from "../domain/runtime-type.js";
 
 /**
  * Sanctioned typed git operations. Commands must call these (via the pal facade)
@@ -42,6 +43,7 @@ import { fs } from "../platform/hostFs.js";
 export interface IndexOpts {
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  nul?: boolean;
 }
 
 export interface BlamePorcelainParams {
@@ -85,6 +87,14 @@ export function readTree(ref: string, opts: IndexOpts): GitResult {
   return git(["read-tree", ref], opts);
 }
 
+export function readTreeEmpty(opts: IndexOpts): GitResult {
+  return git(["read-tree", "--empty"], opts);
+}
+
+export function lsFilesStageZ(opts: IndexOpts): GitResult {
+  return git(["ls-files", "--stage", "-z"], opts);
+}
+
 export function updateIndexCacheinfo(mode: string, blob: string, repoRel: string, opts: IndexOpts): GitResult {
   return git(["update-index", "--add", "--cacheinfo", `${mode},${blob},${repoRel}`], opts);
 }
@@ -97,16 +107,21 @@ export function updateIndexForceRemovePathspec(repoRel: string, opts: IndexOpts)
   return git(["update-index", "--force-remove", "--", repoRel], opts);
 }
 
-export function updateIndexInfo(indexInfo: string, opts: IndexOpts): GitResult {
+export function updateIndexInfo(indexInfo: string | Buffer, opts: IndexOpts): GitResult {
   // Scratch indexes (GIT_INDEX_FILE) stay on real git. The user worktree index
   // refresh path is the hot PRODUCT spawn on finish/heal.
-  if (!opts.env || opts.env.GIT_INDEX_FILE === undefined) {
+  if (isRuntimeString(indexInfo) && !opts.nul && (!opts.env || opts.env.GIT_INDEX_FILE === undefined)) {
     const viaFs = applyIndexInfoViaFs(opts.cwd, indexInfo);
     if (viaFs) {
       return viaFs;
     }
   }
-  return git(["update-index", "--index-info"], { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
+  const args = ["update-index"];
+  if (opts.nul) {
+    args.push("-z");
+  }
+  args.push("--index-info");
+  return git(args, { cwd: opts.cwd, env: opts.env, stdin: indexInfo });
 }
 
 export function writeTree(opts: IndexOpts): GitResult {

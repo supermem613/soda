@@ -88,7 +88,7 @@ export async function runCommand(
   name: string,
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
-  contextOpts: Pick<BuildContextOpts, "knownOpenedTargets" | "staleOpenedWorkspacePaths"> = {},
+  contextOpts: Pick<BuildContextOpts, "knownOpenedTargets" | "staleOpenedWorkspacePaths" | "ownershipRecoveryAccess"> = {},
   mode: OperationLockMode = "shared",
 ): Promise<void> {
   return runCommandWithContextMode(name, globals, true, fn, contextOpts, mode === "exclusive" ? "exclusive-command" : "command");
@@ -99,7 +99,7 @@ export async function runLiveReadCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
-  return runCommandWithContextMode(name, globals, true, fn, {}, "context");
+  return runCommandWithContextMode(name, globals, true, fn, reviewRecoveryAccess(name), "context");
 }
 
 export async function runReadCommand(
@@ -107,7 +107,20 @@ export async function runReadCommand(
   globals: SdGlobalOpts,
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
 ): Promise<void> {
-  return runCommandWithContextMode(name, globals, false, fn);
+  return runCommandWithContextMode(name, globals, false, fn, reviewRecoveryAccess(name));
+}
+
+function reviewRecoveryAccess(name: string): Pick<BuildContextOpts, "ownershipRecoveryAccess"> {
+  return name === "vdiff" || name === "tdiff" ? { ownershipRecoveryAccess: "inspect" } : {};
+}
+
+export async function runOwnershipCommand(
+  name: string,
+  globals: SdGlobalOpts,
+  fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
+): Promise<void> {
+  return runCommandWithContextMode(name, globals, false, (ctx) =>
+    guardedMutation(ctx.workspaceDir, ctx.wtName, "changing ownership", () => fn(ctx)), {}, "command");
 }
 
 export async function runTextReadCommand(
@@ -170,7 +183,7 @@ export async function runDiagnosticCommand(
     globals,
     false,
     fn,
-    { refreshStaleCheckout: false, ...contextOpts },
+    { refreshStaleCheckout: false, ownershipRecoveryAccess: "inspect", ...contextOpts },
     unsubmitGuardScope,
   );
 }
@@ -214,7 +227,7 @@ async function runCommandWithContextMode(
   fn: (ctx: SdContext) => Promise<ResultSet | StructuredResult>,
   contextOpts: Pick<
     BuildContextOpts,
-    "refreshStaleCheckout" | "knownOpenedTargets" | "staleOpenedWorkspacePaths" | "unsubmitRecoveryAccess"
+    "refreshStaleCheckout" | "knownOpenedTargets" | "staleOpenedWorkspacePaths" | "unsubmitRecoveryAccess" | "ownershipRecoveryAccess"
   > = {},
   unsubmitGuardScope: "none" | "context" | "command" | "exclusive-command" = "none",
 ): Promise<void> {

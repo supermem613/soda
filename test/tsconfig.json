@@ -3,6 +3,7 @@
   "compilerOptions": {
     "rootDir": "..",
     "noEmit": true,
+    "tsBuildInfoFile": "../test-results/test-typecheck.tsbuildinfo",
     "types": [
       "node"
     ]

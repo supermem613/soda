@@ -1,15 +1,213 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
-import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
-import { chunkViews, dropAllAssignmentsForCls } from "../chunks/ownership.js";
+import { z } from "zod";
+import { parseOwnershipCheckpoint, parseOwnershipTransition, type OwnershipCheckpoint } from "../chunks/checkpoint.js";
+import { readOwnershipResolution } from "../chunks/store.js";
 import { withLock } from "./locks.js";
 import { ensureDir, pendingPath, statePath, worktreeDir } from "./paths.js";
-import { DEFAULT_CL, looksLikeCommitSha } from "../domain/types.js";
-import { invalidPendingClName } from "../errors.js";
-import type { OpenedFile, PendingChangelist, PendingState, WorkspaceState } from "../domain/types.js";
+import { DEFAULT_CL, isValidPendingClName, looksLikeCommitSha } from "../domain/types.js";
+import { invalidPendingClName, SodaError } from "../errors.js";
+import type { OpenedFile, PendingChangelist, PendingChangelistBlock, PendingState, PendingStateV3, WorkspaceState } from "../domain/types.js";
+
+const openedFileSchema = z.object({
+  workspacePath: z.string(),
+  depotPath: z.string(),
+  action: z.enum(["edit", "add", "delete", "branch", "integrate"]),
+  type: z.string(),
+  haveRev: z.string(),
+  openedAt: z.string(),
+  auto: z.boolean().optional(),
+}).strict();
+const changelistsSchema = z.record(z.object({
+  description: z.string(),
+  files: z.array(openedFileSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  blocks: z.array(z.object({ op: z.literal("submit"), reason: z.string().nullable().optional() }).strict()).optional(),
+}).strict());
+const pendingV3Schema = z.object({
+  version: z.literal(3),
+  changelists: changelistsSchema,
+  ownership: z.record(z.unknown()).optional(),
+  transition: z.unknown().optional(),
+}).strict();
+
+function invalidPendingState(store: string, issues: string[]): never {
+  throw new SodaError({
+    code: "PENDING_STATE_INVALID",
+    sdMessage: `${store}: invalid pending state (${issues.join("; ")}).`,
+    hint: "Run sd doctor. Restore the verified pending-state archive before retrying.",
+    detail: { code: "PENDING_STATE_INVALID", store, issues },
+  });
+}
+
+export function parsePendingV3<TUnparsed>(value: TUnparsed, store = "pending state"): PendingStateV3 {
+  const envelope = z.object({ version: z.number().int() }).passthrough().safeParse(value);
+  if (envelope.success && envelope.data.version !== 3) {
+    const version = envelope.data.version;
+    throw new SodaError({
+      code: "PENDING_SCHEMA_UNSUPPORTED",
+      sdMessage: `${store}: pending schema version ${version} is not supported.`,
+      hint: version < 3
+        ? "Run sd doctor fix to migrate existing work to default. Use only the upgraded Soda CLI after migration."
+        : "Run sd doctor to inspect the state, then upgrade Soda to a version that supports it.",
+      detail: { code: "PENDING_SCHEMA_UNSUPPORTED", store, version, currentVersion: 3 },
+    });
+  }
+  const parsed = pendingV3Schema.safeParse(value);
+  if (!parsed.success) {
+    invalidPendingState(store, parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`));
+  }
+  const data = parsed.data;
+  const pending: PendingStateV3 = {
+    version: 3,
+    changelists: data.changelists,
+  };
+  if (data.ownership !== undefined) {
+    pending.ownership = Object.fromEntries(Object.entries(data.ownership).map(([depotPath, checkpoint]) => [
+      depotPath,
+      parseOwnershipCheckpoint(checkpoint, `${store}:${depotPath}`),
+    ]));
+  }
+  if (data.transition !== undefined) {
+    pending.transition = parseOwnershipTransition(data.transition, `${store}:transition`);
+  }
+  const wholeFileOwners = new Map<string, string>();
+  for (const [cl, change] of Object.entries(pending.changelists)) {
+    for (const file of change.files) {
+      if (pending.ownership !== undefined && Object.hasOwn(pending.ownership, file.depotPath)) {
+        continue;
+      }
+      const owner = wholeFileOwners.get(file.depotPath);
+      if (owner !== undefined && owner !== cl) {
+        invalidPendingState(store, [
+          `${file.depotPath} has multiple changelist owners but no ownership checkpoint`,
+        ]);
+      }
+      wholeFileOwners.set(file.depotPath, cl);
+    }
+  }
+  return pending;
+}
+
+export function withOwnershipCheckpoint(
+  pending: PendingStateV3,
+  depotPath: string,
+  checkpoint: OwnershipCheckpoint,
+): PendingStateV3 {
+  const next = structuredClone(pending);
+  const frame = parseOwnershipCheckpoint(checkpoint);
+  const previousBlob = pending.ownership?.[depotPath]?.baseIdentity?.blob;
+  const afterHaveRev = previousBlob !== undefined && frame.baseIdentity !== null && previousBlob !== frame.baseIdentity.blob
+    ? frame.baseIdentity.blob : undefined;
+  const opened = Object.values(next.changelists).flatMap((changelist) =>
+    changelist.files.filter((file) => file.depotPath === depotPath));
+  const file = opened.find((entry) => entry.auto !== true) ?? opened[0];
+  if (file === undefined) {
+    invalidPendingState("ownership after-state", [`no opened record for ${depotPath}`]);
+  }
+  for (const entry of opened) {
+    if (normalizePath(entry.workspacePath) !== normalizePath(file.workspacePath) ||
+      entry.action !== file.action || entry.type !== file.type || entry.haveRev !== file.haveRev) {
+      invalidPendingState("ownership after-state", [`conflicting opened records for ${depotPath}`]);
+    }
+  }
+  const owners = new Set(frame.kind === "unresolved-file" ? frame.claims.map((claim) => claim.cl) :
+    frame.regions.flatMap((region) => region.kind === "edit" ? [region.cl] :
+      region.kind === "unresolved" ? region.claims.map((claim) => claim.cl) : []));
+  for (const owner of owners) {
+    if (!isValidPendingClName(owner)) {
+      throw invalidPendingClName(owner);
+    }
+    ensureChangelist(next, owner);
+  }
+  const now = new Date().toISOString();
+  for (const [cl, changelist] of Object.entries(next.changelists)) {
+    const before = changelist.files.length;
+    let retained = false;
+    let rebased = false;
+    changelist.files = changelist.files.filter((entry) => {
+      if (entry.depotPath !== depotPath) {
+        return true;
+      }
+      if (!owners.has(cl) || retained) {
+        return false;
+      }
+      retained = true;
+      // Whole-file reverts must retain content consumed by earlier submits.
+      if (afterHaveRev !== undefined && entry.haveRev !== afterHaveRev) {
+        entry.haveRev = afterHaveRev;
+        rebased = true;
+      }
+      return true;
+    });
+    if (owners.has(cl) && !retained) {
+      changelist.files.push({ ...file, haveRev: afterHaveRev ?? file.haveRev, auto: false });
+    }
+    if (rebased || before !== changelist.files.length) {
+      changelist.updatedAt = now;
+    }
+  }
+  next.ownership ??= {};
+  next.ownership[depotPath] = frame;
+  return next;
+}
+
+export function resetPendingOwnershipToV3<TUnparsed>(value: TUnparsed, store = "pending state"): PendingStateV3 {
+  const parsed = z.object({ version: z.number().int(), changelists: changelistsSchema }).passthrough().safeParse(value);
+  if (!parsed.success) {
+    invalidPendingState(store, parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`));
+  }
+  if (parsed.data.version !== 1 && parsed.data.version !== 2) {
+    return parsePendingV3(value, store);
+  }
+  return resetPendingChangelistOwnership(parsed.data.changelists, store);
+}
+
+export function resetPendingChangelistOwnership(
+  changelists: PendingStateV3["changelists"],
+  store = "pending state",
+): PendingStateV3 {
+  const pending: PendingStateV3 = { version: 3, changelists: structuredClone(changelists) };
+  const files = new Map<string, OpenedFile>();
+  const paths = new Map<string, string>();
+  const blocks: PendingChangelistBlock[] = [...(pending.changelists[DEFAULT_CL]?.blocks ?? [])];
+  for (const changelist of Object.values(pending.changelists)) {
+    if (changelist.files.length > 0) {
+      for (const block of changelist.blocks ?? []) {
+        if (!blocks.some((existing) => existing.op === block.op && existing.reason === block.reason)) {
+          blocks.push(block);
+        }
+      }
+    }
+    for (const opened of changelist.files) {
+      const workspacePath = normalizePath(opened.workspacePath);
+      const previousDepot = paths.get(workspacePath);
+      const previous = files.get(opened.depotPath);
+      if ((previousDepot !== undefined && previousDepot !== opened.depotPath) ||
+        (previous && (normalizePath(previous.workspacePath) !== workspacePath ||
+          previous.action !== opened.action || previous.type !== opened.type || previous.haveRev !== opened.haveRev))) {
+        invalidPendingState(store, [`conflicting opened records for ${opened.workspacePath}`]);
+      }
+      paths.set(workspacePath, opened.depotPath);
+      if (!previous || (previous.auto === true && opened.auto !== true)) {
+        files.set(opened.depotPath, opened);
+      }
+    }
+    changelist.files = [];
+  }
+  if (!pending.changelists[DEFAULT_CL]) {
+    pending.changelists[DEFAULT_CL] = structuredClone(EMPTY_PENDING.changelists[DEFAULT_CL]);
+  }
+  pending.changelists[DEFAULT_CL].files = [...files.values()];
+  if (blocks.length > 0) {
+    pending.changelists[DEFAULT_CL].blocks = blocks;
+  }
+  return parsePendingV3(pending, store);
+}
 
 const EMPTY_PENDING: PendingState = {
-  version: 2,
+  version: 3,
   changelists: {
     [DEFAULT_CL]: {
       description: "<created by soda; use 'sd change' to add description>",
@@ -82,7 +280,7 @@ export function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
 
 export function readPending(workspaceDir: string, wtName: string): PendingState {
   const p = pendingPath(workspaceDir, wtName);
-  return readJsonStrict<PendingState>(p, structuredClone(EMPTY_PENDING));
+  return parsePendingV3(readJsonStrict(p, structuredClone(EMPTY_PENDING)), p);
 }
 
 export interface PendingStaleOpenedDiagnostic {
@@ -141,6 +339,128 @@ export function readState(workspaceDir: string, wtName: string): WorkspaceState 
   return readJsonLenient<WorkspaceState>(statePath(workspaceDir, wtName), structuredClone(EMPTY_STATE));
 }
 
+export function assertNoOwnershipTransition(pending: PendingState): void {
+  const transition = pending.transition;
+  if (transition === undefined) {
+    return;
+  }
+  const { operationId, command, args } = transition;
+  throw new SodaError({
+    code: "OWNERSHIP_RECOVERY_REQUIRED",
+    sdMessage: `soda: ownership operation ${operationId} must be recovered first.`,
+    hint: "Inspect sd recovery scan, then resume the recorded command before changing ownership.",
+    detail: { code: "OWNERSHIP_RECOVERY_REQUIRED", operationId, command, args },
+  });
+}
+
+export interface OwnershipAdoptionReplacement {
+  checkpoint: OwnershipCheckpoint;
+  workspacePath: string;
+  action: OpenedFile["action"];
+  haveRev: string;
+  openedFile?: OpenedFile;
+}
+
+function ownershipAdoptionChanged(operationId: string, message: string): never {
+  throw new SodaError({
+    code: "OWNERSHIP_CHANGED",
+    sdMessage: message,
+    hint: "Keep the ownership transition and current work intact, then inspect recovery state before retrying.",
+    detail: { code: "OWNERSHIP_CHANGED", operationId },
+  });
+}
+
+const pendingFileErrorSchema = z.object({ code: z.string() }).passthrough();
+
+function isMissingPendingFile(error: Error): boolean {
+  const parsed = pendingFileErrorSchema.safeParse(error);
+  return parsed.success && parsed.data.code === "ENOENT";
+}
+
+/**
+ * The only pending writer authorized to consume an ownership transition after
+ * recovery adoption. It compares the complete raw pending revision, changes
+ * ownership for the named targets, and clears only that matching transition in
+ * one atomic replacement. Ordinary mutation gates remain unchanged.
+ */
+export async function adoptPendingOwnership(
+  workspaceDir: string,
+  wtName: string,
+  expectedRaw: Buffer,
+  operationId: string,
+  replacements: ReadonlyMap<string, OwnershipAdoptionReplacement>,
+  verifySnapshot: () => void,
+): Promise<PendingStateV3> {
+  return withLock(worktreeDir(workspaceDir, wtName), async () => {
+    const file = pendingPath(workspaceDir, wtName);
+    let raw: Buffer;
+    try {
+      raw = fs.readFileSync(file);
+    } catch (error) {
+      if (error instanceof Error && isMissingPendingFile(error)) {
+        ownershipAdoptionChanged(operationId, "Pending state disappeared during ownership recovery adoption.");
+      }
+      throw error;
+    }
+    if (!raw.equals(expectedRaw)) {
+      ownershipAdoptionChanged(operationId, "Pending state changed during ownership recovery adoption.");
+    }
+    const current = parsePendingV3(JSON.parse(raw.toString("utf8")), file);
+    if (current.transition?.operationId !== operationId) {
+      throw new SodaError({
+        code: "OWNERSHIP_RECOVERY_REQUIRED",
+        sdMessage: `soda: ownership operation ${operationId} changed before adoption.`,
+        hint: "Inspect sd recovery scan and keep the current pending state intact.",
+        detail: { code: "OWNERSHIP_RECOVERY_REQUIRED", operationId },
+      });
+    }
+    verifySnapshot();
+
+    let next = structuredClone(current);
+    for (const [depotPath, replacement] of replacements) {
+      const checkpoint = parseOwnershipCheckpoint(replacement.checkpoint);
+      if (checkpoint.kind !== "unresolved-file") {
+        invalidPendingState("ownership adoption", [`${depotPath}: recovery checkpoint is not file-wide unresolved`]);
+      }
+      const existing = Object.entries(next.changelists).flatMap(([cl, changelist]) =>
+        changelist.files
+          .filter((entry) => entry.depotPath === depotPath)
+          .map((entry) => ({ cl, entry })));
+      const template = existing.find(({ entry }) => entry.auto !== true)?.entry ??
+        existing[0]?.entry ?? replacement.openedFile;
+      if (template === undefined) {
+        invalidPendingState("ownership adoption", [`${depotPath}: no opened-file template is available for its unresolved claims`]);
+      }
+      const now = new Date().toISOString();
+      for (const changelist of Object.values(next.changelists)) {
+        const before = changelist.files.length;
+        changelist.files = changelist.files.filter((entry) => entry.depotPath !== depotPath);
+        if (changelist.files.length !== before) {
+          changelist.updatedAt = now;
+        }
+      }
+      const firstOwner = checkpoint.claims[0]!.cl;
+      if (!isValidPendingClName(firstOwner)) {
+        throw invalidPendingClName(firstOwner);
+      }
+      ensureChangelist(next, firstOwner).files.push({
+        ...structuredClone(template),
+        workspacePath: replacement.workspacePath,
+        depotPath,
+        action: replacement.action,
+        haveRev: replacement.haveRev,
+        auto: false,
+      });
+      const normalized = withOwnershipCheckpoint(next, depotPath, checkpoint);
+      next.changelists = normalized.changelists;
+      next.ownership = normalized.ownership;
+    }
+    delete next.transition;
+    writeJsonAtomic(file, next);
+    return next;
+  });
+}
+
 export async function mutatePending(
   workspaceDir: string,
   wtName: string,
@@ -148,6 +468,7 @@ export async function mutatePending(
 ): Promise<PendingState> {
   return withLock(worktreeDir(workspaceDir, wtName), async () => {
     const cur = readPending(workspaceDir, wtName);
+    assertNoOwnershipTransition(cur);
     const next = (await fn(cur)) ?? cur;
     writeJsonAtomic(pendingPath(workspaceDir, wtName), next);
     return next;
@@ -166,6 +487,7 @@ export async function mutatePendingIfChanged(
 ): Promise<PendingState> {
   return withLock(worktreeDir(workspaceDir, wtName), async () => {
     const cur = readPending(workspaceDir, wtName);
+    assertNoOwnershipTransition(cur);
     const changed = fn(cur);
     if (changed) {
       writeJsonAtomic(pendingPath(workspaceDir, wtName), cur);
@@ -212,8 +534,7 @@ export function fileVisibleForChangelist(
   cl: string,
   file: Pick<OpenedFile, "workspacePath" | "depotPath" | "action" | "type">,
 ): boolean {
-  const assignments = pending.chunkOwnership?.[file.depotPath];
-  if (!assignments || assignments.length === 0) {
+  if (pending.ownership?.[file.depotPath] === undefined) {
     return true;
   }
   if (file.action !== "edit" || file.type !== "text") {
@@ -222,19 +543,12 @@ export function fileVisibleForChangelist(
   if (!fs.existsSync(file.workspacePath)) {
     return true;
   }
-  const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  // Chunk ownership records line ranges against the checkout form, and the
-  // worktree bytes below are in that form too. Reading HEAD in raw blob form
-  // makes every line look changed on an autocrlf, LFS, or smudge-filter repo,
-  // so no recorded chunk matches and the file wrongly reports no visible chunks
-  // for its own changelist.
-  const headBytes = readHeadWorktreeForm(repoRoot, rel);
-  if (headBytes === null || headBytes === undefined) {
+  const resolution = readOwnershipResolution(repoRoot, file.depotPath);
+  if (resolution.regions === null) {
     return true;
   }
-  const workBytes = fs.readFileSync(file.workspacePath);
-  const views = chunkViews(headBytes, workBytes, assignments, DEFAULT_CL);
-  return views.some((view) => view.cl === cl);
+  return resolution.regions.some((region) => region.kind === "edit" ? region.cl === cl :
+    region.kind === "unresolved" && region.claims.some((claim) => claim.cl === cl));
 }
 
 export function fileHasVisibleChunksForChangelist(
@@ -243,8 +557,7 @@ export function fileHasVisibleChunksForChangelist(
   cl: string,
   file: Pick<OpenedFile, "workspacePath" | "depotPath" | "action" | "type">,
 ): boolean {
-  const assignments = pending.chunkOwnership?.[file.depotPath];
-  if (!assignments || assignments.length === 0) {
+  if (pending.ownership?.[file.depotPath] === undefined) {
     return false;
   }
   return fileVisibleForChangelist(pending, repoRoot, cl, file);
@@ -272,14 +585,16 @@ export function normalizePath(p: string): string {
 }
 
 export function pruneEmptyNamedChangelists(pending: PendingState): void {
+  const claimed = new Set(Object.values(pending.ownership ?? {}).flatMap((checkpoint) =>
+    checkpoint.kind === "unresolved-file" ? checkpoint.claims.map((claim) => claim.cl) :
+      checkpoint.regions.flatMap((region) => region.kind === "edit" ? [region.cl] :
+        region.kind === "unresolved" ? region.claims.map((claim) => claim.cl) : [])));
   const toDelete = Object.entries(pending.changelists)
-    .filter(([cl, ch]) => cl !== DEFAULT_CL && ch.files.length === 0)
+    .filter(([cl, ch]) => cl !== DEFAULT_CL && ch.files.length === 0 && !claimed.has(cl))
     .map(([cl]) => cl);
-  const deleted = new Set(toDelete);
   for (const cl of toDelete) {
     delete pending.changelists[cl];
   }
-  dropAllAssignmentsForCls(pending.chunkOwnership, deleted);
 }
 
 export function drainPendingChangelist(pending: PendingState, cl: string, depotPaths: Iterable<string>): void {
@@ -296,7 +611,7 @@ export function drainPendingChangelist(pending: PendingState, cl: string, depotP
   pruneEmptyNamedChangelists(pending);
 }
 
-export function ensureChangelist(pending: PendingState, cl: string): PendingChangelist {
+export function ensureChangelist(pending: Pick<PendingState, "changelists">, cl: string): PendingChangelist {
   // Structural invariant: a pending CL can never be commit-sha shaped, or it
   // would collide with a submitted change id in the namespace pack/apply treat
   // as disjoint. This is the single chokepoint every mint path flows through,

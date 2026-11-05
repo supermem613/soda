@@ -5,9 +5,13 @@
 
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
 import { isRuntimeString, runtimeTypeName } from "../../src/domain/runtime-type.js";
+import { fs, getHostFs } from "../../src/platform/hostFs.js";
+import { createPerfSink } from "../../src/platform/perf.js";
+import { writeJsonAtomic } from "../../src/workspace/pending.js";
 
 type JsonRecord = JsonObject;
 
@@ -94,6 +98,67 @@ describe("change / -d delete", () => {
 
       // CL must still be present.
       assert.equal(hasChangelist((await r.runSd(["opened"])).stdout, cl), true);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it("retains ownership assigned before the deletion obtains its pending lock", async (t) => {
+    const r = new TestRepo({ seed: [["a.txt", "a\n", "first"]] });
+    try {
+      await r.open("edit", ["a.txt"], { content: "a2\n" });
+      const opened = r.readPending().changelists.default.files[0];
+      assert.ok(opened);
+      const work = r.readFile("a.txt");
+      assert.equal((await r.runSd(["revert", "-c", "default", "a.txt"])).status, 0);
+      const cl = await r.newCl("to-delete");
+      const next = structuredClone(r.readPending());
+      next.changelists.default.files = [];
+      next.changelists[cl].files = [opened];
+      const pendingFile = r.workspacePendingPath();
+      const lockFile = path.join(r.workspaceWorktreeDir(), ".lock.lock");
+      const head = r.runGit(["rev-parse", "HEAD"]).stdout;
+      const index = r.runGit(["ls-files", "--stage"]).stdout;
+      const perf = createPerfSink({ enabled: true });
+      assert.ok(perf);
+      let inCommand = false;
+      const startSpan = perf.startSpan.bind(perf);
+      t.mock.method(perf, "startSpan", <TUnparsed>(name: string, payload?: TUnparsed): void => {
+        if (name === "runtime:command") {
+          inCommand = true;
+        }
+        startSpan(name, payload);
+      });
+      const backend = getHostFs();
+      const mkdir = backend.mkdir.bind(backend);
+      let publishedPending: Buffer | undefined;
+      t.mock.method(backend, "mkdir", (...args: Parameters<typeof mkdir>): void => {
+        if (inCommand && publishedPending === undefined && String(args[0]) === lockFile) {
+          // Model an assignment that finishes before deletion acquires the pending lock.
+          r.writeFile("a.txt", work);
+          writeJsonAtomic(pendingFile, next);
+          publishedPending = fs.readFileSync(pendingFile);
+        }
+        mkdir(...args);
+      });
+
+      const result = await r.runCliHarness(["change", "delete", cl], { cliOverrides: { perf } });
+      assert.ok(publishedPending, JSON.stringify({ inCommand, result }));
+      assert.deepEqual({
+        status: result.status,
+        error: parseJson(result.stdout).error,
+        pending: fs.readFileSync(pendingFile),
+        work: r.readFile("a.txt"),
+        head: r.runGit(["rev-parse", "HEAD"]).stdout,
+        index: r.runGit(["ls-files", "--stage"]).stdout,
+      }, {
+        status: 1,
+        error: `Change ${cl} has 1 opened file(s) associated with it and can't be deleted.`,
+        pending: publishedPending,
+        work,
+        head,
+        index,
+      });
     } finally {
       r.destroy();
     }

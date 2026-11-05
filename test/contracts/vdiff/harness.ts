@@ -15,7 +15,7 @@ function repoRoot(): string {
     : cwd;
 }
 
-const DIST_CLI = path.join(repoRoot(), "dist", "cli.js");
+const DIST_CLI = path.join(repoRoot(), "dist", "bundle", "cli.js");
 const CHILD_GIT_TRACE_ENV = "SODA_TEST_DESCENDANT_GIT_TRACE";
 
 export class VdiffContractRepo {

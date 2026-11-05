@@ -1,8 +1,12 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
+import path from "node:path";
 
 import { readUndoHistory } from "../../src/journal/undo.js";
-import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { worktreeName } from "../../src/git/head.js";
+import { fs } from "../../src/platform/hostFs.js";
+import { parsePendingV3 } from "../../src/workspace/pending.js";
+import { pendingPath, repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { TestRepo } from "./harness.js";
 
 interface OpenedChangelist {
@@ -57,6 +61,76 @@ function latestRedoEventId(repo: TestRepo): string {
   assert.equal(entry.command, "chunk");
   return entry.eventId;
 }
+
+describe("undo ownership snapshot validation", () => {
+  for (const { direction, store, version, code } of [
+    { direction: "undo", store: "pending", version: 2, code: "PENDING_SCHEMA_UNSUPPORTED" },
+    { direction: "undo", store: "pending", version: 4, code: "PENDING_SCHEMA_UNSUPPORTED" },
+    { direction: "undo", store: "carry-journal", version: 1, code: "CARRY_SCHEMA_UNSUPPORTED" },
+    { direction: "undo", store: "carry-journal", version: 2, code: "CARRY_STATE_INVALID" },
+    { direction: "redo", store: "pending", version: 2, code: "PENDING_SCHEMA_UNSUPPORTED" },
+    { direction: "redo", store: "carry-journal", version: 1, code: "CARRY_SCHEMA_UNSUPPORTED" },
+    { direction: "redo", store: "carry-journal", version: null, code: "CARRY_STATE_INVALID" },
+  ]) {
+    it(`${direction} refuses invalid ${store} ${version === null ? "JSON" : `version ${version}`} before restoring snapshot effects`, async () => {
+      const repo = new TestRepo({ seed: [["f.txt", "a\nb\nc\nd\ne\n", "seed"]] });
+      try {
+        repo.writeFile("f.txt", "a\nB\nc\nD\ne\n");
+        const cl = await repo.newCl("owner");
+        const assigned = await repo.runSd(["chunk", "-c", cl, "f.txt:2-2"]);
+        assert.equal(assigned.status, 0, assigned.stdout || assigned.stderr);
+        const workspaceDir = repoWorkspaceDir(repo.cwd);
+        let entry = readUndoHistory(workspaceDir).undo.at(-1);
+        assert.ok(entry);
+        if (direction === "redo") {
+          repo.writeFile("f.txt", "a\nfirst drift B\nc\nD\ne\n");
+          const undone = await repo.runSd(["undo", entry.eventId]);
+          assert.equal(undone.status, 0, undone.stdout || undone.stderr);
+          const opened = await repo.runSd(["opened"]);
+          assert.equal(opened.status, 0, opened.stdout || opened.stderr);
+          entry = readUndoHistory(workspaceDir).redo.at(-1);
+          assert.ok(entry);
+        }
+        const savedSnapshot = direction === "redo" ? entry.stash : entry.before;
+        assert.ok(savedSnapshot);
+        const wtName = worktreeName(repo.cwd);
+        const savedPendingPath = path.join(savedSnapshot.file, "workspace", "worktrees", wtName, "pending.json");
+        const savedPending = parsePendingV3(JSON.parse(fs.readFileSync(savedPendingPath, "utf8")));
+        const savedStorePath = path.join(path.dirname(savedPendingPath), `${store}.json`);
+        const invalid = store === "pending"
+          ? { ...savedPending, version }
+          : version === 2
+            ? { version, files: [], pending: { ...savedPending, version: 4 } }
+            : { version, files: [] };
+        fs.writeFileSync(savedStorePath, version === null ? "{" : JSON.stringify(invalid));
+        repo.writeFile("f.txt", "a\nlater B\nc\nD\ne\n");
+
+        const livePendingPath = pendingPath(workspaceDir, wtName);
+        const before = {
+          pending: fs.readFileSync(livePendingPath),
+          work: repo.readBytes("f.txt"),
+          head: repo.runGit(["rev-parse", "HEAD"]).stdout,
+          index: repo.runGit(["ls-files", "--stage"]).stdout,
+          history: fs.readFileSync(path.join(workspaceDir, "journal", "undo", "history.json")),
+          saved: fs.readFileSync(savedStorePath),
+        };
+        const undone = await repo.runSd([direction, entry.eventId]);
+        assert.deepEqual({
+          status: undone.status,
+          code: JSON.parse(undone.stdout).detail?.code,
+          pending: fs.readFileSync(livePendingPath),
+          work: repo.readBytes("f.txt"),
+          head: repo.runGit(["rev-parse", "HEAD"]).stdout,
+          index: repo.runGit(["ls-files", "--stage"]).stdout,
+          history: fs.readFileSync(path.join(workspaceDir, "journal", "undo", "history.json")),
+          saved: fs.existsSync(savedStorePath) ? fs.readFileSync(savedStorePath) : null,
+        }, { status: 1, code, ...before });
+      } finally {
+        repo.destroy();
+      }
+    });
+  }
+});
 
 describe("undo/redo chunk coverage", () => {
   it("undoes and redoes a chunk ownership move by restoring pending changelist state", async () => {

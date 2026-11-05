@@ -440,7 +440,7 @@ describe("sd doctor stale opened repair", () => {
 
       const oldBlobId = "1111111111111111111111111111111111111111";
       const staleState = {
-        version: 2,
+        version: 3,
         changelists: {
           default: {
             description: "<created by soda; use 'sd change' to add description>",
@@ -450,19 +450,22 @@ describe("sd doctor stale opened repair", () => {
                 depotPath: "app.txt",
                 action: "edit",
                 haveRev: oldBlobId,
+                type: "text",
+                openedAt: new Date(0).toISOString(),
               },
               {
                 workspacePath: unsafePath,
                 depotPath: "unsafe.txt",
                 action: "edit",
                 haveRev: oldBlobId,
+                type: "text",
+                openedAt: new Date(0).toISOString(),
               },
             ],
             createdAt: new Date(0).toISOString(),
             updatedAt: new Date(0).toISOString(),
           },
         },
-        chunkOwnership: {},
       };
       fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
       fs.writeFileSync(pendingFile, `${JSON.stringify(staleState, null, 2)}\n`, "utf8");
@@ -537,7 +540,7 @@ describe("sd doctor sidecar-opened repair", () => {
       fs.writeFileSync(sidecarPath, "sidecar bytes\n", "utf8");
 
       const seeded = {
-        version: 2,
+        version: 3,
         changelists: {
           default: {
             description: "<created by soda; use 'sd change' to add description>",
@@ -547,19 +550,22 @@ describe("sd doctor sidecar-opened repair", () => {
                 depotPath: "app.txt",
                 action: "edit",
                 haveRev: "head",
+                type: "text",
+                openedAt: new Date(0).toISOString(),
               },
               {
                 workspacePath: sidecarPath,
                 depotPath: ".sd/captured.txt",
                 action: "add",
                 haveRev: "0",
+                type: "text",
+                openedAt: new Date(0).toISOString(),
               },
             ],
             createdAt: new Date(0).toISOString(),
             updatedAt: new Date(0).toISOString(),
           },
         },
-        chunkOwnership: {},
       };
       fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
       fs.writeFileSync(pendingFile, `${JSON.stringify(seeded, null, 2)}\n`, "utf8");

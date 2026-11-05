@@ -121,7 +121,7 @@ const BINARY_EXT = new Set([
  * Cheap binary sniffer: NUL byte in first 8KB → binary. Same heuristic
  * git uses internally.
  */
-function isBinary(buf: Buffer): boolean {
+export function isBinary(buf: Buffer): boolean {
   const limit = Math.min(buf.length, SNIFF_BYTES);
   for (let i = 0; i < limit; i++) {
     if (buf[i] === 0) {

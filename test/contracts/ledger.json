@@ -1,11 +1,15 @@
 {
   "//": "Exact per-file contract git spawn counts. npm run ci hard-fails if measured spawns differ. Refresh: npm run ci && node scripts/refresh-contract-ledger.mjs",
-  "measuredOn": "2026-11-03",
-  "laneSpawns": 78,
+  "measuredOn": "2026-11-05",
+  "laneSpawns": 101,
   "files": {
     "test/contracts/materialize/filtered-batch-parity.test.ts": {
       "spawns": 21,
       "pin": "native EOL/binary/filter/encoding; ordered attributes; legacy crlf; path and error bytes"
+    },
+    "test/contracts/ownership/ownership-index-subprocess.test.ts": {
+      "spawns": 20,
+      "pin": "native selected-index CAS, lock admission, split-index fallback and unrelated staging; measured ownership-index-measured"
     },
     "test/contracts/git/filelog-pickaxe-contract.test.ts": {
       "spawns": 6,
@@ -23,6 +27,14 @@
       "spawns": 5,
       "pin": "real conflicted merge; two clean LF-filtered writes; exactly one filtered batch from tiny graph"
     },
+    "test/contracts/materialize/finish-blob-guarantee.test.ts": {
+      "spawns": 4,
+      "pin": "finish blob; FS plant active sidequest + tip tree; PRODUCT finish only"
+    },
+    "test/contracts/diff/gitattributes-drivers.test.ts": {
+      "spawns": 4,
+      "pin": "PRODUCT sd diff only; path-matched drivers via materialization; no raw no-index arms"
+    },
     "test/contracts/reconcile/windows-long-path-fast-forward.test.ts": {
       "spawns": 3,
       "pin": "Windows long-path pull; direct fast-import setup plus PRODUCT fetch and merge"
@@ -34,14 +46,6 @@
     "test/contracts/git/hooks-path-resolution.test.ts": {
       "spawns": 3,
       "pin": "trusted hooks dir; single-op + multi-op integrated pins; no DUP multi sample"
-    },
-    "test/contracts/materialize/finish-blob-guarantee.test.ts": {
-      "spawns": 3,
-      "pin": "finish blob; FS plant active sidequest + tip tree; PRODUCT finish only"
-    },
-    "test/contracts/diff/gitattributes-drivers.test.ts": {
-      "spawns": 2,
-      "pin": "PRODUCT sd diff only; path-matched drivers via materialization; no raw no-index arms"
     },
     "test/contracts/git/sparse-contract.test.ts": {
       "spawns": 2,

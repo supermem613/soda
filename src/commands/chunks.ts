@@ -1,12 +1,11 @@
 import { fs } from "../platform/hostFs.js";
-import path from "node:path";
-import { ResultSet } from "../domain/ResultSet.js";
+import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runReadCommand, toDepotPath } from "../runtime.js";
 import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
-import { findOpenedFile, readPending } from "../workspace/pending.js";
-import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
-import { chunkViews } from "../chunks/ownership.js";
-import { DEFAULT_CL, type OpenedFile, type SdGlobalOpts } from "../domain/types.js";
+import { readPending } from "../workspace/pending.js";
+import { checkpointChunkViews, resolveCheckpointOwnership, type CheckpointChunkView } from "../chunks/ownership.js";
+import { readTextOwnershipSnapshot } from "../chunks/store.js";
+import type { OpenedFile, SdGlobalOpts } from "../domain/types.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { invocationWorkingDir } from "./pathPolicy.js";
 
@@ -33,7 +32,7 @@ export function registerChunks(globals: SdGlobalOpts) {
         undefined,
         { persistExplicitRebase: false },
       ).pending;
-      const rs = new ResultSet("chunks");
+      const rows: Array<CheckpointChunkView & { path: string }> = [];
 
       // One entry per opened text file. A chunk-split file is opened in several
       // CLs at once, so dedupe by depot path and resolve ownership from the
@@ -65,35 +64,16 @@ export function registerChunks(globals: SdGlobalOpts) {
         if (filterDepots.size > 0 && !filterDepots.has(depot)) {
           continue;
         }
-        const rel = path.relative(ctx.repoRoot, f.workspacePath).split(path.sep).join("/");
-        const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
-        if (headBytes === null || !fs.existsSync(f.workspacePath)) {
+        if (!fs.existsSync(f.workspacePath)) {
           continue;
         }
-        const workBytes = fs.readFileSync(f.workspacePath);
-        const assignments = pending.chunkOwnership?.[depot] ?? [];
-        const fallbackCl = assignments.length > 0
-          ? DEFAULT_CL
-          : findOpenedFile(pending, f.workspacePath)?.cl ?? DEFAULT_CL;
         const repoRel = depotToRepoRel(depot);
-        for (const c of chunkViews(headBytes, workBytes, assignments, fallbackCl)) {
-          rs.addRecord(
-            [
-              { tag: "path", value: repoRel },
-              { tag: "index", value: c.index },
-              { tag: "worktreeStart", value: c.worktreeStart },
-              { tag: "worktreeLines", value: c.worktreeLines },
-              { tag: "headStart", value: c.headStart },
-              { tag: "headLines", value: c.headLines },
-              { tag: "cl", value: c.cl },
-            ],
-            `${repoRel}:${c.worktreeStart}` +
-              (c.worktreeLines > 1 ? `-${c.worktreeStart + c.worktreeLines - 1}` : "") +
-              ` - change ${c.cl}`,
-          );
+        const resolution = resolveCheckpointOwnership(readTextOwnershipSnapshot(ctx, depot).input);
+        for (const c of checkpointChunkViews(resolution)) {
+          rows.push({ path: repoRel, ...c });
         }
       }
-      return rs;
+      return new StructuredResult("chunks", rows);
     });
   };
 }

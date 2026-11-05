@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { diffTokens, type EditOp } from "../../src/diff/myers.js";
+import { diffTokens, diffTokensExact, minimumEditDistance, type EditOp } from "../../src/diff/myers.js";
 
 type ApplyResultContract = { out: string[]; keeps: number };
 function apply(a: string[], b: string[], ops: EditOp[]): ApplyResultContract {
@@ -40,6 +40,31 @@ function lcsLength(a: string[], b: string[]): number {
 function tokens(s: string): string[] {
   return s === "" ? [] : s.split(" ");
 }
+
+describe("diff/myers exact distance", () => {
+  it("agrees with an independent LCS oracle for every short repeated-alphabet pair", () => {
+    const inputs: string[][] = [[]];
+    for (let length = 1; length <= 4; length += 1) {
+      for (const prefix of inputs.filter((input) => input.length === length - 1)) {
+        inputs.push([...prefix, "a"], [...prefix, "b"]);
+      }
+    }
+    for (const a of inputs) {
+      for (const b of inputs) {
+        assert.equal(minimumEditDistance(a, b), a.length + b.length - 2 * lcsLength(a, b), JSON.stringify([a, b]));
+        const { out, keeps } = apply(a, b, diffTokensExact(a, b));
+        assert.deepEqual(out, b, JSON.stringify([a, b]));
+        assert.equal(keeps, lcsLength(a, b), JSON.stringify([a, b]));
+      }
+    }
+  });
+
+  it("keeps the minimum beyond the presentation diff search bound", () => {
+    const block = Array<string>(5_000).fill("a");
+    const other = Array<string>(block.length).fill("b");
+    assert.equal(minimumEditDistance([...block, ...other], [...other, ...block]), 2 * block.length);
+  });
+});
 
 describe("diff/myers edit script", () => {
   const pairs: Array<[string, string]> = [

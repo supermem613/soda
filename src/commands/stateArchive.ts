@@ -9,6 +9,11 @@ import { runCommand, runMutatingCommand } from "../runtime.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
 import { readPending } from "../workspace/pending.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
+import { ownershipStateEvidenceEntries, validateImportedOwnershipEvidence } from "../chunks/evidence.js";
+import { assertSafeArchivePath } from "../pack/stateSubset.js";
+import type { StateSubsetContext } from "../pack/stateSubset.js";
+
+export { writeVerifiedStateSubset } from "../pack/stateSubset.js";
 
 interface ExportStateOptions {
   output?: string;
@@ -39,10 +44,7 @@ export function registerImportState(globals: SdGlobalOpts) {
   };
 }
 
-type StateContext = {
-  repoRoot: string;
-  workspaceDir: string;
-  wtName: string;
+type StateContext = StateSubsetContext & {
   homeDir: string;
   globals?: Pick<SdGlobalOpts, "workingDir">;
 };
@@ -56,10 +58,23 @@ export async function exportState(ctx: StateContext, output: string | undefined,
   const mainRepoRoot = path.dirname(mainGitDir(ctx.repoRoot));
   const sidequests = scopedSidequests(ctx.homeDir, mainRepoRoot);
   const worktreeEntries = pendingWorktreeFiles(ctx.workspaceDir, ctx.wtName);
-  const workspaceEntries = workspaceFiles(ctx.workspaceDir).map((rel): DpkEntry => ({
-    name: `${WORKSPACE_PREFIX}${rel}`,
-    sourcePath: path.join(ctx.workspaceDir, rel),
+  const workspacePaths = workspaceFiles(ctx.workspaceDir);
+  const pendingSnapshots = new Map<string, Buffer>();
+  for (const rel of workspacePaths) {
+    if (/^worktrees\/[^/]+\/(?:pending|carry-journal)\.json$/.test(rel)) {
+      pendingSnapshots.set(rel, fs.readFileSync(path.join(ctx.workspaceDir, rel)));
+    }
+  }
+  const evidence = await ownershipStateEvidenceEntries(ctx.workspaceDir, [...pendingSnapshots.values()]);
+  const workspaceEntriesByName = new Map<string, DpkEntry>(workspacePaths.map((rel): [string, DpkEntry] => {
+    const name = `${WORKSPACE_PREFIX}${rel}`;
+    const data = pendingSnapshots.get(rel);
+    return [name, data === undefined ? { name, sourcePath: path.join(ctx.workspaceDir, rel) } : { name, data }];
   }));
+  for (const [name, data] of evidence) {
+    workspaceEntriesByName.set(name, { name, data });
+  }
+  const workspaceEntries = [...workspaceEntriesByName.values()];
   const manifest = {
     kind: "soda-state-export",
     version: 1,
@@ -89,6 +104,19 @@ export async function importState(ctx: StateContext, from: string | undefined, c
   if (!archive.has(MANIFEST)) {
     throw new SodaError({ sdMessage: `soda: ${command} archive is missing manifest.json.` });
   }
+  const pendingSnapshots: Buffer[] = [];
+  for (const [entry, data] of archive) {
+    if (entry.startsWith(WORKSPACE_PREFIX)) {
+      const rel = entry.slice(WORKSPACE_PREFIX.length);
+      assertSafeArchivePath(rel);
+      if (/^worktrees\/[^/]+\/(?:pending|carry-journal)\.json$/.test(rel)) {
+        pendingSnapshots.push(data);
+      }
+    } else if (entry.startsWith(WORKTREE_PREFIX)) {
+      assertSafeArchivePath(entry.slice(WORKTREE_PREFIX.length));
+    }
+  }
+  await validateImportedOwnershipEvidence(archive, pendingSnapshots);
   let workspaceFiles = 0;
   for (const [entry, data] of archive) {
     if (!entry.startsWith(WORKSPACE_PREFIX)) {
@@ -176,8 +204,3 @@ function scopedSidequests(homeDir: string, repoRoot: string): ReturnType<typeof 
   return { version: registry.version, sidequests };
 }
 
-function assertSafeArchivePath(rel: string): void {
-  if (rel === "" || rel.includes("\0") || path.isAbsolute(rel) || rel.split("/").includes("..")) {
-    throw new SodaError({ sdMessage: `soda: unsafe state archive path ${JSON.stringify(rel)}.` });
-  }
-}

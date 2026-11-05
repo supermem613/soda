@@ -7,7 +7,6 @@ import { SodaError } from "../errors.js";
 import { pal } from "../git/pal.js";
 import { lookupBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
-import { dropAssignments } from "../chunks/ownership.js";
 import {
   mutatePendingIfChanged,
   normalizePath,
@@ -143,6 +142,10 @@ export async function repairMissingWorkspaceOpened(
         if (pathExists(f.workspacePath)) {
           return true;
         }
+        if (state.ownership?.[f.depotPath] !== undefined) {
+          result.retained.push(record);
+          return true;
+        }
         if (record.heal === "restore-head") {
           if (restoreHeadPath(repoRoot, record.repoRel)) {
             result.restored.push(record);
@@ -151,7 +154,6 @@ export async function repairMissingWorkspaceOpened(
           result.retained.push(record);
           return true;
         }
-        dropAssignments(state.chunkOwnership, f.depotPath, clName);
         result.dropped.push(record);
         return false;
       });

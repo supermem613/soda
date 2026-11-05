@@ -6,6 +6,7 @@ export type OperationLockMode = "shared" | "exclusive";
 
 // Keep the existing lock acquisition policy for ordinary and worker-owned locks.
 export const LOCK_RETRIES = { retries: 50, factor: 1.2, minTimeout: 20, maxTimeout: 200 };
+export const LOCK_HEARTBEAT_UPDATE_MS = 5000;
 
 class OperationBusyError extends Error {
   readonly code = "ELOCKED";
@@ -35,7 +36,13 @@ export async function acquireOperationLock(
     if (!hostFs.existsSync(file)) {
       hostFs.writeFileSync(file, "");
     }
-    const options = { fs: hostFs, stale, retries, onCompromised };
+    const options = {
+      fs: hostFs,
+      stale,
+      update: LOCK_HEARTBEAT_UPDATE_MS,
+      retries,
+      onCompromised,
+    };
     try {
       return await lockfile.lock(file, options);
     } catch (error) {

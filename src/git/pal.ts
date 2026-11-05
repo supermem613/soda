@@ -25,6 +25,8 @@ import { resolveRev, splitPathRev } from './revspec.js';
 
 import {
   readTree,
+  readTreeEmpty,
+  lsFilesStageZ,
   updateIndexCacheinfo,
   updateIndexForceRemove,
   updateIndexForceRemovePathspec,
@@ -117,6 +119,8 @@ export const pal = {
   },
   index: {
     readTree,
+    readTreeEmpty,
+    lsFilesStageZ,
     updateIndexCacheinfo,
     updateIndexForceRemove,
     updateIndexForceRemovePathspec,

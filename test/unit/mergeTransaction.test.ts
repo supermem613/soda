@@ -100,6 +100,20 @@ describe("merge transaction sidecar (versioned)", () => {
     }
   });
 
+  it("retains a transaction with an invalid ownership finalization identity for inspection", () => {
+    const dir = tmpWorkspace();
+    try {
+      const file = mergeTransactionPath(dir, "wt");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const raw = JSON.stringify({ ...sample(), ownershipFinalization: { operationId: 7, commit: "not-a-commit" } });
+      fs.writeFileSync(file, raw);
+      assert.throws(() => readMergeTransaction(dir, "wt"), /operationId|commit/);
+      assert.equal(fs.readFileSync(file, "utf8"), raw);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses an incompatible (older v1, no partial tree) transaction instead of mis-finalizing it", () => {
     const dir = tmpWorkspace();
     try {

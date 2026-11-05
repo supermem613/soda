@@ -4,7 +4,9 @@ import { resolveFileArg, repoRelative, runReadCommand, depotToRepoRel } from "..
 import { findOpenedFile, normalizePath, readPending } from "../workspace/pending.js";
 import { previewAutoDiscoveredPending } from "../reconcile/autoDiscovery.js";
 import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
-import { materializeWithOwnership } from "../chunks/ownership.js";
+import { projectCheckpointOwnership } from "../chunks/ownership.js";
+import { readOwnershipResolution } from "../chunks/store.js";
+import { assertResolvedChunkOwnership } from "../chunks/preflight.js";
 import { hashObjectForPathNoWrite, lookupBlobAt } from "../git/plumbing.js";
 import { DEFAULT_CL } from "../domain/types.js";
 import { SodaError } from "../errors.js";
@@ -75,6 +77,7 @@ export function registerMaterialize(globals: SdGlobalOpts) {
         });
       }
 
+      assertResolvedChunkOwnership(ctx.repoRoot, pending, [opened], cl);
       const depot = opened.depotPath;
       const rel = repoRelative(opened.workspacePath, ctx);
       // base and post are rendered side by side by the client, so both must be
@@ -85,7 +88,7 @@ export function registerMaterialize(globals: SdGlobalOpts) {
       // `git hash-object <path>` reports for the post-image.
       const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
       const baseSha = lookupBlobAt("HEAD", rel, ctx.repoRoot);
-      const postBytes = opened.action === "delete" ? null : clOwnedPostImage(opened, depot, cl, headBytes, pending);
+      const postBytes = opened.action === "delete" ? null : clOwnedPostImage(opened, depot, cl, ctx.repoRoot, pending);
 
       // Renderability gate: binary-typed, or any present side is not valid UTF-8.
       const baseStr = headBytes !== null ? decodeUtf8Strict(headBytes) : null;
@@ -135,7 +138,7 @@ function clOwnedPostImage(
   opened: OpenedFile,
   depot: string,
   cl: string,
-  headBytes: Buffer | null,
+  repoRoot: string,
   pending: PendingState,
 ): Buffer {
   if (!fs.existsSync(opened.workspacePath)) {
@@ -145,9 +148,8 @@ function clOwnedPostImage(
     });
   }
   const workBytes = fs.readFileSync(opened.workspacePath);
-  const assignments = pending.chunkOwnership?.[depot] ?? [];
-  if (assignments.length > 0 && headBytes !== null) {
-    return materializeWithOwnership(headBytes, workBytes, assignments, cl, DEFAULT_CL);
+  if (pending.ownership?.[depot] !== undefined) {
+    return projectCheckpointOwnership(readOwnershipResolution(repoRoot, depot), cl, "include");
   }
   return workBytes;
 }

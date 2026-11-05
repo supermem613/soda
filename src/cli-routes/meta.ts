@@ -120,7 +120,7 @@ return /* SAFETY: asserted as CommandAction. */ (<TUnparsed, TUnparsed1>(pathArg
       }) as CommandAction;
     }));
 
-  program
+  const recoveryCommand = program
     .command("recovery [op]")
     .description("Inspect, export, or import soda recovery state")
     .addOption(createRouteOption("-o <file>", "export: output state archive path", "output"))
@@ -128,6 +128,19 @@ return /* SAFETY: asserted as CommandAction. */ (<TUnparsed, TUnparsed1>(pathArg
     .action(lazyAction(async () => {
       const { registerRecovery } = await import("../commands/recovery.js");
       return /* SAFETY: asserted as CommandAction. */ registerRecovery(globals) as CommandAction;
+    }));
+
+  recoveryCommand
+    .command("adopt <operationId>")
+    .description("Adopt a staged ownership operation without changing current work")
+    .action(lazyAction(async () => {
+      const { registerRecovery } = await import("../commands/recovery.js");
+      return /* SAFETY: asserted as CommandAction. */ ((operationId: string, ...args: unknown[]) => {
+        return registerRecovery(globals)("adopt", {
+          operationId,
+          ...extractCommandOpts(args),
+        });
+      }) as CommandAction;
     }));
 
   return program;

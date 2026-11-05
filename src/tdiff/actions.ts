@@ -13,6 +13,8 @@ export type TdiffMutationCommand =
 export interface TdiffActionInput {
   cl?: string;
   line?: string;
+  regionRef?: string;
+  sourceToken?: string;
   ref?: string;
   chunk?: string;
 }
@@ -26,11 +28,30 @@ export function buildTdiffAction(
   selected: VdiffRecord,
   input: TdiffActionInput,
 ) {
+  if (selected.readOnly === true) {
+    throw new Error("selected review record is read-only; mutations are unavailable");
+  }
   const file = requiredString(selected.path, "selected file path");
   switch (command) {
     case "assign":
       return { action: "assign", files: [file], cl: requiredString(input.cl, "changelist") };
     case "chunk": {
+      const inputHasRegionIdentity = input.regionRef !== undefined || input.sourceToken !== undefined;
+      const regionRef = inputHasRegionIdentity
+        ? input.regionRef
+        : isRuntimeString(selected.regionRef) && selected.regionRef.trim() ? selected.regionRef : undefined;
+      const sourceToken = inputHasRegionIdentity
+        ? input.sourceToken
+        : isRuntimeString(selected.sourceToken) && selected.sourceToken.trim() ? selected.sourceToken : undefined;
+      if (regionRef !== undefined || sourceToken !== undefined) {
+        return {
+          action: "chunk",
+          file,
+          cl: requiredString(input.cl, "changelist"),
+          regionRef: requiredString(regionRef, "region reference"),
+          sourceToken: requiredString(sourceToken, "source token"),
+        };
+      }
       const line = Number.parseInt(requiredString(input.line, "line"), 10);
       if (!Number.isInteger(line) || line <= 0) {
         throw new Error("line must be a positive integer");

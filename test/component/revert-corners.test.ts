@@ -104,7 +104,7 @@ describe("revert / content restore", () => {
     }
   });
 
-  it("explicit revert un-opens a stale opened edit with no have-revision when the worktree already matches HEAD", async () => {
+  it("explicit revert un-opens a stale opened edit with an empty have-revision when the worktree already matches HEAD", async () => {
     const r = new TestRepo({ seed: [["a.txt", "hello\n", "first"]] });
     try {
       r.writeFile("a.txt", "hello\n");
@@ -113,7 +113,7 @@ describe("revert / content restore", () => {
       const initWorkspace = await r.runSd(["change", "stale-holder"]);
       assert.equal(initWorkspace.status, 0, initWorkspace.stderr);
       const pending = {
-        version: 2,
+        version: 3,
         changelists: {
           default: {
             description: "",
@@ -123,6 +123,7 @@ describe("revert / content restore", () => {
                 depotPath: "//depot/a.txt",
                 action: "edit",
                 type: "text",
+                haveRev: "",
                 openedAt: now,
               },
             ],
@@ -130,7 +131,6 @@ describe("revert / content restore", () => {
             updatedAt: now,
           },
         },
-        chunkOwnership: {},
       };
       r.writePendingRaw(`${JSON.stringify(pending, null, 2)}\n`);
 

@@ -1,15 +1,22 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import {
   changeSegments,
   chunkSignature,
   chunkViews,
+  checkpointChunkViews,
   materializeWithOwnership,
   resolveRegions,
   staleAssignments,
+  resolveCheckpointOwnership,
+  projectCheckpointOwnership,
+  ownershipRegionRef,
+  selectOwnershipRegions,
   type ChunkAssignment,
 } from "../../src/chunks/ownership.js";
 import { baseBlob, unionBlob } from "../../src/chunks/materialize.js";
+import { createOwnershipCheckpoint, type OwnershipClaim } from "../../src/chunks/checkpoint.js";
 
 function b(s: string): Buffer {
   return Buffer.from(s, "utf8");
@@ -124,6 +131,280 @@ describe("chunks/ownership chunkViews", () => {
       headStart: 4,
       headLines: 1,
       cl: "default",
+    });
+  });
+
+  describe("checkpoint ownership projections", () => {
+    function read(claims: OwnershipClaim[], post = ["BC\n"]) {
+      const base = b("1\n2\n3\n4\n5\n");
+      const work = b(["A\n", "2\n", ...post, "5\n"].join(""));
+      const checkpoint = createOwnershipCheckpoint({
+        kind: "text",
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+        base: base.toString("base64"), work: work.toString("base64"),
+        regions: [
+          { id: "a", kind: "edit", cl: "A", baseStart: 0, baseLines: 1, workStart: 0, workLines: 1 },
+          { id: "keep-1", kind: "keep", baseStart: 1, baseLines: 1, workStart: 1, workLines: 1 },
+          { id: "bc", kind: "unresolved", claims, baseStart: 2, baseLines: 2, workStart: 2, workLines: post.length },
+          { id: "keep-4", kind: "keep", baseStart: 4, baseLines: 1, workStart: 2 + post.length, workLines: 1 },
+        ],
+      });
+      if (checkpoint.kind !== "text") {
+        throw new Error("fixture must be a text checkpoint");
+      }
+      return resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1", basis: checkpoint,
+        baseIdentity: checkpoint.baseIdentity, base, work,
+      });
+    }
+
+    it("exposes separate source-bound actions for adjacent owners in one presentation block", () => {
+      const base = b("a\nb\nc\n");
+      const work = b("A\nB\nc\n");
+      const baseIdentity = { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(base).digest("hex") };
+      const basis = createOwnershipCheckpoint({
+        kind: "text", baseIdentity, base: base.toString("base64"), work: work.toString("base64"),
+        regions: [
+          { id: "a", kind: "edit", cl: "A", baseStart: 0, baseLines: 1, workStart: 0, workLines: 1 },
+          { id: "b", kind: "edit", cl: "B", baseStart: 1, baseLines: 1, workStart: 1, workLines: 1 },
+          { id: "keep", kind: "keep", baseStart: 2, baseLines: 1, workStart: 2, workLines: 1 },
+        ],
+      });
+      const result = resolveCheckpointOwnership({
+        path: "adjacent.txt", depotPath: "//soda/adjacent.txt", pendingRevision: "pending-1", basis, baseIdentity, base, work,
+      });
+      const saved = JSON.stringify(result);
+      const views = checkpointChunkViews(result);
+      assert.deepEqual(views.map((view) => view.status === "resolved"
+        ? [view.cl, view.worktreeStart, view.worktreeLines, view.headStart, view.headLines] : ["unresolved"]),
+      [["A", 1, 1, 1, 1], ["B", 2, 1, 2, 1]]);
+      assert.deepEqual(views.map((view) => selectOwnershipRegions(result, { kind: "region", ref: view.regionRef })
+        .map((region) => region.kind === "edit" ? region.cl : region.kind)), [["A"], ["B"]]);
+      assert.deepEqual(views.map((view) => view.sourceToken), [result.sourceToken, result.sourceToken]);
+      assert.equal(JSON.stringify(result), saved);
+    });
+
+    it("exposes a complete ambiguity component with its prior claims and current extent", () => {
+      const claims = [{ id: "b", cl: "B" }, { id: "c", cl: "C" }];
+      const result = read(claims, ["B\n", "C\n"]);
+      const views = checkpointChunkViews(result);
+      const component = views.find((view) => view.status === "unresolved");
+      if (!component || component.status !== "unresolved") {
+        throw new Error("view must retain the unresolved component");
+      }
+      assert.deepEqual(component.claims, claims);
+      assert.deepEqual([component.index, component.worktreeStart, component.worktreeLines, component.headStart, component.headLines],
+        [1, 3, 2, 3, 2]);
+      assert.deepEqual(selectOwnershipRegions(result, { kind: "region", ref: component.regionRef })
+        .map((region) => region.kind), ["unresolved"]);
+    });
+
+    it("projects a resolved owner beside bounded ambiguity without capturing sibling bytes", () => {
+      const result = read([{ id: "b", cl: "B" }, { id: "c", cl: "C" }]);
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "include"), b("A\n2\n3\n4\n5\n"));
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "exclude"), b("1\n2\nBC\n5\n"));
+    });
+
+    it("selects a complete ambiguity component by reference and refuses a partial range", () => {
+      const result = read([{ id: "b", cl: "B" }, { id: "c", cl: "C" }], ["B\n", "C\n"]);
+      if (result.regions === null) {
+        throw new Error("fixture must have bounded regions");
+      }
+      const region = result.regions.find((item) => item.id === "bc")!;
+      assert.deepEqual(selectOwnershipRegions(result, { kind: "region", ref: ownershipRegionRef(result, region) }), [region]);
+      assert.deepEqual(selectOwnershipRegions(result, { kind: "range", start: 3, end: 4 }), [region]);
+      assert.throws(() => selectOwnershipRegions(result, { kind: "range", start: 3, end: 3 }), {
+        name: "SodaError", code: "OWNERSHIP_UNRESOLVED", exitCode: 1,
+      });
+    });
+
+    it("rejects a region reference after any bound source identity changes", () => {
+      const input = {
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1",
+        basis: { kind: "whole-file" as const, cl: "A" },
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(HEAD).digest("hex") },
+        base: HEAD, work: WORK,
+      };
+      const before = resolveCheckpointOwnership(input);
+      if (before.regions === null) {
+        throw new Error("whole-file ownership must have bounded regions");
+      }
+      const region = before.regions.find((item) => item.kind === "edit")!;
+      const ref = ownershipRegionRef(before, region);
+      const changedBase = b("1\nother\n3\n4\n5\n");
+      for (const change of [
+        { work: b("1\nC\n3\nD\n5\n") },
+        { pendingRevision: "pending-2" },
+        { depotPath: "//soda/other.txt" },
+        { basis: { kind: "whole-file" as const, cl: "B" } },
+        { baseIdentity: { ...input.baseIdentity, commit: "c".repeat(40) } },
+        { baseIdentity: { ...input.baseIdentity, blob: "d".repeat(40) } },
+        { base: changedBase, baseIdentity: { ...input.baseIdentity, digest: createHash("sha256").update(changedBase).digest("hex") } },
+      ]) {
+        assert.throws(() => selectOwnershipRegions(resolveCheckpointOwnership({ ...input, ...change }), { kind: "region", ref }), {
+          name: "SodaError", code: "OWNERSHIP_CHANGED", exitCode: 1,
+        });
+      }
+    });
+
+    it("refuses a scoped projection when the ambiguity candidates include that owner", () => {
+      assert.throws(() => projectCheckpointOwnership(
+        read([{ id: "a-unknown", cl: "A" }, { id: "c", cl: "C" }]), "A", "include",
+      ), { name: "SodaError", code: "OWNERSHIP_UNRESOLVED", exitCode: 1 });
+    });
+
+    it("seeds every prior whole-file edit with its named owner without changing its inputs", () => {
+      const input = {
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1",
+        basis: { kind: "whole-file" as const, cl: "A" },
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(HEAD).digest("hex") },
+        base: HEAD, work: WORK,
+      };
+      const snapshot = JSON.stringify(input);
+      const result = resolveCheckpointOwnership(input);
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "include"), WORK);
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "exclude"), HEAD);
+      assert.equal(JSON.stringify(input), snapshot);
+    });
+
+    it("uses the current base and transported post-images for a disjoint HEAD change", () => {
+      const originalBase = b("a\nb\n");
+      const original = createOwnershipCheckpoint({
+        kind: "text",
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(originalBase).digest("hex") },
+        base: originalBase.toString("base64"), work: b("A\nb\n").toString("base64"),
+        regions: [
+          { id: "a", kind: "edit", cl: "A", baseStart: 0, baseLines: 1, workStart: 0, workLines: 1 },
+          { id: "keep", kind: "keep", baseStart: 1, baseLines: 1, workStart: 1, workLines: 1 },
+        ],
+      });
+      const base = b("prefix\na\nb\n");
+      const result = resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1", basis: original,
+        baseIdentity: { commit: "c".repeat(40), blob: "d".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+        base, work: b("prefix\nA\nb\n"),
+      });
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "include"), b("prefix\nA\nb\n"));
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "exclude"), base);
+    });
+
+    it("requires repair of unknown file extent even for a non-candidate owner", () => {
+      const original = createOwnershipCheckpoint({
+        kind: "unresolved-file", baseIdentity: null, base: null, work: null, claims: [{ id: "a", cl: "A" }],
+      });
+      const result = resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1", basis: original,
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(HEAD).digest("hex") },
+        base: HEAD, work: WORK,
+      });
+      assert.throws(() => projectCheckpointOwnership(result, "B", "include"), {
+        name: "SodaError", code: "OWNERSHIP_UNRESOLVED", exitCode: 1,
+      });
+      assert.throws(() => checkpointChunkViews(result), {
+        name: "SodaError", code: "OWNERSHIP_UNRESOLVED", exitCode: 1,
+      });
+    });
+
+    it("requests a fresh read when the identified base does not match the supplied bytes", () => {
+      assert.throws(() => resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1",
+        basis: { kind: "whole-file", cl: "A" },
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: "0".repeat(64) },
+        base: HEAD, work: WORK,
+      }), { name: "SodaError", code: "OWNERSHIP_CHANGED", exitCode: 1 });
+    });
+
+    it("preserves a deletion and a sibling replacement at the same work anchor", () => {
+      const base = b("a\nb\n");
+      const original = createOwnershipCheckpoint({
+        kind: "text",
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+        base: base.toString("base64"), work: b("B\n").toString("base64"),
+        regions: [
+          { id: "a", kind: "edit", cl: "A", baseStart: 0, baseLines: 1, workStart: 0, workLines: 0 },
+          { id: "b", kind: "edit", cl: "B", baseStart: 1, baseLines: 1, workStart: 0, workLines: 1 },
+        ],
+      });
+      if (original.kind !== "text") {
+        throw new Error("fixture must be a text checkpoint");
+      }
+      const result = resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1", basis: original,
+        baseIdentity: original.baseIdentity, base, work: b("C\n"),
+      });
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "include"), b("b\n"));
+      assert.deepEqual(projectCheckpointOwnership(result, "A", "exclude"), b("a\nC\n"));
+      assert.deepEqual(projectCheckpointOwnership(result, "B", "include"), b("a\nC\n"));
+    });
+
+    it("selects only the referenced deletion at a shared or EOF anchor", () => {
+      for (const deletionFirst of [true, false]) {
+        const base = b("a\nb\n");
+        const deletion = {
+          id: "a", kind: "edit" as const, cl: "A", baseStart: deletionFirst ? 0 : 1,
+          baseLines: 1, workStart: deletionFirst ? 0 : 1, workLines: 0,
+        };
+        const replacement = {
+          id: "b", kind: "edit" as const, cl: "B", baseStart: deletionFirst ? 1 : 0, baseLines: 1, workStart: 0, workLines: 1,
+        };
+        const original = createOwnershipCheckpoint({
+          kind: "text",
+          baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+          base: base.toString("base64"), work: b("B\n").toString("base64"),
+          regions: deletionFirst ? [deletion, replacement] : [replacement, deletion],
+        });
+        if (original.kind !== "text") {
+          throw new Error("fixture must be a text checkpoint");
+        }
+        const result = resolveCheckpointOwnership({
+          path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1", basis: original,
+          baseIdentity: original.baseIdentity, base, work: b("C\n"),
+        });
+        if (result.regions === null) {
+          throw new Error("fixture must have bounded regions");
+        }
+        const current = result.regions.find((region) => region.id === "a")!;
+        const view = checkpointChunkViews(result).find((item) => item.regionId === "a")!;
+        assert.deepEqual([view.worktreeStart, view.worktreeLines], [deletionFirst ? 1 : 2, 0]);
+        assert.deepEqual(selectOwnershipRegions(result, { kind: "region", ref: view.regionRef })
+          .map((region) => region.id), ["a"]);
+        assert.deepEqual(selectOwnershipRegions(result, { kind: "region", ref: ownershipRegionRef(result, current) })
+          .map((region) => region.id), ["a"]);
+        assert.deepEqual(selectOwnershipRegions(result, { kind: "range", start: current.workStart + 1, end: current.workStart + 1 })
+          .map((region) => region.id), deletionFirst ? ["a", "b"] : ["a"]);
+        assert.deepEqual(projectCheckpointOwnership(result, "B", "include"), b(deletionFirst ? "a\nC\n" : "C\nb\n"));
+      }
+    });
+
+    it("blocks a sibling projection when a changed base leaves an unknown extent", () => {
+      const originalBase = b("a\n");
+      const original = createOwnershipCheckpoint({
+        kind: "text",
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(originalBase).digest("hex") },
+        base: originalBase.toString("base64"), work: b("A\n").toString("base64"),
+        regions: [{ id: "a", kind: "edit", cl: "A", baseStart: 0, baseLines: 1, workStart: 0, workLines: 1 }],
+      });
+      const base = b("b\n");
+      assert.throws(() => projectCheckpointOwnership(resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1", basis: original,
+        baseIdentity: { commit: "c".repeat(40), blob: "d".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+        base, work: b("A\n"),
+      }), "B", "include"), { name: "SodaError", code: "OWNERSHIP_UNRESOLVED", exitCode: 1 });
+    });
+
+    it("preserves the complete unchanged block when initial ownership exceeds the display search bound", () => {
+      const shorter = Array<string>(5_000).fill("a\n");
+      const longer = Array<string>(6_000).fill("b\n");
+      const base = b([...shorter, ...longer].join(""));
+      const result = resolveCheckpointOwnership({
+        path: "shared.txt", depotPath: "//soda/shared.txt", pendingRevision: "pending-1",
+        basis: { kind: "whole-file", cl: "A" },
+        baseIdentity: { commit: "a".repeat(40), blob: "b".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+        base, work: b([...longer, ...shorter].join("")),
+      });
+      assert.equal(result.status === "resolved"
+        ? result.regions.filter((region) => region.kind === "keep").reduce((sum, region) => sum + region.baseLines, 0)
+        : "unresolved", longer.length);
     });
   });
 

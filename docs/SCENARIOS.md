@@ -42,6 +42,13 @@ These never bend. A change that violates one is a bug.
 
 ## Scenario 1 — Multi-changelist editing (chunk-level) ✅
 
+Shared-file shelves preserve the other changelists: save A's regions, keep B and
+default edits in place, then restore A into its target changelist. Restore
+transports the saved regions to current HEAD and composes only disjoint regions.
+Shared spans or edit anchors refuse before any file or conflict record is written.
+`-f` does not bypass this guard. Interrupted work, metadata or pop steps retain the
+shelf for the same-request retry. No raw checkout is needed.
+
 **Story.** I edit one file and its changes belong to several logical units. I
 want chunk A in changelist `fix-auth` and chunk B in `refactor`, from the *same*
 dirty file, and submit, pack, or shelve each independently — without staging
@@ -52,8 +59,10 @@ two independent partial states of the same file in flight.
 
 **soda's promise.** A file's changed lines are split into **chunks**; each chunk
 is owned by exactly one changelist (`default` until assigned). One dirty file
-can have chunks in several CLs at once. Ownership is content-anchored and
-survives line shifts.
+can have regions in several CLs at once, including within one displayed hunk.
+Ownership survives line shifts and unambiguous re-edits. New pristine-text and
+boundary edits use `default`. Ambiguous edits retain their earlier claims and
+block unsafe scoped writes instead of silently losing ownership.
 
 **Walkthrough.**
 ```bash

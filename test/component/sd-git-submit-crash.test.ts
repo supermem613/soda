@@ -4,7 +4,7 @@ import { fs } from "../../src/platform/hostFs.js";
 import path from "node:path";
 import { TestRepo } from "./harness.js";
 import type { JsonObject } from "../../src/domain/json.js";
-import { isRuntimeString } from "../../src/domain/runtime-type.js";
+import type { OpenedFile } from "../../src/domain/types.js";
 
 type JsonRecord = JsonObject;
 
@@ -32,17 +32,13 @@ function commitWorktreeFile(r: TestRepo, rel: string, message: string): void {
 }
 
 function movePendingEntryToCl(r: TestRepo, targetCl: string, rel: string): void {
-  const pending = /* SAFETY: asserted as { version: 2; changelists: Record<string, { description: string; files: JsonRecord[]; createdAt: string; updatedAt: string }>; chunkOwnership?: Record<string, unknown[]>; }. */ r.readPending() as {
-    version: 2;
-    changelists: Record<string, { description: string; files: JsonRecord[]; createdAt: string; updatedAt: string }>;
-    chunkOwnership?: Record<string, unknown[]>;
-  };
+  const pending = r.readPending();
   const now = new Date().toISOString();
-  let moved: JsonRecord | undefined;
+  let moved: OpenedFile | undefined;
   for (const changelist of Object.values(pending.changelists)) {
-    const kept: JsonRecord[] = [];
+    const kept: OpenedFile[] = [];
     for (const file of changelist.files) {
-      if (isRuntimeString(file.workspacePath) && file.workspacePath.endsWith(path.join("", rel))) {
+      if (file.workspacePath.endsWith(path.join("", rel))) {
         moved = file;
       } else {
         kept.push(file);

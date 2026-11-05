@@ -12,7 +12,8 @@
  * string equality mean byte equality. The script is minimal for any region
  * whose two sides differ by at most 2 * MAX_EDIT_DISTANCE edits, which covers
  * every ordinary change; beyond that it stays fine-grained and correct but is
- * no longer guaranteed to be the shortest one.
+ * no longer guaranteed to be the shortest one. `diffTokensExact` removes that
+ * search bound without changing the linear-space traversal.
  */
 
 /** One step of the script: keep a token, drop one from `a`, or add one from `b`. */
@@ -66,7 +67,7 @@ const MAX_EDIT_DISTANCE = 4096;
  * two frontier arrays are reused across calls, so the caller owns them and this
  * clears only the band it is about to touch.
  *
- * When the frontiers have not met by MAX_EDIT_DISTANCE steps this returns the
+ * In bounded mode, when the frontiers have not met by MAX_EDIT_DISTANCE steps this returns the
  * furthest point the forward frontier reached, as an empty snake. That is still
  * a point on a real edit path, so both halves remain well formed; it is only no
  * longer guaranteed to lie on a SHORTEST one.
@@ -85,12 +86,14 @@ function middleSnake(
   vf: Int32Array,
   vb: Int32Array,
   offset: number,
+  exact: boolean,
 ): Snake {
   const n = aHi - aLo;
   const m = bHi - bLo;
   const delta = n - m;
   const odd = (delta & 1) !== 0;
-  const dMax = Math.min(Math.ceil((n + m) / 2), MAX_EDIT_DISTANCE);
+  const fullDistance = Math.ceil((n + m) / 2);
+  const dMax = exact ? fullDistance : Math.min(fullDistance, MAX_EDIT_DISTANCE);
 
   // The furthest the forward frontier has reached, used only if the bound is
   // hit. The endpoints are excluded so the split always makes progress: the
@@ -161,6 +164,9 @@ function middleSnake(
       }
     }
   }
+  if (exact) {
+    throw new Error("Exact Myers search did not find a middle snake.");
+  }
   // The bound was reached. Split at the furthest point on the forward frontier,
   // as an empty snake, so both halves are still aligned in detail. The first
   // step of any search records a point that is neither endpoint, so the
@@ -176,9 +182,10 @@ function middleSnake(
  * The result has one entry per token of the alignment, in order: `=` consumes
  * one token from each side, `-` one from `a`, `+` one from `b`. Its length is
  * therefore bounded by `a.length + b.length`. The script is minimal except
- * inside regions whose sides differ by more than 2 * MAX_EDIT_DISTANCE edits.
+ * inside regions whose sides differ by more than 2 * MAX_EDIT_DISTANCE edits,
+ * unless exact search was requested.
  */
-function diffMinimal(a: readonly string[], b: readonly string[]): EditOp[] {
+function diffMinimal(a: readonly string[], b: readonly string[], exact: boolean): EditOp[] {
   const ops: EditOp[] = [];
   if (a.length === 0 && b.length === 0) {
     return ops;
@@ -233,7 +240,7 @@ function diffMinimal(a: readonly string[], b: readonly string[]): EditOp[] {
       continue;
     }
 
-    const snake = middleSnake(a, b, aLo, aHi, bLo, bHi, vf, vb, offset);
+    const snake = middleSnake(a, b, aLo, aHi, bLo, bHi, vf, vb, offset, exact);
     stack.push({ kind: "split", aLo: snake.aEnd, aHi, bLo: snake.bEnd, bHi });
     if (snake.aEnd > snake.aStart) {
       stack.push({ kind: "run", op: "=", count: snake.aEnd - snake.aStart });
@@ -241,6 +248,15 @@ function diffMinimal(a: readonly string[], b: readonly string[]): EditOp[] {
     stack.push({ kind: "split", aLo, aHi: snake.aStart, bLo, bHi: snake.bStart });
   }
   return ops;
+}
+
+export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[] {
+  return diffTokensWithMode(a, b, false);
+}
+
+/** One exact minimum script is not proof of continuity between existing owners. */
+export function diffTokensExact(a: readonly string[], b: readonly string[]): EditOp[] {
+  return diffTokensWithMode(a, b, true);
 }
 
 /**
@@ -259,7 +275,7 @@ function diffMinimal(a: readonly string[], b: readonly string[]): EditOp[] {
  * Trimming the common prefix and suffix first keeps the ordinary case, a small
  * edit in a large file, from hashing the whole file to learn nothing.
  */
-export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[] {
+function diffTokensWithMode(a: readonly string[], b: readonly string[], exact: boolean): EditOp[] {
   const ops: EditOp[] = [];
   const aLen = a.length;
   const bLen = b.length;
@@ -298,7 +314,7 @@ export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[]
   // as the edit it was always going to be just before the op that follows it.
   let i = 0;
   let j = 0;
-  for (const op of diffMinimal(aKeep, bKeep)) {
+  for (const op of diffMinimal(aKeep, bKeep, exact)) {
     if (op !== "+") {
       while (i < aMid.length && !inB.has(aMid[i])) {
         ops.push("-");
@@ -332,4 +348,49 @@ export function diffTokens(a: readonly string[], b: readonly string[]): EditOp[]
     ops.push("=");
   }
   return ops;
+}
+
+/** Ownership correspondence cannot use the presentation diff's bounded search. */
+export function minimumEditDistance(a: readonly string[], b: readonly string[]): number {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) {
+    head += 1;
+  }
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head &&
+    a[a.length - tail - 1] === b[b.length - tail - 1]) {
+    tail += 1;
+  }
+  // These reductions affect distance only. The ownership graph must retain the original token sequences.
+  const aMid = a.slice(head, a.length - tail);
+  const bMid = b.slice(head, b.length - tail);
+  const inA = new Set(aMid);
+  const inB = new Set(bMid);
+  const left = aMid.filter((token) => inB.has(token));
+  const right = bMid.filter((token) => inA.has(token));
+  const forced = aMid.length + bMid.length - left.length - right.length;
+  const span = left.length + right.length;
+  if (left.length === 0 || right.length === 0) {
+    return forced + span;
+  }
+  const offset = span + 1;
+  const frontier = new Float64Array(2 * span + 3);
+  for (let distance = 0; distance <= span; distance += 1) {
+    for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+      let x = diagonal === -distance ||
+        (diagonal !== distance && frontier[offset + diagonal - 1] < frontier[offset + diagonal + 1])
+        ? frontier[offset + diagonal + 1]
+        : frontier[offset + diagonal - 1] + 1;
+      let y = x - diagonal;
+      while (x < left.length && y < right.length && left[x] === right[y]) {
+        x += 1;
+        y += 1;
+      }
+      if (x >= left.length && y >= right.length) {
+        return forced + distance;
+      }
+      frontier[offset + diagonal] = x;
+    }
+  }
+  throw new Error("Exact edit distance exhausted its finite search space.");
 }

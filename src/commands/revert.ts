@@ -1,10 +1,12 @@
 import { fs } from "../platform/hostFs.js";
+import { assertResolvedChunkOwnership } from "../chunks/preflight.js";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import { ResultSet } from "../domain/ResultSet.js";
 import { StructuredResult } from "../domain/StructuredResult.js";
 import { depotToRepoRel, resolveFileArg, runCommand, toDepotPath } from "../runtime.js";
 import { guardedMutation } from "../workspace/carryJournal.js";
-import { fileHasVisibleChunksForChangelist, findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
+import { findOpenedFile, mutatePending, mutateState, normalizePath, pruneEmptyNamedChangelists, readPending } from "../workspace/pending.js";
 import { expandPathArgs, type OpenedRef } from "./pathargs.js";
 import { fileNotOpened, SodaError } from "../errors.js";
 import { resolveCommit, caseCollidingEntries, dirtyCollisionVariant, lookupBlobsAtBatch, treeDroppingIndexEntry, validateBlobObjectsBatch, type BlobObjectValidation } from "../git/plumbing.js";
@@ -15,12 +17,20 @@ import { ConfigResolver } from "../config/resolver.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { resolveHaveBlob, worktreeFormAsync, worktreeFormAsyncValidatedBlob, writeWorktreeBytes } from "../git/materialize.js";
 import { revertSubmittedChange } from "./revertChange.js";
-import { readHeadBlobAsync, readHeadWorktreeForm } from "../chunks/reconstruct.js";
-import { dropAssignments, materializeExcludingOwnership } from "../chunks/ownership.js";
+import { readHeadBlobAsync } from "../chunks/reconstruct.js";
+import { checkpointChangelists, resolveCheckpointOwnership } from "../chunks/ownership.js";
+import { readTextOwnershipSnapshot } from "../chunks/store.js";
+import { prepareOwnershipConsumption } from "../chunks/consume.js";
+import { ownershipPendingRevision, resumeOwnershipOperation, stageOwnershipOperation } from "../chunks/operation.js";
+import type { OwnershipTransitionPreparation } from "../chunks/transition.js";
+import { writeOwnershipEvidence } from "../chunks/evidence.js";
+import { ownershipWorkDigest } from "../chunks/workDigest.js";
+import type { PreparedShelfRestoration } from "../workspace/shelfSaveVerify.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
 import type { OpenedFile, PendingState, SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
-import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
+import { findRepoRoot, pendingPath, repoWorkspaceDir } from "../workspace/paths.js";
+import { withLock } from "../workspace/locks.js";
 import { createProgressRenderer, type ProgressRenderer } from "../cli/progress.js";
 import { getActivePerf } from "../platform/perf.js";
 
@@ -154,6 +164,7 @@ export function registerRevert(globals: SdGlobalOpts) {
   return async (filesOrArgs: string[] | string, cmdOpts: { c?: string; a?: boolean; f?: boolean }) => {
     const files = Array.isArray(filesOrArgs) ? filesOrArgs : [filesOrArgs];
     const knownTargets = knownOpenedTargets(globals, files, cmdOpts);
+    const ownershipRecoveryAccess = { command: "revert", args: revertOperationArgs(files, cmdOpts) };
     return runCommand(
       "revert",
       globals,
@@ -185,8 +196,9 @@ export function registerRevert(globals: SdGlobalOpts) {
         }
       },
       knownTargets === null
-        ? {}
+        ? { ownershipRecoveryAccess }
         : {
+          ownershipRecoveryAccess,
           knownOpenedTargets: {
             mode: "discovered-unknown-worktree-changes",
             staleOpenedMode: "scoped-known-opened-targets",
@@ -196,6 +208,20 @@ export function registerRevert(globals: SdGlobalOpts) {
         },
     );
   };
+}
+
+function revertOperationArgs(files: string[], opts: { c?: string; a?: boolean; f?: boolean }): string[] {
+  const args: string[] = [];
+  if (opts.c !== undefined) {
+    args.push("-c", opts.c);
+  }
+  if (opts.a) {
+    args.push("-a");
+  }
+  if (opts.f) {
+    args.push("-f");
+  }
+  return [...args, "--", ...files];
 }
 
 function knownOpenedTargets(
@@ -469,10 +495,11 @@ export async function revertOpenedFiles(
   cmdOpts: { c?: string; a?: boolean },
   perfStats?: RevertPerfStats,
   progress?: RevertProgressReporter,
+  source?: Pick<PreparedShelfRestoration, "pendingRevision" | "workDigests">,
 ): Promise<ResultSet> {
   try {
     return await guardedMutation(ctx.workspaceDir, ctx.wtName, "reverting", () =>
-      revertOpenedFilesInner(ctx, files, cmdOpts, perfStats, progress),
+      revertOpenedFilesInner(ctx, files, cmdOpts, perfStats, progress, source),
     );
   } finally {
     progress?.finish();
@@ -485,6 +512,7 @@ async function revertOpenedFilesInner(
   cmdOpts: { c?: string; a?: boolean },
   perfStats?: RevertPerfStats,
   progress?: RevertProgressReporter,
+  source?: Pick<PreparedShelfRestoration, "pendingRevision" | "workDigests">,
 ): Promise<ResultSet> {
   const filterCl = cmdOpts.c;
   const all = !!cmdOpts.a;
@@ -499,7 +527,31 @@ async function revertOpenedFilesInner(
   const rs = new ResultSet("revert");
   const restoreErrors: string[] = [];
 
-  await mutatePending(ctx.workspaceDir, ctx.wtName, async (state) => {
+  await withLock(ctx.workspaceDir, async () => {
+    if (source !== undefined) {
+      const revision = createHash("sha256").update(fs.readFileSync(pendingPath(ctx.workspaceDir, ctx.wtName))).digest("hex");
+      if (revision !== source.pendingRevision) {
+        throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: "Shelf ownership changed after the archive was prepared." });
+      }
+      for (const [file, digest] of source.workDigests) {
+        if (await ownershipWorkDigest(file) !== digest) {
+          throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Shelf working image changed: ${file}.` });
+        }
+      }
+    }
+    const state = readPending(ctx.workspaceDir, ctx.wtName);
+    if (state.transition !== undefined) {
+      const transition = state.transition;
+      await resumeOwnershipOperation(ctx, {
+        operationId: transition.operationId, command: "revert", args: revertOperationArgs(files, cmdOpts),
+      });
+      for (const file of transition.files) {
+        for (const cl of file.beforeOwners.filter((owner) => !file.afterOwners.includes(owner))) {
+          rs.addRecord([{ tag: "path", value: file.path }, { tag: "action", value: "reverted" }, { tag: "cl", value: cl }]);
+        }
+      }
+      return;
+    }
     const targets: { cl: string; file: OpenedFile }[] = [];
 
     if (all) {
@@ -549,6 +601,23 @@ async function revertOpenedFilesInner(
       }
     }
 
+    assertResolvedChunkOwnership(ctx.repoRoot, state, targets.map((target) => target.file), filterCl);
+    if (targets.some(({ file }) => state.ownership?.[file.depotPath] !== undefined)) {
+      await revertOwnershipTargets(ctx, state, targets, revertOperationArgs(files, cmdOpts), source);
+      for (const target of targets) {
+        rs.addRecord([
+          { tag: "path", value: depotToRepoRel(target.file.depotPath) },
+          { tag: "action", value: "reverted" }, { tag: "cl", value: target.cl }, { tag: "was", value: target.file.action },
+        ]);
+      }
+      if (perfStats) {
+        perfStats.attemptedPaths = targets.length;
+        perfStats.reverted = targets.length;
+      }
+      return;
+    }
+
+    await mutatePending(ctx.workspaceDir, ctx.wtName, async (state) => {
     const removeFromPending = new Set<string>();
     const warnings: string[] = [];
     const successes: { cl: string; file: OpenedFile }[] = [];
@@ -577,16 +646,10 @@ async function revertOpenedFilesInner(
     const restorePlanByTarget = prepareRestoreBlobPlan(targets, state, ctx.repoRoot, knownBlobIds);
 
     for (const t of targets) {
-      const assigns = state.chunkOwnership?.[t.file.depotPath] ?? [];
-      const hasChunkAssignments = assigns.length > 0;
-      const visibleToCl = hasChunkAssignments && fileHasVisibleChunksForChangelist(state, ctx.repoRoot, t.cl, t.file);
-      const outcome = await (
-        t.file.action === "edit" && t.file.type === "text" && hasChunkAssignments
-          ? visibleToCl
-            ? applyChunkRestore(t.file, t.cl, state, ctx.repoRoot)
-            : applyChunkRestore(t.file, t.cl, state, ctx.repoRoot, t.cl)
-          : applyRestore(t.file, ctx.repoRoot, headShaByRel, restorePlanByTarget.get(restoreTargetKey(t.cl, t.file)))
-      );
+      if (source !== undefined && await ownershipWorkDigest(t.file.workspacePath) !== source.workDigests.get(t.file.workspacePath)) {
+        throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Shelf working image changed: ${t.file.workspacePath}.` });
+      }
+      const outcome = await applyRestore(t.file, ctx.repoRoot, headShaByRel, restorePlanByTarget.get(restoreTargetKey(t.cl, t.file)));
       if (outcome.removeFromPending) {
         removeFromPending.add(`${t.cl}::${normalizePath(t.file.workspacePath)}`);
         successes.push(t);
@@ -629,10 +692,6 @@ async function revertOpenedFilesInner(
       }
     }
 
-    for (const t of successes) {
-      dropAssignments(state.chunkOwnership, t.file.depotPath, t.cl);
-    }
-
     pruneEmptyNamedChangelists(state);
 
     if (!state.changelists[DEFAULT_CL]) {
@@ -662,6 +721,7 @@ async function revertOpenedFilesInner(
     for (const entry of restoreErrors) {
       rs.addRecord([{ tag: "error", value: entry }], `error: ${entry}`);
     }
+    });
   });
   if (restoreErrors.length > 0) {
     throw new SodaError({
@@ -670,6 +730,99 @@ async function revertOpenedFilesInner(
     });
   }
   return rs;
+}
+
+async function revertOwnershipTargets(
+  ctx: SdContext,
+  state: PendingState,
+  targets: { cl: string; file: OpenedFile }[],
+  args: string[],
+  source?: Pick<PreparedShelfRestoration, "pendingRevision" | "workDigests">,
+): Promise<void> {
+  const sourcePending = createHash("sha256").update(fs.readFileSync(pendingPath(ctx.workspaceDir, ctx.wtName))).digest("hex");
+  const head = readHeadDirect(ctx.repoRoot);
+  const paths = new Map<string, { file: OpenedFile; selected: Set<string> }>();
+  for (const { cl, file } of targets) {
+    const entry = paths.get(file.depotPath);
+    if (entry === undefined) {
+      paths.set(file.depotPath, { file, selected: new Set([cl]) });
+    } else {
+      entry.selected.add(cl);
+    }
+  }
+  const headBlobs = lookupBlobsAtBatch("HEAD", [...paths.values()].map(({ file }) => depotToRepoRel(file.depotPath)), ctx.repoRoot);
+  const knownBlobs = new Set([...headBlobs.values()].filter((blob): blob is string => blob !== null));
+  const restorePlan = prepareRestoreBlobPlan(targets, state, ctx.repoRoot, knownBlobs);
+  const prepared: OwnershipTransitionPreparation["files"] = [];
+  for (const [depotPath, { file, selected }] of paths) {
+    const rel = depotToRepoRel(depotPath);
+    ctx.globals.undoWorktreeRecorder?.record(rel);
+    const beforeOwners = Object.entries(state.changelists)
+      .filter(([, changelist]) => changelist.files.some((entry) => entry.depotPath === depotPath)).map(([cl]) => cl);
+    const beforeCheckpoint = state.ownership?.[depotPath] ?? null;
+    if (beforeCheckpoint !== null) {
+      const snapshot = readTextOwnershipSnapshot(ctx, depotPath);
+      if (snapshot.input.pendingRevision !== sourcePending || snapshot.input.baseIdentity.commit !== head.sha) {
+        throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Ownership source changed for ${rel}.` });
+      }
+      const resolution = resolveCheckpointOwnership(snapshot.input);
+      if (source !== undefined && createHash("sha256").update(resolution.work).digest("hex") !== source.workDigests.get(file.workspacePath)) {
+        throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Shelf working image changed: ${rel}.` });
+      }
+      const allOwners = checkpointChangelists(beforeCheckpoint);
+      if (selected.size > 1 && [...allOwners].every((owner) => selected.has(owner))) {
+        if (resolution.status !== "resolved") {
+          throw new SodaError({ code: "OWNERSHIP_UNRESOLVED", sdMessage: `Ownership is unresolved for ${rel}.` });
+        }
+        prepared.push({
+          path: rel, depotPath, beforeCheckpoint, afterCheckpoint: null, beforeOwners, afterOwners: [],
+          workBefore: resolution.work, write: { before: resolution.work, after: resolution.base },
+        });
+        continue;
+      }
+      if (selected.size !== 1) {
+        throw new SodaError({ code: "OWNERSHIP_INVARIANT", sdMessage: `Conflicting revert selection for ${rel}.` });
+      }
+      const cl = [...selected][0];
+      let consumption = prepareOwnershipConsumption(resolution, cl, "revert");
+      if (consumption.originalEvidence !== undefined) {
+        const archive = await writeOwnershipEvidence(ctx, { [depotPath]: consumption.originalEvidence });
+        consumption = prepareOwnershipConsumption(resolution, cl, "revert", resolution.baseIdentity, archive);
+      }
+      prepared.push({
+        path: rel, depotPath, beforeCheckpoint, afterCheckpoint: consumption.afterCheckpoint,
+        beforeOwners, afterOwners: consumption.afterCheckpoint === null ? [] : [...checkpointChangelists(consumption.afterCheckpoint)],
+        workBefore: resolution.work, write: { before: resolution.work, after: consumption.work },
+      });
+      continue;
+    }
+    const before = fs.existsSync(file.workspacePath) ? fs.readFileSync(file.workspacePath) : null;
+    if (source !== undefined && (before === null ? null : createHash("sha256").update(before).digest("hex")) !== source.workDigests.get(file.workspacePath)) {
+      throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Shelf working image changed: ${rel}.` });
+    }
+    let after: Buffer | null;
+    if (file.action === "add") {
+      after = null;
+    } else if (file.action === "edit" || file.action === "delete") {
+      const plan = restorePlan.get(restoreTargetKey([...selected][0], file));
+      if (plan?.blobSha === undefined || plan.error !== undefined) {
+        throw new SodaError({ sdMessage: `Cannot prepare restore for ${rel}: ${plan?.error ?? "no recorded have-revision"}.` });
+      }
+      after = await worktreeFormAsyncValidatedBlob(ctx.repoRoot, rel, plan.blobSha);
+    } else {
+      throw new SodaError({ sdMessage: `Cannot revert unsupported ${file.action} action for ${rel}.` });
+    }
+    prepared.push({
+      path: rel, depotPath, beforeCheckpoint: null, afterCheckpoint: null, beforeOwners, afterOwners: [],
+      workBefore: before, write: { before, after },
+    });
+  }
+  const operationId = randomUUID();
+  await stageOwnershipOperation(ctx, {
+    operationId, command: "revert", args, sourcePending, stagedPending: ownershipPendingRevision(state),
+    head: { sha: head.sha, ref: head.ref }, refs: [], files: prepared,
+  });
+  await resumeOwnershipOperation(ctx, { operationId, command: "revert", args });
 }
 
 function recordRevertPerfResult(perfStats: RevertPerfStats | undefined, result: ResultSet | StructuredResult): void {
@@ -716,7 +869,7 @@ function shouldPrepareRestoreBlob(file: OpenedFile, state: PendingState): boolea
   if ((file.action !== "edit" && file.action !== "delete") || !file.haveRev || file.haveRev === "0") {
     return false;
   }
-  return !(file.action === "edit" && file.type === "text" && (state.chunkOwnership?.[file.depotPath] ?? []).length > 0);
+  return state.ownership?.[file.depotPath] === undefined;
 }
 
 function validationError(repoRel: string, blobSha: string, validation: BlobObjectValidation): string | undefined {
@@ -795,55 +948,6 @@ function findOpenedInCl(state: PendingState, abs: string, filterCl: string | und
     }
   }
   return findOpenedFile(state, abs);
-}
-
-/**
- * Chunk-aware revert: rewrite the worktree to drop only this changelist's
- * chunks (keeping every sibling changelist's chunks) and remove this CL's chunk
- * assignments for the file. The file's entries in other changelists are left
- * untouched.
- */
-function applyChunkRestore(
-  file: OpenedFile,
-  cl: string,
-  state: PendingState,
-  repoRoot: string,
-  fallbackCl: string = DEFAULT_CL,
-): RestoreOutcome {
-  const rel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const headBytes = readHeadWorktreeForm(repoRoot, rel);
-  if (headBytes === null) {
-    return { removeFromPending: false, error: "cannot read HEAD version for chunk revert" };
-  }
-  let workBytes: Buffer;
-  try {
-    workBytes = fs.readFileSync(file.workspacePath);
-  } catch (err) {
-    return { removeFromPending: false, error: `cannot read workspace file: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
-  }
-  const assignments = state.chunkOwnership?.[file.depotPath] ?? [];
-  const reverted = materializeExcludingOwnership(headBytes, workBytes, assignments, cl, fallbackCl);
-  try {
-    fs.writeFileSync(file.workspacePath, reverted);
-  } catch (err) {
-    return { removeFromPending: true, warning: `un-opened but could not update workspace: ${(/* SAFETY: asserted as Error. */ err as Error).message}` };
-  }
-  const restoredRel = path.relative(repoRoot, file.workspacePath).split(path.sep).join("/");
-  const restoredHeadBytes = readHeadWorktreeForm(repoRoot, restoredRel);
-  if (restoredHeadBytes !== null) {
-    try {
-      const written = fs.readFileSync(file.workspacePath);
-      if (!restoredHeadBytes.equals(written)) {
-        return { removeFromPending: true, staleHead: true };
-      }
-    } catch (err) {
-      return {
-        removeFromPending: true,
-        warning: `could not confirm restored content against HEAD: ${(/* SAFETY: asserted as Error. */ err as Error).message}`,
-      };
-    }
-  }
-  return { removeFromPending: true };
 }
 
 /**

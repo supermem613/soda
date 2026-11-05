@@ -1,9 +1,235 @@
 import crypto from "node:crypto";
 import { DEFAULT_CL, type ChunkAssignment, type ChunkOwnership } from "../domain/types.js";
-import { alignLines, type DiffSegment } from "./align.js";
+import { alignLines, alignLinesExact, type DiffSegment } from "./align.js";
 import { materializeClBlob, materializeExcludingClBlob, type Region } from "./materialize.js";
+import { createOwnershipCheckpoint, type OwnershipBaseIdentity, type OwnershipCheckpoint, type OwnershipClaim, type OwnershipRegion, type TextOwnershipCheckpoint } from "./checkpoint.js";
+import { resolveWorkOwnership, transportBaseOwnership } from "./lineage.js";
+import { splitLines } from "./lines.js";
+import { SodaError } from "../errors.js";
 
 export type { ChunkAssignment, ChunkOwnership } from "../domain/types.js";
+
+export interface OwnershipInput {
+  path: string;
+  depotPath: string;
+  pendingRevision: string;
+  basis: OwnershipCheckpoint | { kind: "whole-file"; cl: string };
+  baseIdentity: OwnershipBaseIdentity;
+  base: Buffer;
+  work: Buffer;
+}
+
+export interface OwnershipDiagnostic {
+  regionId: string | null;
+  reason: "work-ambiguous" | "base-overlap" | "base-ambiguous" | "unresolved-file";
+  claims: OwnershipClaim[];
+  extent: Pick<OwnershipRegion, "baseStart" | "baseLines" | "workStart" | "workLines"> | null;
+}
+
+interface OwnershipRead {
+  path: string;
+  depotPath: string;
+  sourceToken: string;
+  baseIdentity: OwnershipBaseIdentity;
+  base: Buffer;
+  work: Buffer;
+}
+
+export type OwnershipResolution = OwnershipRead & (
+  | { status: "resolved"; regions: OwnershipRegion[]; nextCheckpoint: TextOwnershipCheckpoint }
+  | { status: "unresolved"; regions: OwnershipRegion[] | null; previous: OwnershipCheckpoint; diagnostics: OwnershipDiagnostic[] }
+);
+
+export type OwnershipSelector = { kind: "region"; ref: string } | { kind: "range"; start: number; end: number };
+
+export type CheckpointChunkView = Omit<ChunkView, "cl"> & {
+  regionId: string;
+  regionRef: string;
+  sourceToken: string;
+  displayRanges: Record<string, { worktreeStart: number; worktreeLines: number }>;
+} & (
+  | { status: "resolved"; cl: string }
+  | { status: "unresolved"; claims: OwnershipClaim[] }
+);
+
+export function checkpointChunkViews(resolution: OwnershipResolution): CheckpointChunkView[] {
+  if (resolution.regions === null) {
+    unresolvedOwnership(resolution);
+  }
+  const offsets = new Map<string, number>();
+  return resolution.regions.filter((region) => region.kind !== "keep").map((region, index): CheckpointChunkView => {
+    let displayRanges: CheckpointChunkView["displayRanges"] = {};
+    if (region.kind === "edit") {
+      const offset = offsets.get(region.cl) ?? 0;
+      displayRanges = { [region.cl]: { worktreeStart: region.baseStart + offset + 1, worktreeLines: region.workLines } };
+      offsets.set(region.cl, offset + region.workLines - region.baseLines);
+    }
+    const view = {
+      index, regionId: region.id, regionRef: ownershipRegionRef(resolution, region), sourceToken: resolution.sourceToken,
+      worktreeStart: region.workStart + 1, worktreeLines: region.workLines,
+      headStart: region.baseStart + 1, headLines: region.baseLines, displayRanges,
+    };
+    return region.kind === "edit" ? { ...view, status: "resolved", cl: region.cl }
+      : { ...view, status: "unresolved", claims: structuredClone(region.claims) };
+  });
+}
+
+export function ownershipRegionRef(resolution: OwnershipResolution, region: OwnershipRegion): string {
+  return ownershipHash(JSON.stringify([resolution.sourceToken, region.id]));
+}
+
+export function selectOwnershipRegions(resolution: OwnershipResolution, selector: OwnershipSelector): OwnershipRegion[] {
+  if (resolution.regions === null) {
+    unresolvedOwnership(resolution);
+  }
+  if (selector.kind === "region") {
+    const region = resolution.regions.find((item) => item.kind !== "keep" && ownershipRegionRef(resolution, item) === selector.ref);
+    if (!region) {
+      throw new SodaError({
+        code: "OWNERSHIP_CHANGED",
+        sdMessage: `soda: ownership selection changed for ${resolution.path}.`,
+        hint: "Read the current regions and use their full region reference before retrying.",
+        detail: { code: "OWNERSHIP_CHANGED", path: resolution.path, sourceToken: resolution.sourceToken, regionRef: selector.ref },
+      });
+    }
+    return [region];
+  }
+  if (!Number.isSafeInteger(selector.start) || !Number.isSafeInteger(selector.end) ||
+    selector.start < 1 || selector.end < selector.start) {
+    throw new SodaError({ sdMessage: `soda: invalid line range ${selector.start}-${selector.end}.` });
+  }
+  const selected: OwnershipRegion[] = [];
+  for (const region of resolution.regions) {
+    const end = region.workStart + Math.max(region.workLines, 1);
+    if (region.kind === "keep" || region.workStart >= selector.end || selector.start - 1 >= end) {
+      continue;
+    }
+    if (region.kind === "unresolved" && (selector.start - 1 > region.workStart || selector.end < end)) {
+      const fullSelection = `${resolution.path}:@${ownershipRegionRef(resolution, region)}`;
+      throw new SodaError({
+        code: "OWNERSHIP_UNRESOLVED",
+        sdMessage: `soda: the range selects only part of an ambiguity component in ${resolution.path}.`,
+        hint: `Select the complete component with '${fullSelection}' and explicit '-c <cl>' or '-d'.`,
+        detail: { code: "OWNERSHIP_UNRESOLVED", path: resolution.path, sourceToken: resolution.sourceToken,
+          regionId: region.id, claims: region.claims, fullSelection },
+      });
+    }
+    selected.push(region);
+  }
+  return selected;
+}
+
+function ownershipHash(value: Buffer | string): string {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+export function seedWholeFileOwnership(read: OwnershipRead, cl: string): TextOwnershipCheckpoint {
+  let baseStart = 0;
+  let workStart = 0;
+  const regions = alignLinesExact(read.base, read.work).map((segment, index): OwnershipRegion => {
+    const id = ownershipHash(JSON.stringify([read.sourceToken, "seed", index]));
+    const baseLines = segment.kind === "common" ? segment.lines.length : segment.headLines.length;
+    const workLines = segment.kind === "common" ? segment.lines.length : segment.newLines.length;
+    const span = { id, baseStart, baseLines, workStart, workLines };
+    baseStart += baseLines;
+    workStart += workLines;
+    return segment.kind === "common" ? { ...span, kind: "keep" } : { ...span, kind: "edit", cl };
+  });
+  const checkpoint = createOwnershipCheckpoint({
+    kind: "text", baseIdentity: read.baseIdentity, base: read.base.toString("base64"), work: read.work.toString("base64"), regions,
+  });
+  if (checkpoint.kind !== "text") {
+    throw new SodaError({ code: "OWNERSHIP_INVARIANT", sdMessage: "Whole-file ownership did not produce a text checkpoint." });
+  }
+  return checkpoint;
+}
+
+export function resolveCheckpointOwnership(input: OwnershipInput): OwnershipResolution {
+  const base = Buffer.from(input.base);
+  const work = Buffer.from(input.work);
+  const baseDigest = ownershipHash(base);
+  if (baseDigest !== input.baseIdentity.digest) {
+    throw new SodaError({
+      code: "OWNERSHIP_CHANGED",
+      sdMessage: `soda: base identity changed for ${input.path}.`,
+      hint: "Read the current file ownership again before retrying.",
+      detail: { code: "OWNERSHIP_CHANGED", path: input.path, baseIdentity: input.baseIdentity, observedBaseDigest: baseDigest },
+    });
+  }
+  const basis = input.basis;
+  const sourceToken = ownershipHash(JSON.stringify([
+    "ownership-source-v3", input.depotPath, input.baseIdentity.commit, input.baseIdentity.blob, baseDigest,
+    ownershipHash(work), input.pendingRevision, basis.kind === "whole-file" ? ["whole-file", basis.cl] : basis.revision,
+  ]));
+  const read: OwnershipRead = {
+    path: input.path, depotPath: input.depotPath, sourceToken, baseIdentity: { ...input.baseIdentity }, base, work,
+  };
+  if (basis.kind === "whole-file") {
+    const checkpoint = seedWholeFileOwnership(read, basis.cl);
+    return { ...read, status: "resolved", regions: checkpoint.regions, nextCheckpoint: checkpoint };
+  }
+  if (basis.kind === "unresolved-file") {
+    return { ...read, status: "unresolved", regions: null, previous: basis,
+      diagnostics: [{ regionId: null, reason: "unresolved-file", claims: basis.claims, extent: null }] };
+  }
+  const transported = transportBaseOwnership(basis, read.baseIdentity, base);
+  if (transported.status === "unresolved") {
+    return { ...read, status: "unresolved", regions: null, previous: basis,
+      diagnostics: transported.unresolved.map((region) => ({
+        regionId: region.regionId, reason: region.reason, claims: region.claims, extent: null,
+      })) };
+  }
+  const observed = resolveWorkOwnership(transported.checkpoint, work);
+  if (observed.status === "resolved") {
+    return { ...read, status: "resolved", regions: observed.regions, nextCheckpoint: observed.nextCheckpoint };
+  }
+  return { ...read, status: "unresolved", regions: observed.regions, previous: basis,
+    diagnostics: observed.regions.flatMap((region): OwnershipDiagnostic[] => region.kind !== "unresolved" ? [] : [{
+      regionId: region.id, reason: "work-ambiguous", claims: region.claims,
+      extent: { baseStart: region.baseStart, baseLines: region.baseLines, workStart: region.workStart, workLines: region.workLines },
+    }]) };
+}
+
+function unresolvedOwnership(resolution: OwnershipResolution, cl?: string): never {
+  throw new SodaError({
+    code: "OWNERSHIP_UNRESOLVED",
+    sdMessage: `soda: cannot resolve ${cl === undefined ? "" : `${cl}'s `}ownership for ${resolution.path}.`,
+    hint: `Keep a copy of the current file and inspect 'sd diff ${resolution.path}'. `
+      + `Explicit whole-file 'sd assign' can repair ownership, but it takes all edits, including other changelists' edits.`,
+    detail: {
+      code: "OWNERSHIP_UNRESOLVED", path: resolution.path, depotPath: resolution.depotPath, cl,
+      sourceToken: resolution.sourceToken, baseIdentity: resolution.baseIdentity,
+      diagnostics: resolution.status === "unresolved" ? resolution.diagnostics : [],
+    },
+  });
+}
+
+export function projectCheckpointOwnership(resolution: OwnershipResolution, cl: string, mode: "include" | "exclude"): Buffer {
+  if (resolution.regions === null || (resolution.status === "unresolved" && resolution.diagnostics.some((diagnostic) =>
+    diagnostic.extent === null || diagnostic.claims.some((claim) => claim.cl === cl)))) {
+    unresolvedOwnership(resolution, cl);
+  }
+  const base = splitLines(resolution.base);
+  const work = splitLines(resolution.work);
+  const regions = resolution.regions.map((region): Region => {
+    const before = base.slice(region.baseStart, region.baseStart + region.baseLines);
+    const after = work.slice(region.workStart, region.workStart + region.workLines);
+    if (region.kind === "keep") {
+      return { kind: "keep", lines: before };
+    }
+    if (region.kind === "unresolved") {
+      return { kind: "keep", lines: mode === "include" ? before : after };
+    }
+    return { kind: "edit", cl: region.cl, headLines: before, newLines: after };
+  });
+  return mode === "include" ? materializeClBlob(regions, cl) : materializeExcludingClBlob(regions, cl);
+}
+
+export function checkpointChangelists(checkpoint: OwnershipCheckpoint): Set<string> {
+  return new Set(checkpoint.kind === "unresolved-file" ? checkpoint.claims.map((claim) => claim.cl) :
+    checkpoint.regions.flatMap((region) => region.kind === "edit" ? [region.cl] :
+      region.kind === "unresolved" ? region.claims.map((claim) => claim.cl) : []));
+}
 
 type ChangeSegment = Extract<DiffSegment, { kind: "change" }>;
 

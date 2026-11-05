@@ -9,7 +9,7 @@ import { listShelfEntries } from "../workspace/shelves-list.js";
 import { revertOpenedFiles } from "./revert.js";
 import { mintShelfId } from "../workspace/shelfId.js";
 import { manifestEntry, readManifest, removeManifestEntry, upsertManifestEntry } from "../workspace/shelfManifest.js";
-import { collectUnrestoredPaths } from "../workspace/shelfSaveVerify.js";
+import { collectUnrestoredPaths, prepareShelfRestoration } from "../workspace/shelfSaveVerify.js";
 import { resolvePendingClOperand, resolveShelfOperand } from "../workspace/resolveOperand.js";
 import { readPending } from "../workspace/pending.js";
 
@@ -40,7 +40,8 @@ export function registerShelveSave(globals: SdGlobalOpts) {
       // writeShelfArchive locks the shelves dir (a different target), so this does
       // not re-enter the WORKSPACE lock.
       const built = await withLock(ctx.workspaceDir, async () => {
-        const b = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, target, "shelf save");
+        const prepared = await prepareShelfRestoration(ctx, readPending(ctx.workspaceDir, ctx.wtName), target);
+        const b = await buildPendingArchive(ctx.workspaceDir, ctx.wtName, ctx.repoRoot, target, "shelf save", prepared.ownership);
         if (b.records.length === 0) {
           throw new SodaError({ sdMessage: `soda: no opened files in change ${target}.` });
         }
@@ -51,19 +52,19 @@ export function registerShelveSave(globals: SdGlobalOpts) {
         // throws we abort before the working tree is touched below.
         await writeShelfArchive(ctx.workspaceDir, id, b.manifestText, b.entries);
         upsertManifestEntry(ctx.workspaceDir, { id, sourceCl: target, name: target, timestamp: new Date().toISOString() });
-        return { b, id };
+        return { b, id, prepared };
       });
       // Consume the source CL: restore the shelved working files to have-rev and
       // drain the pending record, leaving a clean workspace. Runs outside the
       // save lock because revertOpenedFiles takes the workspace lock through its
       // own carry-guarded mutation, and proper-lockfile is not re-entrant.
-      await revertOpenedFiles(ctx, [], { a: true, c: target });
+      await revertOpenedFiles(ctx, [], { a: true, c: target }, undefined, undefined, built.prepared);
       // Defense in depth: save promises a clean one-way transform, so every
       // whole-file path it touched must sit at its have-rev now. If a restore
       // write was reported as applied while the worktree kept the shelved bytes,
       // fail loudly instead of returning a false clean result. The archive
       // already holds the work, so this is recoverable via shelf restore.
-      const unrestored = collectUnrestoredPaths(built.b.pending, target, ctx.repoRoot);
+      const unrestored = collectUnrestoredPaths(built.b.pending, target, ctx.repoRoot, built.prepared.restored);
       if (unrestored.length > 0) {
         throw new SodaError({
           sdMessage: `soda: shelf ${built.id} was saved but the working tree was not fully restored: ${unrestored.join(", ")}.`,
