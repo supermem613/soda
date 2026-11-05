@@ -29,6 +29,66 @@ impl fmt::Display for DpkDiffError {
 }
 
 pub fn render(path: &Path, requested_root: &Path) -> Result<Value, DpkDiffError> {
+    let (resolved_path, archive) = load_archive(path, requested_root)?;
+    Ok(render_archive(&archive, &resolved_path))
+}
+
+pub fn render_with_full_text(path: &Path, requested_root: &Path) -> Result<Value, DpkDiffError> {
+    let (resolved_path, archive) = load_archive(path, requested_root)?;
+    let Value::Array(mut records) = render_archive(&archive, &resolved_path) else {
+        return Err(DpkDiffError::Failed(
+            "soda: DPK renderer returned no records.".to_owned(),
+        ));
+    };
+    for (record, rendered) in archive.records.iter().zip(records.iter_mut().skip(1)) {
+        if record.file_type != "text"
+            || !matches!(record.action.as_str(), "edit" | "add" | "delete")
+        {
+            continue;
+        }
+        let stem = facet_stem(record);
+        let old = if record.action == "add" {
+            ""
+        } else {
+            full_text_facet(&archive, record, &stem)?
+        };
+        let new = if record.action == "delete" {
+            ""
+        } else {
+            full_text_facet(&archive, record, &format!("{stem}_changed"))?
+        };
+        let fields = rendered.as_object_mut().ok_or_else(|| {
+            DpkDiffError::Failed("soda: DPK renderer returned an invalid file record.".to_owned())
+        })?;
+        fields.insert("oldContent".to_owned(), Value::String(old.to_owned()));
+        fields.insert("newContent".to_owned(), Value::String(new.to_owned()));
+    }
+    Ok(Value::Array(records))
+}
+
+fn full_text_facet<'a>(
+    archive: &'a DpkDiffArchive,
+    record: &DpkDiffRecord,
+    name: &str,
+) -> Result<&'a str, DpkDiffError> {
+    let bytes = archive.entries.get(name).ok_or_else(|| {
+        DpkDiffError::Invalid(format!(
+            "soda: DPK full text for {} is unavailable: missing facet {name}.",
+            record.depot_path
+        ))
+    })?;
+    std::str::from_utf8(bytes).map_err(|error| {
+        DpkDiffError::Invalid(format!(
+            "soda: DPK text facet {name} for {} is not UTF-8: {error}.",
+            record.depot_path
+        ))
+    })
+}
+
+fn load_archive(
+    path: &Path,
+    requested_root: &Path,
+) -> Result<(std::path::PathBuf, DpkDiffArchive), DpkDiffError> {
     let resolved_path = resolve_filesystem_artifact_path(requested_root, path);
     let archive = read_archive_for_diff(&resolved_path).map_err(|error| {
         DpkDiffError::Invalid(format!(
@@ -36,7 +96,7 @@ pub fn render(path: &Path, requested_root: &Path) -> Result<Value, DpkDiffError>
             resolved_path.display()
         ))
     })?;
-    Ok(render_archive(&archive, &resolved_path))
+    Ok((resolved_path, archive))
 }
 
 fn render_archive(archive: &DpkDiffArchive, archive_path: &Path) -> Value {
