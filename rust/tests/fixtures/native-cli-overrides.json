@@ -1,6 +1,18 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard. Native review advertises exact source selection with -i and focused-file generation with -g. Its help describes canonical hunk discovery and the required generation guard. These exact additions match the native schema catalog and guarded-hunk public workflow.",
   "replacements": [
+    {
+      "before": "  -f <file>    show: limit structure; note/navigate: file path\n",
+      "after": "  -f <file>    show: native hunk inventory or structure; note/navigate: exact file\n"
+    },
+    {
+      "before": "  -k <hunkId>  note/navigate: hunk id (requires -f)\n",
+      "after": "  -k <hunkId>  note/navigate: hunk id (requires -f and native -g for sdh1)\n  -i <sourceId> show/note/navigate: exact native source id\n  -g <generation> note/navigate: opaque focused-file snapshot generation\n"
+    },
+    {
+      "before": "{\"name\":\"-k\",\"type\":\"string\",\"value\":\"<hunkId>\",\"summary\":\"note/navigate: hunk id (requires -f).\"}]",
+      "after": "{\"name\":\"-k\",\"type\":\"string\",\"value\":\"<hunkId>\",\"summary\":\"note/navigate: hunk id (requires -f).\"},{\"name\":\"-i\",\"type\":\"string\",\"value\":\"<sourceId>\",\"summary\":\"show/note/navigate: exact advertised native source. Default is workingSet.\"},{\"name\":\"-g\",\"type\":\"string\",\"value\":\"<generation>\",\"summary\":\"note/navigate: exact focused-file snapshot generation. Required for canonical sdh1 hunks.\"}]"
+    },
     {
       "before": "Usage: sd doctor [options] [command]",
       "after": "Usage: sd doctor [options] [fix]"

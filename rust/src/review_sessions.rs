@@ -9,9 +9,55 @@ use serde_json::{Map, Value};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::git_engine::GitRepository;
+use crate::sidecar;
 use crate::workspace_paths::WorkspacePaths;
 
 pub const REVIEW_SESSION_SCHEMA_VERSION: u64 = 1;
+
+thread_local! {
+    static STRUCTURE_PUBLICATIONS: std::cell::RefCell<Option<Vec<Value>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn record_structure_publication(
+    kind: &'static str,
+    source_identity: Option<&Value>,
+    binding_revision: Option<u64>,
+    inventory_revision: Option<u64>,
+) {
+    STRUCTURE_PUBLICATIONS.with(|trace| {
+        let mut binding = trace.borrow_mut();
+        let Some(entries) = binding.as_mut() else {
+            return;
+        };
+        let mut entry = Map::new();
+        entry.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        entry.insert(
+            "sourceIdentity".to_owned(),
+            source_identity.cloned().unwrap_or(Value::Null),
+        );
+        entry.insert(
+            "bindingRevision".to_owned(),
+            binding_revision.map_or(Value::Null, Value::from),
+        );
+        entry.insert(
+            "inventoryRevision".to_owned(),
+            inventory_revision.map_or(Value::Null, Value::from),
+        );
+        entries.push(Value::Object(entry));
+    });
+}
+
+pub fn begin_structure_publication_trace() {
+    STRUCTURE_PUBLICATIONS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+}
+
+pub fn take_structure_publications() -> Vec<Value> {
+    STRUCTURE_PUBLICATIONS.with(|trace| match trace.borrow_mut().as_mut() {
+        Some(entries) => std::mem::take(entries),
+        None => Vec::new(),
+    })
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ReviewSessionSurface {
@@ -37,6 +83,8 @@ pub enum ReviewRuntimeKind {
     VdiffWorker,
     #[serde(rename = "tdiff-process")]
     TdiffProcess,
+    #[serde(rename = "native-viewer")]
+    NativeViewer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -97,6 +145,71 @@ pub struct ReviewSessionStructure {
     pub session_id: String,
     pub generated_at: String,
     pub files: Vec<ReviewStructureFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_identity: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_revision: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NativeOwnership {
+    Absent,
+    Complete,
+    Invalid(String),
+}
+
+pub fn classify_native_ownership(
+    runtime_kind: Option<&ReviewRuntimeKind>,
+    structure: Option<&ReviewSessionStructure>,
+) -> NativeOwnership {
+    let native_runtime = matches!(runtime_kind, Some(ReviewRuntimeKind::NativeViewer));
+    let identity = structure.and_then(|structure| structure.source_identity.as_ref());
+    let binding = structure.and_then(|structure| structure.binding_revision);
+    let inventory = structure.and_then(|structure| structure.inventory_revision);
+    let any_native =
+        native_runtime || identity.is_some() || binding.is_some() || inventory.is_some();
+    if !any_native {
+        return NativeOwnership::Absent;
+    }
+    match complete_native_ownership(identity, binding, inventory) {
+        Ok(()) => NativeOwnership::Complete,
+        Err(reason) => NativeOwnership::Invalid(reason),
+    }
+}
+
+fn complete_native_ownership(
+    identity: Option<&Value>,
+    binding: Option<u64>,
+    inventory: Option<u64>,
+) -> std::result::Result<(), String> {
+    let Some(identity) = identity else {
+        return Err("soda: native vdiff ownership is not ready.".to_owned());
+    };
+    let Some(object) = identity.as_object() else {
+        return Err("soda: native vdiff sourceIdentity is malformed.".to_owned());
+    };
+    match object.get("kind").and_then(Value::as_str) {
+        Some("workingSet") => {}
+        Some("history") => {
+            if object
+                .get("oid")
+                .and_then(Value::as_str)
+                .is_none_or(|oid| oid.is_empty())
+            {
+                return Err("soda: native vdiff history identity is missing oid.".to_owned());
+            }
+        }
+        _ => return Err("soda: native vdiff sourceIdentity kind is invalid.".to_owned()),
+    }
+    if binding.is_none() {
+        return Err("soda: native vdiff ownership is missing bindingRevision.".to_owned());
+    }
+    if inventory.is_none() {
+        return Err("soda: native vdiff ownership is missing inventoryRevision.".to_owned());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -443,8 +556,46 @@ pub fn write_review_session_structure(
 ) -> Result<()> {
     let session_id = checked_session_id(session_id)?;
     let dir = require_session_dir(workspace_dir, &session_id)?;
-    validate_structure(structure, &structure_path(&dir))?;
-    write_json(&structure_path(&dir), structure)
+    let path = structure_path(&dir);
+    validate_structure(structure, &path)?;
+    sidecar::write_json_atomic(&path, structure).map_err(|error| {
+        ReviewSessionError::InvalidData {
+            path,
+            reason: error.to_string(),
+        }
+    })?;
+    record_structure_publication(
+        "structure",
+        structure.source_identity.as_ref(),
+        structure.binding_revision,
+        structure.inventory_revision,
+    );
+    Ok(())
+}
+
+pub fn commit_bound_review_structure(
+    bound: &BoundReviewSession,
+    records: &[Value],
+    generated_at: String,
+) -> Result<ReviewSessionStructure> {
+    let structure =
+        build_review_session_structure(bound.session_id.clone(), records, Some(generated_at))?;
+    let session_dir = require_session_dir(&bound.workspace_dir, &bound.session_id)?;
+    let path = structure_path(&session_dir);
+    validate_structure(&structure, &path)?;
+    sidecar::write_json_atomic(&path, &structure).map_err(|error| {
+        ReviewSessionError::InvalidData {
+            path,
+            reason: error.to_string(),
+        }
+    })?;
+    record_structure_publication(
+        "commit_bound",
+        structure.source_identity.as_ref(),
+        structure.binding_revision,
+        structure.inventory_revision,
+    );
+    Ok(structure)
 }
 
 pub fn read_review_session_structure(
@@ -745,6 +896,9 @@ pub fn build_review_session_structure(
             None => current_timestamp()?,
         },
         files,
+        source_identity: None,
+        binding_revision: None,
+        inventory_revision: None,
     })
 }
 

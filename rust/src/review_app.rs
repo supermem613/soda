@@ -17,6 +17,11 @@ impl ReviewApp {
     }
 
     pub fn dispatch(&self, action: &Value) -> Result<Vec<Value>, String> {
+        self.apply(action)?;
+        self.bundle()
+    }
+
+    pub fn apply(&self, action: &Value) -> Result<(), String> {
         let action = action
             .as_object()
             .ok_or("soda: invalid vdiff action payload.")?;
@@ -48,7 +53,7 @@ impl ReviewApp {
         }
     }
 
-    fn assign(&self, changelist: &str, files: Vec<String>) -> Result<Vec<Value>, String> {
+    fn assign(&self, changelist: &str, files: Vec<String>) -> Result<(), String> {
         crate::workspace::validate_changelist_name(changelist)
             .map_err(|error| error.to_string())?;
         let store = self.store();
@@ -66,10 +71,10 @@ impl ReviewApp {
         store
             .assign_files_from_source(&paths, changelist, bound_source, &timestamp)
             .map_err(|error| error.to_string())?;
-        self.bundle()
+        Ok(())
     }
 
-    fn revert(&self, files: Vec<String>) -> Result<Vec<Value>, String> {
+    fn revert(&self, files: Vec<String>) -> Result<(), String> {
         self.authorize(&self.store())?;
         let mut command = vec!["revert".to_owned()];
         if let ReviewActiveSource::PendingChangelist(id) = &self.source {
@@ -82,10 +87,10 @@ impl ReviewApp {
                 .collect::<Result<Vec<_>, _>>()?,
         );
         self.run_native(command)?;
-        self.bundle()
+        Ok(())
     }
 
-    fn revert_changelist(&self, changelist: &str) -> Result<Vec<Value>, String> {
+    fn revert_changelist(&self, changelist: &str) -> Result<(), String> {
         self.authorize(&self.store())?;
         self.assert_bound_changelist(changelist)?;
         self.run_native(vec![
@@ -94,10 +99,10 @@ impl ReviewApp {
             changelist.to_owned(),
             "-a".to_owned(),
         ])?;
-        self.bundle()
+        Ok(())
     }
 
-    fn submit_changelist(&self, changelist: &str) -> Result<Vec<Value>, String> {
+    fn submit_changelist(&self, changelist: &str) -> Result<(), String> {
         self.authorize(&self.store())?;
         self.assert_bound_changelist(changelist)?;
         self.run_native(vec![
@@ -105,10 +110,10 @@ impl ReviewApp {
             "-c".to_owned(),
             changelist.to_owned(),
         ])?;
-        self.bundle()
+        Ok(())
     }
 
-    fn chunk(&self, changelist: &str, file: &str, line: u64) -> Result<Vec<Value>, String> {
+    fn chunk(&self, changelist: &str, file: &str, line: u64) -> Result<(), String> {
         self.authorize(&self.store())?;
         let file = review_file_path(file)?;
         let spec = format!("{file}:{line}-{line}");
@@ -129,15 +134,10 @@ impl ReviewApp {
         } else {
             self.run_native(command)?;
         }
-        self.bundle()
+        Ok(())
     }
 
-    fn resolve(
-        &self,
-        file: &str,
-        reference: &str,
-        chunk: Option<&str>,
-    ) -> Result<Vec<Value>, String> {
+    fn resolve(&self, file: &str, reference: &str, chunk: Option<&str>) -> Result<(), String> {
         self.authorize(&self.store())?;
         let mut command = vec!["resolve".to_owned(), review_file_path(file)?];
         if let Some(chunk) = chunk {
@@ -155,7 +155,7 @@ impl ReviewApp {
             command.extend(["-a".to_owned(), reference.to_owned()]);
         }
         self.run_native(command)?;
-        self.bundle()
+        Ok(())
     }
 
     fn assert_bound_changelist(&self, changelist: &str) -> Result<(), String> {

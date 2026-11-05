@@ -1,6 +1,6 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -126,6 +126,80 @@ impl Default for ReviewLiveSession {
 }
 
 pub const REVIEW_WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeLiveWatchKind {
+    Ignore,
+    Navigate,
+    Refresh,
+}
+
+pub struct NativeLiveWatchContext<'a> {
+    pub repo_root: &'a Path,
+    pub git_dir: Option<&'a Path>,
+    pub common_git_dir: Option<&'a Path>,
+    pub command_path: Option<&'a Path>,
+}
+
+pub fn classify_native_live_watch_path(
+    path: &Path,
+    context: &NativeLiveWatchContext<'_>,
+) -> NativeLiveWatchKind {
+    // Navigate is this session's runtime command path. Basename matching would
+    // treat a worktree file named command.json as navigation.
+    if context.command_path.is_some_and(|command| path == command) {
+        return NativeLiveWatchKind::Navigate;
+    }
+    if let Some(refresh) = git_identity_event(path, context.git_dir)
+        .or_else(|| git_identity_event(path, context.common_git_dir))
+    {
+        return if refresh {
+            NativeLiveWatchKind::Refresh
+        } else {
+            NativeLiveWatchKind::Ignore
+        };
+    }
+    soda_or_worktree_event(path, context.repo_root)
+}
+
+fn git_identity_event(path: &Path, git_dir: Option<&Path>) -> Option<bool> {
+    let relative = path.strip_prefix(git_dir?).ok()?;
+    match relative.components().next() {
+        Some(Component::Normal(name)) if name == "objects" || name == "hooks" || name == "logs" => {
+            Some(false)
+        }
+        Some(_) | None => Some(true),
+    }
+}
+
+fn soda_or_worktree_event(path: &Path, repo_root: &Path) -> NativeLiveWatchKind {
+    let Ok(relative) = path.strip_prefix(repo_root) else {
+        return NativeLiveWatchKind::Ignore;
+    };
+    let mut components = relative.components();
+    match components.next() {
+        Some(Component::Normal(name)) if name == ".sd" => match components.next() {
+            Some(Component::Normal(name))
+                if name == "review" || name == "locks" || name == "journal" =>
+            {
+                NativeLiveWatchKind::Ignore
+            }
+            Some(Component::Normal(name)) if name == "worktrees" => {
+                // Existing container metadata is not pending-file content.
+                // Missing containers still refresh so removal is observable.
+                if components.count() <= 1 && path.is_dir() {
+                    NativeLiveWatchKind::Ignore
+                } else {
+                    NativeLiveWatchKind::Refresh
+                }
+            }
+            Some(_) => NativeLiveWatchKind::Refresh,
+            None => NativeLiveWatchKind::Ignore,
+        },
+        Some(_) => NativeLiveWatchKind::Refresh,
+        None => NativeLiveWatchKind::Ignore,
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewWatchEvent {
@@ -269,6 +343,29 @@ fn create_watcher() -> Result<ReviewWatchHandle, ReviewWatchError> {
 impl ReviewWatchHandle {
     pub fn setup_errors(&self) -> &[ReviewWatchSetupError] {
         &self.setup_errors
+    }
+
+    pub fn poll_ready(&self) -> Result<Option<ReviewWatchEvent>, ReviewWatchReceiveError> {
+        loop {
+            match self.events.try_recv() {
+                Ok(Ok(event)) => {
+                    self.debouncer
+                        .lock()
+                        .expect("review watch debouncer mutex should not be poisoned")
+                        .push(event, Instant::now());
+                }
+                Ok(Err(message)) => return Err(ReviewWatchReceiveError::Notify(message)),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    return Err(ReviewWatchReceiveError::Closed);
+                }
+            }
+        }
+        Ok(self
+            .debouncer
+            .lock()
+            .expect("review watch debouncer mutex should not be poisoned")
+            .take_ready(Instant::now()))
     }
 
     pub fn recv_timeout(

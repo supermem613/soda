@@ -1456,15 +1456,29 @@ fn execute_named(name: &str) {
             );
             let html = repo.abs("vdiff.html");
             let result = repo.run_sd(&["vdiff", "-o", &html]);
-            assert_scenario(name, &repo, &result);
-            let document = fs::read_to_string(&html).expect("read vdiff HTML artifact");
-            assert!(
-                document.starts_with("<!doctype html>"),
-                "vdiff artifact must be a static HTML document"
+            assert_eq!(
+                result.status, 1,
+                "intentionally removed native viewer export"
             );
             assert!(
-                document.contains("TWO"),
-                "vdiff artifact must contain the changed worktree text"
+                result.stderr.is_empty(),
+                "structured refusal remains on stdout"
+            );
+            let rejected: Value =
+                serde_json::from_str(&result.stdout).expect("native export refusal");
+            assert_eq!(rejected["ok"], false);
+            assert_eq!(rejected["command"], "vdiff");
+            assert_eq!(
+                rejected["error"],
+                "soda: vdiff export -o is removed; use the existing DPK workflows."
+            );
+            assert!(
+                !Path::new(&html).exists(),
+                "refusal must not create an export"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.cwd.join("a.txt")).expect("unchanged source"),
+                "one\nTWO\nthree\n"
             );
         }
         "schema-summary" => {
@@ -1629,7 +1643,6 @@ const MATCHING_CATALOG: &[&str] = &[
     "conflicts-chunks",
     "merge-conflict",
     "resolve-conflict",
-    "vdiff-html",
     "schema-summary",
     "schema-doctor",
     "push-preview",
@@ -1637,7 +1650,17 @@ const MATCHING_CATALOG: &[&str] = &[
     "sync-preview",
 ];
 
-const HISTORICAL_DRIFT: &[(&str, &str)] = &[];
+const HISTORICAL_DRIFT: &[(&str, &str)] = &[(
+    "vdiff-html",
+    "Approved native viewer contract intentionally removes export -o. Preserve the original browser golden unchanged; execute the explicit native refusal lock instead.",
+)];
+
+pub fn assert_removed_vdiff_export() {
+    let path = corpus_dir("vdiff-html").join("stdout.txt");
+    let preserved = fs::read(&path).expect("preserved browser export oracle");
+    execute_named("vdiff-html");
+    assert_eq!(fs::read(path).expect("retained browser oracle"), preserved);
+}
 
 const EXTRA_GOLDEN_DIRS: &[&str] = &[
     "branch-list",

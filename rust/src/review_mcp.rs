@@ -100,6 +100,14 @@ fn review_tools() -> Vec<Value> {
                 "type": "string",
                 "description": "Hunk id."
             },
+            "sourceId": {
+                "type": "string",
+                "description": "Exact native source id from focused review_show."
+            },
+            "generation": {
+                "type": "string",
+                "description": "Opaque focused-file generation. Required for canonical hunk notes and navigation."
+            },
             "actor": {
                 "type": "string",
                 "description": "Actor label."
