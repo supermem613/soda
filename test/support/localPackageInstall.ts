@@ -116,7 +116,7 @@ export function runStaleBundleVersionFixture(root: string): StaleBundleVersionRe
       version: string;
     };
     fs.writeFileSync(path.join(fixtureRoot, "package.json"), `${JSON.stringify(sourcePackage, null, 2)}\n`, "utf8");
-    run(process.execPath, [path.join(root, "scripts", "bundle.mjs"), "--outdir", bundleRoot], root);
+    fs.cpSync(path.join(root, "dist", "bundle"), bundleRoot, { recursive: true });
 
     const [major, minor, patch] = sourcePackage.version.split(".").map(Number);
     const runtimeVersion = `${major}.${minor}.${patch + 1}`;
