@@ -27,6 +27,7 @@ opener = "=0.8.5"
 ryu-js = "=1.0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+soda-ui-contract = { path = "ui-contract" }
 sha1 = "0.10"
 sha2 = "0.11.0"
 sys-locale = "=0.3.2"
@@ -45,7 +46,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tiny_http = "0.12"
 
 [target.'cfg(windows)'.dependencies]
+soda-windows-ui = { path = "windows-ui" }
 windows-spawn = "=0.1.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+soda-native-test-support = { path = "windows-ui/tests/support" }
 
 [target."cfg(unix)".dependencies]
 signal-hook = { version = "=0.3.18", default-features = false }

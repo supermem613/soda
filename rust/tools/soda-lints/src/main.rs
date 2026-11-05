@@ -485,13 +485,35 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
     let config_path = Path::new("rust").join("src").join("config.rs");
     let allow_browser_launch = path.ends_with(&review_worker_process_path);
-    lint_source_with_policy(
+    let mut diagnostics = lint_source_with_policy(
         source,
         path.ends_with(update_process_path) || path.ends_with(review_worker_process_path),
         path.ends_with(git_engine_path),
         allow_browser_launch,
         path.ends_with(config_path),
-    )
+    )?;
+    let window_path = Path::new("rust")
+        .join("windows-ui")
+        .join("src")
+        .join("window.rs");
+    if path.ends_with(window_path) {
+        let lines: Vec<_> = source.lines().collect();
+        diagnostics.retain_mut(|finding| {
+            if finding.rule != "no-unsafe-code" {
+                return true;
+            }
+            let explanation = finding.line.checked_sub(2).and_then(|index| lines.get(index))
+                .and_then(|line| line.trim().strip_prefix("// SAFETY: "))
+                .filter(|explanation| !explanation.trim().is_empty());
+            if explanation.is_some() {
+                return false;
+            }
+            finding.rule = "ffi-safety-explanation";
+            finding.message = "audited window FFI requires a preceding SAFETY explanation and safety-ledger review";
+            true
+        });
+    }
+    Ok(diagnostics)
 }
 
 fn lint_source_with_policy(
@@ -889,6 +911,36 @@ mod tests {
         ))
         .expect("good fixture parses");
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn audited_window_ffi_requires_local_safety_explanation() {
+        let path = Path::new("rust/windows-ui/src/window.rs");
+        let explained = lint_source_at_path(
+            path,
+            "fn call() {\n// SAFETY: The live window and buffers belong to this thread.\nunsafe { native_call(); }\n}",
+        ).expect("audited source parses");
+        assert_eq!(explained, Vec::new());
+    }
+
+    #[test]
+    fn unsafe_remains_rejected_in_other_native_modules() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/lib.rs"),
+            "fn call() { unsafe { native_call(); } }",
+        )
+        .expect("native source parses");
+        assert_eq!(diagnostics[0].rule, "no-unsafe-code");
+    }
+
+    #[test]
+    fn window_ffi_without_explanation_is_a_safety_finding() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            "fn call() { unsafe { native_call(); } }",
+        )
+        .expect("window source parses");
+        assert_eq!(diagnostics[0].rule, "ffi-safety-explanation");
     }
 
     #[test]
