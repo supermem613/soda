@@ -336,6 +336,17 @@ export class TestRepo {
     };
   }
 
+  private envOverrides(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    return {
+      HOME: this.home,
+      USERPROFILE: this.home,
+      LOCALAPPDATA: path.join(this.home, "AppData", "Local"),
+      GIT_CONFIG_GLOBAL: path.join(this.home, ".gitconfig-empty"),
+      GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : "/dev/null",
+      ...(extra ?? {}),
+    };
+  }
+
   /** Run a git command in the test repo via the in-memory backend. */
   runGit(args: string[], opts: RunOptions = {}): RunResult {
     return this.runGitIn(this.cwd, args, opts);
@@ -357,7 +368,7 @@ export class TestRepo {
   async runCliHarness(args: string[], opts: CliHarnessOptions = {}): Promise<RunResult> {
     const cwd = opts.cwd ?? this.cwd;
     await this.ensureAutoInit(cwd, firstCommand(args));
-    const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv), opts.cliOverrides ?? {});
+    const result = await inProcessRun(cwd, args, this.home, this.envOverrides(opts.extraEnv), opts.cliOverrides ?? {});
     if (!opts.skipJournalContract) {
       this.assertJournalContract(args, result, cwd);
     }
@@ -400,7 +411,7 @@ export class TestRepo {
     }
 
     await this.ensureAutoInit(cwd, command);
-    const result = await inProcessRun(cwd, args, this.home, this.env(opts.extraEnv));
+    const result = await inProcessRun(cwd, args, this.home, this.envOverrides(opts.extraEnv));
     this.assertJournalContract(args, result, cwd);
     return result;
   }
