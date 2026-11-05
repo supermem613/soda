@@ -260,7 +260,7 @@ fn inflate_unified_diff_to_full_context(diff: &str, new_text: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum DiffOp {
+pub(crate) enum DiffOp {
     Common,
     Delete,
     Insert,
@@ -563,7 +563,7 @@ fn diff_minimal(old: &[String], new: &[String]) -> Vec<DiffOp> {
     operations
 }
 
-fn diff_operations(old: &[String], new: &[String]) -> Vec<DiffOp> {
+pub(crate) fn diff_operations(old: &[String], new: &[String]) -> Vec<DiffOp> {
     let mut operations = Vec::new();
     let old_len = old.len();
     let new_len = new.len();
