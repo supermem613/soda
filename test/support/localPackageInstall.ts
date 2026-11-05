@@ -42,9 +42,8 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
   const repoRoot = path.join(fixtureRoot, "repo");
   try {
     fs.mkdirSync(packageRoot, { recursive: true });
-    fs.cpSync(path.join(root, "src"), path.join(packageRoot, "src"), { recursive: true });
-    fs.mkdirSync(path.join(packageRoot, "scripts"), { recursive: true });
-    fs.copyFileSync(path.join(root, "scripts", "bundle.mjs"), path.join(packageRoot, "scripts", "bundle.mjs"));
+    fs.mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+    fs.cpSync(path.join(root, "dist", "bundle"), path.join(packageRoot, "dist", "bundle"), { recursive: true });
     fs.copyFileSync(path.join(root, "package.json"), path.join(packageRoot, "package.json"));
 
     run("npm", [
@@ -53,6 +52,7 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
       installRoot,
       "--no-audit",
       "--no-fund",
+      "--ignore-scripts",
       packageRoot,
     ], root);
 
