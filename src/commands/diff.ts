@@ -10,7 +10,8 @@ import { worktreeForm } from "../git/materialize.js";
 import { catBlobsBatch, filterAffectedPaths, readBlobsAtBatch } from "../git/plumbing.js";
 import { readHeadDirect } from "../git/head.js";
 import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
-import { chunkViews, materializeWithOwnership } from "../chunks/ownership.js";
+import { checkpointChunkViews, projectCheckpointOwnership } from "../chunks/ownership.js";
+import { readOwnershipResolution } from "../chunks/store.js";
 import { DEFAULT_CL, DEFAULT_STREAM, type PendingChangelist, type PendingState, type SdGlobalOpts } from "../domain/types.js";
 import {
   renderClDiffTargets,
@@ -450,14 +451,9 @@ export async function buildDiffResultSet(
       // Chunk-scoped diff: when a changelist is named and the file is split
       // across changelists, diff against that CL's reconstructed blob so the
       // output shows only its chunks, not sibling chunks.
-      const assignments = pending.chunkOwnership?.[t.depot];
-      if (assignments && assignments.length > 0 && fs.existsSync(t.abs)) {
-        const headBytes = headBlobFor(repoRelPath(ctx, t)) ?? baseBlob ?? null;
-        if (headBytes !== null && headBytes !== undefined) {
-          const workBytes = fs.readFileSync(t.abs);
-          dt.targetBlob = materializeWithOwnership(headBytes, workBytes, assignments, t.change, DEFAULT_CL);
-          dt.targetWorkspacePath = undefined;
-        }
+      if (pending.ownership?.[t.depot] !== undefined && fs.existsSync(t.abs)) {
+        dt.targetBlob = projectCheckpointOwnership(readOwnershipResolution(ctx.repoRoot, t.depot), t.change, "include");
+        dt.targetWorkspacePath = undefined;
       }
     }
     return dt;
@@ -518,23 +514,17 @@ export async function buildDiffResultSet(
       if (headBytes === null || !fs.existsSync(t.abs)) {
         continue;
       }
-      const workBytes = fs.readFileSync(t.abs);
-      const assignments = pending.chunkOwnership?.[t.depot] ?? [];
-      const fallbackCl = assignments.length > 0
-        ? DEFAULT_CL
-        : findOpenedFile(pending, t.abs)?.cl ?? DEFAULT_CL;
       const repoRel = depotToRepoRel(t.depot);
-      const chunkRecords = [...chunkViews(headBytes, workBytes, assignments, fallbackCl)];
-      if (chunkRecords.length === 0 && !headBytes.equals(workBytes)) {
-        chunkRecords.push({
-          index: 0,
-          worktreeStart: 1,
-          worktreeLines: 1,
-          headStart: 1,
-          headLines: 1,
-          cl: fallbackCl,
-        });
+      const resolution = readOwnershipResolution(ctx.repoRoot, t.depot);
+      if (resolution.regions === null) {
+        rs.addRecord([
+          { tag: "kind", value: "ownership-warning" }, { tag: "path", value: repoRel },
+          { tag: "status", value: "unresolved" }, { tag: "sourceToken", value: resolution.sourceToken },
+          { tag: "diagnostics", value: asResultValue(resolution.status === "unresolved" ? resolution.diagnostics : []) },
+        ]);
+        continue;
       }
+      const chunkRecords = checkpointChunkViews(resolution);
       for (const c of chunkRecords) {
         rs.addRecord(
           [
@@ -545,11 +535,16 @@ export async function buildDiffResultSet(
             { tag: "worktreeLines", value: c.worktreeLines },
             { tag: "headStart", value: c.headStart },
             { tag: "headLines", value: c.headLines },
-            { tag: "cl", value: c.cl },
+            { tag: "cl", value: c.status === "resolved" ? c.cl : null },
+            { tag: "status", value: c.status },
+            { tag: "regionRef", value: c.regionRef },
+            { tag: "sourceToken", value: c.sourceToken },
+            { tag: "displayRanges", value: asResultValue(c.displayRanges) },
+            { tag: "claims", value: asResultValue(c.status === "unresolved" ? c.claims : []) },
           ],
           `${repoRel}:${c.worktreeStart}` +
                 (c.worktreeLines > 1 ? `-${c.worktreeStart + c.worktreeLines - 1}` : "") +
-                ` - change ${c.cl}`,
+                ` - ${c.status === "resolved" ? `change ${c.cl}` : "unresolved ownership"}`,
         );
       }
     }

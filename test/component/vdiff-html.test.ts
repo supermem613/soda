@@ -280,11 +280,9 @@ describe("vdiff / standalone HTML", () => {
       const pending = r.readPending();
       const moved = pending.changelists[target]?.files.find((f) => f.workspacePath.endsWith(`${path.sep}a.txt`));
       assert.ok(moved, "moved file should be recorded in the target CL");
-      assert.deepEqual(
-        pending.chunkOwnership?.[moved.depotPath] ?? [],
-        [],
-        "moving a file out of a CL must release that CL's chunk ownership for the file",
-      );
+      const chunks = JSON.parse((await r.runSd(["chunks", "a.txt"])).stdout).data;
+      assert.deepEqual(chunks.map((chunk: { cl: string; worktreeStart: number }) => [chunk.cl, chunk.worktreeStart]),
+        [[target, 2]], "whole-file assignment must give the target all edits");
       const opened = /* SAFETY: asserted as { data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> }; }. */ JSON.parse((await r.runSd(["opened", "-a"])).stdout) as {
         data: { changelists: Array<{ cl: string; files: Array<{ path: string }> }> };
       };

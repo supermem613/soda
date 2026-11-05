@@ -72,6 +72,7 @@ describe("persistent state registry", () => {
       "worktree-carry-journal",
       "worktree-carry-guard",
       "worktree-submit-atomic",
+      "worktree-submit-receipt",
       "worktree-lock",
       "worktree-lock-manager",
       "worktree-scratch-index",

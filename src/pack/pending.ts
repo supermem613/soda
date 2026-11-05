@@ -19,10 +19,11 @@ import {
 } from "./manifest.js";
 import type { DpkEntry } from "./zip.js";
 import { blobForm } from "../git/materialize.js";
-import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
-import { materializeWithOwnership } from "../chunks/ownership.js";
+import { projectCheckpointOwnership, type OwnershipResolution } from "../chunks/ownership.js";
+import { readOwnershipResolution } from "../chunks/store.js";
+import { assertResolvedChunkOwnership } from "../chunks/preflight.js";
 import { DEFAULT_CL } from "../domain/types.js";
-import type { ChunkAssignment, OpenAction, OpenedFile, PendingState } from "../domain/types.js";
+import type { OpenAction, OpenedFile, PendingState } from "../domain/types.js";
 
 /**
  * Shared pending-changelist -> DPK engine. Both `sd pack` (pending branch) and
@@ -52,6 +53,7 @@ export async function buildPendingArchive(
   repoRoot: string,
   cl: string | undefined,
   opLabel = "pack",
+  preparedOwnership?: ReadonlyMap<string, OwnershipResolution>,
 ): Promise<BuiltArchive> {
   const records: PackRecord[] = [];
   const entries: DpkEntry[] = [];
@@ -94,13 +96,26 @@ export async function buildPendingArchive(
       });
     }
   }
-  collectPendingRecords(pending, repoRoot, cl, records, entries);
+  const selectedFiles = cl === undefined
+    ? Object.values(pending.changelists).flatMap((change) => change.files)
+    : pending.changelists[cl]?.files ?? [];
+  if (cl !== undefined) {
+    assertResolvedChunkOwnership(repoRoot, pending, selectedFiles, cl);
+  }
+  collectPendingRecords(pending, repoRoot, cl, records, entries, preparedOwnership);
   if (records.length === 0) {
     return { manifestText: "", entries: [], records: [], pending };
   }
   const changelist = cl === undefined ? undefined : pending.changelists[cl];
   const description = changelist?.description ?? (cl === undefined ? "Pack of all pending changelists" : `Pack of changelist ${cl}`);
   const meta = await buildMeta(repoRoot, description, workspaceDir);
+  const blobFormPaths = cl === undefined ? [] : records
+    .filter((record) => record.action === "edit" && record.type === "text" && pending.ownership?.[record.depotSpec] !== undefined)
+    .map((record) => record.depotSpec);
+  if (blobFormPaths.length > 0) {
+    // Projected facets are cleaned blobs. File-backed facets retain exact worktree bytes.
+    meta.provenance = { ...meta.provenance, BlobFormChangedPaths: JSON.stringify(blobFormPaths) };
+  }
   const submitBlock = changelist?.blocks?.find((block) => block.op === "submit");
   if (submitBlock) {
     meta.provenance = {
@@ -120,6 +135,7 @@ function collectPendingRecords(
   cl: string | undefined,
   records: PackRecord[],
   entries: DpkEntry[],
+  preparedOwnership?: ReadonlyMap<string, OwnershipResolution>,
 ): void {
   const files = cl === undefined
     ? [...new Map(Object.values(pending.changelists).flatMap((change) => change.files).map((file) => [file.depotPath, file])).values()]
@@ -130,8 +146,8 @@ function collectPendingRecords(
   let seq = 0;
   for (const f of sorted) {
     // The union owns every chunk, so its changed facet is the complete worktree file.
-    const assignments = cl === undefined ? [] : pending.chunkOwnership?.[f.depotPath] ?? [];
-    pushRecordFromOpenedFile(seq, f, repoRoot, cl ?? DEFAULT_CL, assignments, records, entries);
+    const split = cl !== undefined && pending.ownership?.[f.depotPath] !== undefined;
+    pushRecordFromOpenedFile(seq, f, repoRoot, cl ?? DEFAULT_CL, split, records, entries, preparedOwnership?.get(f.depotPath));
     seq++;
   }
 }
@@ -141,9 +157,10 @@ function pushRecordFromOpenedFile(
   f: OpenedFile,
   repoRoot: string,
   cl: string,
-  assignments: readonly ChunkAssignment[],
+  split: boolean,
   records: PackRecord[],
   entries: DpkEntry[],
+  preparedOwnership?: OwnershipResolution,
 ): void {
   const action = toPackAction(f.action);
   // Re-derive the real content type from disk for anything with a worktree
@@ -200,7 +217,7 @@ function pushRecordFromOpenedFile(
     // synthesized blob (HEAD + only this CL's chunks). Stream the file-equal
     // case straight from disk so a large add/edit never materializes as a full
     // Buffer; only the synthesized case is buffered.
-    const synthesized = action === "edit" && type === "text" && assignments.length > 0;
+    const synthesized = action === "edit" && type === "text" && split;
     if (synthesized) {
       // The chunk ranges being rebuilt are recorded against the checkout form,
       // so the rebuild runs in that form and its result is cleaned back for the
@@ -208,12 +225,7 @@ function pushRecordFromOpenedFile(
       // wherever eol conversion, LFS or a custom filter applies, and packs
       // content the author never selected.
       const rel = path.relative(repoRoot, f.workspacePath).split(path.sep).join("/");
-      const headBytes = readHeadWorktreeForm(repoRoot, rel);
-      const worktree = fs.readFileSync(f.workspacePath);
-      const changed =
-        headBytes !== null
-          ? blobForm(repoRoot, rel, materializeWithOwnership(headBytes, worktree, assignments, cl, DEFAULT_CL))
-          : worktree;
+      const changed = blobForm(repoRoot, rel, projectCheckpointOwnership(preparedOwnership ?? readOwnershipResolution(repoRoot, f.depotPath), cl, "include"));
       entries.push({ name: names.changed, data: changed });
     } else {
       entries.push({ name: names.changed, sourcePath: f.workspacePath });

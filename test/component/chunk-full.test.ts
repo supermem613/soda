@@ -7,6 +7,7 @@ import { strict as assert } from "node:assert";
 import { TestRepo } from "./harness.js";
 import { repoWorkspaceDir } from "../../src/workspace/paths.js";
 import { readShelf } from "../../src/workspace/shelves.js";
+import { z } from "zod";
 
 interface DiffRecord {
   kind?: string;
@@ -125,7 +126,9 @@ describe("chunk-full / shelve", () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
+      const b = await r.newCl("cl-b");
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
+      assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:6-6"])).status, 0);
       const saved = await r.runSd(["shelf", "save", a]);
       assert.equal(saved.status, 0, saved.stderr);
       const shelfId = (/* SAFETY: asserted as { data: Array<{ id: string }> }. */ JSON.parse(saved.stdout) as { data: Array<{ id: string }> }).data[0].id;
@@ -139,11 +142,13 @@ describe("chunk-full / shelve", () => {
       assert.equal(shelf?.files.length, 1);
       assert.equal(shelf.files[0].content?.toString("utf8"), "1\nB\n3\n4\n5\n6\n7\n");
 
-      r.runGit(["checkout", "--", "f.txt"]);
       const dst = await r.newCl("cl-restore");
       const restore = await r.runSd(["shelf", "restore", shelfId, "-c", dst]);
-      assert.equal(restore.status, 0, restore.stderr);
-      assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
+      assert.equal(restore.status, 0, restore.stdout || restore.stderr);
+      assert.equal(r.readFile("f.txt"), "1\nB\n3\nD\n5\nF\n7\n");
+      const chunks = await r.runSd(["chunks", "f.txt"]);
+      assert.equal(chunks.status, 0, chunks.stdout || chunks.stderr);
+      assert.deepEqual(JSON.parse(chunks.stdout).data.map((chunk: { cl: string }) => chunk.cl), [dst, "default", b]);
     } finally {
       r.destroy();
     }
@@ -205,7 +210,7 @@ describe("chunk-full / reassign a chunk between changelists", () => {
 });
 
 describe("chunk-full / stale ownership after a chunk moves away", () => {
-  it("diff, submit, and opened stop reporting stale ownership after the last chunk leaves a CL", async () => {
+  it("reports an empty CL and retains the sibling owner after the last region moves", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -215,23 +220,32 @@ describe("chunk-full / stale ownership after a chunk moves away", () => {
 
       const diffOut = await r.runSd(["diff", "-c", a]);
       assert.equal(diffOut.status, 0, diffOut.stderr);
-      const payload = /* SAFETY: asserted as { data: DiffRecord[] }. */ JSON.parse(diffOut.stdout) as { data: DiffRecord[] };
-      const file = payload.data.find((d) => d.kind === "file" && d.path === "f.txt");
-      assert.ok(file, "f.txt file diff is present");
-      assert.doesNotMatch(file.diff!, /\+B/, "cl-a should no longer report the chunk after it moved away");
+      assert.deepEqual(JSON.parse(diffOut.stdout).data, [
+        { kind: "meta", head: r.runGit(["rev-parse", "HEAD"]).stdout.trim() },
+      ]);
 
       const openedOut = await r.runSd(["opened", "-c", a]);
       assert.equal(openedOut.status, 0, openedOut.stderr);
-      assert.doesNotMatch(openedOut.stdout, /f\.txt/, "cl-a should not report f.txt after its chunk moved away");
+      assert.deepEqual(JSON.parse(openedOut.stdout).data.changelists, []);
 
-      assert.equal((await r.runSd(["submit", "-c", a])).status, 0, "submit -c a should succeed");
+      const before = r.readPending();
+      const submitted = await r.runSd(["submit", "-c", a]);
+      assert.equal(submitted.status, 1, submitted.stdout || submitted.stderr);
+      assert.match(submitted.stdout, /has no files to submit/);
+      assert.deepEqual(r.readPending(), before);
+      const sibling = await r.runSd(["diff", "-c", b]);
+      assert.equal(sibling.status, 0, sibling.stdout || sibling.stderr);
+      const payload = z.object({
+        data: z.array(z.object({ path: z.string().optional(), diff: z.string().optional() })),
+      }).parse(JSON.parse(sibling.stdout));
+      assert.match(payload.data.find((record) => record.path === "f.txt")?.diff ?? "", /\+B/);
       assert.equal(r.runGit(["show", "HEAD:f.txt"]).stdout, "1\n2\n3\n4\n5\n6\n7\n");
     } finally {
       r.destroy();
     }
   });
 
-  it("revert -c on an emptied CL does not touch sibling chunks", async () => {
+  it("rejects a path outside the empty CL and preserves the sibling state", async () => {
     const r = makeRepo();
     try {
       const a = await r.newCl("cl-a");
@@ -239,9 +253,17 @@ describe("chunk-full / stale ownership after a chunk moves away", () => {
       assert.equal((await r.runSd(["chunk", "-c", a, "f.txt:2-2"])).status, 0);
       assert.equal((await r.runSd(["chunk", "-c", b, "f.txt:2-2"])).status, 0);
 
+      const before = r.readPending();
+      const head = r.runGit(["rev-parse", "HEAD"]).stdout;
       const rev = await r.runSd(["revert", "-c", a, "f.txt"]);
-      assert.equal(rev.status, 0, rev.stderr);
-      assert.equal(r.readFile("f.txt"), "1\nB\n3\n4\n5\n6\n7\n");
+      assert.equal(rev.status, 1, rev.stdout || rev.stderr);
+      assert.equal(JSON.parse(rev.stdout).error, `//depot/f.txt - is opened in change default, not ${a}.`);
+      const after = r.readPending();
+      assert.deepEqual(after.ownership, before.ownership);
+      assert.deepEqual(after.changelists[b], before.changelists[b]);
+      assert.deepEqual(after.changelists.default, before.changelists.default);
+      assert.equal(r.runGit(["rev-parse", "HEAD"]).stdout, head);
+      assert.equal(r.readFile("f.txt"), "1\nB\n3\nD\n5\nF\n7\n");
     } finally {
       r.destroy();
     }

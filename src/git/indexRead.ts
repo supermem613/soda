@@ -6,6 +6,31 @@ import { resolveGitDir } from "./head.js";
 
 type IndexRecord = CaseVariant & { stage: number };
 
+export interface IndexStageEntry {
+  path: string;
+  mode: string;
+  oid: string;
+  stage: number;
+}
+
+/**
+ * Read every logical entry in the worktree index, including nonzero conflict
+ * stages. Returns null when the native index is missing or unsupported so a
+ * caller that needs the full view can fall back to `git ls-files --stage -z`.
+ */
+export function readIndexStageEntries(repoRoot: string): IndexStageEntry[] | null {
+  const records = readIndexRecords(repoRoot);
+  if (!records) {
+    return null;
+  }
+  return records.map((entry) => ({
+    path: entry.path,
+    mode: entry.mode ?? "000000",
+    oid: entry.blob,
+    stage: entry.stage,
+  }));
+}
+
 /**
  * Read path + blob pairs from the worktree `.git/index` without spawning git.
  * Used by case-collision detection so status/doctor/reconcile avoid `ls-files -s`
@@ -69,6 +94,10 @@ function readIndexRecords(repoRoot: string): IndexRecord[] | null {
   if (oidLen !== 20 && oidLen !== 32) {
     return null;
   }
+  const checksumStart = buf.length - oidLen;
+  if (checksumStart < 12) {
+    return null;
+  }
 
   const entries: IndexRecord[] = [];
   let offset = 12;
@@ -76,7 +105,7 @@ function readIndexRecords(repoRoot: string): IndexRecord[] | null {
   for (let i = 0; i < entryCount; i += 1) {
     const start = offset;
     const fixed = 40 + oidLen + 2;
-    if (offset + fixed > buf.length) {
+    if (offset + fixed > checksumStart) {
       return null;
     }
     const mode = buf.readUInt32BE(offset + 24);
@@ -84,14 +113,14 @@ function readIndexRecords(repoRoot: string): IndexRecord[] | null {
     const flags = buf.readUInt16BE(offset + 40 + oidLen);
     offset += fixed;
     if (version >= 3 && (flags & 0x4000) !== 0) {
-      if (offset + 2 > buf.length) {
+      if (offset + 2 > checksumStart) {
         return null;
       }
       offset += 2;
     }
     const stage = (flags >> 12) & 0x3;
     const nameLenHint = flags & 0x0fff;
-    const named = consumeIndexName(buf, offset, start, version, nameLenHint, previousPath);
+    const named = consumeIndexName(buf, offset, start, version, nameLenHint, previousPath, checksumStart);
     if (!named) {
       return null;
     }
@@ -105,7 +134,39 @@ function readIndexRecords(repoRoot: string): IndexRecord[] | null {
     const modeOct = (mode & 0o777777).toString(8).padStart(6, "0");
     entries.push({ path: relPath, blob: oid, mode: modeOct, stage });
   }
+  if (!validateIndexExtensions(buf, offset, checksumStart)) {
+    return null;
+  }
   return entries;
+}
+
+function validateIndexExtensions(buf: Buffer, offset: number, checksumStart: number): boolean {
+  if (offset > checksumStart) {
+    return false;
+  }
+  while (offset < checksumStart) {
+    if (checksumStart - offset < 8) {
+      return false;
+    }
+    const signature = buf.toString("ascii", offset, offset + 4);
+    if (!/^[A-Za-z]{4}$/.test(signature)) {
+      return false;
+    }
+    const size = buf.readUInt32BE(offset + 4);
+    const dataStart = offset + 8;
+    if (size > checksumStart - dataStart) {
+      return false;
+    }
+    // Lowercase extension signatures are mandatory to understand. In
+    // particular, `link` carries split-index replacements/deletions and
+    // cannot be treated as an empty ordinary index.
+    if (signature[0] === signature[0]!.toLowerCase()) {
+      return false;
+    }
+    // Uppercase extensions do not change the logical entry list parsed above.
+    offset = dataStart + size;
+  }
+  return offset === checksumStart;
 }
 
 function detectOidLength(gitDir: string, buf: Buffer, version: number, entryCount: number): number {
@@ -133,34 +194,38 @@ function detectOidLength(gitDir: string, buf: Buffer, version: number, entryCoun
 }
 
 function probeOidLength(buf: Buffer, version: number, entryCount: number, oidLen: number): boolean {
+  const checksumStart = buf.length - oidLen;
+  if (checksumStart < 12) {
+    return false;
+  }
   let offset = 12;
   let previousPath = "";
   for (let i = 0; i < entryCount; i += 1) {
     const start = offset;
     const fixed = 40 + oidLen + 2;
-    if (offset + fixed > buf.length) {
+    if (offset + fixed > checksumStart) {
       return false;
     }
     const flags = buf.readUInt16BE(offset + 40 + oidLen);
     offset += fixed;
     if (version >= 3 && (flags & 0x4000) !== 0) {
-      if (offset + 2 > buf.length) {
+      if (offset + 2 > checksumStart) {
         return false;
       }
       offset += 2;
     }
-    const named = consumeIndexName(buf, offset, start, version, flags & 0x0fff, previousPath);
+    const named = consumeIndexName(buf, offset, start, version, flags & 0x0fff, previousPath, checksumStart);
     if (!named) {
       return false;
     }
     offset = named.offset;
     previousPath = named.path;
   }
-  return offset + oidLen <= buf.length;
+  return offset <= checksumStart;
 }
 
-function decodeVarint(buf: Buffer, offset: number): { value: number; offset: number } | null {
-  if (offset >= buf.length) {
+function decodeVarint(buf: Buffer, offset: number, limit: number): { value: number; offset: number } | null {
+  if (offset >= limit) {
     return null;
   }
   let current = buf[offset]!;
@@ -171,7 +236,7 @@ function decodeVarint(buf: Buffer, offset: number): { value: number; offset: num
     if (value === 0 || value > Number.MAX_SAFE_INTEGER >> 7) {
       return null;
     }
-    if (offset >= buf.length) {
+    if (offset >= limit) {
       return null;
     }
     current = buf[offset]!;
@@ -188,9 +253,10 @@ function consumeIndexName(
   version: number,
   nameLenHint: number,
   previousPath: string,
+  limit: number,
 ): { path: string; offset: number } | null {
   if (version >= 4) {
-    const decoded = decodeVarint(buf, offset);
+    const decoded = decodeVarint(buf, offset, limit);
     if (!decoded) {
       return null;
     }
@@ -198,7 +264,7 @@ function consumeIndexName(
       return null;
     }
     const nul = buf.indexOf(0, decoded.offset);
-    if (nul < 0) {
+    if (nul < 0 || nul >= limit) {
       return null;
     }
     const suffix = buf.subarray(decoded.offset, nul).toString("utf8");
@@ -210,7 +276,7 @@ function consumeIndexName(
   let pathBytes: Buffer;
   let next = offset;
   if (nameLenHint < 0x0fff) {
-    if (next + nameLenHint + 1 > buf.length) {
+    if (next + nameLenHint + 1 > limit) {
       return null;
     }
     pathBytes = buf.subarray(next, next + nameLenHint);
@@ -220,7 +286,7 @@ function consumeIndexName(
     next += nameLenHint + 1;
   } else {
     const nul = buf.indexOf(0, next);
-    if (nul < 0) {
+    if (nul < 0 || nul >= limit) {
       return null;
     }
     pathBytes = buf.subarray(next, nul);
@@ -228,5 +294,8 @@ function consumeIndexName(
   }
   const pad = (8 - ((next - start) % 8)) % 8;
   next += pad;
+  if (next > limit) {
+    return null;
+  }
   return { path: pathBytes.toString("utf8"), offset: next };
 }

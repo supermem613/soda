@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fs } from "../platform/hostFs.js";
+import { SodaError } from "../errors.js";
 import { CONFIG_VERSION } from "../config/schema.js";
 import { profileConfigPath, profileDir, profileSidequestsRegistryPath, profileSidequestsRoot, workspaceConfigPath } from "../config/paths.js";
 import { perfTogglePath } from "../dev/perfToggle.js";
@@ -22,6 +23,7 @@ import {
   submitAtomicDir,
   unsubmitGuardDir,
   worktreesRoot,
+  worktreeDir,
   reviewSessionsRoot,
 } from "./paths.js";
 import { writeJsonAtomic } from "./pending.js";
@@ -41,16 +43,16 @@ import {
   inspectVersionedJsonFile,
 } from "./schemaRegistry.js";
 import type { JsonObject } from "../domain/json.js";
-import { isObjectOrNull, isRuntimeNumber } from "../domain/runtime-type.js";
+import { isObjectOrNull } from "../domain/runtime-type.js";
 
 const STREAMS_SCHEMA_VERSION = 4;
 const CONFLICTS_VERSION = 3;
 const RESOLUTION_CACHE_VERSION = 2;
-const PENDING_VERSION = 2;
+const PENDING_VERSION = 3;
 const STATE_VERSION = 1;
 const SIDEQUESTS_VERSION = 2;
 const MERGE_TRANSACTION_VERSION = 2;
-const CARRY_JOURNAL_VERSION = 1;
+const CARRY_JOURNAL_VERSION = 2;
 const PERF_TOGGLE_VERSION = 1;
 const UNDO_HISTORY_VERSION = 1;
 
@@ -355,23 +357,27 @@ function migratePending(ctx: PersistentStoreContext): PersistentStoreMigrationRe
   if (!fs.existsSync(filePath)) {
     return { changed: false, detail: "pending changelists are absent.", path: filePath };
   }
-  const parsed = readJson(filePath);
-  if (!isRecord(parsed) || !isRecord(parsed.changelists)) {
-    throw new Error(`pending changelists store ${filePath} is unreadable and cannot be migrated automatically.`);
-  }
-  const version = isRuntimeNumber(parsed.version) && Number.isFinite(parsed.version) ? parsed.version : null;
-  if (version === PENDING_VERSION) {
-    return { changed: false, detail: `pending changelists are already version ${PENDING_VERSION}.`, path: filePath };
-  }
-  if (version !== 1) {
-    throw new Error(`pending changelists store ${filePath} has unsupported schema version ${version === null ? "unknown" : version}.`);
-  }
-  writeJsonAtomic(filePath, {
-    version: PENDING_VERSION,
-    changelists: parsed.changelists,
-    chunkOwnership: isRecord(parsed.chunkOwnership) ? parsed.chunkOwnership : {},
+  throw new SodaError({
+    code: "PENDING_SCHEMA_UNSUPPORTED",
+    sdMessage: "Pending ownership migration requires a verified recovery archive.",
+    hint: "Run sd doctor fix with the upgraded Soda CLI.",
   });
-  return { changed: true, detail: `migrated pending changelists to version ${PENDING_VERSION}.`, path: filePath };
+}
+
+function migrateCarry(ctx: PersistentStoreContext): PersistentStoreMigrationResult {
+  if (!ctx.workspaceDir || !ctx.wtName) {
+    return { changed: false, detail: "carry journal is not addressable in this context.", path: null };
+  }
+  const filePath = carryJournalPath(ctx.workspaceDir, ctx.wtName);
+  if (!fs.existsSync(filePath)) {
+    return { changed: false, detail: "carry journal is absent.", path: filePath };
+  }
+  throw new SodaError({
+    code: "CARRY_SCHEMA_UNSUPPORTED",
+    sdMessage: "Carry ownership migration requires a verified recovery archive.",
+    hint: "Run sd doctor fix with the upgraded Soda CLI.",
+    detail: { code: "CARRY_SCHEMA_UNSUPPORTED", store: filePath },
+  });
 }
 
 function inspectStreamsStore(ctx: PersistentStoreContext): PersistentStoreInspection {
@@ -1049,6 +1055,24 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     migrate: migratePending,
   }),
   versionedJsonDescriptor({
+    id: "worktree-submit-receipt",
+    title: "worktree submitted receipt",
+    scope: "worktree",
+    pathKind: "json-file",
+    matchMode: "exact",
+    schemaField: "version",
+    currentVersion: 1,
+    minReadableVersion: 1,
+    minWritableVersion: 1,
+    criticality: "critical",
+    classification: "durable",
+    readPolicy: "doctor-fix",
+    lockDomain: "worktree",
+    doctorAction: "migrate",
+    resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName
+      ? [path.join(worktreeDir(ctx.workspaceDir, ctx.wtName), "submit-receipt.json")] : []),
+  }),
+  versionedJsonDescriptor({
     id: "worktree-state-cache",
     title: "worktree state cache",
     scope: "worktree",
@@ -1114,8 +1138,9 @@ export const persistentStoreDescriptors: readonly PersistentStoreDescriptor[] = 
     classification: "durable",
     readPolicy: "current-only",
     lockDomain: "carry-guard",
-    doctorAction: "manual",
+    doctorAction: "migrate",
     resolvePaths: (ctx) => (ctx.workspaceDir && ctx.wtName ? [carryJournalPath(ctx.workspaceDir, ctx.wtName)] : []),
+    migrate: migrateCarry,
   }),
   opaqueDescriptor({
     id: "workspace-unsubmit-guard",

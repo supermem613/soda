@@ -30,7 +30,7 @@ function pendingWith(filesByCl: Record<string, number>): PendingState {
       updatedAt: now,
     };
   }
-  return { version: 2, changelists };
+  return { version: 3, changelists };
 }
 
 describe("resolvePendingClOperand", () => {

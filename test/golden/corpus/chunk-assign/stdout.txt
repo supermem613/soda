@@ -1,1 +1,1 @@
-{"ok":true,"command":"chunk","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"f.txt","cl":"fix","chunkCount":1}]}
+{"ok":true,"command":"chunk","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"f.txt","cl":"fix","chunkCount":1,"replacedClaims":[{"id":"<ID64>","cl":"default"}]}]}

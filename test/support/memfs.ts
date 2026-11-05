@@ -11,7 +11,7 @@
 // node:fs. This keeps the seam a true drop-in without a POSIX/Windows path
 // rewrite.
 import nodeFs from "node:fs";
-import { Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import path from "node:path";
 import { getHostFs, setHostFs } from "../../src/platform/hostFs.js";
 import { isObjectOrNull, isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
@@ -26,6 +26,15 @@ interface Node {
   mtimeMs: number;
   birthtimeMs: number;
   name: string;
+}
+
+interface MemoryReadableOptions {
+  objectMode: false;
+  highWaterMark?: number;
+}
+
+function isReadStreamEncoding(value: NonNullable<Parameters<typeof nodeFs.createReadStream>[1]>): value is BufferEncoding {
+  return isRuntimeString(value);
 }
 
 function toKey(p: string): string {
@@ -190,6 +199,40 @@ class MemFsCore {
     const enc = readEncoding(opts);
     const content = node.content ?? Buffer.alloc(0);
     return enc ? content.toString(enc) : Buffer.from(content);
+  }
+
+  createReadStream(
+    p: nodeFs.PathLike,
+    options?: Parameters<typeof nodeFs.createReadStream>[1],
+  ): Readable {
+    const key = toKey(String(p));
+    if (!this.isMemory(key)) {
+      return nodeFs.createReadStream(p, options);
+    }
+    const streamOptions = options === undefined
+      ? undefined
+      : isReadStreamEncoding(options) ? { encoding: options } : options;
+    const { node } = this.resolveSymlink(key, String(p));
+    if (node.kind === "dir") {
+      throw fsError("EISDIR", "open", String(p));
+    }
+    const content = node.content ?? Buffer.alloc(0);
+    const start = streamOptions?.start ?? 0;
+    const end = streamOptions?.end;
+    if (!Number.isInteger(start) || start < 0 ||
+      (end !== undefined && (!Number.isInteger(end) || end < start))) {
+      throw new RangeError(`invalid read stream range for '${String(p)}'`);
+    }
+    const bytes = content.subarray(start, end === undefined ? content.length : end + 1);
+    const readableOptions: MemoryReadableOptions = { objectMode: false };
+    if (streamOptions?.highWaterMark !== undefined) {
+      readableOptions.highWaterMark = streamOptions.highWaterMark;
+    }
+    const stream = Readable.from([bytes], readableOptions);
+    if (streamOptions?.encoding !== undefined && streamOptions.encoding !== null) {
+      stream.setEncoding(streamOptions.encoding);
+    }
+    return stream;
   }
 
   writeFileSync<TUnparsed, TUnparsed1>(p: nodeFs.PathOrFileDescriptor, data: TUnparsed, opts?: TUnparsed1): void {

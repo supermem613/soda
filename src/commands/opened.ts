@@ -249,7 +249,7 @@ export function registerOpened(globals: SdGlobalOpts) {
           const files: OpenedFile[] = [];
           for (const c of buffered) {
             const rev = c.haveRev === "0" ? "1" : "head";
-            const chunks = ownedChunksLabel(pending.chunkOwnership, ctx.repoRoot, c.depotPath, c.workspacePath, c.action, c.type, cl);
+            const chunks = ownedChunksLabel(pending.ownership, ctx.repoRoot, c.depotPath, c.workspacePath, c.action, c.type, cl);
             const type = c.action === "delete" || !exactType ? c.type : resolveFileType(c.workspacePath);
             const file: OpenedFile = {
               path: c.rel,
@@ -299,7 +299,7 @@ export function registerOpened(globals: SdGlobalOpts) {
 
       const diagnostics = readPendingStaleOpenedDiagnostics(pending, ctx.repoRoot).filter((d) => inScope(d.path));
       emitAutoDiscoveryWarnings(discoveryWarnings);
-      for (const w of unresolvedChunkWarnings(pending.chunkOwnership, ctx.repoRoot)) {
+      for (const w of unresolvedChunkWarnings(pending.ownership, ctx.repoRoot)) {
         process.stderr.write(`${w}\n`);
       }
 

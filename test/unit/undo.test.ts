@@ -61,7 +61,7 @@ test("undo snapshots exclude the repository Soda workspace from pending worktree
     fs.writeFileSync(
       path.join(workspaceDir, "worktrees", wtName, "pending.json"),
       JSON.stringify({
-        version: 2,
+        version: 3,
         changelists: {
           default: {
             description: "test",

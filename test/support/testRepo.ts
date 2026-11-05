@@ -19,6 +19,7 @@ import { createMemFs } from "./memfs.js";
 import { initializeOrAdopt } from "../../src/workspace/initialize.js";
 import { runCheck } from "../../src/platform/proc.js";
 import type { JsonObject } from "../../src/domain/json.js";
+import type { PendingState, SdGlobalOpts } from "../../src/domain/types.js";
 import { isRuntimeFunction, isRuntimeString } from "../../src/domain/runtime-type.js";
 export { distAvailable, normalize, type NormalizeContext } from "./goldenHelpers.js";
 
@@ -81,7 +82,7 @@ async function inProcessRun(
   args: string[],
   home: string,
   env: NodeJS.ProcessEnv,
-  cliOverrides: JsonObject = {},
+  cliOverrides: JsonObject | Partial<SdGlobalOpts> = {},
 ): Promise<RunResult> {
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
@@ -187,7 +188,7 @@ export interface RunOptions {
 export interface CliHarnessOptions extends RunOptions {
   cwd?: string;
   skipJournalContract?: boolean;
-  cliOverrides?: JsonObject;
+  cliOverrides?: JsonObject | Partial<SdGlobalOpts>;
 }
 
 export interface TestRepoOptions {
@@ -581,7 +582,7 @@ export class TestRepo {
   /**
    * Read pending.json directly (bypasses locks). For inspection only.
    */
-  readPending(): { version: 2; changelists: Record<string, { description: string; files: Array<{ workspacePath: string; depotPath: string; action: string; type: string; haveRev: string; openedAt: string }>; createdAt: string; updatedAt: string }>; chunkOwnership?: Record<string, unknown[]> } {
+  readPending(): PendingState {
     return JSON.parse(fs.readFileSync(this.workspacePendingPath(), "utf8"));
   }
 

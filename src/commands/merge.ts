@@ -15,7 +15,6 @@ import { readMergeTransaction, deleteMergeTransaction, mergeTransactionExists } 
 import { unionChangedPaths } from "../merge/mergeCommits.js";
 import { applyFileMode } from "../merge/fileMode.js";
 import { depotToRepoRel } from "../domain/depotPath.js";
-import { dropAssignments } from "../chunks/ownership.js";
 import { recordMerge } from "./reconcileShared.js";
 import { finalizeMerge } from "./submit.js";
 import { DEFAULT_STREAM } from "../domain/types.js";
@@ -64,7 +63,7 @@ export function registerMerge(globals: SdGlobalOpts) {
         });
       }
       return withCarryGuard(ctx.workspaceDir, ctx.wtName, () => mergeStream(ctx, source, Boolean(cmdOpts.f)));
-    });
+    }, cmdOpts.continue ? { ownershipRecoveryAccess: "inspect" } : {});
   };
 }
 
@@ -133,12 +132,14 @@ export async function abortMerge(ctx: SdContext, command = "merge"): Promise<Res
   perf?.startSpan("abort:pending-cleanup", { pathCount: unionSet.size });
   await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
     const now = new Date().toISOString();
-    for (const [clName, c] of Object.entries(state.changelists)) {
+    for (const c of Object.values(state.changelists)) {
       const before = c.files.length;
       const kept: typeof c.files = [];
       for (const f of c.files) {
         if (unionSet.has(depotToRepoRel(f.depotPath))) {
-          dropAssignments(state.chunkOwnership, f.depotPath, clName);
+          if (state.ownership) {
+            delete state.ownership[f.depotPath];
+          }
         } else {
           kept.push(f);
         }
@@ -193,7 +194,7 @@ async function continueMerge(ctx: SdContext): Promise<ResultSet> {
   // transaction under the lock and errors if it vanished, so a concurrent abort
   // or submit can never make --continue fall through to a normal changelist
   // submit that commits unrelated pending work.
-  return finalizeMerge(ctx, {});
+  return finalizeMerge(ctx, undefined);
 }
 
 async function mergeStream(ctx: SdContext, source: string, force: boolean): Promise<ResultSet> {

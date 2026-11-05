@@ -3,7 +3,7 @@ import path from "node:path";
 import { ResultSet } from "../domain/ResultSet.js";
 import { depotToRepoRel, repoRelative, resolveFileArg, runDiagnosticCommand, runLiveReadCommand, toDepotPath } from "../runtime.js";
 import { assertUnsubmitRecoveryAccess } from "../context.js";
-import { withUnsubmitGuard } from "../workspace/carryJournal.js";
+import { assertNoCarryJournal, withCarryGuard, withUnsubmitGuard } from "../workspace/carryJournal.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { fileNotOpened, invalidPendingClName, SodaError } from "../errors.js";
 import { renderVdiffHtml, type VdiffRecord } from "../vdiff/html.js";
@@ -18,16 +18,15 @@ import { launchVdiffWindow, type VdiffWindowLaunch } from "../vdiff/window.js";
 import { parseVdiffWorkerReadiness, sendVdiffWorkerReadiness, writeVdiffWorkerReadiness, type VdiffWorkerReadyChannel, type VdiffWorkerReadiness } from "../vdiff/session.js";
 import { launchDetachedVdiffWorker, terminateDetachedVdiffWorker } from "../platform/proc.js";
 import { formatErrorJson, formatResult } from "../formatters/index.js";
-import { DEFAULT_CL, isValidPendingClName, type ChunkAssignment, type SdGlobalOpts } from "../domain/types.js";
+import { DEFAULT_CL, isValidPendingClName, type SdGlobalOpts } from "../domain/types.js";
 import type { SdContext } from "../context.js";
 import { resolveContentReferences } from "../diff/bundleStore.js";
 import { ensureChangelist, findOpenedFile, mutatePending, normalizePath, pruneEmptyNamedChangelists } from "../workspace/pending.js";
-import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
-import { changeSegments, chunkSignature, dropAssignments } from "../chunks/ownership.js";
+import { resolveCheckpointOwnership, type OwnershipSelector } from "../chunks/ownership.js";
+import { assignTextOwnership, readTextOwnershipSnapshot } from "../chunks/store.js";
 import { revertOpenedFiles } from "./revert.js";
 import { submitChangelist } from "./submit.js";
 import { withLock } from "../workspace/locks.js";
-import { assertNoCarryJournal } from "../workspace/carryJournal.js";
 import { applyResolution } from "../merge/applyResolution.js";
 import { invocationWorkingDir, resolveFilesystemArtifactPath } from "./pathPolicy.js";
 import { buildDpkDiffResultSet } from "../diff/dpkTransform.js";
@@ -909,7 +908,21 @@ async function applyVdiffAction(
     return;
   }
   if (raw.action === "chunk") {
-    await moveChunkToChangelist(ctx, stringField(raw, "cl"), vdiffPathToAbs(ctx, stringField(raw, "file")), numberField(raw, "line"));
+    const target = stringField(raw, "cl");
+    const file = vdiffPathToAbs(ctx, stringField(raw, "file"));
+    const hasRegionRef = raw.regionRef !== undefined;
+    const hasSourceToken = raw.sourceToken !== undefined;
+    if (hasRegionRef !== hasSourceToken) {
+      throw new SodaError({ sdMessage: "soda: vdiff chunk action requires both regionRef and sourceToken." });
+    }
+    const selector: OwnershipSelector = hasRegionRef
+      ? { kind: "region", ref: stringField(raw, "regionRef") }
+      : (() => {
+        const line = numberField(raw, "line");
+        return { kind: "range", start: line, end: line };
+      })();
+    await moveChunkToChangelist(ctx, target, file, selector,
+      hasSourceToken ? stringField(raw, "sourceToken") : undefined);
     return;
   }
   if (raw.action === "revert") {
@@ -995,140 +1008,76 @@ async function moveFilesToChangelist(ctx: SdContext, target: string, files: stri
     throw new SodaError({ sdMessage: "soda: vdiff assign action needs at least one file." });
   }
 
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
-    ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
-    const seen = new Set<string>();
-    for (const file of files) {
-      const abs = resolveFileArg(file, ctx);
-      const key = normalizePath(abs);
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
+  await withCarryGuard(ctx.workspaceDir, ctx.wtName, async () => {
+    await withLock(ctx.workspaceDir, async () => {
+      assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "assigning");
+      await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
+        ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
+        const seen = new Set<string>();
+        for (const file of files) {
+          const abs = resolveFileArg(file, ctx);
+          const key = normalizePath(abs);
+          if (seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
 
-      const opened = findOpenedFile(state, abs);
-      if (!opened) {
-        throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
-      }
-      if (opened.cl === target) {
-        continue;
-      }
+          const opened = findOpenedFile(state, abs);
+          if (!opened) {
+            throw fileNotOpened(depotToRepoRel(toDepotPath(abs, ctx)));
+          }
+          const depot = opened.file.depotPath;
+          const sameFile = Object.values(state.changelists).flatMap((changelist) => changelist.files)
+            .filter((entry) => entry.depotPath === depot || normalizePath(entry.workspacePath) === key);
+          const canonical = sameFile.find((entry) => entry.auto !== true) ?? sameFile[0] ?? opened.file;
+          if (sameFile.some((entry) =>
+            normalizePath(entry.workspacePath) !== normalizePath(canonical.workspacePath) ||
+            entry.action !== canonical.action || entry.type !== canonical.type || entry.haveRev !== canonical.haveRev)) {
+            throw new SodaError({ code: "PENDING_STATE_INVALID", sdMessage: `Conflicting opened records for ${depot}.` });
+          }
 
-      const src = state.changelists[opened.cl];
-      src.files = src.files.filter((f) => normalizePath(f.workspacePath) !== key);
-      src.updatedAt = new Date().toISOString();
-      dropAssignments(state.chunkOwnership, opened.file.depotPath, opened.cl);
+          for (const changelist of Object.values(state.changelists)) {
+            const before = changelist.files.length;
+            changelist.files = changelist.files.filter((entry) =>
+              entry.depotPath !== depot && normalizePath(entry.workspacePath) !== key);
+            if (changelist.files.length !== before) {
+              changelist.updatedAt = new Date().toISOString();
+            }
+          }
+          if (state.ownership) {
+            delete state.ownership[depot];
+            if (Object.keys(state.ownership).length === 0) {
+              delete state.ownership;
+            }
+          }
 
-      opened.file.auto = false;
-      state.changelists[target].files.push(opened.file);
-      state.changelists[target].updatedAt = new Date().toISOString();
-    }
-    pruneEmptyNamedChangelists(state);
+          const destination = ensureChangelist(state, target === DEFAULT_CL ? DEFAULT_CL : target);
+          destination.files.push({ ...canonical, auto: false });
+          destination.updatedAt = new Date().toISOString();
+        }
+        pruneEmptyNamedChangelists(state);
+      });
+    });
   });
 }
 
-async function moveChunkToChangelist(ctx: SdContext, target: string, file: string, line: number): Promise<void> {
+async function moveChunkToChangelist(
+  ctx: SdContext,
+  target: string,
+  file: string,
+  selector: OwnershipSelector,
+  sourceToken?: string,
+): Promise<void> {
   if (!isValidPendingClName(target)) {
     throw invalidPendingClName(target);
   }
-  if (line < 1) {
-    throw new SodaError({ sdMessage: `soda: invalid line range ${line}-${line}.` });
-  }
-
-  const abs = resolveFileArg(file, ctx);
-  const depot = toDepotPath(abs, ctx);
-  const rel = path.relative(ctx.repoRoot, abs).split(path.sep).join("/");
-  if (!fs.existsSync(abs)) {
-    throw new SodaError({ sdMessage: `soda: ${file} does not exist.` });
-  }
-
-  const headBytes = readHeadWorktreeForm(ctx.repoRoot, rel);
-  if (headBytes === null) {
-    throw new SodaError({ sdMessage: `soda: ${file} has no HEAD version; chunk assignment needs an existing text file.` });
-  }
-  const workBytes = fs.readFileSync(abs);
-  const lo = line - 1;
-  const hi = line;
-  const selected = changeSegments(headBytes, workBytes).filter((segment) => {
-    const segLo = segment.workStart;
-    const segHi = segment.workStart + Math.max(segment.newLines.length, 1);
-    return segLo < hi && lo < segHi;
-  });
-  if (selected.length === 0) {
-    throw new SodaError({ sdMessage: `soda: no changed lines in ${file} within ${line}-${line}.` });
-  }
-
-  if (target === DEFAULT_CL) {
-    await moveChunkToDefaultChangelist(ctx, depot, selected);
-    return;
-  }
-
-  const assignments: ChunkAssignment[] = selected.map((segment) => ({
-    headStart: segment.headStart,
-    headLines: segment.headLines.length,
-    cl: target,
-    sig: chunkSignature(segment.headLines, segment.newLines),
-  }));
-
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
-    const ownership = state.chunkOwnership ?? {};
-    const existing = ownership[depot] ?? [];
-    const keep = existing.filter(
-      (assignment) => !assignments.some((next) => next.headStart === assignment.headStart && next.headLines === assignment.headLines),
-    );
-    ownership[depot] = [...keep, ...assignments];
-    state.chunkOwnership = ownership;
-
-    ensureChangelist(state, target);
-    const alreadyInTarget = state.changelists[target].files.some((f) => f.depotPath === depot);
-    if (!alreadyInTarget) {
-      const found = findOpenedFile(state, abs);
-      state.changelists[target].files.push({
-        workspacePath: abs,
-        depotPath: depot,
-        action: "edit",
-        type: found?.file.type ?? "text",
-        haveRev: found?.file.haveRev ?? "head",
-        openedAt: new Date().toISOString(),
-        auto: false,
-      });
-      state.changelists[target].updatedAt = new Date().toISOString();
-    }
-    pruneEmptyNamedChangelists(state);
-  });
-}
-
-async function moveChunkToDefaultChangelist(
-  ctx: SdContext,
-  depot: string,
-  selected: Array<{ headStart: number; headLines: Buffer[]; newLines: Buffer[] }>,
-): Promise<void> {
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
-    const ownership = state.chunkOwnership;
-    if (!ownership?.[depot]) {
-      return;
-    }
-    const matches = (assignment: ChunkAssignment): boolean =>
-      selected.some(
-        (segment) =>
-          (assignment.headStart === segment.headStart && assignment.headLines === segment.headLines.length) ||
-          (assignment.sig !== undefined && assignment.sig === chunkSignature(segment.headLines, segment.newLines)),
-      );
-    const affectedCls = new Set(ownership[depot].filter(matches).map((assignment) => assignment.cl));
-    const remaining = ownership[depot].filter((assignment) => !matches(assignment));
-    if (remaining.length > 0) {
-      ownership[depot] = remaining;
-    } else {
-      delete ownership[depot];
-    }
-    for (const cl of affectedCls) {
-      const stillOwns = ownership[depot]?.some((assignment) => assignment.cl === cl);
-      if (!stillOwns && state.changelists[cl]) {
-        state.changelists[cl].files = state.changelists[cl].files.filter((file) => file.depotPath !== depot);
-        state.changelists[cl].updatedAt = new Date().toISOString();
-      }
-    }
-    pruneEmptyNamedChangelists(state);
+  await withCarryGuard(ctx.workspaceDir, ctx.wtName, async () => {
+    await withLock(ctx.workspaceDir, async () => {
+      assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "assigning");
+      const depot = toDepotPath(file, ctx);
+      const currentToken = sourceToken ?? resolveCheckpointOwnership(readTextOwnershipSnapshot(ctx, depot).input).sourceToken;
+      await assignTextOwnership(ctx, depot, { cl: target, sourceToken: currentToken, selector });
+    });
   });
 }
 

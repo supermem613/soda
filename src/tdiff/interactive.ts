@@ -39,7 +39,8 @@ import {
   type ReviewFrame,
 } from "./frame.js";
 import { withTerminalSession, type InteractiveTerminalDriver, type TdiffTerminalCommand } from "./terminal.js";
-import { isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import { isObjectOrNull, isRuntimeNumber, isRuntimeString } from "../domain/runtime-type.js";
+import type { JsonObject, JsonValue } from "../domain/json.js";
 
 // Measured with Live on: 1000ms keeps terminal redraws calm while still catching
 // FS-watch-coalesced saves that already debounced at 150ms.
@@ -444,7 +445,7 @@ export async function runInteractiveTdiff(
           const action = buildTdiffAction(
             /* SAFETY: asserted as TdiffMutationCommand. */ command as TdiffMutationCommand,
             selected,
-            await actionInput(command, driver),
+            await actionInput(command, driver, selected, controller.snapshot().records),
           );
           if (
             tdiffActionRequiresConfirmation(/* SAFETY: asserted as TdiffMutationCommand. */ command as TdiffMutationCommand)
@@ -499,15 +500,67 @@ function selectedFilePath(controller: ReviewController): string {
 async function actionInput(
   command: TdiffTerminalCommand,
   driver: InteractiveTerminalDriver,
+  selected: VdiffRecord,
+  records: readonly VdiffRecord[],
 ): Promise<TdiffActionInput> {
   switch (command) {
     case "assign":
       return { cl: await driver.prompt("target changelist") };
-    case "chunk":
-      return {
-        cl: await driver.prompt("target changelist"),
-        line: await driver.prompt("worktree line"),
-      };
+    case "chunk": {
+      const cl = await driver.prompt("target changelist");
+      const line = await driver.prompt("worktree line");
+      const selectedPath = isRuntimeString(selected.path) ? selected.path : "";
+      const numericLine = Number.parseInt(line, 10);
+      if (!selectedPath || !Number.isInteger(numericLine) || numericLine <= 0) {
+        return { cl, line };
+      }
+      const selectedCl = isRuntimeString(selected.cl) && selected.cl.trim() ? selected.cl : undefined;
+      const fileChunks = records.filter((record) =>
+        record.kind === "chunk" && record.path === selectedPath);
+      const hasSourceIdentity = fileChunks.some((record) =>
+        (isRuntimeString(record.regionRef) && record.regionRef.trim() !== "") ||
+        (isRuntimeString(record.sourceToken) && record.sourceToken.trim() !== ""));
+      const candidates = fileChunks.filter((record) => {
+        const range = displayedChunkRange(record, selectedCl);
+        if (!range) {
+          return false;
+        }
+        return range.worktreeLines === 0
+          ? numericLine === range.worktreeStart
+          : numericLine >= range.worktreeStart && numericLine < range.worktreeStart + range.worktreeLines;
+      });
+      if (candidates.length === 0) {
+        if (hasSourceIdentity) {
+          throw new Error(`OWNERSHIP_CHANGED: no displayed ownership region covers worktree line ${numericLine}; refresh the review`);
+        }
+        return { cl, line };
+      }
+      const sourceBound = candidates.filter(isSourceBoundChunk);
+      if (sourceBound.length !== candidates.length) {
+        if (hasSourceIdentity) {
+          throw new Error("OWNERSHIP_CHANGED: displayed region identity is incomplete; refresh the review");
+        }
+        if (candidates.length === 1) {
+          return { cl, line };
+        }
+        throw new Error("multiple ownership regions cover this line but a full region reference is unavailable; refresh the review");
+      }
+      if (candidates.length === 1) {
+        const region = sourceBound[0];
+        return {
+          cl,
+          line,
+          regionRef: region.regionRef,
+          sourceToken: region.sourceToken,
+        };
+      }
+      const regionRef = await driver.prompt(`full region reference (${sourceBound.map((record) => String(record.regionRef)).join(", ")})`);
+      const region = sourceBound.find((record) => record.regionRef === regionRef);
+      if (!region) {
+        throw new Error("a matching full region reference is required for this line");
+      }
+      return { cl, line, regionRef: region.regionRef, sourceToken: region.sourceToken };
+    }
     case "resolveTakeRef":
       return { ref: await driver.prompt("reference") };
     case "resolveTakeChunk":
@@ -518,4 +571,46 @@ async function actionInput(
     default:
       return {};
   }
+}
+
+function isSourceBoundChunk(
+  record: VdiffRecord,
+): record is VdiffRecord & { regionRef: string; sourceToken: string } {
+  return isRuntimeString(record.regionRef) && record.regionRef.trim() !== "" &&
+    isRuntimeString(record.sourceToken) && record.sourceToken.trim() !== "";
+}
+
+function displayedChunkRange(
+  record: VdiffRecord,
+  selectedCl: string | undefined,
+): { worktreeStart: number; worktreeLines: number } | null {
+  let range: JsonObject = record;
+  const hasSourceIdentity =
+    (isRuntimeString(record.regionRef) && record.regionRef.trim() !== "") ||
+    (isRuntimeString(record.sourceToken) && record.sourceToken.trim() !== "");
+  if (selectedCl && record.displayRanges === undefined && hasSourceIdentity) {
+    return null;
+  }
+  if (selectedCl && record.displayRanges !== undefined) {
+    const displayRanges = record.displayRanges;
+    if (!isJsonRecordObject(displayRanges)) {
+      return null;
+    }
+    const scopedRange = displayRanges[selectedCl];
+    if (!isJsonRecordObject(scopedRange)) {
+      return null;
+    }
+    range = scopedRange;
+  }
+  const worktreeStart = range.worktreeStart;
+  const worktreeLines = range.worktreeLines;
+  if (!isRuntimeNumber(worktreeStart) || !Number.isSafeInteger(worktreeStart) || worktreeStart < 1 ||
+    !isRuntimeNumber(worktreeLines) || !Number.isSafeInteger(worktreeLines) || worktreeLines < 0) {
+    return null;
+  }
+  return { worktreeStart, worktreeLines };
+}
+
+function isJsonRecordObject(value: JsonValue | undefined): value is JsonObject {
+  return isObjectOrNull(value) && value !== null && !Array.isArray(value);
 }

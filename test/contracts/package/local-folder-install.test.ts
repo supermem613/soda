@@ -26,5 +26,6 @@ test("a local-folder install builds the current assign conversion", () => {
   assert.equal(result.preAssignOwnerCount, 2);
   assert.equal(result.preAssignChunkCount, 1);
   assert.deepEqual(result.openedFiles, [{ path: "f.txt", rev: "head", action: "edit", type: "text" }]);
-  assert.deepEqual(result.chunkOwnership, {});
+  assert.deepEqual(result.chunkOwners, ["cl-owner", "cl-owner"]);
+  assert.equal(result.pendingVersion, 3);
 });

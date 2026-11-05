@@ -20,7 +20,7 @@ This document is the contributor-facing engineering charter that applies to
 
 0. **Agentic First.** soda is meant to be driven by agents. It can be used by humans, but the design is optimized for agents that can read and write JSON. Every command, contract, and data shape is designed to be machine-readable and machine-usable producing JSON.
 
-1. **Chunks are the minimum unit of operation.** A changelist owns changed lines at **chunk** granularity, so the changed lines of a single dirty file can belong to several changelists at once. Every command, contract, and data  shape treats the chunk — not the file — as the smallest thing soda operates on. Ownership is content-anchored so it survives line shifts, and the union of every changelist's chunks for a file reconstructs the working-tree bytes exactly. A new surface that can only act on whole files is incomplete.
+1. **Chunks are the minimum unit of operation.** A changelist owns persisted change regions, so one dirty file can belong to several changelists. A display hunk is not an ownership boundary. Owners survive line shifts and unambiguous re-edits. Ambiguity retains prior claims and evidence rather than assigning them to `default`. The full union reconstructs exact working-tree bytes even when attribution is unresolved. Scoped writes require proven ownership. A new surface that can only act on whole files is incomplete.
 
 2. **Reads never mutate.** `sd diff`, `sd chunks`, `sd opened`, `sd history`, `sd journal`, and `sd status` are side-effect free. An inspect command that changes workspace state is a bug.
 

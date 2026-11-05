@@ -739,7 +739,7 @@ describe("doctor", () => {
       fs.writeFileSync(
         pendingFile,
         `${JSON.stringify({
-          version: 2,
+          version: 3,
           changelists: {
             default: {
               description: "<created by soda; use 'sd change' to add description>",
@@ -834,7 +834,7 @@ describe("doctor", () => {
       fs.writeFileSync(
         pendingFile,
         `${JSON.stringify({
-          version: 2,
+          version: 3,
           changelists: {
             default: {
               description: "<created by soda; use 'sd change' to add description>",
@@ -905,7 +905,7 @@ describe("doctor", () => {
       fs.writeFileSync(
         pendingFile,
         `${JSON.stringify({
-          version: 2,
+          version: 3,
           changelists: {
             default: {
               description: "<created by soda; use 'sd change' to add description>",

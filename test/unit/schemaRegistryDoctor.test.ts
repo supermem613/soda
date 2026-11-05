@@ -3,6 +3,8 @@ import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { createOwnershipCheckpoint } from "../../src/chunks/checkpoint.js";
 import { runChecks } from "../../src/commands/doctor.js";
 import { assertCurrentPersistentStoreById } from "../../src/workspace/persistentStores.js";
 import { conflictsPath, pendingPath } from "../../src/workspace/paths.js";
@@ -76,19 +78,35 @@ describe("persistent state doctor inspection", () => {
     try {
       const pendingFile = pendingPath(fixture.workspaceDir, "main");
       fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+      const base = Buffer.from("base\n");
+      const checkpoint = createOwnershipCheckpoint({
+        kind: "text",
+        baseIdentity: { commit: null, blob: "b".repeat(40), digest: createHash("sha256").update(base).digest("hex") },
+        base: base.toString("base64"),
+        work: Buffer.from("work\n").toString("base64"),
+        regions: [{ id: "owned", kind: "edit", cl: "default", baseStart: 0, baseLines: 1, workStart: 0, workLines: 1 }],
+      });
       fs.writeFileSync(
         pendingFile,
         JSON.stringify({
-          version: 2,
+          version: 3,
           changelists: {
             default: {
               description: "<created by soda; use 'sd change' to add description>",
-              files: [],
+              files: [{
+                workspacePath: path.join(fixture.repo, "tracked.txt"),
+                depotPath: "//depot/tracked.txt",
+                action: "edit",
+                type: "text",
+                haveRev: "b".repeat(40),
+                openedAt: new Date(0).toISOString(),
+                auto: false,
+              }],
               createdAt: new Date(0).toISOString(),
               updatedAt: new Date(0).toISOString(),
             },
           },
-          chunkOwnership: {},
+          ownership: { "//depot/tracked.txt": checkpoint },
         }, null, 2),
         "utf8",
       );
@@ -97,7 +115,7 @@ describe("persistent state doctor inspection", () => {
       const schemaCheck = checks.find((entry) => entry.name === "persistent-state-schema");
       assert.ok(schemaCheck, "persistent-state-schema check is present");
       assert.equal(schemaCheck!.ok, true);
-      assert.equal((schemaCheck!.records ?? []).some((record) => record.issueKind === "worktree-pending"), false);
+      assertCurrentPersistentStoreById("worktree-pending", { workspaceDir: fixture.workspaceDir, wtName: "main" });
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }

@@ -273,6 +273,49 @@ export function hashObjectForPath(content: Buffer, cwd: string, repoRelPath: str
   return r.stdout.toString("utf8").trim();
 }
 
+function quoteGitStdinPath(repoRelPath: string): string {
+  const quoted = ['"'];
+  for (const byte of Buffer.from(repoRelPath, "utf8")) {
+    switch (byte) {
+      case 0x07:
+        quoted.push("\\a");
+        break;
+      case 0x08:
+        quoted.push("\\b");
+        break;
+      case 0x09:
+        quoted.push("\\t");
+        break;
+      case 0x0a:
+        quoted.push("\\n");
+        break;
+      case 0x0b:
+        quoted.push("\\v");
+        break;
+      case 0x0c:
+        quoted.push("\\f");
+        break;
+      case 0x0d:
+        quoted.push("\\r");
+        break;
+      case 0x22:
+        quoted.push('\\"');
+        break;
+      case 0x5c:
+        quoted.push("\\\\");
+        break;
+      default:
+        if (byte < 0x20 || byte >= 0x7f) {
+          quoted.push(`\\${byte.toString(8).padStart(3, "0")}`);
+        } else {
+          quoted.push(String.fromCharCode(byte));
+        }
+    }
+  }
+  quoted.push('"');
+  return quoted.join("");
+}
+
 /**
  * Hash and write many worktree files in ONE `git hash-object -w --stdin-paths`
  * spawn. git re-reads each path and applies the same per-path gitattributes and
@@ -288,7 +331,8 @@ export function hashObjectWriteBatch(repoRelPaths: string[], cwd: string): strin
   for (const p of repoRelPaths) {
     assertRepoRelativePath(p);
   }
-  const r = gitBuf(["-c", "core.longpaths=true", "hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  const stdin = repoRelPaths.map(quoteGitStdinPath).join("\n") + "\n";
+  const r = gitBuf(["-c", "core.longpaths=true", "hash-object", "-w", "--stdin-paths"], { cwd, stdin });
   if (r.status !== 0) {
     throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
   }
@@ -314,7 +358,8 @@ export async function hashObjectWriteBatchAsync(repoRelPaths: string[], cwd: str
   for (const p of repoRelPaths) {
     assertRepoRelativePath(p);
   }
-  const r = await gitBufAsync(["-c", "core.longpaths=true", "hash-object", "-w", "--stdin-paths"], { cwd, stdin: repoRelPaths.join("\n") + "\n" });
+  const stdin = repoRelPaths.map(quoteGitStdinPath).join("\n") + "\n";
+  const r = await gitBufAsync(["-c", "core.longpaths=true", "hash-object", "-w", "--stdin-paths"], { cwd, stdin });
   if (r.status !== 0) {
     throw new Error(`git hash-object --stdin-paths failed: ${r.stderr}`);
   }

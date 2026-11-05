@@ -1,4 +1,5 @@
 import type { JsonObject, JsonValue } from "./json.js";
+import type { OwnershipCheckpoint, OwnershipTransition } from "../chunks/checkpoint.js";
 
 export type OpenAction = "edit" | "add" | "delete" | "branch" | "integrate";
 
@@ -308,6 +309,8 @@ export interface MergeTransaction {
   conflictPaths: string[];
   /** Ref the finalized merge commit advances: refs/sd/streams/<name> or refs/heads/<branch>. */
   targetRef: string;
+  /** Binds ownership cleanup and its durable receipt to this merge. */
+  ownershipFinalization?: { operationId: string; commit: string };
   /** Remote anchor for the #2 merge. `observedTip` is diagnostic only: finalize
    *  is offline and merges over `incomingCommit`; `sd push` validates the live
    *  remote at publish time. */
@@ -318,11 +321,13 @@ export interface MergeTransaction {
 }
 
 export interface PendingState {
-  version: 2;
+  version: 3;
   changelists: Record<string, PendingChangelist>;
-  /** Per-file chunk ownership overlay. Absent means every file is whole-file. */
-  chunkOwnership?: ChunkOwnership;
+  ownership?: Record<string, OwnershipCheckpoint>;
+  transition?: OwnershipTransition;
 }
+
+export type PendingStateV3 = PendingState;
 
 export interface WorkspaceState {
   version: 1;

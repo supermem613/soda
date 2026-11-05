@@ -1,10 +1,12 @@
 import { fs } from "../platform/hostFs.js";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { ResultSet } from "../domain/ResultSet.js";
 import { DEFAULT_STREAM, type SdGlobalOpts } from "../domain/types.js";
 import { isObjectOrNull } from "../domain/runtime-type.js";
 import { formatResult } from "../formatters/index.js";
-import { writeJournalEnd } from "../runtime.js";
+import { withRepositoryUnsubmitGuards, writeJournalEnd } from "../runtime.js";
 import { auditBrokenSidequests, auditOrphanedWorktreeLedgers, auditProfileSd, auditRepoSd, type AuditIssue } from "../doctor/audit.js";
 import { repairBrokenSidequests, repairProfileSd, repairRepoSd, type RepairResult } from "../doctor/repair.js";
 import { auditSidequestIdentity, repairSidequestIdentity } from "../doctor/identityBackfill.js";
@@ -16,8 +18,16 @@ import { auditSidecarOpened, auditStaleOpened, repairSidecarOpened, repairStaleO
 import { auditMissingWorkspaceOpened, repairMissingWorkspaceOpened } from "../reconcile/missingWorkspaceOpened.js";
 import { phantomDirtyPaths, healPhantomDirtyPaths } from "../reconcile/phantomHeal.js";
 import { ensureWorkspaceFsParity, inspectWorkspaceFsParity } from "../workspace/fsParity.js";
-import { findRepoRoot, repoWorkspaceDir } from "../workspace/paths.js";
-import { mutatePendingIfChanged, readPending } from "../workspace/pending.js";
+import { carryJournalPath, findRepoRoot, pendingPath, repoWorkspaceDir, worktreeDir } from "../workspace/paths.js";
+import { assertNoOwnershipTransition, mutatePendingIfChanged, normalizePath, parsePendingV3, readPending, resetPendingChangelistOwnership, resetPendingOwnershipToV3, writeJsonAtomic } from "../workspace/pending.js";
+import { parseCarryJournalV2, withCarryGuard } from "../workspace/carryJournal.js";
+import { ownershipStateEvidenceEntries } from "../chunks/evidence.js";
+import { workspaceToDepot } from "../domain/depotPath.js";
+import { withLock } from "../workspace/locks.js";
+import { journalDir } from "../journal/paths.js";
+import { writeVerifiedStateSubset } from "./stateArchive.js";
+import { SodaError } from "../errors.js";
+import type { JsonObject } from "../domain/json.js";
 import { repoIdentity } from "../workspace/repoIdentity.js";
 import { initializeOrAdopt } from "../workspace/initialize.js";
 import { resolveStreamIdentity } from "../workspace/streamIdentity.js";
@@ -41,6 +51,266 @@ import {
   STREAM_COMPACT_HARD_BLOB_BYTES,
   STREAM_COMPACT_WARN_BLOB_BYTES,
 } from "./streamCompact.js";
+import type { PersistentStoreMigrationResult } from "../workspace/schemaRegistry.js";
+
+type OwnershipMigrationContext = {
+  repoRoot: string;
+  workspaceDir: string;
+  wtName: string;
+  homeDir?: string;
+};
+
+interface MigrationWorkImage {
+  kind: "file" | "symlink" | "other" | "absent";
+  bytes: Buffer | null;
+}
+
+function migrationWorkImage(file: string): MigrationWorkImage {
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) {
+      return { kind: "symlink", bytes: fs.readlinkSync(file, { encoding: "buffer" }) };
+    }
+    if (stat.isFile()) {
+      return { kind: "file", bytes: fs.readFileSync(file) };
+    }
+    return { kind: "other", bytes: null };
+  } catch (error) {
+    if ((/* SAFETY: host filesystem failures use the Node error contract. */ error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { kind: "absent", bytes: null };
+    }
+    throw error;
+  }
+}
+
+function migrationChanged(archive: string, file: string, store = "pending-state"): never {
+  throw new SodaError({
+    code: "OWNERSHIP_CHANGED",
+    sdMessage: `soda: ${file} changed while preparing ${store} migration.`,
+    hint: `Keep the verified archive ${archive}, then run sd doctor fix again.`,
+    detail: { code: "OWNERSHIP_CHANGED", path: file, archive },
+  });
+}
+
+export async function migratePendingOwnershipStore(ctx: OwnershipMigrationContext): Promise<PersistentStoreMigrationResult> {
+  return withRepositoryUnsubmitGuards([ctx.repoRoot], () =>
+    withCarryGuard(ctx.workspaceDir, ctx.wtName, () =>
+      withLock(ctx.workspaceDir, () =>
+        withLock(worktreeDir(ctx.workspaceDir, ctx.wtName), () => migratePendingOwnershipLocked(ctx)),
+      ),
+    ), "exclusive",
+  );
+}
+
+async function migratePendingOwnershipLocked(ctx: OwnershipMigrationContext): Promise<PersistentStoreMigrationResult> {
+  const file = pendingPath(ctx.workspaceDir, ctx.wtName);
+  if (!fs.existsSync(file)) {
+    return { changed: false, detail: "pending changelists are absent.", path: file };
+  }
+  const source = fs.readFileSync(file);
+  let raw: JsonObject;
+  try {
+    raw = /* SAFETY: legacy/current codecs below validate the complete parsed envelope. */ JSON.parse(source.toString("utf8")) as JsonObject;
+  } catch (cause) {
+    throw new SodaError({
+      code: "PENDING_STATE_INVALID",
+      sdMessage: `${file}: invalid pending state JSON.`,
+      hint: "Run sd doctor. Restore the verified pending-state archive before retrying.",
+      detail: { code: "PENDING_STATE_INVALID", store: file },
+      cause,
+    });
+  }
+  if (!raw || !isObjectOrNull(raw) || Array.isArray(raw) || (raw.version !== 1 && raw.version !== 2)) {
+    parsePendingV3(raw, file);
+    return { changed: false, detail: "pending changelists are already version 3.", path: file };
+  }
+  const migrated = resetPendingOwnershipToV3(raw, file);
+  const head = readHeadDirect(ctx.repoRoot);
+  const entries = new Map<string, Buffer>([
+    [`workspace/${path.relative(ctx.workspaceDir, file).split(path.sep).join("/")}`, source],
+  ]);
+  const carryFile = carryJournalPath(ctx.workspaceDir, ctx.wtName);
+  const carry = fs.existsSync(carryFile) ? fs.readFileSync(carryFile) : null;
+  if (carry !== null) {
+    entries.set(`workspace/${path.relative(ctx.workspaceDir, carryFile).split(path.sep).join("/")}`, carry);
+  }
+  const observed = new Map<string, ReturnType<typeof migrationWorkImage>>();
+  for (const opened of migrated.changelists.default.files) {
+    const rel = path.relative(ctx.repoRoot, opened.workspacePath);
+    if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new SodaError({
+        code: "PENDING_STATE_INVALID",
+        sdMessage: `${file}: pending path ${opened.workspacePath} is outside this worktree.`,
+        hint: "Run sd doctor. Restore the verified pending-state archive before retrying.",
+        detail: { code: "PENDING_STATE_INVALID", store: file, path: opened.workspacePath },
+      });
+    }
+    const repoRel = rel.split(path.sep).join("/");
+    const work = migrationWorkImage(opened.workspacePath);
+    observed.set(opened.workspacePath, work);
+    if (work.bytes !== null) {
+      entries.set(work.kind === "file" ? `worktree/${repoRel}` : `evidence/${work.kind}/${repoRel}`, work.bytes);
+    }
+  }
+  if (carry !== null) {
+    let carryValue: unknown;
+    try {
+      carryValue = JSON.parse(carry.toString("utf8"));
+    } catch (cause) {
+      invalidOwnershipMigrationJson(carryFile, "CARRY_STATE_INVALID", cause);
+    }
+    const carryHeader = z.object({ version: z.number() }).passthrough().safeParse(carryValue);
+    if (!carryHeader.success || carryHeader.data.version !== 1) {
+      const journal = parseCarryJournalV2(carryValue, carryFile);
+      // Current v3 carry snapshots can reference their own recovery evidence.
+      const root = Buffer.from(JSON.stringify(journal));
+      for (const [name, bytes] of await ownershipStateEvidenceEntries(ctx.workspaceDir, [root])) {
+        entries.set(name, bytes);
+      }
+    }
+  }
+  const archive = path.join(journalDir(ctx.workspaceDir), `pending-migration-${randomUUID()}.dpk`);
+  await writeVerifiedStateSubset(ctx, archive, entries, "pending ownership migration");
+  if (!fs.readFileSync(file).equals(source)) {
+    migrationChanged(archive, file);
+  }
+  const currentHead = readHeadDirect(ctx.repoRoot);
+  if (currentHead.sha !== head.sha || currentHead.ref !== head.ref) {
+    migrationChanged(archive, "HEAD");
+  }
+  const currentCarry = fs.existsSync(carryFile) ? fs.readFileSync(carryFile) : null;
+  if (carry === null ? currentCarry !== null : currentCarry === null || !carry.equals(currentCarry)) {
+    migrationChanged(archive, carryFile);
+  }
+  for (const [abs, before] of observed) {
+    const after = migrationWorkImage(abs);
+    if (before.kind !== after.kind || (before.bytes === null ? after.bytes !== null : after.bytes === null || !before.bytes.equals(after.bytes))) {
+      migrationChanged(archive, abs);
+    }
+  }
+  writeJsonAtomic(file, migrated);
+  return { changed: true, detail: `migrated pending changelists to version 3; verified backup: ${archive}.`, path: file, archive };
+}
+
+function invalidOwnershipMigrationJson(store: string, code: "CARRY_STATE_INVALID" | "PENDING_STATE_INVALID", cause: unknown): never {
+  throw new SodaError({
+    code,
+    sdMessage: `${store}: invalid ownership state JSON.`,
+    hint: "Keep the original state and recovery archives. Run sd doctor before retrying.",
+    detail: { code, store },
+    cause,
+  });
+}
+
+function invalidCarryMigration(store: string, reason: string): never {
+  throw new SodaError({
+    code: "CARRY_STATE_INVALID",
+    sdMessage: `${store}: cannot migrate carry journal (${reason}).`,
+    hint: "Keep the original carry journal and pending state. Restore their verified recovery archive before retrying.",
+    detail: { code: "CARRY_STATE_INVALID", store, reason },
+  });
+}
+
+export async function migrateCarryOwnershipStore(ctx: OwnershipMigrationContext): Promise<PersistentStoreMigrationResult> {
+  return withRepositoryUnsubmitGuards([ctx.repoRoot], () =>
+    withCarryGuard(ctx.workspaceDir, ctx.wtName, () =>
+      withLock(ctx.workspaceDir, () =>
+        withLock(worktreeDir(ctx.workspaceDir, ctx.wtName), () => migrateCarryOwnershipLocked(ctx)),
+      ),
+    ), "exclusive",
+  );
+}
+
+async function migrateCarryOwnershipLocked(ctx: OwnershipMigrationContext): Promise<PersistentStoreMigrationResult> {
+  const file = carryJournalPath(ctx.workspaceDir, ctx.wtName);
+  if (!fs.existsSync(file)) {
+    return { changed: false, detail: "carry journal is absent.", path: file };
+  }
+  const source = fs.readFileSync(file);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(source.toString("utf8"));
+  } catch (cause) {
+    invalidOwnershipMigrationJson(file, "CARRY_STATE_INVALID", cause);
+  }
+  const header = z.object({ version: z.number() }).passthrough().safeParse(raw);
+  if (!header.success || header.data.version !== 1) {
+    parseCarryJournalV2(raw, file);
+    return { changed: false, detail: "carry journal is already version 2.", path: file };
+  }
+  const legacy = z.object({ version: z.literal(1), files: z.array(z.unknown()) }).strict().safeParse(raw);
+  if (!legacy.success) {
+    invalidCarryMigration(file, legacy.error.message);
+  }
+  const pendingFile = pendingPath(ctx.workspaceDir, ctx.wtName);
+  const pendingSource = fs.existsSync(pendingFile) ? fs.readFileSync(pendingFile) : null;
+  let pendingValue: unknown;
+  if (pendingSource !== null) {
+    try {
+      pendingValue = JSON.parse(pendingSource.toString("utf8"));
+    } catch (cause) {
+      invalidOwnershipMigrationJson(pendingFile, "PENDING_STATE_INVALID", cause);
+    }
+  }
+  const sourcePending = pendingSource === null
+    ? readPending(ctx.workspaceDir, ctx.wtName)
+    : resetPendingOwnershipToV3(pendingValue, pendingFile);
+  assertNoOwnershipTransition(sourcePending);
+  const captured = parseCarryJournalV2({ version: 2, files: legacy.data.files, pending: sourcePending }, file);
+  const head = readHeadDirect(ctx.repoRoot);
+  const entries = new Map<string, Buffer>([
+    [`workspace/worktrees/${ctx.wtName}/carry-journal.json`, source],
+  ]);
+  if (pendingSource !== null) {
+    entries.set(`workspace/worktrees/${ctx.wtName}/pending.json`, pendingSource);
+  }
+  const observed = new Map<string, MigrationWorkImage>();
+  const snapshot = resetPendingChangelistOwnership(sourcePending.changelists, pendingFile);
+  for (const carried of captured.files) {
+    const absolute = path.join(ctx.repoRoot, ...carried.repoRel.split("/"));
+    const depotPath = workspaceToDepot(absolute, ctx.repoRoot);
+    const opened = Object.values(sourcePending.changelists).flatMap((change) => change.files)
+      .filter((entry) => entry.depotPath === depotPath);
+    if (opened.length === 0 || opened.some((entry) => normalizePath(entry.workspacePath) !== normalizePath(absolute))) {
+      invalidCarryMigration(file, `${carried.repoRel} has no matching opened metadata`);
+    }
+    const work = migrationWorkImage(absolute);
+    observed.set(absolute, work);
+    if (work.bytes !== null) {
+      entries.set(work.kind === "file" ? `worktree/${carried.repoRel}` : `evidence/${work.kind}/${carried.repoRel}`, work.bytes);
+    }
+  }
+  for (const [name, bytes] of await ownershipStateEvidenceEntries(ctx.workspaceDir, [Buffer.from(JSON.stringify(sourcePending))])) {
+    entries.set(name, bytes);
+  }
+  const archive = path.join(journalDir(ctx.workspaceDir), `carry-migration-${randomUUID()}.dpk`);
+  const migrated = parseCarryJournalV2({
+    version: 2,
+    files: captured.files.map((carried) => ({ ...carried, cls: ["default"] })),
+    pending: snapshot,
+  }, file);
+  await writeVerifiedStateSubset(ctx, archive, entries, "carry ownership migration");
+  const currentSource = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  if (currentSource === null || !currentSource.equals(source)) {
+    migrationChanged(archive, file, "carry-state");
+  }
+  const currentPending = fs.existsSync(pendingFile) ? fs.readFileSync(pendingFile) : null;
+  if (pendingSource === null ? currentPending !== null : currentPending === null || !currentPending.equals(pendingSource)) {
+    migrationChanged(archive, pendingFile, "carry-state");
+  }
+  const currentHead = readHeadDirect(ctx.repoRoot);
+  if (currentHead.sha !== head.sha || currentHead.ref !== head.ref) {
+    migrationChanged(archive, "HEAD", "carry-state");
+  }
+  for (const [absolute, before] of observed) {
+    const after = migrationWorkImage(absolute);
+    if (before.kind !== after.kind || (before.bytes === null ? after.bytes !== null : after.bytes === null || !before.bytes.equals(after.bytes))) {
+      migrationChanged(archive, absolute, "carry-state");
+    }
+  }
+  writeJsonAtomic(file, migrated);
+  return { changed: true, detail: `migrated carry journal to version 2; verified backup: ${archive}.`, path: file, archive };
+}
 
 // CheckResult shape is the convention across rotunda/reflux/kash/sp-tools.
 // Keep it stable: JSON consumers depend on it.
@@ -863,7 +1133,11 @@ async function checkPersistentStateSchemas(globals: SdGlobalOpts, fix: boolean):
     let inspection = problem.inspection;
     if ((inspection.status === "legacy" || inspection.status === "mixed") && descriptor.migrate) {
       try {
-        const migration = migratePersistentStore(descriptor.id, ctx);
+        const migration = descriptor.id === "worktree-pending" && repoRoot && workspaceDir && wtName
+          ? await migratePendingOwnershipStore({ repoRoot, workspaceDir, wtName })
+          : descriptor.id === "worktree-carry-journal" && repoRoot && workspaceDir && wtName
+            ? await migrateCarryOwnershipStore({ repoRoot, workspaceDir, wtName })
+            : migratePersistentStore(descriptor.id, ctx);
         inspection = descriptor.inspect(ctx);
         if (inspection.status === "current" || inspection.status === "absent" || inspection.status === "unversioned") {
           migrated += migration?.changed ? 1 : 0;

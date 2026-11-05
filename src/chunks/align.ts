@@ -1,5 +1,5 @@
 import { splitLines } from "./lines.js";
-import { diffTokens } from "../diff/myers.js";
+import { diffTokens, diffTokensExact } from "../diff/myers.js";
 import type { Region } from "./materialize.js";
 
 /**
@@ -38,9 +38,18 @@ function key(b: Buffer): string {
  * is what every downstream reconstruction depends on.
  */
 export function alignLines(head: Buffer, work: Buffer): DiffSegment[] {
+  return alignLineImages(head, work, false);
+}
+
+/** Initial whole-file ownership has no older region boundaries to infer. */
+export function alignLinesExact(head: Buffer, work: Buffer): DiffSegment[] {
+  return alignLineImages(head, work, true);
+}
+
+function alignLineImages(head: Buffer, work: Buffer, exact: boolean): DiffSegment[] {
   const a = splitLines(head);
   const b = splitLines(work);
-  const ops = diffTokens(a.map(key), b.map(key));
+  const ops = exact ? diffTokensExact(a.map(key), b.map(key)) : diffTokens(a.map(key), b.map(key));
 
   const segs: DiffSegment[] = [];
   let pendHead: Buffer[] = [];

@@ -12,6 +12,9 @@ import { TestRepo } from "./harness.js";
 import { buildContext } from "../../src/context.js";
 import { handleVdiffAction } from "../../src/commands/vdiff.js";
 import { writeUnsubmitTransaction } from "../../src/workspace/unsubmitTransaction.js";
+import { worktreeName } from "../../src/git/head.js";
+import { repoWorkspaceDir } from "../../src/workspace/paths.js";
+import { writeCarryJournal } from "../../src/workspace/carryJournal.js";
 
 /** Produce a real edit/edit carried conflict on conf.txt and stay on the stream. */
 async function makeConflict(r: TestRepo): Promise<void> {
@@ -45,13 +48,9 @@ function simulateUnrecordedCarry(r: TestRepo, p: string): void {
   const rec = (/* SAFETY: asserted as { conflicts: ConflictRecord[] }. */ JSON.parse(fs.readFileSync(cjPath, "utf8")) as { conflicts: ConflictRecord[] }).conflicts.find(
     (c) => c.path === p,
   )!;
-  fs.writeFileSync(
-    path.join(r.workspaceWorktreeDir(), "carry-journal.json"),
-    JSON.stringify({
-      version: 1,
-      files: [{ repoRel: p, cls: ["default"], action: "edit", base: rec.base, ours: rec.ours }],
-    }),
-  );
+  writeCarryJournal(repoWorkspaceDir(r.cwd), worktreeName(r.cwd), [
+    { repoRel: p, cls: ["default"], action: "edit", base: rec.base ?? null, ours: rec.ours ?? null },
+  ]);
   // Crash before the record: no record, worktree at the rebased base.
   fs.writeFileSync(cjPath, JSON.stringify({ version: 3, conflicts: [] }));
   fs.writeFileSync(path.join(r.cwd, p), Buffer.from(rec.theirs!, "base64"));
@@ -197,23 +196,11 @@ describe("durable carry journal recovery (case 1)", () => {
       // Bootstrap the workspace, then plant a pre-record crash journal for a
       // default-CL edit the upstream never touched (no conflict on re-apply).
       await r.open("edit", ["conf.txt"], { content: "bootstrap\n" });
-      await r.runSd(["revert", "conf.txt"]);
-      r.runGit(["checkout", "--", "conf.txt"]);
-      fs.writeFileSync(
-        path.join(r.workspaceWorktreeDir(), "carry-journal.json"),
-        JSON.stringify({
-          version: 1,
-          files: [
-            {
-              repoRel: "conf.txt",
-              cls: ["default"],
-              action: "edit",
-              base: Buffer.from("orig\n").toString("base64"),
-              ours: Buffer.from("PENDING\n").toString("base64"),
-            },
-          ],
-        }),
-      );
+      writeCarryJournal(repoWorkspaceDir(r.cwd), worktreeName(r.cwd), [{
+        repoRel: "conf.txt", cls: ["default"], action: "edit",
+        base: Buffer.from("orig\n").toString("base64"),
+        ours: Buffer.from("PENDING\n").toString("base64"),
+      }]);
       // The crash cleaned the worktree before the rebase: file sits at HEAD.
       fs.writeFileSync(path.join(r.cwd, "conf.txt"), "orig\n");
 

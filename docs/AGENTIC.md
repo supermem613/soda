@@ -266,6 +266,33 @@ semantics are in [`CONFLICTS.md`](./CONFLICTS.md).
 
 ## Inspect state
 
+### Intra-file ownership and recovery
+
+Use `sd chunks <file>` for current owner-region selections. Do not treat a
+display hunk as one owner or restore other changelists with a raw checkout.
+Re-edits inside a known region keep its owner. An `OWNERSHIP_UNRESOLVED`
+refusal retains claims and evidence; inspect the full union and use the exact
+complete-selection repair in the response when reassignment is intended.
+
+`OWNERSHIP_CHANGED` means the prepared source changed. Read it again before
+retrying. `OWNERSHIP_RECOVERY_REQUIRED` means an operation still holds custody.
+Run `sd recovery scan` and resume its recorded command and arguments.
+An in-flight merge can also resume with `sd continue` or `sd merge continue`.
+Do not start a new mutation or clear the pending transition or carry journal.
+An interrupted native Git rebase needs inspection before completion or abort.
+
+Use `sd shelf restore <id> -c <cl>` directly beside live sibling/default regions.
+Do not clear those regions with a checkout first. Overlap refuses before writes,
+even with `-f`. Keep the shelf and retry the same request after an interrupted
+write or pop. A kept shared restore can later be consumed with the same target.
+Generic `sd apply` still refuses already-open paths. Shared-file shelf restore
+is the supported composition workflow.
+
+Only pending version 3 is active. `sd doctor fix` backs up old pending/carry
+state and resets legacy ownership to `default`; it does not reconstruct old
+labels. It retains changelist metadata and protection. Do not mix old and new
+Soda writers.
+
 ```bash
 sd opened        # files open in this workspace, grouped by pending CL
 sd history       # stream-first history view for submitted changelists

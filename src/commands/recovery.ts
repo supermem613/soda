@@ -3,12 +3,14 @@ import type { SdGlobalOpts } from "../domain/types.js";
 import { SodaError } from "../errors.js";
 import { refreshStaleCheckout } from "../reconcile/staleCheckout.js";
 import { runCommand, runDiagnosticCommand, runMutatingCommand } from "../runtime.js";
+import { adoptOwnershipOperation } from "../chunks/adopt.js";
 import { exportState, importState } from "./stateArchive.js";
 import { scanRecoveryArtifacts } from "./recoveryScan.js";
 
 interface RecoveryOptions {
   output?: string;
   from?: string;
+  operationId?: string;
 }
 
 export function registerRecovery(globals: SdGlobalOpts) {
@@ -27,6 +29,21 @@ export function registerRecovery(globals: SdGlobalOpts) {
             homeDir: ctx.homeDir,
             staleCheckoutRefresh: ctx.staleCheckoutRefresh,
           })), { unsubmitRecoveryAccess: "all-worktrees" });
+      case "adopt":
+        if (!opts.operationId || opts.operationId.trim().length === 0) {
+          throw new SodaError({ sdMessage: "soda: recovery adopt requires an operation ID.", hint: "Use `sd recovery adopt <operationId>` from `sd recovery scan`." });
+        }
+        if (opts.output !== undefined || opts.from !== undefined) {
+          throw new SodaError({ sdMessage: "soda: recovery adopt does not accept export or import file options." });
+        }
+        return runDiagnosticCommand("recovery", globals, async (ctx) => {
+          const result = await adoptOwnershipOperation({
+            repoRoot: ctx.repoRoot,
+            workspaceDir: ctx.workspaceDir,
+            wtName: ctx.wtName,
+          }, opts.operationId!);
+          return new StructuredResult("recovery", result);
+        }, { unsubmitRecoveryAccess: "all-worktrees" }, "exclusive-command");
       case "fix":
         return runMutatingCommand("recovery", globals, "repairing a stale sidequest checkout marker", async (ctx) => {
           const result = ctx.staleCheckoutRefresh.refreshed

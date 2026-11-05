@@ -13,7 +13,8 @@ export interface LocalInstallConversionResult {
   preAssignOwnerCount: number;
   preAssignChunkCount: number;
   openedFiles: OpenedFileRecord[];
-  chunkOwnership: Record<string, unknown[]>;
+  chunkOwners: string[];
+  pendingVersion: number;
 }
 
 export interface StaleBundleVersionResult {
@@ -64,19 +65,20 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
     run("git", ["init", "-q"], repoRoot);
     run("git", ["config", "user.email", "fixture@soda.test"], repoRoot);
     run("git", ["config", "user.name", "soda fixture"], repoRoot);
-    fs.writeFileSync(path.join(repoRoot, "f.txt"), "1\n2\n3\n", "utf8");
+    run("git", ["config", "core.autocrlf", "false"], repoRoot);
+    fs.writeFileSync(path.join(repoRoot, "f.txt"), "1\n2\n3\n4\n5\n", "utf8");
     run("git", ["add", "f.txt"], repoRoot);
     run("git", ["commit", "-qm", "seed"], repoRoot);
 
     run(process.execPath, [cli, "init"], repoRoot);
-    fs.writeFileSync(path.join(repoRoot, "f.txt"), "1\nB\n3\n", "utf8");
+    fs.writeFileSync(path.join(repoRoot, "f.txt"), "1\nB\n3\nD\n5\n", "utf8");
     run(process.execPath, [cli, "chunk", "-c", "cl-owner", "f.txt:2-2"], repoRoot);
     // SAFETY: asserted as the persisted pending file and ownership fields used by the package contract.
     const beforeAssign = JSON.parse(
       fs.readFileSync(path.join(repoRoot, ".sd", "worktrees", "main", "pending.json"), "utf8"),
     ) as {
       changelists: Record<string, { files: Array<{ depotPath: string }> }>;
-      chunkOwnership?: Record<string, unknown[]>;
+      ownership?: Record<string, { regions: Array<{ kind: string; cl?: string }> }>;
     };
     const depotPath = "//depot/f.txt";
     run(process.execPath, [cli, "assign", "-c", "cl-owner", "f.txt"], repoRoot);
@@ -85,20 +87,26 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
     const opened = JSON.parse(run(process.execPath, [cli, "opened", "-c", "cl-owner"], repoRoot)) as {
       data: { changelists: Array<{ files: OpenedFileRecord[] }> };
     };
-    // SAFETY: asserted as the persisted pending ownership field; the harness reads only chunkOwnership.
+    // SAFETY: asserted as the persisted schema version emitted by the installed CLI.
     const pending = JSON.parse(
       fs.readFileSync(path.join(repoRoot, ".sd", "worktrees", "main", "pending.json"), "utf8"),
     ) as {
-      chunkOwnership?: Record<string, unknown[]>;
+      version: number;
+    };
+    // SAFETY: asserted as the public chunk records emitted by the installed CLI.
+    const chunks = JSON.parse(run(process.execPath, [cli, "chunks", "f.txt"], repoRoot)) as {
+      data: Array<{ cl: string }>;
     };
 
     return {
       preAssignOwnerCount: Object.values(beforeAssign.changelists)
         .flatMap((changelist) => changelist.files)
         .filter((file) => file.depotPath === depotPath).length,
-      preAssignChunkCount: beforeAssign.chunkOwnership?.[depotPath]?.length ?? 0,
+      preAssignChunkCount: beforeAssign.ownership?.[depotPath]?.regions
+        .filter((region) => region.kind === "edit" && region.cl === "cl-owner").length ?? 0,
       openedFiles: opened.data.changelists.flatMap((changelist) => changelist.files),
-      chunkOwnership: pending.chunkOwnership ?? {},
+      chunkOwners: chunks.data.map((chunk) => chunk.cl),
+      pendingVersion: pending.version,
     };
   } finally {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });

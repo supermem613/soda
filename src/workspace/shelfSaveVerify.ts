@@ -2,6 +2,45 @@ import path from "node:path";
 import { fs } from "../platform/hostFs.js";
 import { resolveHaveBlob, worktreeForm } from "../git/materialize.js";
 import type { PendingState } from "../domain/types.js";
+import { createHash } from "node:crypto";
+import { pendingPath } from "./paths.js";
+import { readTextOwnershipSnapshot } from "../chunks/store.js";
+import { projectCheckpointOwnership, resolveCheckpointOwnership, type OwnershipResolution } from "../chunks/ownership.js";
+import { ownershipWorkDigest } from "../chunks/workDigest.js";
+import { SodaError } from "../errors.js";
+
+export interface PreparedShelfRestoration {
+  pendingRevision: string;
+  workDigests: ReadonlyMap<string, string | null>;
+  ownership: ReadonlyMap<string, OwnershipResolution>;
+  restored: ReadonlyMap<string, Buffer>;
+}
+
+export async function prepareShelfRestoration(
+  ctx: { repoRoot: string; workspaceDir: string; wtName: string },
+  pending: PendingState,
+  cl: string,
+): Promise<PreparedShelfRestoration> {
+  const pendingRevision = createHash("sha256").update(fs.readFileSync(pendingPath(ctx.workspaceDir, ctx.wtName))).digest("hex");
+  const workDigests = new Map<string, string | null>();
+  const ownership = new Map<string, OwnershipResolution>();
+  const restored = new Map<string, Buffer>();
+  for (const file of pending.changelists[cl]?.files ?? []) {
+    if (pending.ownership?.[file.depotPath] !== undefined) {
+      const snapshot = readTextOwnershipSnapshot(ctx, file.depotPath);
+      if (snapshot.input.pendingRevision !== pendingRevision) {
+        throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: "Shelf ownership source changed during preparation." });
+      }
+      const resolution = resolveCheckpointOwnership(snapshot.input);
+      ownership.set(file.depotPath, resolution);
+      restored.set(resolution.path, projectCheckpointOwnership(resolution, cl, "exclude"));
+      workDigests.set(file.workspacePath, createHash("sha256").update(resolution.work).digest("hex"));
+    } else {
+      workDigests.set(file.workspacePath, await ownershipWorkDigest(file.workspacePath));
+    }
+  }
+  return { pendingRevision, workDigests, ownership, restored };
+}
 
 /**
  * Repo-relative paths in `cl` whose working-tree bytes do NOT match the have-rev
@@ -16,17 +55,24 @@ import type { PendingState } from "../domain/types.js";
  * silent state into a loud, recoverable failure instead of reporting a clean
  * result it did not deliver.
  *
- * Chunk-split edits are skipped: reverting one change legitimately leaves the
- * other changes' chunks in the file, so its restored form is not the whole-file
- * have-rev and cannot be verified byte-for-byte against a single blob.
+ * Shared files are checked against the excluding-CL image captured before save.
  */
-export function collectUnrestoredPaths(pending: PendingState, cl: string, repoRoot: string): string[] {
+export function collectUnrestoredPaths(
+  pending: PendingState, cl: string, repoRoot: string, restored?: ReadonlyMap<string, Buffer>,
+): string[] {
   const files = pending.changelists[cl]?.files ?? [];
-  const ownership = pending.chunkOwnership ?? {};
   const unrestored: string[] = [];
   for (const f of files) {
     const rel = path.relative(repoRoot, f.workspacePath).split(path.sep).join("/");
-    if ((ownership[f.depotPath]?.length ?? 0) > 0) {
+    if (pending.ownership?.[f.depotPath] !== undefined) {
+      const expected = restored?.get(rel);
+      try {
+        if (expected === undefined || !expected.equals(fs.readFileSync(f.workspacePath))) {
+          unrestored.push(rel);
+        }
+      } catch {
+        unrestored.push(rel);
+      }
       continue;
     }
     if (f.action === "add") {

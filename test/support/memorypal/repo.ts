@@ -11,6 +11,7 @@ export interface IndexEntry {
   mode: string;
   oid: string;
   path: string;
+  stage?: number;
 }
 
 export interface CommitIdent {
@@ -51,6 +52,10 @@ export class MemGitRepo {
   private readonly objectFormat: ObjectFormat;
   private head = "ref: refs/heads/main";
   private index = new Map<string, IndexEntry>();
+
+  private indexKey(repoPath: string, stage = 0): string {
+    return `${repoPath}\0${stage}`;
+  }
 
   constructor(
     shared?: { objects: Map<string, StoredObject>; refs: Map<string, string> },
@@ -164,7 +169,7 @@ export class MemGitRepo {
   readTree(treeOid: string): void {
     this.index.clear();
     for (const e of this.readTreeEntries(treeOid)) {
-      this.index.set(e.path, e);
+      this.updateIndexAdd(e.path, e.mode, e.oid);
     }
   }
 
@@ -184,16 +189,33 @@ export class MemGitRepo {
     return out;
   }
 
-  updateIndexAdd(path: string, mode: string, oid: string): void {
-    this.index.set(path, { mode, oid, path });
+  updateIndexAdd(path: string, mode: string, oid: string, stage = 0): void {
+    if (stage === 0) {
+      this.updateIndexRemove(path);
+    }
+    const entry: IndexEntry = { mode, oid, path };
+    if (stage !== 0) {
+      entry.stage = stage;
+    }
+    this.index.set(this.indexKey(path, stage), entry);
   }
 
   updateIndexRemove(path: string): void {
-    this.index.delete(path);
+    for (const [key, entry] of this.index) {
+      if (entry.path === path) {
+        this.index.delete(key);
+      }
+    }
   }
 
   indexEntries(): IndexEntry[] {
-    return [...this.index.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return [...this.index.values()].sort((a, b) =>
+      a.path < b.path
+        ? -1
+        : a.path > b.path
+          ? 1
+          : (a.stage ?? 0) - (b.stage ?? 0),
+    );
   }
 
   writeTree(): string {

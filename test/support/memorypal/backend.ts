@@ -51,6 +51,58 @@ function fail(stderr: string, status = 1): BackendResult {
   return { status, stdout: Buffer.alloc(0), stderr };
 }
 
+function decodeGitStdinPath(line: string): string {
+  if (!line.startsWith('"')) {
+    return line;
+  }
+  if (line.length < 2 || !line.endsWith('"')) {
+    throw new Error("memgit: malformed C-quoted hash-object path");
+  }
+  const bytes: number[] = [];
+  for (let i = 1; i < line.length - 1; i += 1) {
+    const char = line[i]!;
+    if (char !== "\\") {
+      const codePoint = line.codePointAt(i)!;
+      const text = String.fromCodePoint(codePoint);
+      bytes.push(...Buffer.from(text, "utf8"));
+      i += text.length - 1;
+      continue;
+    }
+    i += 1;
+    if (i >= line.length - 1) {
+      throw new Error("memgit: malformed C-quoted hash-object path");
+    }
+    const escaped = line[i]!;
+    const namedEscape = new Map<string, number>([
+      ["a", 0x07],
+      ["b", 0x08],
+      ["t", 0x09],
+      ["n", 0x0a],
+      ["v", 0x0b],
+      ["f", 0x0c],
+      ["r", 0x0d],
+      ["\\", 0x5c],
+      ['"', 0x22],
+    ]);
+    const namedByte = namedEscape.get(escaped);
+    if (namedByte !== undefined) {
+      bytes.push(namedByte);
+      continue;
+    }
+    if (/[0-7]/.test(escaped)) {
+      let octal = escaped;
+      for (let digit = 0; digit < 2 && i + 1 < line.length - 1 && /[0-7]/.test(line[i + 1]!); digit += 1) {
+        i += 1;
+        octal += line[i]!;
+      }
+      bytes.push(Number.parseInt(octal, 8) & 0xff);
+      continue;
+    }
+    throw new Error("memgit: malformed C-quoted hash-object path");
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
 // Test-only fault injection for the user's real .git/index. Simulates a
 // concurrent process holding .git/index.lock: the next N writes to the REAL
 // index (never soda's scratch index) fail with a lock error. submit's
@@ -419,6 +471,18 @@ export class MemGitBackend {
     switch (sub) {
       case "init":
         return this.backendResult(this.initializeRepo(this.resolveInitTarget(argv, opts.cwd), argv.includes("--bare"), opts));
+      case "show-ref": {
+        if (argv.slice(1).some((arg) => arg !== "--head")) {
+          return fail("memgit: only 'show-ref' and 'show-ref --head' are supported\n", 128);
+        }
+        const repo = this.repoFor(opts.cwd);
+        const refs = repo.listRefs().sort((left, right) => left.name.localeCompare(right.name));
+        const head = repo.resolveHead();
+        if (argv.includes("--head") && head !== null) {
+          refs.unshift({ name: "HEAD", oid: head });
+        }
+        return refs.length === 0 ? fail("", 1) : ok(refs.map((ref) => `${ref.oid} ${ref.name}\n`).join(""));
+      }
       case "add":
         return this.add(this.repoFor(opts.cwd), argv, opts);
       case "rm":
@@ -429,6 +493,8 @@ export class MemGitBackend {
         return this.symbolicRef(this.repoFor(opts.cwd), argv);
       case "status":
         return this.status(this.repoFor(opts.cwd), argv, opts);
+      case "ls-files":
+        return this.lsFiles(this.repoFor(opts.cwd), argv);
       case "show":
         return this.show(this.repoFor(opts.cwd), argv);
       case "log":
@@ -738,11 +804,12 @@ export class MemGitBackend {
     const write = args.includes("-w");
     const repoRoot = this.rootFor(repo);
     if (args.includes("--stdin-paths")) {
-      const paths = (opts.stdin ?? Buffer.alloc(0))
-        .toString("utf8")
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const input = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
+      const records = input.split("\n");
+      if (records.at(-1) === "") {
+        records.pop();
+      }
+      const paths = records.filter((s) => s.length > 0).map(decodeGitStdinPath);
       const oids = paths.map((p) => {
         const buf = fs.readFileSync(path.resolve(opts.cwd, p));
         const clean = this.cleanForPath(buf, repoRoot, p);
@@ -1082,11 +1149,15 @@ export class MemGitBackend {
       pendingRealIndexWriteFailures -= 1;
       return fail("fatal: Unable to create '.git/index.lock': File exists.\n", 128);
     }
-    const set = (path: string, mode: string, oid: string): void => {
+    const set = (path: string, mode: string, oid: string, stage = 0): void => {
       if (idx.scratch) {
-        idx.entries.set(path, { mode, oid, path });
+        const entry: IndexEntry = { mode, oid, path };
+        if (stage !== 0) {
+          entry.stage = stage;
+        }
+        idx.entries.set(path, entry);
       } else {
-        repo.updateIndexAdd(path, mode, oid);
+        repo.updateIndexAdd(path, mode, oid, stage);
       }
     };
     const remove = (path: string): void => {
@@ -1098,6 +1169,31 @@ export class MemGitBackend {
     };
     if (args.includes("--index-info")) {
       const input = (opts.stdin ?? Buffer.alloc(0)).toString("utf8");
+      if (args.includes("-z")) {
+        if (input.length > 0 && !input.endsWith("\0")) {
+          return fail("memgit: malformed NUL-delimited update-index --index-info input\n", 128);
+        }
+        for (const record of input.split("\0").filter(Boolean)) {
+          const tab = record.indexOf("\t");
+          if (tab < 0) {
+            return fail("memgit: malformed update-index --index-info record\n", 128);
+          }
+          const meta = record.slice(0, tab).match(/^([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])$/i);
+          const repoPath = record.slice(tab + 1);
+          if (!meta || !repoPath || repoPath.includes("\0")) {
+            return fail("memgit: malformed update-index --index-info record\n", 128);
+          }
+          const mode = meta[1]!;
+          const oid = meta[2]!.toLowerCase();
+          const stage = Number(meta[3]);
+          if (Number.parseInt(mode, 8) === 0) {
+            remove(repoPath);
+          } else {
+            set(repoPath, mode, oid, stage);
+          }
+        }
+        return ok();
+      }
       for (const raw of input.split("\n")) {
         const line = raw.trim();
         if (line.length === 0) {
@@ -1133,6 +1229,19 @@ export class MemGitBackend {
       return ok();
     }
     return ok();
+  }
+
+  private lsFiles(repo: MemGitRepo, args: string[]): BackendResult {
+    if (!args.includes("--stage") && !args.includes("-s")) {
+      return fail("memgit: only 'ls-files --stage' and 'ls-files -s' are supported\n", 128);
+    }
+    const zeroTerminated = args.includes("-z");
+    const entries = repo.indexEntries();
+    const separator = zeroTerminated ? "\0" : "\n";
+    const output = entries
+      .map((entry) => `${entry.mode} ${entry.oid} ${entry.stage ?? 0}\t${entry.path}`)
+      .join(separator);
+    return ok(output.length > 0 ? output + separator : "");
   }
 
   private writeTree(repo: MemGitRepo, opts: BackendOpts): BackendResult {
@@ -1309,7 +1418,8 @@ export class MemGitBackend {
     for (const entry of entries) {
       const abs = path.join(cwd, entry.path);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, repo.readObject(entry.oid).body);
+      const bytes = repo.readObject(entry.oid).body;
+      fs.writeFileSync(abs, entry.mode === "120000" ? bytes : this.smudgeForPath(bytes, cwd, entry.path));
     }
     for (const rel of this.walkWorktree(cwd)) {
       if (!targetPaths.has(rel)) {
@@ -1340,15 +1450,17 @@ export class MemGitBackend {
         oldMap.set(e.path, e.oid);
       }
     }
+    const newEntries = repo.lsTreeRecursive(newCommit);
     const newMap = new Map<string, string>();
-    for (const e of repo.lsTreeRecursive(newCommit)) {
+    for (const e of newEntries) {
       newMap.set(e.path, e.oid);
     }
-    for (const [rel, oid] of newMap) {
+    for (const { path: rel, oid, mode } of newEntries) {
       if (oldMap.get(rel) !== oid) {
         const abs = path.join(cwd, rel);
         fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, repo.readObject(oid).body);
+        const bytes = repo.readObject(oid).body;
+        fs.writeFileSync(abs, mode === "120000" ? bytes : this.smudgeForPath(bytes, cwd, rel));
       }
     }
     for (const rel of oldMap.keys()) {

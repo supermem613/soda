@@ -5,7 +5,8 @@ import path from "node:path";
 import { readHeadDirect, mainGitDir } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
-import { readPending } from "../workspace/pending.js";
+import { assertNoOwnershipTransition, parsePendingV3, readPending } from "../workspace/pending.js";
+import { parseCarryJournalV2 } from "../workspace/carryJournal.js";
 import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
 import { SodaError } from "../errors.js";
@@ -582,7 +583,17 @@ async function moveHistoryEntry(
     return prepared.drift ? { ...prepared.op, wouldStashDrift: true } : prepared.op;
   }
   return withUndoWriterLeaseAsync(ctx.workspaceDir, async () => {
+    assertNoOwnershipTransition(readPending(ctx.workspaceDir, ctx.wtName));
     const { history, from, to, op, target, drift } = prepareHistoryMove(ctx, direction, eventId);
+    const existingSource = direction === "redo" && op.stash ? op.stash.file : target.file;
+    prepareSnapshotWorkspace(ctx, existingSource);
+    if (drift && op.stash && op.stash.file !== existingSource) {
+      prepareSnapshotWorkspace(ctx, op.stash.file);
+    }
+    const worktreeOverlay = direction === "undo" && op.command === "submit" ? op.after.file : undefined;
+    if (worktreeOverlay !== undefined) {
+      prepareSnapshotWorkspace(ctx, worktreeOverlay);
+    }
     // Capture before restoring. This step only reads the worktree and writes
     // into the journal, so a failure here aborts with the tree untouched.
     if (drift) {
@@ -595,7 +606,6 @@ async function moveHistoryEntry(
     // silently drop the drift the undo set aside.
     const restoreFrom = direction === "redo" && op.stash ? op.stash.file : target.file;
     const consumed = direction === "redo" ? op.stash : undefined;
-    const worktreeOverlay = direction === "undo" && op.command === "submit" ? op.after.file : undefined;
     // A drift stash is a full-workspace image and must be restored as such.
     // Scope only the revert operation's own before/after snapshots.
     const worktreeScope = op.command === "revert" && !consumed ? op.worktreeExtra : undefined;
@@ -1160,9 +1170,13 @@ async function restoreUndoSnapshot(
     throw new SodaError({ sdMessage: "soda: undo snapshot format is not supported." });
   }
 
+  const workspace = prepareSnapshotWorkspace(ctx, file);
+  if (worktreeOverlay !== undefined) {
+    prepareSnapshotWorkspace(ctx, worktreeOverlay);
+  }
   const currentStreams = safeReadStreams(ctx.workspaceDir);
   const currentHead = readHeadDirect(ctx.repoRoot).sha;
-  replaceWorkspaceFiles(ctx, file);
+  replaceWorkspaceFiles(ctx, workspace);
   const restoredStreams = safeReadStreams(ctx.workspaceDir);
   restoreStreamRefs(ctx.repoRoot, currentStreams, restoredStreams);
   if (worktreeScope && worktreeScope.length > 0 && currentHead === manifest.head) {
@@ -1175,20 +1189,81 @@ async function restoreUndoSnapshot(
   await restoreSidequests(ctx, file);
 }
 
-function replaceWorkspaceFiles(ctx: SnapshotContext, snapshotDir: string): void {
+interface PreparedSnapshotWorkspace {
+  sourceRoot: string;
+  sourceFiles: string[];
+  currentFiles: string[];
+  directories: string[];
+  ownershipFiles: ReadonlyMap<string, Buffer>;
+}
+
+function prepareSnapshotWorkspace(ctx: SnapshotContext, snapshotDir: string): PreparedSnapshotWorkspace {
   const protectedRoots = protectedWorkspaceRoots(ctx);
   // SAFETY: workspaceFiles records only absolute directory paths in this empty array.
   const observed = { worktrees: new Set<string>(), directories: [] as string[] };
   const currentFiles = workspaceFiles(ctx.workspaceDir, protectedRoots, observed);
   const completeProtectedRoots = [...protectedRoots, ...observed.worktrees];
+  const sourceRoot = path.join(snapshotDir, "workspace");
+  const snapshotProtectedRoots = completeProtectedRoots.map((root) => {
+    const rel = path.relative(path.resolve(ctx.workspaceDir), path.resolve(root));
+    return path.join(sourceRoot, rel);
+  });
+  const sourceFiles = workspaceFiles(sourceRoot, snapshotProtectedRoots);
+  const ownershipFiles = new Map<string, Buffer>();
+  for (const rel of sourceFiles) {
+    assertSafeArchivePath(rel);
+    if (!/^worktrees\/[^/]+\/(?:pending|carry-journal)\.json$/.test(rel)) {
+      continue;
+    }
+    const sourcePath = path.join(sourceRoot, ...rel.split("/"));
+    const bytes = fs.readFileSync(sourcePath);
+    const isPending = path.basename(rel) === "pending.json";
+    const hint = "Keep this snapshot unchanged. Restore only current-schema ownership data. Do not run an older Soda writer in this workspace.";
+    let value: unknown;
+    try {
+      value = JSON.parse(bytes.toString("utf8"));
+    } catch (cause) {
+      const code = isPending ? "PENDING_STATE_INVALID" : "CARRY_STATE_INVALID";
+      throw new SodaError({
+        code,
+        detail: { code, store: sourcePath },
+        sdMessage: `soda: undo snapshot ownership data is not valid JSON at ${sourcePath}.`,
+        hint,
+        cause,
+      });
+    }
+    try {
+      if (isPending) {
+        parsePendingV3(value, sourcePath);
+      } else {
+        parseCarryJournalV2(value, sourcePath);
+      }
+    } catch (cause) {
+      if (!(cause instanceof SodaError)) {
+        throw cause;
+      }
+      throw new SodaError({
+        code: cause.code,
+        sdMessage: cause.sdMessage,
+        detail: cause.detail,
+        hint,
+        cause,
+      });
+    }
+    ownershipFiles.set(rel, bytes);
+  }
+  return { sourceRoot, sourceFiles, currentFiles, directories: observed.directories, ownershipFiles };
+}
+
+function replaceWorkspaceFiles(ctx: SnapshotContext, workspace: PreparedSnapshotWorkspace): void {
   // Remove only ordinary files the capture traversal could have recorded.
-  for (const rel of currentFiles) {
+  for (const rel of workspace.currentFiles) {
     fs.rmSync(path.join(ctx.workspaceDir, ...rel.split("/")), { force: true });
   }
   // Files can leave a directory empty when the saved image replaces it with a
   // file. Prune only directories this traversal observed, deepest first, and
   // never recurse through or remove an operational/worktree container.
-  for (const directory of observed.directories) {
+  for (const directory of workspace.directories) {
     try {
       const stat = fs.lstatSync(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) {
@@ -1205,18 +1280,17 @@ function replaceWorkspaceFiles(ctx: SnapshotContext, snapshotDir: string): void 
       }
     }
   }
-  const sourceRoot = path.join(snapshotDir, "workspace");
-  const snapshotProtectedRoots = completeProtectedRoots.map((root) => {
-    const rel = path.relative(path.resolve(ctx.workspaceDir), path.resolve(root));
-    return path.join(sourceRoot, rel);
-  });
   // Legacy images can contain operational children that capture now omits;
   // apply the same protected-root and nested-worktree rules before copying.
-  for (const rel of workspaceFiles(sourceRoot, snapshotProtectedRoots)) {
-    assertSafeArchivePath(rel);
+  for (const rel of workspace.sourceFiles) {
     const dest = path.join(ctx.workspaceDir, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.join(sourceRoot, ...rel.split("/")), dest);
+    const ownership = workspace.ownershipFiles.get(rel);
+    if (ownership !== undefined) {
+      atomicWriteFileSync(dest, ownership);
+    } else {
+      fs.copyFileSync(path.join(workspace.sourceRoot, ...rel.split("/")), dest);
+    }
   }
 }
 

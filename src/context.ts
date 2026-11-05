@@ -11,6 +11,8 @@ import { retireConsumedOpened, type StaleOpenedRepairResult } from "./reconcile/
 import { productionHost } from "./platform/host.js";
 import type { RepoMeta, SdGlobalOpts } from "./domain/types.js";
 import { findIncompleteUnsubmitTransactions } from "./workspace/unsubmitTransaction.js";
+import { assertNoOwnershipTransition, readPending } from "./workspace/pending.js";
+import { carryJournalExists } from "./workspace/carryJournal.js";
 
 /**
  * Per-invocation runtime context. Built once at the top of every command:
@@ -57,6 +59,7 @@ export interface BuildContextOpts {
   };
   staleOpenedWorkspacePaths?: string[];
   unsubmitRecoveryAccess?: "current-worktree" | "all-worktrees";
+  ownershipRecoveryAccess?: "inspect" | { command: string; args: string[] };
 }
 
 export function assertUnsubmitRecoveryAccess(
@@ -78,7 +81,6 @@ export function assertUnsubmitRecoveryAccess(
 }
 
 export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
-  const mutate = opts.mutate !== false;
   const repoRoot = findRepoRoot(opts.globals.workingDir ?? opts.cwd);
   const workspaceDir = repoWorkspaceDir(repoRoot);
   const wtName = worktreeName(repoRoot);
@@ -92,6 +94,18 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
     throw notInitialized(repoRoot);
   }
   assertUnsubmitRecoveryAccess(workspaceDir, wtName, opts.unsubmitRecoveryAccess);
+  const pending = opts.ownershipRecoveryAccess === "inspect" ? null : readPending(workspaceDir, wtName);
+  const transition = pending?.transition;
+  if (pending !== null && transition !== undefined) {
+    const access = opts.ownershipRecoveryAccess;
+    if (access === undefined || access === "inspect" || access.command !== transition.command ||
+      JSON.stringify(access.args) !== JSON.stringify(transition.args)) {
+      assertNoOwnershipTransition(pending);
+    }
+  }
+  const recovery = transition !== undefined || carryJournalExists(workspaceDir, wtName) ||
+    opts.ownershipRecoveryAccess === "inspect";
+  const mutate = opts.mutate !== false && !recovery;
 
   if (mutate) {
     // Keep the in-repo workspace out of git, and ensure THIS worktree's layout
@@ -104,7 +118,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   // Husky prepare and git -c can steal core.hooksPath between sd invocations.
   // Re-point on every workspace entry, including read commands.
   const interlock = inspectGitInterlock(repoRoot);
-  if (!interlock.healthy && !interlock.developerDisabled) {
+  if (!recovery && !interlock.healthy && !interlock.developerDisabled) {
     installGitInterlock(repoRoot);
   }
 
@@ -114,7 +128,7 @@ export async function buildContext(opts: BuildContextOpts): Promise<SdContext> {
   // still lag HEAD, so even `sd opened`/`sd diff` would otherwise report the
   // wrong content. Self-gating: a state.json with no marker returns at once.
   // Must run BEFORE reconcile so drift is classified against the synced worktree.
-  const staleCheckoutRefresh = opts.refreshStaleCheckout === false
+  const staleCheckoutRefresh = recovery || opts.refreshStaleCheckout === false
     ? { refreshed: false as const }
     : await refreshStaleCheckout(workspaceDir, wtName, repoRoot);
   const reconcileReport = mutate

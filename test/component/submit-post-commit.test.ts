@@ -24,6 +24,26 @@ async function waitForHeadChange(repo: TestRepo, before: string): Promise<string
 }
 
 describe("submit after durable commit", () => {
+  it("keeps an already-submitted receipt after a split claim was consumed into HEAD", async () => {
+    const repo = new TestRepo({ seed: [["a.txt", "a\nb\nc\n", "base"]] });
+    try {
+      repo.writeFile("a.txt", "a\nB\nc\n");
+      const cl = await repo.newCl("consumed");
+      assert.equal((await repo.runSd(["chunk", "-c", cl, "a.txt:2-2"])).status, 0);
+      const consumedHead = repo.externalCommit("a.txt", "a\nB\nc\n", "external consume");
+      const res = await repo.runSd(["submit", "-c", cl]);
+      const payload = /* SAFETY: successful submit output uses SubmitEnvelope. */ JSON.parse(res.stdout) as SubmitEnvelope;
+      assert.deepEqual({ status: res.status, commit: payload.data?.[0]?.commit, alreadySubmitted: payload.data?.[0]?.alreadySubmitted }, {
+        status: 0,
+        commit: consumedHead,
+        alreadySubmitted: true,
+      });
+      assert.equal(repo.runGit(["rev-parse", "HEAD"]).stdout.trim(), consumedHead);
+    } finally {
+      repo.destroy();
+    }
+  });
+
   it("reports success when post-commit cleanup fails after the commit is created", async () => {
     const repo = new TestRepo({ seed: [["a.txt", "a\n", "base"]] });
     try {

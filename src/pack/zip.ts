@@ -30,7 +30,10 @@ export type DpkEntry =
   | { name: string; sourcePath: string };
 
 export async function readArchive(path: string): Promise<Map<string, Buffer>> {
-  const archive = fs.readFileSync(path);
+  return decodeArchive(fs.readFileSync(path), path);
+}
+
+export function decodeArchive(archive: Buffer, path: string): Promise<Map<string, Buffer>> {
   return new Promise((resolve, reject) => {
     yauzl.fromBuffer(archive, { lazyEntries: true }, (err, zip) => {
       if (err || !zip) {

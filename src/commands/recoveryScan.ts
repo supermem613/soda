@@ -18,6 +18,7 @@ import { readRecords } from "../journal/log.js";
 import { journalDir } from "../journal/paths.js";
 import type { JournalBeginRecord, JournalEndRecord } from "../journal/types.js";
 import { isRuntimeString } from "../domain/runtime-type.js";
+import { readOwnershipOperation } from "../chunks/operation.js";
 
 export interface RecoveryScanContext {
   repoRoot: string;
@@ -54,7 +55,19 @@ export interface RecoveryArtifacts {
   staleCheckouts: RecoveryStaleCheckoutMarker[];
   lockCompromises: RecoveryLockCompromise[];
   unsubmits: RecoveryUnsubmit[];
+  ownershipOperations: RecoveryOwnershipOperation[];
   count: number;
+}
+
+export interface RecoveryOwnershipOperation {
+  kind: "ownership-operation";
+  operationId: string;
+  worktree: string;
+  command: string;
+  args: string[];
+  resumeCommand: string;
+  adoptCommand: string;
+  inspectionCommand: "sd recovery scan";
 }
 
 export interface RecoveryUnsubmit {
@@ -144,6 +157,23 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
     }
     return [projection];
   });
+  const ownershipOperations = listWorktreeNames(ctx.workspaceDir).flatMap((wtName): RecoveryOwnershipOperation[] => {
+    const transition = readOwnershipOperation({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, wtName });
+    if (transition === null) {
+      return [];
+    }
+    const resumeArgs = [transition.command, ...transition.args].map(recoveryCommandToken);
+    return [{
+      kind: "ownership-operation",
+      operationId: transition.operationId,
+      worktree: wtName,
+      command: transition.command,
+      args: [...transition.args],
+      resumeCommand: `sd ${resumeArgs.join(" ")}`,
+      adoptCommand: `sd recovery adopt ${recoveryCommandToken(transition.operationId)}`,
+      inspectionCommand: "sd recovery scan",
+    }];
+  });
   return {
     sidequests,
     shelves,
@@ -151,8 +181,14 @@ export function scanRecoveryArtifacts(ctx: RecoveryScanContext): RecoveryArtifac
     staleCheckouts,
     lockCompromises,
     unsubmits,
-    count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length + lockCompromises.length + unsubmits.length,
+    ownershipOperations,
+    count: sidequests.length + shelves.length + carryJournals.length + staleCheckouts.length +
+      lockCompromises.length + unsubmits.length + ownershipOperations.length,
   };
+}
+
+function recoveryCommandToken(value: string): string {
+  return /^[A-Za-z0-9._/-]+$/.test(value) ? value : JSON.stringify(value);
 }
 
 function readLockCompromises(workspaceDir: string): RecoveryLockCompromise[] {

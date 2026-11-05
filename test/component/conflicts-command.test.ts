@@ -56,7 +56,7 @@ function pending(filesByCl: Record<string, string[]>): PendingState {
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
   }
-  return { version: 2, changelists };
+  return { version: 3, changelists };
 }
 
 function writeState(workspaceDir: string, conflicts: CarryConflict[], state: PendingState = pending({})): void {

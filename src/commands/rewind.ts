@@ -5,7 +5,7 @@ import { pal } from "../git/pal.js";
 import { resolveRev, splitPathRev } from "../git/revspec.js";
 import { findOpenedFile, readPending } from "../workspace/pending.js";
 import { SodaError } from "../errors.js";
-import { guardedMutation } from "../workspace/carryJournal.js";
+import { assertNoCarryJournal, guardedMutation } from "../workspace/carryJournal.js";
 import { autoDiscoverPending } from "../reconcile/autoDiscovery.js";
 import { globToRegex } from "./files.js";
 import type { SdContext } from "../context.js";
@@ -47,6 +47,7 @@ export function registerRewind(globals: SdGlobalOpts) {
         return rs;
       }
 
+      assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "rewinding files");
       if (!cmdOpts.f) {
         const pending = readPending(ctx.workspaceDir, ctx.wtName);
         for (const repoRel of matches) {

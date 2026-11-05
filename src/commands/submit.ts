@@ -1,26 +1,34 @@
 import { fs } from "../platform/hostFs.js";
+import { assertResolvedChunkOwnership } from "../chunks/preflight.js";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import { ResultSet, type ResultField } from "../domain/ResultSet.js";
 import { assertNotSymlink, depotToRepoRel, runCommand } from "../runtime.js";
 import { SodaError } from "../errors.js";
-import { mutatePending, mutateState, readPending, pruneEmptyNamedChangelists } from "../workspace/pending.js";
+import { mutatePending, mutateState, readPending } from "../workspace/pending.js";
 import { readConflicts } from "../workspace/conflicts.js";
-import { readMergeTransaction, deleteMergeTransaction } from "../workspace/mergeTransaction.js";
+import { readMergeTransaction, writeMergeTransactionDirect, deleteMergeTransaction } from "../workspace/mergeTransaction.js";
 import { unionChangedPaths } from "../merge/mergeCommits.js";
-import { assertNoCarryJournal } from "../workspace/carryJournal.js";
+import { assertNoCarryJournal, guardedMutation } from "../workspace/carryJournal.js";
 import { readStreams, currentStream, mutateStreams } from "../workspace/streams.js";
 import { pal } from "../git/pal.js";
-import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectNoWriteBatch, hashObjectWriteBatchAsync, lookupBlobsAtBatch, revParse } from "../git/plumbing.js";
+import { hashObjectForPath, hashObjectForPathNoWrite, hashObjectNoWriteBatch, hashObjectWriteBatchAsync, lookupBlobAt, revParse } from "../git/plumbing.js";
 import { resolveRefViaFs } from "../git/head.js";
 import { ConfigResolver } from "../config/resolver.js";
-import { updateRefCas } from "../git/refs.js";
 import { readHeadDirect } from "../git/head.js";
-import { refreshUserIndexFromCommit } from "../git/indexRefresh.js";
-import { readHeadWorktreeForm } from "../chunks/reconstruct.js";
 import { worktreeForm } from "../git/materialize.js";
-import { materializeWithOwnership, dropAssignments } from "../chunks/ownership.js";
+import { checkpointChangelists, projectCheckpointOwnership, resolveCheckpointOwnership, type OwnershipResolution } from "../chunks/ownership.js";
+import { readTextOwnershipSnapshot } from "../chunks/store.js";
+import { prepareOwnershipConsumption } from "../chunks/consume.js";
+import { ownershipPendingRevision, readOwnershipOperation, readOwnershipWorkImage, resumeOwnershipOperation, stageOwnershipOperation } from "../chunks/operation.js";
+import { ownershipWorkDigest } from "../chunks/workDigest.js";
+import type { OwnershipTransition } from "../chunks/checkpoint.js";
+import type { OwnershipTransitionPreparation } from "../chunks/transition.js";
+import { writeOwnershipEvidence } from "../chunks/evidence.js";
+import { captureOwnershipIndex, refreshOwnershipIndexWithRetry } from "../git/ownershipIndex.js";
+import { readOwnershipSubmitReceipt, writeOwnershipSubmitReceipt } from "../workspace/submitReceipt.js";
 import { DEFAULT_CL, DEFAULT_STREAM } from "../domain/types.js";
-import { scratchIndexPath, ensureRepoLayout, submitAtomicDir } from "../workspace/paths.js";
+import { scratchIndexPath, ensureRepoLayout, pendingPath, submitAtomicDir } from "../workspace/paths.js";
 import { withLock, SUBMIT_LOCK_STALE_MS } from "../workspace/locks.js";
 import { awaitBarrier } from "../workspace/testBarrier.js";
 import { assertPathNotStaged, stagedIndexPaths } from "./stagedIndex.js";
@@ -76,7 +84,7 @@ export function registerSubmit(globals: SdGlobalOpts) {
         perf.endSpan(phaseName, { outcome: "error", ...stats });
         throw error;
       }
-    });
+    }, { ownershipRecoveryAccess: { command: "submit", args: submitOperationArgs(cmdOpts) } });
   };
 }
 
@@ -85,11 +93,19 @@ export async function submitChangelist(
   cmdOpts: { c?: string; d?: string },
   perfStats?: SubmitPerfStats,
 ): Promise<ResultSet> {
-  return withLock(
+  return guardedMutation(ctx.workspaceDir, ctx.wtName, "submitting", () => withLock(
     submitAtomicDir(ctx.workspaceDir, ctx.wtName),
     async () => submitChangelistUnlocked(ctx, cmdOpts, perfStats),
     { stale: SUBMIT_LOCK_STALE_MS },
-  );
+  ));
+}
+
+function submitOperationArgs(opts: { c?: string; d?: string }): string[] {
+  const args = ["-c", opts.c ?? DEFAULT_CL];
+  if (opts.d !== undefined) {
+    args.push("-d", opts.d);
+  }
+  return args;
 }
 
 async function submitChangelistUnlocked(
@@ -105,13 +121,13 @@ async function submitChangelistUnlocked(
   // rebased base. Refuse before anything else (even the empty-CL check) so submit
   // never finalizes the base over the user's in-flight work.
   assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "submitting");
-
-  // An open merge transaction means a stream<->remote-branch divergence is
-  // mid-resolution. Submit finalizes it as a 2-parent merge commit rather than
-  // committing the changelist normally, so the merged parent is never dropped.
-  // This takes precedence over the changelist flow below.
   if (readMergeTransaction(ctx.workspaceDir, ctx.wtName)) {
     return finalizeMerge(ctx, cmdOpts, perfStats);
+  }
+  const active = readOwnershipOperation(ctx);
+  if (active !== null) {
+    const result = await withLock(ctx.workspaceDir, () => replayOwnershipSubmit(ctx, active, cl, submitOperationArgs(cmdOpts)));
+    return submitSuccessResult(cl, result.newSha, result.files, true, result.cleanupError);
   }
 
   // On a named stream, HEAD is intentionally detached at the stream tip,
@@ -136,11 +152,15 @@ async function submitChangelistUnlocked(
     });
   }
   const targetRef = onStream ? `refs/sd/streams/${stream}` : head.ref!;
-  const targetLabel = onStream ? `stream ${stream}` : targetRef.replace(/^refs\/heads\//, "");
 
   const pending = readPending(ctx.workspaceDir, ctx.wtName);
   const ch = pending.changelists[cl];
   if (!ch || ch.files.length === 0) {
+    const receipt = readOwnershipSubmitReceipt(ctx);
+    if (receipt !== null && receipt.cl === cl && receipt.commit === head.sha &&
+      JSON.stringify(receipt.args) === JSON.stringify(submitOperationArgs(cmdOpts))) {
+      return submitSuccessResult(cl, receipt.commit, receipt.files, true, null);
+    }
     const alreadySubmitted = alreadySubmittedFromSelfHeal(ctx, cl);
     if (alreadySubmitted) {
       if (perfStats) {
@@ -165,6 +185,7 @@ async function submitChangelistUnlocked(
     // authoritative set of files this submit commits is whatever the CL holds at
     // lock time.
     const lockedPending = readPending(ctx.workspaceDir, ctx.wtName);
+    const sourcePending = createHash("sha256").update(fs.readFileSync(pendingPath(ctx.workspaceDir, ctx.wtName))).digest("hex");
     const lockedCh = lockedPending.changelists[cl];
     if (!lockedCh || lockedCh.files.length === 0) {
       throw new SodaError({
@@ -243,6 +264,9 @@ async function submitChangelistUnlocked(
       }
     }
 
+    assertResolvedChunkOwnership(ctx.repoRoot, lockedPending, lockedCh.files, cl);
+    const selectedIndex = captureOwnershipIndex(ctx.repoRoot, lockedCh.files.map((file) => relRepoPath(file.workspacePath, ctx.repoRoot)));
+
     ensureRepoLayout(ctx.workspaceDir, ctx.wtName);
     const idxPath = scratchIndexPath(ctx.workspaceDir, ctx.wtName);
     if (fs.existsSync(idxPath)) {
@@ -259,45 +283,10 @@ async function submitChangelistUnlocked(
       }
     }
 
-    const submittedDepotFiles: string[] = [];
-    interface CommittedEntry {
-      rel: string;
-      action: "delete" | "edit" | "add";
-      blob?: string;
-      mode?: string;
-    }
-    const committedEntries: CommittedEntry[] = [];
     const indexInfoLines: string[] = [];
-    // Prefetch HEAD blobs for every text edit in one ls-tree + one cat-file
-    // batch instead of a `git show HEAD:<path>` spawn per file (readHeadBlob).
-    // Only files with chunk ownership need their HEAD blob prefetched.
-    // materializeWithOwnership rebuilds this CL's bytes from HEAD plus the owned
-    // chunks; a file with no ownership is committed whole from the worktree, so
-    // reading and diffing its HEAD blob produces byte-identical output while
-    // holding the whole blob in memory. On a large no-split changelist that
-    // prefetch alone read gigabytes and exhausted the heap. The per-file loop
-    // below relies on headBlobs holding a blob only for owned files.
-    const headBlobRels = lockedCh.files
-      .filter(
-        (f) =>
-          f.action === "edit" &&
-          f.type === "text" &&
-          (lockedPending.chunkOwnership?.[f.depotPath]?.length ?? 0) > 0,
-      )
-      .map((f) => relRepoPath(f.workspacePath, ctx.repoRoot));
-    // The pre-image must be in the same form as the worktree bytes it is
-    // reassembled with, and as the line ranges recorded in chunk ownership.
-    // Raw blob bytes are in git's clean form, so on a repo with autocrlf, LFS,
-    // or a custom smudge filter they disagree with both, and the synthesized
-    // content silently drops the edit. Shas come from one batched lookup so the
-    // filtered read is paid only for files that actually carry ownership.
-    const headBlobShas = head.sha && headBlobRels.length > 0
-      ? lookupBlobsAtBatch(head.sha, headBlobRels, ctx.repoRoot)
-      : new Map<string, string | null>();
-    const headBlobs = new Map<string, Buffer | null>();
-    for (const [rel, sha] of headBlobShas) {
-      headBlobs.set(rel, sha === null ? null : worktreeForm(ctx.repoRoot, rel, { blobSha: sha }));
-    }
+    const resolutions = new Map<string, OwnershipResolution>();
+    const workDigests = new Map<string, string>();
+    const deletionImages = new Map<string, Buffer | null>();
 
     interface FileRecord {
       depotPath: string;
@@ -322,37 +311,33 @@ async function submitChangelistUnlocked(
         if (r.status !== 0) {
           throw new Error(`update-index --force-remove ${rel}: ${r.stderr}`);
         }
-        // sd also unlinks the file from the workspace at submit time.
-        if (fs.existsSync(f.workspacePath)) {
-          fs.rmSync(f.workspacePath, { force: true });
-        }
+        deletionImages.set(rel, fs.existsSync(f.workspacePath) ? fs.readFileSync(f.workspacePath) : null);
         records.push({ depotPath: f.depotPath, rel, action: "delete" });
         continue;
       }
       assertNotSymlink(f.workspacePath, f.depotPath);
-      // headBlobs holds a blob only for a text edit that has chunk ownership.
-      // A null here means the file is committed whole, so its bytes never need
-      // to be read: git re-reads the path when it hashes the whole-file blob,
-      // and materializeWithOwnership would return the worktree bytes unchanged.
-      const headBytes = f.action === "edit" && f.type === "text" ? headBlobs.get(rel) ?? null : null;
-      if (headBytes !== null) {
-        const worktreeBytes: Buffer = fs.readFileSync(f.workspacePath);
-        const assignments = lockedPending.chunkOwnership?.[f.depotPath] ?? [];
-        // Unassigned chunks belong to the file's home: the submitting CL when
-        // the file is whole-file here, default when it is split.
-        const fallback = assignments.length > 0 ? DEFAULT_CL : cl;
-        // Commit the bytes THIS changelist contributes: HEAD plus only this
-        // CL's chunks.
-        const content = materializeWithOwnership(headBytes, worktreeBytes, assignments, cl, fallback);
+      if (lockedPending.ownership?.[f.depotPath] !== undefined) {
+        const snapshot = readTextOwnershipSnapshot(ctx, f.depotPath);
+        if (snapshot.input.pendingRevision !== sourcePending || snapshot.input.baseIdentity.commit !== head.sha) {
+          throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Ownership source changed for ${rel}.` });
+        }
+        const resolution = resolveCheckpointOwnership(snapshot.input);
+        resolutions.set(f.depotPath, resolution);
+        const content = projectCheckpointOwnership(resolution, cl, "include");
         records.push({
           depotPath: f.depotPath,
           rel,
           action: /* SAFETY: asserted as "edit" | "add". */ f.action as "edit" | "add",
           mode: currentFileMode(f.workspacePath),
           content,
-          wholeFile: content === worktreeBytes || content.equals(worktreeBytes),
+          wholeFile: content.equals(resolution.work),
         });
       } else {
+        const digest = await ownershipWorkDigest(f.workspacePath);
+        if (digest === null) {
+          throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Workspace file disappeared: ${rel}.` });
+        }
+        workDigests.set(rel, digest);
         records.push({
           depotPath: f.depotPath,
           rel,
@@ -383,17 +368,11 @@ async function submitChangelistUnlocked(
     // --index-info` write instead of one --cacheinfo spawn per file.
     for (const r of records) {
       if (r.action !== "delete") {
-        indexInfoLines.push(`${r.mode} ${r.blob}\t${r.rel}`);
+        indexInfoLines.push(`${r.mode} ${r.blob} 0\t${r.rel}`);
       }
-      committedEntries.push(
-        r.action === "delete"
-          ? { rel: r.rel, action: "delete" }
-          : { rel: r.rel, action: r.action, blob: r.blob, mode: r.mode },
-      );
-      submittedDepotFiles.push(r.depotPath);
     }
     if (indexInfoLines.length > 0) {
-      const staged = pal.index.updateIndexInfo(`${indexInfoLines.join("\n")}\n`, { cwd: ctx.repoRoot, env });
+      const staged = pal.index.updateIndexInfo(`${indexInfoLines.join("\0")}\0`, { cwd: ctx.repoRoot, env, nul: true });
       if (staged.status !== 0) {
         throw new Error(`update-index --index-info: ${staged.stderr}`);
       }
@@ -412,93 +391,73 @@ async function submitChangelistUnlocked(
     }
     const newSha = ct.stdout.trim();
 
-    // CAS update-ref. If the target advanced under us, this fails — user
-    // must sync and retry.
-    const curHeadOnRef = resolveRefViaFs(ctx.repoRoot, targetRef) ?? revParse(targetRef, ctx.repoRoot);
-    if (curHeadOnRef !== head.sha) {
-      throw new SodaError({
-        sdMessage: `soda: ${targetLabel} moved during submit (now ${curHeadOnRef}; was ${head.sha}). Sync and try again.`,
-      });
-    }
-    updateRefCas(targetRef, newSha, head.sha, ctx.repoRoot);
-
-    // On a named stream HEAD is detached, so advancing the stream ref does
-    // not move HEAD. Repoint the detached HEAD at the new commit so the
-    // worktree stays on the stream tip.
-    if (onStream) {
-      const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
-      if (mv.status !== 0) {
-        throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+    const preparedFiles: OwnershipTransitionPreparation["files"] = [];
+    for (const record of records) {
+      const beforeOwners = Object.entries(lockedPending.changelists)
+        .filter(([, changelist]) => changelist.files.some((file) => file.depotPath === record.depotPath)).map(([owner]) => owner);
+      const beforeCheckpoint = lockedPending.ownership?.[record.depotPath] ?? null;
+      const afterIndex = [];
+      if (record.action !== "delete") {
+        if (record.mode === undefined || record.blob === undefined) {
+          throw new SodaError({ code: "OWNERSHIP_INVARIANT", sdMessage: `Missing prepared Git entry for ${record.rel}.` });
+        }
+        afterIndex.push({ mode: record.mode, oid: record.blob, stage: 0 });
+      }
+      const beforeIndex = selectedIndex[record.rel];
+      if (beforeIndex === undefined) {
+        throw new SodaError({ code: "OWNERSHIP_INVARIANT", sdMessage: `Missing prepared Git index for ${record.rel}.` });
+      }
+      const common = {
+        path: record.rel, depotPath: record.depotPath, beforeCheckpoint, beforeOwners,
+        index: { before: beforeIndex, after: afterIndex },
+      };
+      const resolution = resolutions.get(record.depotPath);
+      if (resolution !== undefined) {
+        if (record.blob === undefined) {
+          throw new SodaError({ code: "OWNERSHIP_INVARIANT", sdMessage: `Missing prepared blob for ${record.rel}.` });
+        }
+        const base = worktreeForm(ctx.repoRoot, record.rel, { blobSha: record.blob });
+        const identity = { commit: newSha, blob: record.blob, digest: createHash("sha256").update(base).digest("hex") };
+        let consumption = prepareOwnershipConsumption(resolution, cl, "submit", identity);
+        if (!consumption.base.equals(base)) {
+          throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Checkout filters changed the prepared image for ${record.rel}.` });
+        }
+        if (consumption.originalEvidence !== undefined) {
+          const archive = await writeOwnershipEvidence(ctx, { [record.depotPath]: consumption.originalEvidence });
+          consumption = prepareOwnershipConsumption(resolution, cl, "submit", identity, archive);
+        }
+        preparedFiles.push({
+          ...common, afterCheckpoint: consumption.afterCheckpoint,
+          afterOwners: consumption.afterCheckpoint === null ? [] : [...checkpointChangelists(consumption.afterCheckpoint)],
+          workBefore: resolution.work,
+        });
+      } else if (record.action === "delete") {
+        const before = deletionImages.get(record.rel) ?? null;
+        preparedFiles.push({ ...common, afterCheckpoint: null, afterOwners: [], workBefore: before, write: { before, after: null } });
+      } else {
+        const digest = workDigests.get(record.rel);
+        if (digest === undefined) {
+          throw new SodaError({ code: "OWNERSHIP_INVARIANT", sdMessage: `Missing prepared work image for ${record.rel}.` });
+        }
+        preparedFiles.push({ ...common, afterCheckpoint: null, afterOwners: [], workDigest: digest });
       }
     }
-
-    // Refresh .git/index for the submitted paths ONLY, so that the user's
-    // independently staged changes survive. `git read-tree --reset newSha`
-    // (the old approach) overwrites the whole index and would clobber anything
-    // the user staged via `git add` outside soda's view. The same helper backs
-    // merge finalize, so the two paths cannot drift.
-    await refreshUserIndexFromCommit(ctx.repoRoot, newSha, committedEntries.map((e) => e.rel));
-
-    return { newSha, files: submittedDepotFiles };
+    const operationId = randomUUID();
+    const args = submitOperationArgs(cmdOpts);
+    const refs: OwnershipTransition["refs"] = [{ kind: "ref", name: targetRef, before: head.sha, after: newSha }];
+    if (onStream) {
+      refs.push({ kind: "detached-head", name: "HEAD", before: head.sha, after: newSha });
+    }
+    const transition = await stageOwnershipOperation(ctx, {
+      operationId, command: "submit", args, sourcePending, stagedPending: ownershipPendingRevision(lockedPending),
+      head: { sha: head.sha, ref: head.ref }, refs, files: preparedFiles,
+    });
+    return replayOwnershipSubmit(ctx, transition, cl, args);
   });
 
-  // Workspace updates happen AFTER the outer repoDir lock is released to
-  // avoid nested locking. The git commit is already durable; if a
-  // workspace update fails the user can re-run with a manual fix.
-  // The submitted change's identity is its commit sha — no CL number is
-  // minted or recorded. Submitting the default CL therefore reports the
-  // new commit sha directly, matching git semantics.
   const submittedAs = result.newSha;
-  // Deterministic test seam: a test can freeze submit here, between the durable
-  // commit and the pending cleanup, to drive a concurrent `sd assign` and prove
-  // the cleanup prunes the submitted file from wherever it now lives. Inert in
-  // normal use (no sentinel).
-  await awaitBarrier(ctx.workspaceDir, "submit-barrier");
-  // Path-specific cleanup. The submitted entries are removed from the source CL.
-  // For every OTHER changelist, a submitted path is pruned only if it is now
-  // STALE — its worktree content equals HEAD, i.e. the submit fully consumed it
-  // (whole file, or a split file all of whose chunks were owned by the source
-  // CL). A path that still differs from HEAD is left alone: it is either a split
-  // file's sibling chunks or new pending work edited after the commit. This is
-  // what keeps a concurrent `sd assign` from leaving the file ghost-opened while
-  // never deleting genuinely-new work. Never `c.files = []`.
-  const submittedSet = new Set(result.files);
-  let cleanupError: string | null = null;
+  let cleanupError = result.cleanupError;
   try {
-    await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
-      const now = new Date().toISOString();
-      for (const [clName, c] of Object.entries(state.changelists)) {
-        const kept: typeof c.files = [];
-        let changed = false;
-        for (const f of c.files) {
-          if (!submittedSet.has(f.depotPath)) {
-            kept.push(f);
-            continue;
-          }
-          if (clName === cl) {
-            changed = true;
-            continue;
-          }
-          if (isConsumedBySubmit(ctx.repoRoot, f.workspacePath)) {
-            changed = true;
-            dropAssignments(state.chunkOwnership, f.depotPath, clName);
-            continue;
-          }
-          kept.push(f);
-        }
-        c.files = kept;
-        if (changed) {
-          c.updatedAt = now;
-        }
-      }
-      // Prune this CL's chunk assignments for the submitted files. Their chunks
-      // are now in HEAD; a lingering assignment could otherwise mis-bind a future
-      // identical change.
-      for (const depotPath of submittedSet) {
-        dropAssignments(state.chunkOwnership, depotPath, cl);
-      }
-      pruneEmptyNamedChangelists(state);
-    });
     // Update lastKnownHEAD so the next sd invocation doesn't flag our own
     // submit as drift.
     await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
@@ -516,15 +475,51 @@ async function submitChangelistUnlocked(
     }
   } catch (err) {
     cleanupError = err instanceof Error ? err.message : String(err);
-    process.stderr.write(
-      `soda: warning: post-commit cleanup failed after submitting ${result.newSha}: ${cleanupError}\n`,
-    );
+  }
+  if (cleanupError !== null) {
+    warnPostCommitCleanup(result.newSha, cleanupError, "submitting");
   }
 
   if (perfStats) {
     perfStats.submittedFiles = result.files.length;
   }
   return submitSuccessResult(cl, submittedAs, result.files, false, cleanupError);
+}
+
+function warnPostCommitCleanup(commit: string, error: string, operation: "submitting" | "merging"): void {
+  process.stderr.write(`soda: warning: post-commit cleanup failed after ${operation} ${commit}: ${error}\n`);
+}
+
+async function replayOwnershipSubmit(
+  ctx: SdContext,
+  transition: OwnershipTransition,
+  cl: string,
+  args: string[],
+): Promise<{ newSha: string; files: string[]; cleanupError: string | null }> {
+  const target = transition.refs.find((ref) => ref.kind === "ref" && ref.after !== null);
+  if (target === undefined || target.after === null) {
+    throw new SodaError({ code: "OWNERSHIP_RECOVERY_REQUIRED", sdMessage: "Recorded submit has no commit ref." });
+  }
+  const newSha = target.after;
+  const files = transition.files.map((file) => file.depotPath);
+  try {
+    await resumeOwnershipOperation(ctx, {
+      operationId: transition.operationId, command: "submit", args,
+    }, async (recorded) => {
+      await awaitBarrier(ctx.workspaceDir, "submit-barrier");
+      await refreshOwnershipIndexWithRetry(ctx.repoRoot, recorded.files);
+      writeOwnershipSubmitReceipt(ctx, {
+        version: 1, operationId: recorded.operationId, cl, args, commit: newSha, files,
+      });
+    });
+    return { newSha, files, cleanupError: null };
+  } catch (error) {
+    const current = resolveRefViaFs(ctx.repoRoot, target.name) ?? revParse(target.name, ctx.repoRoot);
+    if (current !== newSha) {
+      throw error;
+    }
+    return { newSha, files, cleanupError: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 function alreadySubmittedFromSelfHeal(ctx: SdContext, cl: string): ResultSet | null {
@@ -583,22 +578,6 @@ function assertDefaultSubmitDescription(cmdOpts: { c?: string; d?: string }, cl:
       hint: "Run 'sd submit -d <description>'.",
     });
   }
-}
-
-/**
- * True when a submitted path is now fully reflected in HEAD: its worktree
- * content equals HEAD (or both are absent for a delete). Such a pending entry is
- * stale and safe to prune from a non-source changelist. A path that still
- * differs from HEAD is NOT consumed: it is a split file's sibling chunks or new
- * work edited after the commit, so it must be kept.
- */
-function isConsumedBySubmit(repoRoot: string, absPath: string): boolean {
-  const rel = relRepoPath(absPath, repoRoot);
-  const headBytes = readHeadWorktreeForm(repoRoot, rel);
-  if (!fs.existsSync(absPath)) {
-    return headBytes === null;
-  }
-  return headBytes !== null && fs.readFileSync(absPath).equals(headBytes);
 }
 
 function currentFileMode(absPath: string): string {
@@ -734,15 +713,38 @@ function buildConsumedProbe(repoRoot: string, commit: string, paths: string[]): 
  */
 export async function finalizeMerge(
   ctx: SdContext,
-  cmdOpts: { c?: string; d?: string },
+  cmdOpts: { c?: string; d?: string } | undefined,
   perfStats?: SubmitPerfStats,
 ): Promise<ResultSet> {
   const result = await withLock(ctx.workspaceDir, async () => {
     // Re-read inside the lock: a concurrent same-worktree submit could have
     // finalized first.
+    assertNoCarryJournal(ctx.workspaceDir, ctx.wtName, "finalizing a merge");
     const t = readMergeTransaction(ctx.workspaceDir, ctx.wtName);
     if (!t) {
       throw new SodaError({ sdMessage: "soda: the pending merge was already finalized." });
+    }
+    if (!fs.existsSync(pendingPath(ctx.workspaceDir, ctx.wtName))) {
+      await mutatePending(ctx.workspaceDir, ctx.wtName, () => {});
+    }
+    const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
+    const active = readOwnershipOperation(ctx);
+    if (active !== null) {
+      if (t.ownershipFinalization?.operationId !== active.operationId ||
+        t.ownershipFinalization.commit !== active.refs.find((ref) => ref.name === t.targetRef)?.after) {
+        throw new SodaError({ code: "OWNERSHIP_RECOVERY_REQUIRED", sdMessage: "The pending operation does not belong to this merge." });
+      }
+      const replayed = await replayOwnershipSubmit(ctx, active, DEFAULT_CL,
+        cmdOpts === undefined ? active.args : submitOperationArgs(cmdOpts));
+      return { ...replayed, union, txn: t };
+    }
+    if (t.ownershipFinalization !== undefined) {
+      const receipt = readOwnershipSubmitReceipt(ctx);
+      const tip = resolveRefViaFs(ctx.repoRoot, t.targetRef) ?? revParse(t.targetRef, ctx.repoRoot);
+      if (tip === t.ownershipFinalization.commit && receipt?.operationId === t.ownershipFinalization.operationId &&
+        receipt.commit === tip && readHeadDirect(ctx.repoRoot).sha === tip) {
+        return { newSha: tip, union, txn: t, cleanupError: null };
+      }
     }
 
     // Resolve-before-submit: a single unresolved conflict blocks the whole merge.
@@ -789,8 +791,6 @@ export async function finalizeMerge(
     );
     // The full set of paths the merge touched, for pending cleanup and the user
     // index refresh below.
-    const union = unionChangedPaths(ctx.repoRoot, t.base, t.currentCommit, t.incomingCommit);
-
     let tree: string;
     if (conflictPaths.length === 0) {
       tree = t.partialTree;
@@ -831,107 +831,132 @@ export async function finalizeMerge(
     }
 
     const resolver = new ConfigResolver({ repoRoot: ctx.repoRoot, workspaceDir: ctx.workspaceDir, homeDir: ctx.homeDir });
-    assertDefaultSubmitDescription(cmdOpts, DEFAULT_CL);
-    const description = cmdOpts.d ?? mergeDescription(t);
+    assertDefaultSubmitDescription(cmdOpts ?? {}, DEFAULT_CL);
+    const description = cmdOpts?.d ?? mergeDescription(t);
     const ct = pal.commit.commitTree(resolver.gitConfigArgs(), tree, description, [t.currentCommit, t.incomingCommit], { cwd: ctx.repoRoot });
     if (ct.status !== 0) {
       throw new Error(`commit-tree: ${ct.stderr}`);
     }
     const newSha = ct.stdout.trim();
-
-    updateRefCas(t.targetRef, newSha, t.currentCommit, ctx.repoRoot);
-    // HEAD handling depends on whether the target is this worktree's attached
-    // branch. For a named stream the worktree HEAD is DETACHED at the stream tip,
-    // so repoint it at the merge commit. For an attached branch target (a
-    // sidequest finishing into the default branch), HEAD is a symref to the
-    // branch we just advanced via CAS, so it already resolves to the merge
-    // commit; repointing it with --no-deref here would silently detach it.
+    const pendingFile = pendingPath(ctx.workspaceDir, ctx.wtName);
+    const sourcePending = createHash("sha256").update(fs.readFileSync(pendingFile)).digest("hex");
+    const pending = readPending(ctx.workspaceDir, ctx.wtName);
     const head = readHeadDirect(ctx.repoRoot);
-    if (head.ref !== t.targetRef) {
-      const mv = pal.refs.updateRefNoDeref("HEAD", newSha, ctx.repoRoot);
-      if (mv.status !== 0) {
-        throw new Error(`failed to advance detached HEAD: ${mv.stderr}`);
+    const selectedIndex = captureOwnershipIndex(ctx.repoRoot, union);
+    const treeResult = pal.commit.lsTreeInfoZ(newSha, union, ctx.repoRoot);
+    if (treeResult.status !== 0) {
+      throw new Error(`ls-tree: ${treeResult.stderr}`);
+    }
+    const entries = new Map(treeResult.stdout.split("\0").filter(Boolean).map((entry) => {
+      const match = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
+      if (match === null) {
+        throw new Error(`Invalid merge tree entry: ${entry}`);
       }
+      return [match[3]!, { mode: match[1]!, oid: match[2]!, stage: 0 }] as const;
+    }));
+    const probePaths = union.filter((rel) => Object.values(pending.changelists).some((cl) =>
+      cl.files.some((file) => depotToRepoRel(file.depotPath) === rel)));
+    const workDigests = new Map<string, string | null>();
+    for (const rel of union) {
+      workDigests.set(rel, await ownershipWorkDigest(path.join(ctx.repoRoot, rel), true));
     }
-
-    if (t.origin === "sidequest-refresh") {
-      const { completeSidequestRefreshAfterMerge } = await import("./sidequest.js");
-      await completeSidequestRefreshAfterMerge(ctx, t);
+    const isConsumed = buildConsumedProbe(ctx.repoRoot, newSha, probePaths);
+    const files: OwnershipTransitionPreparation["files"] = [];
+    for (const rel of union) {
+      const depotPath = `//depot/${rel}`;
+      const beforeCheckpoint = pending.ownership?.[depotPath] ?? null;
+      const beforeOwners = Object.entries(pending.changelists).filter(([, cl]) =>
+        cl.files.some((file) => file.depotPath === depotPath)).map(([name]) => name);
+      let afterCheckpoint = beforeCheckpoint;
+      let afterOwners = isConsumed(rel) ? [] : beforeOwners;
+      if (afterOwners.length === 0) {
+        afterCheckpoint = null;
+      } else if (beforeCheckpoint !== null) {
+        const blob = lookupBlobAt(newSha, rel, ctx.repoRoot);
+        const work = readOwnershipWorkImage(ctx, rel);
+        if ((work === null ? null : createHash("sha256").update(work).digest("hex")) !== workDigests.get(rel)) {
+          throw new SodaError({ code: "OWNERSHIP_CHANGED", sdMessage: `Work changed while preparing merge ownership for ${rel}.` });
+        }
+        if (blob !== null && work !== null) {
+          const base = worktreeForm(ctx.repoRoot, rel, { blobSha: blob });
+          const resolution = resolveCheckpointOwnership({
+            path: rel, depotPath, pendingRevision: ownershipPendingRevision(pending), basis: beforeCheckpoint,
+            baseIdentity: { commit: newSha, blob, digest: createHash("sha256").update(base).digest("hex") }, base, work,
+          });
+          if (resolution.status === "resolved") {
+            afterCheckpoint = resolution.nextCheckpoint;
+            afterOwners = afterCheckpoint === null ? [] : [...checkpointChangelists(afterCheckpoint)];
+          }
+        }
+      }
+      const entry = entries.get(rel);
+      files.push({
+        path: rel, depotPath, beforeCheckpoint, afterCheckpoint, beforeOwners, afterOwners,
+        workDigest: workDigests.get(rel)!,
+        index: { before: selectedIndex[rel]!, after: entry === undefined ? [] : [entry] },
+      });
     }
-
-    // The merge is durable; drop the transaction.
-    deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
-
-    // Refresh the user's real .git/index for the merged paths so `git status` is
-    // clean after the merge, mirroring normal submit. Only the merged paths are
-    // touched, so independently staged work outside the merge survives.
-    await refreshUserIndexFromCommit(ctx.repoRoot, newSha, union);
-    return { newSha, union, txn: t };
+    const operationId = randomUUID();
+    const recorded = { ...t, ownershipFinalization: { operationId, commit: newSha } };
+    writeMergeTransactionDirect(ctx.workspaceDir, ctx.wtName, recorded);
+    const refs: OwnershipTransition["refs"] = [{ kind: "ref", name: t.targetRef, before: t.currentCommit, after: newSha }];
+    if (head.ref !== t.targetRef) {
+      refs.push({ kind: "detached-head", name: "HEAD", before: t.currentCommit, after: newSha });
+    }
+    const args = submitOperationArgs(cmdOpts ?? {});
+    const transition = await stageOwnershipOperation(ctx, {
+      operationId, command: "submit", args, sourcePending, stagedPending: ownershipPendingRevision(pending),
+      head: { sha: head.sha, ref: head.ref }, refs, files,
+    });
+    const replayed = await replayOwnershipSubmit(ctx, transition, DEFAULT_CL, args);
+    return { ...replayed, union, txn: recorded };
   });
 
-  // The merged paths are now in HEAD. Prune a path from pending only if the merge
-  // commit fully consumed it (the worktree now equals the committed content). A
-  // path the user re-opened with new work before finalize still differs from the
-  // merge commit, so it stays opened and is never silently dropped, matching
-  // normal submit's consumed-vs-kept rule.
-  const unionSet = new Set(result.union);
   if (perfStats) {
     perfStats.submittedFiles = result.union.length;
   }
-  await mutatePending(ctx.workspaceDir, ctx.wtName, (state) => {
-    const now = new Date().toISOString();
-    // Decide consumed-vs-kept for exactly the merged paths pending work
-    // references. Probing the whole union instead would read files no changelist
-    // asks about, and would spawn git even when the merge touched no pending
-    // entry at all.
-    const probePaths = new Set<string>();
-    for (const c of Object.values(state.changelists)) {
-      for (const f of c.files) {
-        const rel = depotToRepoRel(f.depotPath);
-        if (rel && unionSet.has(rel)) {
-          probePaths.add(rel);
-        }
+  let cleanupError = result.cleanupError;
+  if (cleanupError === null) {
+    try {
+      if (result.txn.origin === "sidequest-refresh") {
+        const { completeSidequestRefreshAfterMerge } = await import("./sidequest.js");
+        await completeSidequestRefreshAfterMerge(ctx, result.txn);
       }
+      await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
+        s.lastKnownHEAD = result.newSha;
+        s.lastReconcileAt = new Date().toISOString();
+      });
+      // The transaction's target, not the current selection, owns the cached tip.
+      const targetStream = result.txn.targetRef.match(/^refs\/sd\/streams\/(.+)$/)?.[1];
+      if (targetStream) {
+        await mutateStreams(ctx.workspaceDir, (s) => {
+          if (s.streams[targetStream]) {
+            s.streams[targetStream].tip = result.newSha;
+          }
+        });
+      }
+      await withLock(ctx.workspaceDir, async () => {
+        const current = readMergeTransaction(ctx.workspaceDir, ctx.wtName);
+        if (current?.id !== result.txn.id ||
+          current.ownershipFinalization?.operationId !== result.txn.ownershipFinalization?.operationId) {
+          throw new SodaError({ code: "OWNERSHIP_RECOVERY_REQUIRED", sdMessage: "Merge custody changed before final cleanup." });
+        }
+        deleteMergeTransaction(ctx.workspaceDir, ctx.wtName);
+      });
+    } catch (error) {
+      cleanupError = error instanceof Error ? error.message : String(error);
     }
-    const isConsumed = buildConsumedProbe(ctx.repoRoot, result.newSha, [...probePaths]);
-    for (const [clName, c] of Object.entries(state.changelists)) {
-      const before = c.files.length;
-      const kept: typeof c.files = [];
-      for (const f of c.files) {
-        const rel = depotToRepoRel(f.depotPath);
-        if (!rel) {
-          kept.push(f);
-          continue;
-        }
-        const consumed = unionSet.has(rel) && isConsumed(rel);
-        if (consumed) {
-          // The file's chunks are now in HEAD; drop its assignments so a lingering
-          // ownership cannot mis-bind a future identical change, matching submit.
-          dropAssignments(state.chunkOwnership, f.depotPath, clName);
-        } else {
-          kept.push(f);
-        }
-      }
-      c.files = kept;
-      if (c.files.length !== before) {
-        c.updatedAt = now;
-      }
+  }
+  if (cleanupError !== null) {
+    warnPostCommitCleanup(result.newSha, cleanupError, "merging");
+    if (cmdOpts === undefined) {
+      throw new SodaError({
+        code: "OWNERSHIP_RECOVERY_REQUIRED",
+        sdMessage: `Merge ${result.newSha} is committed but ownership cleanup is incomplete.`,
+        hint: "Keep the pending merge and work intact. Retry the same continue command before publishing.",
+        detail: { code: "OWNERSHIP_RECOVERY_REQUIRED", commit: result.newSha, cleanupError },
+      });
     }
-  });
-  await mutateState(ctx.workspaceDir, ctx.wtName, (s) => {
-    s.lastKnownHEAD = result.newSha;
-    s.lastReconcileAt = new Date().toISOString();
-  });
-  // Mirror the new tip into the registry for the stream the TRANSACTION targeted,
-  // not whatever stream is current now: the cached tip must track the ref the
-  // merge actually advanced.
-  const targetStream = result.txn.targetRef.match(/^refs\/sd\/streams\/(.+)$/)?.[1];
-  if (targetStream) {
-    await mutateStreams(ctx.workspaceDir, (s) => {
-      if (s.streams[targetStream]) {
-        s.streams[targetStream].tip = result.newSha;
-      }
-    });
   }
 
   const rs = new ResultSet("submit");
@@ -941,6 +966,7 @@ export async function finalizeMerge(
       { tag: "commit", value: result.newSha },
       { tag: "parents", value: `${result.txn.currentCommit},${result.txn.incomingCommit}` },
       { tag: "target", value: result.txn.targetRef },
+      ...(cleanupError === null ? [] : [{ tag: "cleanupError", value: cleanupError }]),
     ],
     `Finalized merge as a 2-parent commit ${result.newSha}.`,
   );

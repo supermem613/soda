@@ -34,6 +34,7 @@ export interface PersistentStoreMigrationResult {
   changed: boolean;
   detail: string;
   path: string | null;
+  archive?: string;
 }
 
 export interface PersistentStoreDescriptor {

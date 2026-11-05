@@ -8,7 +8,7 @@ import type { PendingState } from "../../src/domain/types.js";
 function pendingWith(repoRoot: string, haveRev: string): PendingState {
   const now = new Date().toISOString();
   return {
-    version: 2,
+    version: 3,
     changelists: {
       cl1: {
         description: "t",

@@ -21,7 +21,7 @@ export function registerContinue(globals: SdGlobalOpts) {
       }
       let commit: string | null = null;
       if (txn.origin === "sidequest-refresh" || txn.origin === "sidequest-finish") {
-        const finalized = await finalizeMerge(ctx, {});
+        const finalized = await finalizeMerge(ctx, undefined);
         commit = /* SAFETY: asserted as string | null. */ (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
       }
       if (txn.origin === "sidequest-refresh") {
@@ -51,7 +51,7 @@ export function registerContinue(globals: SdGlobalOpts) {
         );
         return rs;
       }
-      const finalized = await finalizeMerge(ctx, {});
+      const finalized = await finalizeMerge(ctx, undefined);
       commit = /* SAFETY: asserted as string | null. */ (finalized.records[0]?.fields.find((f) => f.tag === "commit")?.value ?? null) as string | null;
       if (txn.origin === "sync-step") {
         if (!txn.remote || !commit) {
@@ -108,6 +108,6 @@ export function registerContinue(globals: SdGlobalOpts) {
         "Continued the active conflict transaction.",
       );
       return rs;
-    });
+    }, { ownershipRecoveryAccess: "inspect" });
   };
 }
