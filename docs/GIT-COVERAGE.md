@@ -426,11 +426,9 @@ change, and `conflicted` means unresolved index stages. These states do not
 certify safe unstaging, byte equality, or consent to remove a staged snapshot.
 
 `sd submit` still refuses selected staged non-delete files, with a hint to
-inspect them through `sd doctor`. It preserves unrelated staging.
-`sd doctor fix` reports these index states without unstaging them. Keep the
-distinct index snapshot until you have inspected it and explicitly chosen how
-to preserve or transfer it. Moving a file between Soda changelists does not
-clear Git staging.
+run `sd doctor fix`. Submit preserves staging; doctor fix explicitly backs up
+and unstages the reported paths. Moving a file between Soda changelists does
+not clear Git staging.
 
 ## Phantom-dirty paths and fast-forward
 
@@ -455,10 +453,19 @@ discarded and a real obstruction still fails loudly with git's own message.
 `sd doctor fix` refreshes their cached index stat data without rewriting file
 bytes. It verifies that the refreshed blob and mode still match HEAD and the
 index, then reopens the repository to confirm persisted clean status before
-reporting a repair. Real edits, staged content, and HEAD remain unchanged.
+reporting a repair. This stat refresh keeps real edits and HEAD unchanged.
 Failed validation or an index write error produces an issue instead of a
 successful repair record. See the doctor record shape in
 [`OUTPUT.md`](./OUTPUT.md).
+
+`sd doctor fix` also unstages the staged paths reported by doctor. It saves an
+exact original-index backup in the worktree's Git directory and reports its
+`backupPath`. It restores those index entries to HEAD without changing worktree
+files or Soda changelist assignments. Staged additions become untracked,
+staged deletions become unstaged deletions, and conflicted stages are removed
+without rewriting conflict markers. Without HEAD, it removes the staged entries.
+Plain doctor and submit do not unstage anything. An existing Git index writer
+lock prevents the repair; the command does not remove another writer's lock.
 
 ## Case-only path collisions
 

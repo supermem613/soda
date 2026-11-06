@@ -3135,7 +3135,7 @@ fn run_submit(
                         "{} - has staged changes in the git index.",
                         opened.file.depot_path
                     ),
-                    hint: "Run 'sd doctor' to inspect staged paths. Soda submits changelists, not Git staging. Staged content is preserved; 'sd doctor fix' does not unstage it.",
+                    hint: "Run 'sd doctor fix' to back up the Git index and unstage its changes without changing worktree files. Soda submits changelists, not Git staging.",
                 });
             }
             let submitted_depot_paths = targets
@@ -10210,7 +10210,7 @@ mod tests {
         );
         assert_eq!(
             json_output(&output)["hint"],
-            "Run 'sd doctor' to inspect staged paths. Soda submits changelists, not Git staging. Staged content is preserved; 'sd doctor fix' does not unstage it."
+            "Run 'sd doctor fix' to back up the Git index and unstage its changes without changing worktree files. Soda submits changelists, not Git staging."
         );
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending after staged refusal"),
