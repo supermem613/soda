@@ -4861,6 +4861,97 @@ impl GitRepository {
         Ok(backup_path)
     }
 
+    pub(crate) fn unstage_index_paths(
+        &self,
+        paths: &[String],
+    ) -> Result<PathBuf, GitRepositoryError> {
+        for path in paths {
+            validate_repository_relative_path(Path::new(path))?;
+        }
+        let git_dir = self._repository.path();
+        let index_path = git_dir.join("index");
+        let lock_path = git_dir.join("index.lock");
+        let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
+        // Use Git's writer lock for both the snapshot and the atomic replacement.
+        let mut lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|error| index_file_error(&lock_path, error))?;
+        let publish = (|| {
+            let bytes =
+                std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
+            let mut backup = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup_path)
+                .map_err(|error| index_file_error(&backup_path, error))?;
+            backup
+                .write_all(&bytes)
+                .and_then(|()| backup.sync_all())
+                .map_err(|error| index_file_error(&backup_path, error))?;
+            lock.write_all(&bytes)
+                .map_err(|error| index_file_error(&lock_path, error))?;
+            drop(lock);
+            let mut baseline = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            if let Some(head) = self.info().head.as_deref() {
+                let target = Oid::from_str(head)
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                let tree = self
+                    .commit_start(target)?
+                    .tree()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                baseline
+                    .read_tree(&tree)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+            let mut index = git2::Index::open(&lock_path)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for path in paths {
+                let path = Path::new(path);
+                for stage in 0..=3 {
+                    if index.get_path(path, stage).is_some() {
+                        index
+                            .remove(path, stage)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                }
+                if let Some(entry) = baseline.get_path(path, 0) {
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let current = Self::discover(git_dir)?;
+            if current.info().head != self.info().head {
+                return Err(index_input_error("HEAD changed during index unstaging"));
+            }
+            std::fs::rename(&lock_path, &index_path)
+                .map_err(|error| index_file_error(&index_path, error))
+        })();
+        if let Err(error) = publish {
+            std::fs::remove_file(&lock_path).map_err(|cleanup| {
+                GitRepositoryError::Index(GitErrorDetails {
+                    code: "IndexUnstageCleanup".to_owned(),
+                    message: format!(
+                        "{error}; could not remove owned index lock {}: {cleanup}; backup: {}",
+                        lock_path.display(),
+                        backup_path.display()
+                    ),
+                })
+            })?;
+            return Err(GitRepositoryError::Index(GitErrorDetails {
+                code: "IndexUnstage".to_owned(),
+                message: format!("{error}; original index backup: {}", backup_path.display()),
+            }));
+        }
+        Ok(backup_path)
+    }
+
     pub(crate) fn refresh_phantom_path(
         &self,
         target: Oid,
