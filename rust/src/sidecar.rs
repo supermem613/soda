@@ -316,12 +316,74 @@ pub fn read_pending(
     fallback: PendingState,
 ) -> Result<(PendingState, bool), SidecarError> {
     let (mut value, existed) = read_json_strict(path, fallback)?;
-    if value.version == 2 {
-        value.version = PENDING_VERSION;
+    if value.version == 1 || value.version == 2 {
+        migrate_pending_legacy(&mut value);
     } else {
         validate_version(path, value.version, PENDING_VERSION)?;
     }
     Ok((value, existed))
+}
+
+fn migrate_pending_legacy(value: &mut PendingState) {
+    let mut files = BTreeMap::<String, OpenedFile>::new();
+    let mut blocks = Vec::<PendingChangelistBlock>::new();
+
+    if let Some(default) = value.changelists.get("default") {
+        if let Some(default_blocks) = &default.blocks {
+            blocks.extend(default_blocks.iter().cloned());
+        }
+    }
+
+    for changelist in value.changelists.values() {
+        if !changelist.files.is_empty() {
+            if let Some(changelist_blocks) = &changelist.blocks {
+                for block in changelist_blocks {
+                    if !blocks
+                        .iter()
+                        .any(|existing| existing.op == block.op && existing.reason == block.reason)
+                    {
+                        blocks.push(block.clone());
+                    }
+                }
+            }
+        }
+
+        for opened in &changelist.files {
+            match files.get_mut(&opened.depot_path) {
+                Some(previous) if previous.auto == Some(true) && opened.auto != Some(true) => {
+                    *previous = opened.clone();
+                }
+                None => {
+                    files.insert(opened.depot_path.clone(), opened.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for changelist in value.changelists.values_mut() {
+        changelist.files.clear();
+    }
+
+    if !value.changelists.contains_key("default") {
+        value.changelists.insert(
+            "default".to_owned(),
+            PendingChangelist {
+                description: "<created by soda; use 'sd change' to add description>".to_owned(),
+                files: Vec::new(),
+                created_at: "1970-01-01T00:00:00.000Z".to_owned(),
+                updated_at: "1970-01-01T00:00:00.000Z".to_owned(),
+                blocks: None,
+            },
+        );
+    }
+
+    if let Some(default) = value.changelists.get_mut("default") {
+        default.files = files.into_values().collect();
+        default.blocks = (!blocks.is_empty()).then_some(blocks);
+    }
+    value.version = PENDING_VERSION;
+    value.chunk_ownership = None;
 }
 
 pub fn read_state(path: &Path, fallback: WorkspaceState) -> LenientRead<WorkspaceState> {
@@ -344,10 +406,11 @@ pub fn read_state(path: &Path, fallback: WorkspaceState) -> LenientRead<Workspac
 
 pub fn write_pending(path: &Path, value: &PendingState) -> Result<(), SidecarError> {
     let mut normalized = value.clone();
-    if normalized.version == 2 {
-        normalized.version = PENDING_VERSION;
+    if normalized.version == 1 || normalized.version == 2 {
+        migrate_pending_legacy(&mut normalized);
+    } else {
+        validate_version(path, normalized.version, PENDING_VERSION)?;
     }
-    validate_version(path, normalized.version, PENDING_VERSION)?;
     write_json_atomic(path, &normalized)
 }
 
@@ -562,17 +625,12 @@ mod tests {
 
         let mut invalid_pending = sample_pending();
         invalid_pending.version = 1;
-        let pending_error = write_pending(&pending_path, &invalid_pending)
-            .required_err("pending version must be rejected");
-        assert!(matches!(
-            pending_error,
-            SidecarError::UnsupportedVersion { path, expected: 3, found: 1 }
-                if path == pending_path
-        ));
-        assert_eq!(
-            fs::read(&pending_path).required("read pending sentinel"),
-            b"pending-original"
-        );
+        write_pending(&pending_path, &invalid_pending)
+            .required("legacy pending version must migrate");
+        let migrated = fs::read_to_string(&pending_path).required("read migrated pending");
+        let migrated: PendingState =
+            serde_json::from_str(&migrated).required("parse migrated pending");
+        assert_eq!(migrated.version, PENDING_VERSION);
 
         let mut invalid_state = sample_state();
         invalid_state.version = 2;
@@ -591,23 +649,39 @@ mod tests {
     }
 
     #[test]
-    fn read_pending_accepts_v2_and_migrates_to_v3() {
-        let root = test_path("pending-v2-migration");
+    fn read_pending_accepts_v1_and_v2_and_migrates_to_v3() {
+        let root = test_path("pending-legacy-migration");
         fs::create_dir_all(&root).required("create test directory");
         let pending_path = root.join("pending.json");
-        let mut pending = sample_pending();
-        pending.version = 2;
-        write_json_atomic(&pending_path, &pending).required("write v2 pending");
+        for legacy_version in [1, 2] {
+            let mut pending = sample_pending();
+            pending.version = legacy_version;
+            pending.changelists.insert(
+                "second".to_owned(),
+                PendingChangelist {
+                    description: String::new(),
+                    files: pending.changelists["default"].files.clone(),
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                    blocks: None,
+                },
+            );
+            write_json_atomic(&pending_path, &pending).required("write legacy pending");
 
-        let (migrated, existed) =
-            read_pending(&pending_path, sample_pending()).required("read v2 pending");
-        assert!(existed);
-        assert_eq!(migrated.version, PENDING_VERSION);
+            let (migrated, existed) =
+                read_pending(&pending_path, sample_pending()).required("read legacy pending");
+            assert!(existed);
+            assert_eq!(migrated.version, PENDING_VERSION);
+            assert!(migrated.chunk_ownership.is_none());
+            assert_eq!(migrated.changelists["default"].files.len(), 1);
+            assert!(migrated.changelists["second"].files.is_empty());
 
-        write_pending(&pending_path, &migrated).required("write migrated pending");
-        let stored = fs::read_to_string(&pending_path).required("read migrated pending");
-        let stored: PendingState = serde_json::from_str(&stored).required("parse migrated pending");
-        assert_eq!(stored.version, PENDING_VERSION);
+            write_pending(&pending_path, &migrated).required("write migrated pending");
+            let stored = fs::read_to_string(&pending_path).required("read migrated pending");
+            let stored: PendingState =
+                serde_json::from_str(&stored).required("parse migrated pending");
+            assert_eq!(stored.version, PENDING_VERSION);
+        }
 
         remove_test_path(&root);
     }
