@@ -5,7 +5,7 @@ import path from "node:path";
 import { readHeadDirect, mainGitDir } from "../git/head.js";
 import { pal } from "../git/pal.js";
 import { readGlobalSidequests, mutateGlobalSidequests } from "../workspace/globalSidequests.js";
-import { assertNoOwnershipTransition, parsePendingV3, readPending } from "../workspace/pending.js";
+import { assertNoOwnershipTransition, parsePendingV3, readPending, resetPendingOwnershipToV3 } from "../workspace/pending.js";
 import { parseCarryJournalV2 } from "../workspace/carryJournal.js";
 import { readStreams } from "../workspace/streams.js";
 import { findPersistentStoreDescriptorForPath } from "../workspace/persistentStores.js";
@@ -688,6 +688,14 @@ export function writeUndoSnapshot(
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     try {
       fs.copyFileSync(entry.sourcePath, dest, fs.constants.COPYFILE_FICLONE);
+      if (/^workspace\/worktrees\/[^/]+\/pending\.json$/.test(entry.name)) {
+        const pending: unknown = JSON.parse(fs.readFileSync(dest, "utf8"));
+        if (isObjectOrNull(pending) && pending !== null && "version" in pending &&
+          (pending.version === 1 || pending.version === 2)) {
+          // Replay must restore the same default-owner projection that the command read.
+          fs.writeFileSync(dest, JSON.stringify(resetPendingOwnershipToV3(pending, dest), null, 2) + "\n", "utf8");
+        }
+      }
     } catch (err) {
       // A transient present at enumeration can be renamed away by an atomic
       // write before this copy runs. That vanished sidecar is not undo

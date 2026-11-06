@@ -1,9 +1,14 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createOwnershipCheckpoint } from "../../src/chunks/checkpoint.js";
-import { normalizePath, findOpenedFile, ensureChangelist, parsePendingV3, resetPendingOwnershipToV3, withOwnershipCheckpoint } from "../../src/workspace/pending.js";
+import { normalizePath, findOpenedFile, ensureChangelist, parsePendingV3, readPending, resetPendingOwnershipToV3, withOwnershipCheckpoint } from "../../src/workspace/pending.js";
+import { pendingPath } from "../../src/workspace/paths.js";
 import type { PendingState, PendingStateV3 } from "../../src/domain/types.js";
+import type { JsonObject } from "../../src/domain/json.js";
 
 describe("workspace/pending", () => {
   const changelists = {
@@ -131,6 +136,41 @@ describe("workspace/pending", () => {
       },
     });
   });
+
+  for (const version of [1, 2]) {
+    it(`reads legacy v${version} work in default without rewriting the store`, () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "sd-pending-compat-"));
+      try {
+        const file = pendingPath(root, "main");
+        const first = changelists.default.files[0];
+        const second = { ...first, workspacePath: "/a/c.ts", depotPath: "//depot/a/c.ts" };
+        const block = { op: "submit", reason: "review required" };
+        const original = {
+          default: { ...changelists.default, files: [] },
+          A: { ...changelists.default, files: [first], blocks: [block] },
+          B: { ...changelists.default, files: [first, second] },
+        };
+        const legacy: JsonObject = { version, changelists: original };
+        if (version === 2) {
+          legacy.chunkOwnership = { "//depot/a/b.ts": [{ headStart: 2, headLines: 1, cl: "A", sig: "old" }] };
+        }
+        const raw = JSON.stringify(legacy, null, 2) + "\n";
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, raw);
+        assert.deepEqual(readPending(root, "main"), {
+          version: 3,
+          changelists: {
+            default: { ...original.default, files: [first, second], blocks: [block] },
+            A: { ...original.A, files: [] },
+            B: { ...original.B, files: [] },
+          },
+        });
+        assert.equal(fs.readFileSync(file, "utf8"), raw);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
 
   it("keeps submit protection on the owner that receives migrated work", () => {
     const block = { op: "submit", reason: "review required" };

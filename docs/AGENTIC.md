@@ -288,10 +288,12 @@ write or pop. A kept shared restore can later be consumed with the same target.
 Generic `sd apply` still refuses already-open paths. Shared-file shelf restore
 is the supported composition workflow.
 
-Only pending version 3 is active. `sd doctor fix` backs up old pending/carry
-state and resets legacy ownership to `default`; it does not reconstruct old
-labels. It retains changelist metadata and protection. Do not mix old and new
-Soda writers.
+Pending writes use version 3. Normal commands automatically read pending
+versions 1 and 2 with all changes in `default`. No doctor command is needed.
+Compatibility decoding leaves the store unchanged; ordinary mutations write version 3.
+Changelist metadata and submit protection are retained, but old chunk labels
+are not reconstructed. Legacy carry state still requires `sd doctor fix`.
+Do not mix old and new Soda writers.
 
 ```bash
 sd opened        # files open in this workspace, grouped by pending CL

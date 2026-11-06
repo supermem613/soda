@@ -47,9 +47,11 @@ This document is the contributor-facing engineering charter that applies to
    rebuild state.
 
 9. **State schemas never coexist silently.** Durable soda state has exactly one
-   current schema at a time. Normal commands must fail loudly on legacy, future,
-   or mixed-format state and point at the explicit doctor repair command. Only
-   `sd doctor ... fix` may migrate old state or remove retired schema markers.
+   current write schema at a time. Normal commands read legacy pending versions
+   1 and 2 as current state with all changes in `default`. Compatibility decoding
+   does not rewrite the store. Ordinary mutations and undo snapshots persist the current schema.
+   Future, invalid, and mixed-format current state must fail loudly. Other legacy
+   stores and retired schema markers require explicit `sd doctor ... fix`.
 
 ## Engineering discipline
 

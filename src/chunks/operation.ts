@@ -12,6 +12,7 @@ import { fs } from "../platform/hostFs.js";
 import {
   normalizePath,
   parsePendingV3,
+  resetPendingOwnershipToV3,
   readPending,
   withOwnershipCheckpoint,
   writeJsonAtomic,
@@ -65,7 +66,7 @@ function readPendingSnapshot(ctx: OwnershipOperationContext): PendingSnapshot {
     return { pending: readPending(ctx.workspaceDir, ctx.wtName), raw: Buffer.alloc(0), file };
   }
   const raw = fs.readFileSync(file);
-  const pending = parsePendingV3(JSON.parse(raw.toString("utf8")), file);
+  const pending = resetPendingOwnershipToV3(JSON.parse(raw.toString("utf8")), file);
   return { pending, raw, file };
 }
 

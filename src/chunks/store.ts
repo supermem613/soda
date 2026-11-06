@@ -7,7 +7,7 @@ import { readHeadDirect, worktreeName } from "../git/head.js";
 import { worktreeForm } from "../git/materialize.js";
 import { lookupBlobAt } from "../git/plumbing.js";
 import { fs } from "../platform/hostFs.js";
-import { assertNoOwnershipTransition, ensureChangelist, normalizePath, parsePendingV3, readPending, withOwnershipCheckpoint, writeJsonAtomic } from "../workspace/pending.js";
+import { assertNoOwnershipTransition, ensureChangelist, normalizePath, resetPendingOwnershipToV3, readPending, withOwnershipCheckpoint, writeJsonAtomic } from "../workspace/pending.js";
 import { pendingPath, repoWorkspaceDir, worktreeDir } from "../workspace/paths.js";
 import { withLock } from "../workspace/locks.js";
 import { resolveCheckpointOwnership, type OwnershipInput } from "./ownership.js";
@@ -53,7 +53,7 @@ export function readTextOwnershipSnapshot(
 ): TextOwnershipSnapshot {
   const pendingFile = pendingPath(ctx.workspaceDir, ctx.wtName);
   const bytes = fs.existsSync(pendingFile) ? fs.readFileSync(pendingFile) : Buffer.alloc(0);
-  const pending = bytes.length > 0 ? parsePendingV3(JSON.parse(bytes.toString("utf8")), pendingFile)
+  const pending = bytes.length > 0 ? resetPendingOwnershipToV3(JSON.parse(bytes.toString("utf8")), pendingFile)
     : readPending(ctx.workspaceDir, ctx.wtName);
   assertNoOwnershipTransition(pending);
   const records = Object.entries(pending.changelists).flatMap(([cl, changelist]) =>

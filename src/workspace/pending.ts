@@ -280,7 +280,7 @@ export function writeJsonAtomic<TUnparsed>(p: string, value: TUnparsed): void {
 
 export function readPending(workspaceDir: string, wtName: string): PendingState {
   const p = pendingPath(workspaceDir, wtName);
-  return parsePendingV3(readJsonStrict(p, structuredClone(EMPTY_PENDING)), p);
+  return resetPendingOwnershipToV3(readJsonStrict(p, structuredClone(EMPTY_PENDING)), p);
 }
 
 export interface PendingStaleOpenedDiagnostic {
