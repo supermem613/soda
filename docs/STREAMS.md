@@ -32,6 +32,15 @@ worktree. `sd stream switch default` returns to the base stream.
   still clear `remoteBranch`. Neither writes Git
   `@{u}`. `sd push <branch>`
   and `sd pull <branch>` on `default` refuse and point at bind.
+- Successful publication records the published `refs/heads/<branch>` in PR
+  `sourceRef`, not the local stream ref or the attached checkout branch.
+  `lastPushedTip` and `pr.lastSeenRemoteTip` retain the actual published OID.
+  PR `boundAt` and `updatedAt` use UTC ISO timestamps with milliseconds.
+  Later publication preserves an existing `boundAt` and PR target provenance,
+  and refreshes `updatedAt`. A timestamp-free record remains readable without
+  repair. Its next successful publication starts the binding timestamp then,
+  rather than inventing an earlier binding time. Failed publication preserves
+  the binding metadata.
 - `sd doctor` does not treat a valid soda bind that differs from the attached
   branch as a defect, and `sd doctor fix` does not rewrite it.
 - `sd doctor` reports a detached `default` HEAD. `sd doctor fix` reattaches

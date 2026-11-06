@@ -579,30 +579,129 @@ pub fn lifecycle_hooks_enabled(repo_root: &Path) -> Result<bool, String> {
 fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     let metadata_path = workspace.git_interlock_meta_path();
-    let metadata = match crate::interlock_meta::read_interlock_provenance(&metadata_path) {
-        Ok(metadata) => metadata,
-        Err(crate::sidecar::SidecarError::Read { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok(repo_root.join(".git").join("hooks"));
+    match fs::symlink_metadata(workspace.root()) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Git workspace must be a non-redirected directory: {}",
+                workspace.root().display()
+            ))
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "could not inspect Git workspace {}: {error}",
+                workspace.root().display()
+            ))
+        }
+    }
+    match fs::symlink_metadata(&metadata_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Git interlock provenance must be a non-redirected regular file: {}",
+                metadata_path.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let repository = crate::git_engine::GitRepository::discover(repo_root)
+                .map_err(|error| error.to_string())?;
+            let common_hooks = repository.info().common_git_dir.join("hooks");
+            if crate::interlock::legacy_hooks_dir(repo_root)
+                .map_err(|error| error.to_string())?
+                .is_some()
+            {
+                return Ok(common_hooks);
+            }
+            let configured = repository
+                .local_config_value("core.hooksPath")
+                .map_err(|error| error.to_string())?;
+            if configured
+                .as_deref()
+                .is_some_and(|value| is_managed_hooks_path(repo_root, value))
+            {
+                return Err(format!(
+                    "missing Git interlock provenance at {}; restore the original provenance before dispatching managed hooks",
+                    metadata_path.display()
+                ));
+            }
+            return Ok(common_hooks);
+        }
+        Err(error) => {
+            return Err(format!(
+                "could not inspect Git interlock provenance {}: {error}",
+                metadata_path.display()
+            ))
+        }
     };
+    let metadata = crate::interlock_meta::read_interlock_provenance(&metadata_path)
+        .map_err(|error| error.to_string())?;
+    let hooks_dir = prior_hooks_dir(repo_root, &metadata)?;
+    let repository =
+        crate::git_engine::GitRepository::discover(repo_root).map_err(|error| error.to_string())?;
+    let origin = repository
+        .info()
+        .common_git_dir
+        .parent()
+        .ok_or("common Git directory has no parent")?;
+    let origin_workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(origin);
+    if !crate::interlock::paths_equal(&hooks_dir, &origin_workspace.git_interlock_hooks_dir()) {
+        return Ok(hooks_dir);
+    }
+    if crate::interlock::paths_equal(repo_root, origin) {
+        return Err("cyclic Git interlock prior hooks path".to_owned());
+    }
+
+    // Linked worktrees can inherit the main repository's managed dispatcher.
+    // Authenticate its provenance before selecting the original hooks.
+    let origin_metadata = crate::interlock_meta::read_interlock_provenance(
+        &origin_workspace.git_interlock_meta_path(),
+    )
+    .map_err(|error| error.to_string())?;
+    let original_hooks = prior_hooks_dir(origin, &origin_metadata)?;
+    if crate::interlock::paths_equal(&original_hooks, &origin_workspace.git_interlock_hooks_dir())
+        || crate::interlock::paths_equal(&original_hooks, &workspace.git_interlock_hooks_dir())
+    {
+        return Err("cyclic Git interlock prior hooks path".to_owned());
+    }
+    Ok(original_hooks)
+}
+
+fn is_managed_hooks_path(repo_root: &Path, configured: &str) -> bool {
+    let configured = Path::new(configured.trim());
+    let path = crate::interlock::normalize_path(&if configured.is_absolute() {
+        configured.to_path_buf()
+    } else {
+        repo_root.join(configured)
+    });
+    path.file_name().is_some_and(|name| name == "git-hooks")
+        && path
+            .parent()
+            .is_some_and(|parent| parent.file_name().is_some_and(|name| name == ".sd"))
+}
+
+fn prior_hooks_dir(
+    repo_root: &Path,
+    metadata: &crate::interlock_meta::InterlockProvenance,
+) -> Result<PathBuf, String> {
+    let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     if !crate::interlock::valid_provenance(
-        &metadata,
+        metadata,
         repo_root,
         &workspace.git_interlock_hooks_dir(),
     ) {
         return Err(format!(
             "invalid Git interlock provenance at {}",
-            metadata_path.display()
+            workspace.git_interlock_meta_path().display()
         ));
     }
-    Ok(if metadata.prior_hooks_path().is_empty() {
-        repo_root.join(".git").join("hooks")
+    if metadata.prior_hooks_path().is_empty() {
+        let repository = crate::git_engine::GitRepository::discover(repo_root)
+            .map_err(|error| error.to_string())?;
+        Ok(repository.info().common_git_dir.join("hooks"))
     } else {
-        crate::interlock::provenance_prior_path(&metadata, repo_root)
-    })
+        Ok(crate::interlock::provenance_prior_path(metadata, repo_root))
+    }
 }
 
 fn lifecycle_hook_candidate_path(repo_root: &Path, hook_name: &str) -> Result<PathBuf, String> {
@@ -865,8 +964,9 @@ mod tests {
     }
 
     #[test]
-    fn guard_hook_requires_success_and_reports_failure_details() {
+    fn guard_hook_requires_success_and_reports_failure_details() -> Result<(), git2::Error> {
         let root = temp_root("guard-failure");
+        git2::Repository::init(&root)?;
         let hooks_dir = root.join(".git").join("hooks");
         fs::create_dir_all(&hooks_dir).expect("create guard hook directory");
         let hook = hooks_dir.join("pre-commit");
@@ -893,11 +993,13 @@ mod tests {
         assert!(error.contains("pre-commit hook exited with status 9"));
         assert!(error.contains("guard output"));
         fs::remove_dir_all(root).expect("remove guard hook test directory");
+        Ok(())
     }
 
     #[test]
-    fn missing_lifecycle_hook_is_reported_as_skipped() {
+    fn missing_lifecycle_hook_is_reported_as_skipped() -> Result<(), git2::Error> {
         let root = temp_root("missing-lifecycle");
+        git2::Repository::init(&root)?;
 
         let result = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
             .expect("missing lifecycle hooks still produce a result");
@@ -908,6 +1010,7 @@ mod tests {
         assert_eq!(result.skipped.as_deref(), Some("missing"));
 
         fs::remove_dir_all(root).expect("remove hook protocol test directory");
+        Ok(())
     }
 
     #[test]

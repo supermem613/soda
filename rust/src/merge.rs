@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
@@ -14,7 +14,7 @@ use crate::git_engine::{GitMergeConflict, GitMergeResult, GitRepository, GitSign
 use crate::locks::{self, GuardedError};
 use crate::resolution_cache::{self, ResolutionCacheEntry};
 use crate::sidecar;
-use crate::stream::DEFAULT_STREAM;
+use crate::stream::{self, DEFAULT_STREAM};
 use crate::workspace::DEFAULT_CHANGELIST;
 use crate::workspace_init::WorkspaceContext;
 use crate::workspace_paths::WorkspacePaths;
@@ -86,16 +86,226 @@ struct StreamEntry {
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     let mode = parse_mode(args)?;
     let timestamp = timestamp_now()?;
-    let context =
-        crate::workspace_init::cli_workspace_for_transaction_recovery(requested_root, timestamp)
-            .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+        requested_root,
+        timestamp.clone(),
+    )
+    .map_err(|error| MergeError::Failed(error.to_string()))?;
     match mode {
         MergeMode::Start { source, force } => {
             run_locked(&context, || start_locked(&context, &source, force))
         }
+        MergeMode::Ancestry {
+            source,
+            preview,
+            reason,
+        } => run_locked(&context, || {
+            ancestry_locked(&context, &source, preview, reason.as_deref(), &timestamp)
+        }),
         MergeMode::Continue => run_locked(&context, || continue_merge_locked(&context)),
         MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context)),
     }
+}
+
+fn ancestry_locked(
+    context: &WorkspaceContext,
+    source: &str,
+    preview: bool,
+    reason: Option<&str>,
+    timestamp: &str,
+) -> Result<Value, MergeError> {
+    let reason = reason
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty());
+    if !preview && reason.is_none() {
+        return Err(MergeError::Invalid(
+            "merge ancestry requires -d <text> (or pass -n to preview)".to_owned(),
+        ));
+    }
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let unsubmit_path = paths.unsubmit_transaction_path(&context.worktree);
+    if unsubmit_path.exists() {
+        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        return Err(MergeError::Failed(
+            "an unsubmit transaction is in progress; resume it before recording ancestry"
+                .to_owned(),
+        ));
+    }
+    assert_no_active_merge(context)?;
+    let pending = context
+        .store
+        .read(timestamp.to_owned())
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let opened = pending
+        .changelists
+        .values()
+        .map(|changelist| changelist.files.len())
+        .sum::<usize>();
+    if opened > 0 {
+        return Err(MergeError::Failed(format!(
+            "{opened} opened file(s) block merge ancestry"
+        )));
+    }
+    if !context
+        .repository
+        .worktree_status()
+        .map_err(|error| MergeError::Failed(error.to_string()))?
+        .is_empty()
+    {
+        return Err(MergeError::Failed(
+            "dirty worktree blocks merge ancestry".to_owned(),
+        ));
+    }
+
+    let (remote, branch) = source.split_once('/').ok_or_else(|| {
+        MergeError::Invalid(
+            "merge ancestry source must be a qualified remote branch such as origin/main"
+                .to_owned(),
+        )
+    })?;
+    if remote.is_empty() || branch.is_empty() {
+        return Err(MergeError::Invalid(
+            "merge ancestry source must be a qualified remote branch such as origin/main"
+                .to_owned(),
+        ));
+    }
+
+    let target = stream::submit_target(context, timestamp)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let current = context
+        .repository
+        .head_commit()
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let incoming = crate::remote_sync::fetch_branch(&context.repository, remote, branch)
+        .map_err(|error| MergeError::Failed(error.to_string()))?
+        .ok_or_else(|| MergeError::Failed(format!("remote branch {source} does not exist")))?;
+    let tree = context
+        .repository
+        .commit_tree_id(current)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let already_integrated = context
+        .repository
+        .is_ancestor(incoming, current)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let stream_name = target.named_stream.as_deref().unwrap_or(DEFAULT_STREAM);
+    let mut output = json!({
+        "op": "merge-ancestry",
+        "status": if preview { "preview" } else if already_integrated { "already-integrated" } else { "pending" },
+        "dryRun": preview,
+        "stream": stream_name,
+        "source": source,
+        "remote": remote,
+        "branch": branch,
+        "targetRef": target.reference,
+        "current": current.to_string(),
+        "incoming": incoming.to_string(),
+        "tree": tree.to_string(),
+        "parents": [current.to_string(), incoming.to_string()],
+        "alreadyIntegrated": already_integrated,
+        "commit": Value::Null,
+        "recoveryRef": Value::Null,
+    });
+    if preview || already_integrated {
+        return Ok(output);
+    }
+
+    context
+        .repository
+        .require_commit_allowed()
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let reason = reason.ok_or_else(|| {
+        MergeError::Invalid("merge ancestry requires -d <text> (or pass -n to preview)".to_owned())
+    })?;
+    let signature = configured_signature(context)?;
+    let commit = context
+        .repository
+        .commit_object(
+            tree,
+            &[current, incoming],
+            &format!("sd merge ancestry {source}: {reason}"),
+            &signature,
+            &signature,
+        )
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let committed_tree = context
+        .repository
+        .commit_tree_id(commit)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if committed_tree != tree {
+        return Err(MergeError::Failed(format!(
+            "merge ancestry created tree {committed_tree}, expected {tree}"
+        )));
+    }
+
+    let recovery_ref = format!("refs/sd/recovery/merge-ancestry/{timestamp}-{commit}");
+    let recovery_path = ancestry_recovery_path(context, stream_name, timestamp)?;
+    output["status"] = json!("prepared");
+    output["commit"] = json!(commit.to_string());
+    output["recoveryRef"] = json!(recovery_ref);
+    output["recoveryPath"] = json!(recovery_path);
+    output["reason"] = json!(reason);
+    output["createdAt"] = json!(timestamp);
+    sidecar::write_json_atomic(&recovery_path, &output)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    context
+        .repository
+        .update_reference_no_deref(&recovery_ref, current, None)
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    context
+        .repository
+        .update_reference_cas(&target.reference, commit, Some(current))
+        .map_err(|error| {
+            MergeError::Failed(format!(
+                "merge ancestry could not update {}: {error}; recovery ref {recovery_ref} preserves {current}",
+                target.reference
+            ))
+        })?;
+
+    if let Some(name) = target.named_stream.as_deref() {
+        if let Err(error) = stream::record_submitted_head(context, timestamp, name, current, commit)
+        {
+            let rollback = context
+                .repository
+                .update_reference_cas(&target.reference, current, Some(commit))
+                .map(|_| String::new())
+                .unwrap_or_else(|rollback_error| {
+                    format!("; restoring {} failed: {rollback_error}", target.reference)
+                });
+            return Err(MergeError::Failed(format!(
+                "merge ancestry could not record stream {name}: {error}{rollback}; recovery ref {recovery_ref} preserves {current}"
+            )));
+        }
+    }
+
+    output["status"] = json!("completed");
+    Ok(output)
+}
+
+fn ancestry_recovery_path(
+    context: &WorkspaceContext,
+    stream_name: &str,
+    timestamp: &str,
+) -> Result<PathBuf, MergeError> {
+    let root = context
+        .profile_dir
+        .as_ref()
+        .map_err(|error| MergeError::Failed(error.to_string()))?
+        .clone()
+        .unwrap_or_else(|| context.store.workspace_root().join("recovery"));
+    let safe_name = stream_name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    Ok(root
+        .join("merge-ancestry-recovery")
+        .join(format!("merge-ancestry-{safe_name}-{timestamp}.json")))
 }
 
 pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeError> {
@@ -532,7 +742,7 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
             .map_err(|error| MergeError::Failed(error.to_string()))?;
         match bytes {
             Some(bytes) => {
-                if contains_conflict_marker(&bytes) {
+                if conflicts::contains_conflict_marker(&bytes) {
                     return Err(MergeError::Failed(format!(
                         "cannot continue; conflict markers remain in {path}"
                     )));
@@ -555,8 +765,11 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .require_commit_allowed()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     replay_clean_transaction(context, &transaction)?;
-    if transaction.origin == "remote-pull" {
-        stage_resolved_remote_pull(context, &transaction)?;
+    if matches!(
+        transaction.origin.as_str(),
+        "remote-pull" | "sidequest-refresh"
+    ) {
+        stage_resolved_transaction(context, &transaction)?;
     }
 
     let current = parse_oid(&transaction.current_commit, "current merge commit")?;
@@ -575,7 +788,18 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
         .repository
         .write_tree()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let signature = configured_signature(context)?;
+    let signature = if transaction.origin == "sidequest-refresh" {
+        let home = crate::config::platform_home_dir()
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        let workspace_dir = context.store.workspace_root();
+        let workspace_root = workspace_dir.parent().ok_or_else(|| {
+            MergeError::Failed("sidequest workspace directory has no repository parent".to_owned())
+        })?;
+        crate::sidequest_fold::current_signature(&home, workspace_root, &context.repo_root)
+            .map_err(|error| MergeError::Failed(error.to_string()))?
+    } else {
+        configured_signature(context)?
+    };
     let message = if transaction.origin == "sidequest-refresh" {
         transaction
             .sidequest_name
@@ -1069,7 +1293,7 @@ fn signature_config(context: &WorkspaceContext, key: &str) -> Result<String, Mer
         .ok_or_else(|| MergeError::Failed(format!("repository {key} is not configured")))
 }
 
-fn stage_resolved_remote_pull(
+fn stage_resolved_transaction(
     context: &WorkspaceContext,
     transaction: &MergeTransaction,
 ) -> Result<(), MergeError> {
@@ -1241,12 +1465,6 @@ fn parse_oid(value: &str, label: &str) -> Result<Oid, MergeError> {
         .map_err(|error| MergeError::Failed(format!("invalid {label} {value}: {error}")))
 }
 
-fn contains_conflict_marker(bytes: &[u8]) -> bool {
-    bytes
-        .windows(7)
-        .any(|window| matches!(window, b"<<<<<<<" | b"=======" | b">>>>>>>"))
-}
-
 fn encode_optional(bytes: Option<&[u8]>) -> Option<String> {
     bytes.map(encode_base64)
 }
@@ -1321,7 +1539,15 @@ where
 }
 
 enum MergeMode {
-    Start { source: String, force: bool },
+    Start {
+        source: String,
+        force: bool,
+    },
+    Ancestry {
+        source: String,
+        preview: bool,
+        reason: Option<String>,
+    },
     Continue,
     Abort,
 }
@@ -1337,6 +1563,45 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
     }
     if args == ["abort"] || args == ["--abort"] {
         return Ok(MergeMode::Abort);
+    }
+    if args.first().map(String::as_str) == Some("ancestry") {
+        let mut source = None;
+        let mut preview = false;
+        let mut reason = None;
+        let mut index = 1;
+        while index < args.len() {
+            match args[index].as_str() {
+                "-n" => preview = true,
+                "-d" => {
+                    index += 1;
+                    reason = Some(args.get(index).cloned().ok_or_else(|| {
+                        MergeError::Invalid(
+                            "usage: merge ancestry <remote>/<branch> [-n] [-d <reason>]".to_owned(),
+                        )
+                    })?);
+                }
+                value if !value.starts_with('-') && source.is_none() => {
+                    source = Some(value.to_owned())
+                }
+                _ => {
+                    return Err(MergeError::Invalid(
+                        "usage: merge ancestry <remote>/<branch> [-n] [-d <reason>]".to_owned(),
+                    ));
+                }
+            }
+            index += 1;
+        }
+        return source
+            .map(|source| MergeMode::Ancestry {
+                source,
+                preview,
+                reason,
+            })
+            .ok_or_else(|| {
+                MergeError::Invalid(
+                    "usage: merge ancestry <remote>/<branch> [-n] [-d <reason>]".to_owned(),
+                )
+            });
     }
     let mut source = None;
     let mut force = false;
@@ -1377,6 +1642,22 @@ mod tests {
             commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             extra: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn conflict_marker_scan_requires_marker_lines() {
+        assert!(!crate::conflicts::contains_conflict_marker(
+            b"let marker = b\"<<<<<<< current\\n\";\n"
+        ));
+        assert!(!crate::conflicts::contains_conflict_marker(
+            b"marker.extend_from_slice(b\">>>>>>> incoming\\n\");\n"
+        ));
+        assert!(crate::conflicts::contains_conflict_marker(
+            b"<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        ));
+        assert!(crate::conflicts::contains_conflict_marker(
+            b"<<<<<<< current\r\nline\r\n=======\r\nother\r\n>>>>>>> incoming\r\n"
+        ));
     }
 
     #[test]

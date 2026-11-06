@@ -119,6 +119,7 @@ fn main() -> ExitCode {
         return write_cli_output(render(args), write_to_stderr);
     }
     if args.first().is_some_and(|command| command == "vdiff")
+        && !soda_rs::review_vdiff::is_static_export_request(&args[1..])
         && args[1..].iter().any(|argument| argument == "-i")
     {
         return run_vdiff_stdin(&args[1..]);
@@ -155,7 +156,14 @@ fn main() -> ExitCode {
     }
 
     let write_to_stderr = output_to_stderr(&args);
-    write_cli_output(render(args), write_to_stderr)
+    match soda_rs::render_with_progress(args) {
+        Ok(output) => write_cli_output(output, write_to_stderr),
+        Err(error) => write_output(soda_rs::CliOutput {
+            stdout: String::new(),
+            stderr: format!("soda: could not display progress: {error}\n"),
+            exit_code: 1,
+        }),
+    }
 }
 
 #[cfg(windows)]

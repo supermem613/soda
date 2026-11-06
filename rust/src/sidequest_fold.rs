@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use git2::Oid;
 use serde_json::{json, Value};
 
-use crate::config::{ConfigKey, ConfigResolver};
+use crate::config::{ConfigKey, ConfigResolver, ConfigSource};
 use crate::git_engine::{GitRepository, GitRepositoryError, GitSignature, WorktreeEntry};
 use crate::sidequest_registry::{
     mutate_global_sidequests, read_global_sidequests, SidequestEntry, SidequestRegistry,
@@ -18,6 +18,7 @@ use crate::sidequest_registry::{
 pub enum SidequestFoldError {
     InvalidInput(String),
     Missing(String),
+    CheckFailed(Box<crate::sidequest_process::CheckFailed>),
     Store(SidequestStoreError),
     Git(GitRepositoryError),
     Io { path: PathBuf, detail: String },
@@ -30,6 +31,7 @@ impl fmt::Display for SidequestFoldError {
             Self::InvalidInput(message) | Self::Missing(message) | Self::Clock(message) => {
                 formatter.write_str(message)
             }
+            Self::CheckFailed(error) => formatter.write_str(&error.message()),
             Self::Store(error) => error.fmt(formatter),
             Self::Git(error) => error.fmt(formatter),
             Self::Io { path, detail } => write!(formatter, "{detail}: {}", path.display()),
@@ -42,7 +44,11 @@ impl std::error::Error for SidequestFoldError {
         match self {
             Self::Store(error) => Some(error),
             Self::Git(error) => Some(error),
-            Self::InvalidInput(_) | Self::Missing(_) | Self::Io { .. } | Self::Clock(_) => None,
+            Self::InvalidInput(_)
+            | Self::Missing(_)
+            | Self::CheckFailed(_)
+            | Self::Io { .. }
+            | Self::Clock(_) => None,
         }
     }
 }
@@ -76,7 +82,10 @@ pub fn run(
 
     match verb.as_str() {
         "refresh" => refresh(args, home_dir),
-        "finish" => finish(args, repo_root, home_dir),
+        "finish" => finish(args, repo_root, home_dir).map(|value| match value {
+            Value::Array(_) => value,
+            record => Value::Array(vec![record]),
+        }),
         other => Err(SidequestFoldError::InvalidInput(format!(
             "unknown sidequest fold verb: {other}"
         ))),
@@ -142,7 +151,11 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
     }
 
     repository.require_commit_allowed()?;
-    let signature = current_signature()?;
+    let signature = current_signature(
+        home_dir,
+        Path::new(&entry.repo_root),
+        Path::new(&entry.path),
+    )?;
     let refreshed_tip = repository.commit_object(
         merge.partial_tree,
         &[stream_tip, origin_tip],
@@ -247,10 +260,12 @@ fn finish(
         return preview_finish(&entry, &origin_path, home_dir);
     }
 
-    let bypass = finish_check_bypass(
+    let bypass = finish_check_boundary(
         Path::new(&entry.repo_root),
         home_dir,
         Path::new(&entry.path),
+        &entry.name,
+        &entry.stream,
         options.force,
     )?;
     let repository = GitRepository::discover(&origin_path)?;
@@ -288,7 +303,8 @@ fn finish(
         })?;
         return Ok(finish_receipt(
             &name,
-            origin_tip.to_string(),
+            origin_tip,
+            &[],
             status,
             bypass.as_deref(),
         ));
@@ -309,7 +325,11 @@ fn finish(
     ensure_origin_fold_is_clean(&repository, &name, from_inside, &merge.touched_paths)?;
 
     repository.require_commit_allowed()?;
-    let signature = current_signature()?;
+    let signature = current_signature(
+        home_dir,
+        Path::new(&entry.repo_root),
+        Path::new(&entry.repo_root),
+    )?;
     let merged_commit = repository.commit_object(
         merge.partial_tree,
         &[origin_tip, stream_tip],
@@ -344,7 +364,8 @@ fn finish(
 
     Ok(finish_receipt(
         &name,
-        merged_commit.to_string(),
+        merged_commit,
+        &[origin_tip, stream_tip],
         status,
         bypass.as_deref(),
     ))
@@ -373,12 +394,10 @@ fn preview_finish(
     let configured = resolved
         .as_ref()
         .map(|item| item.value.as_str())
-        .filter(|value| !value.is_empty() && *value != "off");
-    let mode = match configured {
-        None => "off",
-        Some("auto") => "auto",
-        Some(_) => "explicit",
-    };
+        .filter(|value| crate::sidequest_process::check_is_configured(Some(*value)));
+    let check_plan =
+        crate::sidequest_process::preview_check_plan(Path::new(&entry.path), configured)
+            .map_err(SidequestFoldError::InvalidInput)?;
     Ok(json!({
         "status": "planned",
         "name": entry.name,
@@ -389,20 +408,20 @@ fn preview_finish(
         "base": entry.base_sha,
         "tip": incoming.to_string(),
         "finishCheck": {
-            "configured": configured.is_some(),
-            "mode": mode,
-            "command": configured.filter(|value| *value != "auto"),
+            "configured": check_plan.configured,
+            "mode": check_plan.mode,
+            "command": check_plan.command,
             "cwd": entry.path,
-            "processSupported": false,
-            "requiresProcess": configured.is_some_and(|value| {
-                value != "auto" || has_test_script(Path::new(&entry.path))
-            }),
         },
         "review": {
             "diffCommand": format!("sd diff -s {}", entry.name),
             "vdiffCommand": format!("sd vdiff -s {}", entry.name),
         },
-        "next": ["sd", "sidequest", if stale { "refresh" } else { "finish" }, &entry.name],
+        "next": [format!(
+            "sd sidequest {} {}",
+            if stale { "refresh" } else { "finish" },
+            entry.name,
+        )],
     }))
 }
 
@@ -541,7 +560,7 @@ fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, Sideq
     repository.delete_reference(stream_ref, Some(stream_tip))?;
     if !sidequest_exists {
         remove_registry_entry(home_dir, name)?;
-        return Ok("finished");
+        return Ok("pruned");
     }
     // A finish started inside the sidequest cannot delete its own cwd. Empty the
     // checkout, keep `.git`, and leave an orphaned husk for a later reclaim.
@@ -555,7 +574,7 @@ fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, Sideq
         return Ok("orphaned");
     }
     remove_registry_entry(home_dir, name)?;
-    Ok("finished")
+    Ok("pruned")
 }
 
 fn remove_registry_entry(home_dir: &Path, name: &str) -> Result<(), SidequestFoldError> {
@@ -714,17 +733,133 @@ fn stream_reference(stream: &str) -> String {
     format!("refs/sd/streams/{stream}")
 }
 
-fn current_signature() -> Result<GitSignature, SidequestFoldError> {
+pub(crate) fn current_signature(
+    home_dir: &Path,
+    workspace_root: &Path,
+    git_root: &Path,
+) -> Result<GitSignature, SidequestFoldError> {
+    let resolver = ConfigResolver::new(
+        home_dir,
+        Some(workspace_root.to_path_buf()),
+        BTreeMap::new(),
+    )
+    .with_git_root(Some(git_root.to_path_buf()));
+    let configured_name = resolver
+        .resolve(ConfigKey::UserName)
+        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    let configured_email = resolver
+        .resolve(ConfigKey::UserEmail)
+        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    let needs_default_name = configured_name
+        .as_ref()
+        .is_none_or(|value| value.source == ConfigSource::Default);
+    if (needs_default_name || configured_email.is_none())
+        && resolver
+            .git_identity_defaults_forbidden()
+            .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?
+    {
+        return Err(SidequestFoldError::InvalidInput(
+            "soda: Git user.useConfigOnly forbids default commit identity. Configure user.name and user.email."
+                .to_owned(),
+        ));
+    }
+    let name = match configured_name {
+        Some(value) if value.source != ConfigSource::Default => value.value,
+        _ => default_signature_name()?,
+    };
+    let email = match configured_email {
+        Some(value) => value.value,
+        None => default_signature_email()?,
+    };
     let timestamp_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| SidequestFoldError::Clock("system clock is before Unix epoch".to_owned()))?
         .as_secs() as i64;
     Ok(GitSignature {
-        name: "soda".to_owned(),
-        email: "soda@localhost".to_owned(),
+        name,
+        email,
         timestamp_seconds,
         offset_minutes: 0,
     })
+}
+
+fn default_signature_error(field: &str, detail: impl fmt::Display) -> SidequestFoldError {
+    SidequestFoldError::InvalidInput(format!(
+        "soda: cannot determine default user.{field}: {detail}. Configure user.{field}."
+    ))
+}
+
+fn default_signature_name() -> Result<String, SidequestFoldError> {
+    let name = match whoami::realname() {
+        Ok(name) => name,
+        Err(error) => {
+            let error = std::io::Error::from(error);
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(default_signature_error("name", error));
+            }
+            whoami::username().map_err(|error| default_signature_error("name", error))?
+        }
+    };
+    let mut name = name.split(',').next().unwrap_or_default().trim().to_owned();
+    if name.contains('&') {
+        let mut username =
+            whoami::username().map_err(|error| default_signature_error("name", error))?;
+        if let Some(first) = username.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        name = name.replace('&', &username);
+    }
+    if name.is_empty() {
+        return Err(default_signature_error("name", "account name is empty"));
+    }
+    Ok(name)
+}
+
+fn default_signature_email() -> Result<String, SidequestFoldError> {
+    match std::env::var("EMAIL") {
+        Ok(email) if !email.is_empty() => return Ok(email),
+        Ok(_) | Err(std::env::VarError::NotPresent) => {}
+        Err(error) => return Err(default_signature_error("email", error)),
+    }
+    let account = whoami::account().map_err(|error| default_signature_error("email", error))?;
+    if account.contains('@') {
+        return Ok(account);
+    }
+    #[cfg(unix)]
+    match fs::read_to_string("/etc/mailname") {
+        Ok(mailname) => {
+            if let Some(domain) = mailname.lines().next().filter(|line| !line.is_empty()) {
+                return Ok(format!("{account}@{domain}"));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(default_signature_error("email", error)),
+    }
+    let hostname = whoami::hostname().map_err(|error| default_signature_error("email", error))?;
+    let domain = if hostname.contains('.') {
+        hostname
+    } else {
+        // AI_CANONNAME is the Windows/POSIX getaddrinfo flag, not a retry or size limit.
+        const AI_CANONNAME: i32 = 2;
+        let hints = dns_lookup::AddrInfoHints {
+            flags: AI_CANONNAME,
+            ..Default::default()
+        };
+        let addresses = dns_lookup::getaddrinfo(Some(&hostname), None, Some(hints))
+            .map_err(|error| default_signature_error("email", error))?;
+        let mut domain = None;
+        for address in addresses {
+            let address = address.map_err(|error| default_signature_error("email", error))?;
+            if let Some(name) = address.canonname.filter(|name| name.contains('.')) {
+                domain = Some(name);
+                break;
+            }
+        }
+        domain.ok_or_else(|| {
+            default_signature_error("email", "account has no qualified email domain")
+        })?
+    };
+    Ok(format!("{account}@{domain}"))
 }
 
 fn parse_finish_args(args: &[String]) -> Result<FinishOptions, SidequestFoldError> {
@@ -886,10 +1021,12 @@ fn finish_batch(
     Ok(Value::Array(records))
 }
 
-fn finish_check_bypass(
+fn finish_check_boundary(
     repo_root: &Path,
     home_dir: &Path,
     sidequest_path: &Path,
+    name: &str,
+    stream: &str,
     force: bool,
 ) -> Result<Option<String>, SidequestFoldError> {
     let resolved = ConfigResolver::new(home_dir, Some(repo_root.to_path_buf()), BTreeMap::new())
@@ -898,52 +1035,53 @@ fn finish_check_bypass(
     let configured = resolved
         .as_ref()
         .map(|item| item.value.as_str())
-        .filter(|value| !value.is_empty() && *value != "off");
-    let Some(configured) = configured else {
-        return Ok(None);
-    };
-    let needs_process = if configured == "auto" {
-        has_test_script(sidequest_path)
-    } else {
-        true
-    };
-    if !needs_process {
+        .filter(|value| crate::sidequest_process::check_is_configured(Some(*value)));
+    if !crate::sidequest_process::check_is_configured(configured) {
         return Ok(None);
     }
     if force {
-        return Ok(Some(
-            "Finish check bypassed because product code cannot launch a child process.".to_owned(),
-        ));
+        return Ok(Some(crate::sidequest_process::FORCE_BYPASS_NOTE.to_owned()));
     }
-    Err(SidequestFoldError::InvalidInput(
-        "finish check cannot run without a child process".to_owned(),
-    ))
+    match crate::sidequest_process::run_finish_check(name, sidequest_path, stream, configured)
+        .map_err(SidequestFoldError::InvalidInput)?
+    {
+        crate::sidequest_process::CheckOutcome::Skipped
+        | crate::sidequest_process::CheckOutcome::Passed => Ok(None),
+        crate::sidequest_process::CheckOutcome::Failed(error) => {
+            Err(SidequestFoldError::CheckFailed(Box::new(error)))
+        }
+    }
 }
 
-fn has_test_script(sidequest_path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(sidequest_path.join("package.json")) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return false;
-    };
-    value
-        .get("scripts")
-        .and_then(|scripts| scripts.get("test"))
-        .and_then(Value::as_str)
-        .is_some_and(|script| !script.is_empty())
-}
-
-fn finish_receipt(name: &str, merged_commit: String, status: &str, bypass: Option<&str>) -> Value {
-    let mut receipt = json!({
-        "mergedCommit": merged_commit,
+fn finish_receipt(
+    name: &str,
+    commit: Oid,
+    parents: &[Oid],
+    cleanup: &str,
+    bypass: Option<&str>,
+) -> Value {
+    let commit = commit.to_string();
+    let parents = parents.iter().map(ToString::to_string).collect::<Vec<_>>();
+    json!({
+        "cleanup": cleanup,
+        "commit": commit.clone(),
+        "finishCheck": {
+            "bypassed": bypass.is_some(),
+        },
         "name": name,
-        "status": status,
-    });
-    if let Some(note) = bypass {
-        receipt["finishCheck"] = json!(note);
-    }
-    receipt
+        "parents": parents.clone(),
+        "reason": null,
+        "receipt": {
+            "mergeCommit": commit,
+            "parents": parents,
+            "reviewCommands": [
+                format!("sd diff -c {commit}"),
+                format!("sd vdiff -c {commit}"),
+                format!("sd sidequest inspect {commit}"),
+            ],
+        },
+        "status": "finished",
+    })
 }
 
 fn record_finish_bypass(
@@ -1031,7 +1169,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(label: &str) -> Self {
+        fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!("soda-sidequest-fold-{label}-{id}"));
             let repo = root.join("repo");
@@ -1041,6 +1179,10 @@ mod tests {
             fs::create_dir_all(&home).expect("home directory");
 
             let git_repository = Repository::init(&repo).expect("git repository");
+            let mut config = git_repository.config()?;
+            config.set_str("user.name", "Soda Test")?;
+            config.set_str("user.email", "soda-test@example.invalid")?;
+            drop(config);
             fs::write(repo.join("README.md"), "base\n").expect("initial file");
             let mut index = git_repository.index().expect("index");
             index
@@ -1100,14 +1242,14 @@ mod tests {
             })
             .expect("seed registry");
 
-            Self {
+            Ok(Self {
                 root,
                 repo,
                 home,
                 sidequest,
                 name,
                 base,
-            }
+            })
         }
 
         fn set_origin_tip(&self, tip: Oid) {
@@ -1209,8 +1351,8 @@ mod tests {
     }
 
     #[test]
-    fn named_finish_refuses_an_owner_mismatch() {
-        let fixture = Fixture::new("owner");
+    fn named_finish_refuses_an_owner_mismatch() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("owner")?;
         mutate_global_sidequests(&fixture.home, |registry| {
             registry
                 .sidequests
@@ -1237,11 +1379,12 @@ mod tests {
             .expect("registry")
             .sidequests
             .contains_key(&fixture.name));
+        Ok(())
     }
 
     #[test]
-    fn batch_finish_folds_only_the_matching_owner() {
-        let fixture = Fixture::new("batch");
+    fn batch_finish_folds_only_the_matching_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("batch")?;
         let identity = crate::workspace_init::ensure_repo_identity(&fixture.repo)
             .expect("identity")
             .into_inner();
@@ -1264,11 +1407,12 @@ mod tests {
             .expect("registry")
             .sidequests
             .is_empty());
+        Ok(())
     }
 
     #[test]
-    fn stale_finish_fails_before_registry_delete() {
-        let fixture = Fixture::new("stale");
+    fn stale_finish_fails_before_registry_delete() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("stale")?;
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
         fixture.set_origin_tip(origin_tip);
 
@@ -1284,11 +1428,12 @@ mod tests {
             .expect("registry")
             .sidequests
             .contains_key(&fixture.name));
+        Ok(())
     }
 
     #[test]
-    fn published_finish_fails() {
-        let fixture = Fixture::new("published");
+    fn published_finish_fails() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("published")?;
         fixture.set_state("published");
 
         let error = run(
@@ -1300,11 +1445,13 @@ mod tests {
 
         assert!(error.to_string().contains("published"));
         assert!(error.to_string().contains("cannot be finished locally"));
+        Ok(())
     }
 
     #[test]
-    fn ancestor_finish_removes_registry_entry_without_moving_origin_head() {
-        let fixture = Fixture::new("ancestor");
+    fn ancestor_finish_removes_registry_entry_without_moving_origin_head(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("ancestor")?;
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
         fixture.set_origin_tip(origin_tip);
         fixture.set_base_sha(origin_tip);
@@ -1317,21 +1464,23 @@ mod tests {
         )
         .expect("ancestor finish");
 
-        assert_eq!(result["status"], "finished");
-        assert_eq!(result["mergedCommit"], origin_tip.to_string());
+        assert_eq!(result[0]["status"], "finished");
+        assert_eq!(result[0]["commit"], origin_tip.to_string());
+        assert_eq!(result[0]["parents"], json!([]));
         assert_eq!(fixture.origin_head(), before_head);
         assert!(read_global_sidequests(&fixture.home)
             .expect("registry")
             .sidequests
             .is_empty());
         assert!(!fixture.sidequest.exists());
+        Ok(())
     }
 
     #[test]
     fn commit_block_refuses_sidequest_merge_writers_and_preserves_preview(
     ) -> Result<(), Box<dyn std::error::Error>> {
         for operation in ["refresh", "finish"] {
-            let fixture = Fixture::new(operation);
+            let fixture = Fixture::new(operation)?;
             let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
             let stream_tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
             fixture.set_origin_tip(origin_tip);
@@ -1359,7 +1508,7 @@ mod tests {
                     Some(&fixture.repo),
                     &fixture.home,
                 )?;
-                assert_eq!(preview["name"], fixture.name);
+                assert_eq!(preview[0]["name"], fixture.name);
             }
             let mut command = args(operation, &fixture.name);
             if operation == "finish" {
@@ -1397,8 +1546,13 @@ mod tests {
             )
             .required("disable shared commit policy");
             let result = run(&command, Some(&fixture.repo), &fixture.home)?;
+            let result_record = if operation == "finish" {
+                &result[0]
+            } else {
+                &result
+            };
             assert_eq!(
-                result["status"],
+                result_record["status"],
                 if operation == "refresh" {
                     "refreshed"
                 } else {
@@ -1412,7 +1566,7 @@ mod tests {
     #[test]
     fn commit_block_allows_sidequest_noop_and_already_folded_finish(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new("no-commit-policy");
+        let fixture = Fixture::new("no-commit-policy")?;
         crate::config::run_cli(
             &fixture.sidequest,
             &[
@@ -1434,14 +1588,15 @@ mod tests {
             Some(&fixture.repo),
             &fixture.home,
         )?;
-        assert_eq!(finished["mergedCommit"], fixture.base.to_string());
+        assert_eq!(finished[0]["commit"], fixture.base.to_string());
         assert_eq!(fixture.origin_head(), Some(fixture.base.to_string()));
         Ok(())
     }
 
     #[test]
-    fn non_ancestor_finish_creates_ordered_merge_commit_and_removes_registry_entry() {
-        let fixture = Fixture::new("merge");
+    fn non_ancestor_finish_creates_ordered_merge_commit_and_removes_registry_entry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("merge")?;
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
         let stream_tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
         fixture.set_origin_tip(origin_tip);
@@ -1455,9 +1610,12 @@ mod tests {
         )
         .expect("merge finish");
 
-        assert_eq!(result["status"], "finished");
-        let merged = Oid::from_str(result["mergedCommit"].as_str().expect("merged commit"))
-            .expect("merged oid");
+        assert_eq!(result[0]["status"], "finished");
+        let merged = Oid::from_str(
+            result[0]["commit"]
+                .as_str()
+                .ok_or("merged commit is not a string")?,
+        )?;
         let repository = Repository::open(&fixture.repo).expect("open repository");
         let commit = repository.find_commit(merged).expect("merge commit");
         assert_eq!(commit.parent_id(0).expect("first parent"), origin_tip);
@@ -1468,30 +1626,192 @@ mod tests {
             .sidequests
             .is_empty());
         assert!(!fixture.sidequest.exists());
+        Ok(())
+    }
+
+    fn assert_finish_receipt_keys(receipt: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        let mut keys = receipt
+            .as_object()
+            .ok_or("finish receipt is not an object")?
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cleanup",
+                "commit",
+                "finishCheck",
+                "name",
+                "parents",
+                "reason",
+                "receipt",
+                "status",
+            ]
+        );
+
+        let mut finish_check_keys = receipt["finishCheck"]
+            .as_object()
+            .ok_or("finishCheck is not an object")?
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        finish_check_keys.sort_unstable();
+        assert_eq!(finish_check_keys, ["bypassed"]);
+
+        let mut details_keys = receipt["receipt"]
+            .as_object()
+            .ok_or("nested receipt is not an object")?
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        details_keys.sort_unstable();
+        assert_eq!(details_keys, ["mergeCommit", "parents", "reviewCommands"]);
+        Ok(())
     }
 
     #[test]
-    fn finished_default_stream_can_push() {
-        finished_default_stream_can_publish("push", false);
+    fn finish_success_receipt_carries_actual_graph_and_cleanup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("receipt-merge")?;
+        let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
+        let stream_tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
+        fixture.set_origin_tip(origin_tip);
+        fixture.set_base_sha(origin_tip);
+        fixture.set_stream_tip(stream_tip);
+
+        let result = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )
+        .expect("finish with a new merge commit");
+        let receipt = &result[0];
+        assert_finish_receipt_keys(receipt)?;
+        assert_eq!(receipt["status"], "finished");
+        assert_eq!(receipt["cleanup"], "pruned");
+        assert_eq!(receipt["reason"], Value::Null);
+        assert_eq!(receipt["finishCheck"]["bypassed"], false);
+
+        let merged = Oid::from_str(
+            receipt["commit"]
+                .as_str()
+                .ok_or("merge commit is not a string")?,
+        )?;
+        let parents = vec![origin_tip.to_string(), stream_tip.to_string()];
+        let repository = Repository::open(&fixture.repo)?;
+        let commit = repository.find_commit(merged)?;
+        let actual_parents = commit.parent_ids().collect::<Vec<_>>();
+        assert_eq!(actual_parents, [origin_tip, stream_tip]);
+        assert_eq!(receipt["parents"], json!(parents));
+        assert_eq!(receipt["receipt"]["mergeCommit"], merged.to_string());
+        assert_eq!(receipt["receipt"]["parents"], json!(parents));
+        assert_eq!(
+            receipt["receipt"]["reviewCommands"],
+            json!([
+                format!("sd diff -c {merged}"),
+                format!("sd vdiff -c {merged}"),
+                format!("sd sidequest inspect {merged}"),
+            ])
+        );
+
+        let integrated = Fixture::new("receipt-integrated")?;
+        let integrated_tip =
+            child_commit(&integrated.repo, integrated.base, "origin.txt", "origin\n");
+        integrated.set_origin_tip(integrated_tip);
+        integrated.set_base_sha(integrated_tip);
+        let result = run(
+            &args("finish", &integrated.name),
+            Some(&integrated.repo),
+            &integrated.home,
+        )
+        .expect("finish an already-integrated sidequest");
+        let receipt = &result[0];
+        assert_finish_receipt_keys(receipt)?;
+        assert_eq!(receipt["status"], "finished");
+        assert_eq!(receipt["cleanup"], "pruned");
+        assert_eq!(receipt["commit"], integrated_tip.to_string());
+        assert_eq!(receipt["parents"], json!([]));
+        assert_eq!(
+            receipt["receipt"]["mergeCommit"],
+            integrated_tip.to_string()
+        );
+        assert_eq!(receipt["receipt"]["parents"], json!([]));
+        assert_eq!(receipt["finishCheck"]["bypassed"], false);
+
+        let inside = Fixture::new("receipt-orphaned")?;
+        Repository::open(&inside.repo)?
+            .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))?;
+        let result = run(
+            &args("finish", &inside.name),
+            Some(&inside.sidequest),
+            &inside.home,
+        )
+        .expect("finish from inside the sidequest");
+        let receipt = &result[0];
+        assert_finish_receipt_keys(receipt)?;
+        assert_eq!(receipt["status"], "finished");
+        assert_eq!(receipt["cleanup"], "orphaned");
+        assert_eq!(receipt["commit"], inside.base.to_string());
+        assert_eq!(receipt["finishCheck"]["bypassed"], false);
+        Ok(())
     }
 
     #[test]
-    fn finished_default_stream_can_sync() {
-        finished_default_stream_can_publish("sync", false);
+    fn finish_batch_receipts_are_flat_records() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("flat-batch")?;
+        let identity = crate::workspace_init::ensure_repo_identity(&fixture.repo)?.into_inner();
+        let mut entry = read_global_sidequests(&fixture.home)?
+            .sidequests
+            .remove(&fixture.name)
+            .ok_or("fixture sidequest is missing")?;
+        entry.repo_identity = Some(identity);
+        mutate_global_sidequests(&fixture.home, |registry| {
+            registry.sidequests.insert(fixture.name.clone(), entry);
+        })?;
+
+        let result = run(
+            &["finish".to_owned(), "-a".to_owned()],
+            Some(&fixture.repo),
+            &fixture.home,
+        )?;
+        let records = result.as_array().ok_or("batch result is not an array")?;
+        assert_eq!(records.len(), 1);
+        for (index, record) in records.iter().enumerate() {
+            assert!(record.is_object(), "batch record {index} must be an object");
+        }
+        assert_eq!(records[0]["name"], fixture.name);
+        assert_eq!(records[0]["status"], "finished");
+        assert_eq!(records[0]["cleanup"], "pruned");
+        Ok(())
     }
 
     #[test]
-    fn finished_default_stream_can_push_from_inside() {
-        finished_default_stream_can_publish("push", true);
+    fn finished_default_stream_can_push() -> Result<(), Box<dyn std::error::Error>> {
+        finished_default_stream_can_publish("push", false)
     }
 
     #[test]
-    fn finished_default_stream_can_sync_from_inside() {
-        finished_default_stream_can_publish("sync", true);
+    fn finished_default_stream_can_sync() -> Result<(), Box<dyn std::error::Error>> {
+        finished_default_stream_can_publish("sync", false)
     }
 
-    fn finished_default_stream_can_publish(command: &str, from_inside: bool) {
-        let fixture = Fixture::new(&format!("{command}-{from_inside}"));
+    #[test]
+    fn finished_default_stream_can_push_from_inside() -> Result<(), Box<dyn std::error::Error>> {
+        finished_default_stream_can_publish("push", true)
+    }
+
+    #[test]
+    fn finished_default_stream_can_sync_from_inside() -> Result<(), Box<dyn std::error::Error>> {
+        finished_default_stream_can_publish("sync", true)
+    }
+
+    fn finished_default_stream_can_publish(
+        command: &str,
+        from_inside: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new(&format!("{command}-{from_inside}"))?;
         let repository = Repository::open(&fixture.repo).required("open origin");
         repository
             .set_head("refs/heads/main")
@@ -1538,7 +1858,7 @@ mod tests {
             &fixture.home,
         )
         .required("finish into default branch");
-        let merged = Oid::from_str(result["mergedCommit"].as_str().required("merged commit"))
+        let merged = Oid::from_str(result[0]["commit"].as_str().required("merged commit"))
             .required("merged oid");
 
         crate::remote_sync::run(command, &[], &fixture.repo)
@@ -1559,11 +1879,13 @@ mod tests {
                 .required("HEAD name"),
             "refs/heads/main"
         );
+        Ok(())
     }
 
     #[test]
-    fn conflicted_refresh_records_a_continue_transaction() {
-        let fixture = Fixture::new("conflict");
+    fn conflicted_refresh_records_a_continue_transaction() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = Fixture::new("conflict")?;
         crate::workspace_init::initialize(&fixture.repo, "conflict-policy")
             .required("initialize conflict policy workspace");
         let origin_tip = child_commit(&fixture.repo, fixture.base, "README.md", "origin\n");
@@ -1584,14 +1906,14 @@ mod tests {
             &args("refresh", &fixture.name),
             Some(&fixture.repo),
             &fixture.home,
-        )
-        .expect("conflicted refresh");
+        )?;
 
         assert_eq!(result["status"], "conflicted");
         let transaction = walkdir_transaction(&fixture.repo);
         let text = fs::read_to_string(&transaction).expect("transaction text");
         assert!(text.contains("sidequest-refresh"));
         assert!(text.contains(&fixture.name));
+        Ok(())
     }
 
     fn walkdir_transaction(root: &Path) -> PathBuf {
@@ -1616,8 +1938,9 @@ mod tests {
     }
 
     #[test]
-    fn refresh_fast_forwards_sidequest_without_moving_origin_head() {
-        let fixture = Fixture::new("refresh");
+    fn refresh_fast_forwards_sidequest_without_moving_origin_head(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("refresh")?;
         let origin_tip = child_commit(&fixture.repo, fixture.base, "origin.txt", "origin\n");
         fixture.set_origin_tip(origin_tip);
         let before_head = fixture.origin_head();
@@ -1635,8 +1958,7 @@ mod tests {
             &args("refresh", &fixture.name),
             Some(&fixture.repo),
             &fixture.home,
-        )
-        .expect("refresh");
+        )?;
 
         assert_eq!(result["status"], "refreshed");
         assert_eq!(fixture.origin_head(), before_head);
@@ -1659,11 +1981,13 @@ mod tests {
                 .as_deref(),
             Some(origin_tip.to_string().as_str())
         );
+        Ok(())
     }
 
     #[test]
-    fn finish_from_inside_hollows_the_worktree_and_leaves_an_orphaned_entry() {
-        let fixture = Fixture::new("hollow");
+    fn finish_from_inside_hollows_the_worktree_and_leaves_an_orphaned_entry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("hollow")?;
         Repository::open(&fixture.repo)
             .expect("open origin")
             .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
@@ -1673,24 +1997,27 @@ mod tests {
             &args("finish", &fixture.name),
             Some(&fixture.sidequest),
             &fixture.home,
-        )
-        .expect("inside finish");
+        )?;
 
-        assert_eq!(result["status"], "orphaned");
+        assert_eq!(result[0]["status"], "finished");
+        assert_eq!(result[0]["cleanup"], "orphaned");
         let entry = &read_global_sidequests(&fixture.home)
             .expect("registry")
             .sidequests[&fixture.name];
         let merged = fixture.base.to_string();
+        assert_eq!(result[0]["commit"], merged);
         assert_eq!(entry.state, "orphaned");
         assert_eq!(entry.merged_commit.as_deref(), Some(merged.as_str()));
         assert!(fixture.sidequest.join(".git").exists());
         assert!(!fixture.sidequest.join("README.md").exists());
+        Ok(())
     }
 
     #[test]
-    fn finish_recovers_legacy_origin_with_missing_child() {
+    fn finish_recovers_legacy_origin_with_missing_child() -> Result<(), Box<dyn std::error::Error>>
+    {
         let label = uuid::Uuid::new_v4().to_string();
-        let fixture = Fixture::new(&label);
+        let fixture = Fixture::new(&label)?;
         fs::remove_dir_all(&fixture.sidequest).required("remove owned sidequest checkout");
         let root_head = fixture.origin_head();
 
@@ -1701,15 +2028,18 @@ mod tests {
         )
         .required("finish after child checkout removal");
 
-        assert_eq!(result["status"], "finished");
-        assert_eq!(result["mergedCommit"], fixture.base.to_string());
+        assert_eq!(result[0]["status"], "finished");
+        assert_eq!(result[0]["commit"], fixture.base.to_string());
+        assert_eq!(result[0]["parents"], json!([]));
         assert_eq!(fixture.origin_head(), root_head);
+        Ok(())
     }
 
     #[test]
-    fn finish_inside_preserves_already_integrated_origin_checkout() {
+    fn finish_inside_preserves_already_integrated_origin_checkout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let label = uuid::Uuid::new_v4().to_string();
-        let fixture = Fixture::new(&label);
+        let fixture = Fixture::new(&label)?;
         Repository::open(&fixture.repo)
             .required("open origin")
             .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
@@ -1724,17 +2054,21 @@ mod tests {
         )
         .required("finish already-integrated sidequest from inside");
 
-        assert_eq!(result["status"], "orphaned");
-        assert_eq!(result["mergedCommit"], fixture.base.to_string());
+        assert_eq!(result[0]["status"], "finished");
+        assert_eq!(result[0]["cleanup"], "orphaned");
+        assert_eq!(result[0]["commit"], fixture.base.to_string());
+        assert_eq!(result[0]["parents"], json!([]));
         assert_eq!(
             fs::read(root_head_path).required("read raw origin HEAD after finish"),
             root_head
         );
+        Ok(())
     }
 
     #[test]
-    fn finish_refuses_origin_dirt_that_collides_with_the_fold() {
-        let fixture = Fixture::new("overlap");
+    fn finish_refuses_origin_dirt_that_collides_with_the_fold(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("overlap")?;
         let stream_tip = child_commit(&fixture.repo, fixture.base, "shared.txt", "side\n");
         fixture.set_stream_tip(stream_tip);
         fs::write(fixture.repo.join("shared.txt"), "dirty\n").expect("origin dirt");
@@ -1751,11 +2085,12 @@ mod tests {
             .expect("registry")
             .sidequests
             .contains_key(&fixture.name));
+        Ok(())
     }
 
     #[test]
-    fn finish_preview_reports_configured_check() {
-        let fixture = Fixture::new(&uuid::Uuid::new_v4().to_string());
+    fn finish_preview_reports_configured_check() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new(&uuid::Uuid::new_v4().to_string())?;
         fs::create_dir_all(fixture.repo.join(".sd")).required("config directory");
         fs::write(
             fixture.repo.join(".sd").join("config.json"),
@@ -1765,10 +2100,10 @@ mod tests {
         let mut preview = args("finish", &fixture.name);
         preview.push("-n".to_owned());
         let receipt = run(&preview, Some(&fixture.repo), &fixture.home).required("planned finish");
-        assert_eq!(receipt["status"], "planned");
-        assert_eq!(receipt["finishCheck"]["configured"], true);
-        assert_eq!(receipt["finishCheck"]["command"], "cargo test");
-        assert_eq!(receipt["review"]["diffCommand"], "sd diff -s alpha");
+        assert_eq!(receipt[0]["status"], "planned");
+        assert_eq!(receipt[0]["finishCheck"]["configured"], true);
+        assert_eq!(receipt[0]["finishCheck"]["command"], "cargo test");
+        assert_eq!(receipt[0]["review"]["diffCommand"], "sd diff -s alpha");
         assert_eq!(
             read_global_sidequests(&fixture.home)
                 .required("registry")
@@ -1776,15 +2111,17 @@ mod tests {
                 .state,
             "active"
         );
+        Ok(())
     }
 
     #[test]
-    fn finish_refuses_a_configured_check_without_a_child_process() {
-        let fixture = Fixture::new("check");
+    fn finish_check_failure_preserves_active_sidequest_and_force_bypasses_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("check")?;
         fs::create_dir_all(fixture.repo.join(".sd")).expect("config dir");
         fs::write(
             fixture.repo.join(".sd").join("config.json"),
-            r#"{"version":1,"sidequest":{"finishCheck":"cargo test"}}"#,
+            r#"{"version":1,"sidequest":{"finishCheck":"node -e process.exit(29)"}}"#,
         )
         .required("config");
 
@@ -1795,7 +2132,8 @@ mod tests {
         )
         .expect_err("configured check");
 
-        assert!(error.to_string().contains("child process"));
+        assert!(matches!(&error, SidequestFoldError::CheckFailed(_)));
+        assert!(error.to_string().contains("exited with code 29"));
         assert_eq!(
             read_global_sidequests(&fixture.home)
                 .expect("registry")
@@ -1807,10 +2145,32 @@ mod tests {
         let mut forced = args("finish", &fixture.name);
         forced.push("-f".to_owned());
         let result = run(&forced, Some(&fixture.repo), &fixture.home).expect("forced finish");
-        assert_eq!(result["status"], "finished");
-        assert_eq!(
-            result["finishCheck"],
-            "Finish check bypassed because product code cannot launch a child process."
-        );
+        assert_finish_receipt_keys(&result[0])?;
+        assert_eq!(result[0]["status"], "finished");
+        assert_eq!(result[0]["finishCheck"], json!({"bypassed": true}));
+        Ok(())
+    }
+
+    #[test]
+    fn finish_runs_a_successful_configured_check_before_folding(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("check-success")?;
+        fs::create_dir_all(fixture.repo.join(".sd"))?;
+        fs::write(
+            fixture.repo.join(".sd").join("config.json"),
+            r#"{"version":1,"sidequest":{"finishCheck":"node -e 0"}}"#,
+        )
+        .required("config");
+
+        let result = run(
+            &args("finish", &fixture.name),
+            Some(&fixture.repo),
+            &fixture.home,
+        )?;
+
+        assert_finish_receipt_keys(&result[0])?;
+        assert_eq!(result[0]["status"], "finished");
+        assert_eq!(result[0]["finishCheck"], json!({"bypassed": false}));
+        Ok(())
     }
 }

@@ -35,10 +35,11 @@ pub enum ConfigKey {
     JournalUndoMaxBytes,
     JournalUndoMinEntries,
     LifecycleHooksEnabled,
+    DoctorIndexLockStaleHours,
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
@@ -57,6 +58,7 @@ impl ConfigKey {
         Self::JournalUndoMaxBytes,
         Self::JournalUndoMinEntries,
         Self::LifecycleHooksEnabled,
+        Self::DoctorIndexLockStaleHours,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +81,7 @@ impl ConfigKey {
             Self::JournalUndoMaxBytes => "journal.undo.maxBytes",
             Self::JournalUndoMinEntries => "journal.undo.minEntries",
             Self::LifecycleHooksEnabled => "lifecycleHooks.enabled",
+            Self::DoctorIndexLockStaleHours => "doctor.indexLockStaleHours",
         }
     }
 
@@ -261,6 +264,8 @@ pub struct ConfigFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub lifecycle_hooks: Option<LifecycleHooksConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctor: Option<DoctorConfig>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -334,15 +339,19 @@ pub struct GritsConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SidequestConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparse: Option<String>,
-    #[serde(default, rename = "finishCheck")]
+    #[serde(
+        default,
+        rename = "finishCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub finish_check: Option<String>,
 }
 
@@ -377,6 +386,23 @@ pub struct LifecycleHooksConfig {
     pub enabled: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorConfig {
+    #[serde(default, rename = "indexLockStaleHours")]
+    pub index_lock_stale_hours: Option<String>,
+}
+
+pub(crate) fn parse_index_lock_stale_age(value: &str) -> Result<std::time::Duration, &'static str> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|hours| *hours > 0)
+        .and_then(|hours| hours.checked_mul(60 * 60))
+        .map(std::time::Duration::from_secs)
+        .ok_or("must be a positive whole number of hours representable in seconds.")
+}
+
 impl ConfigFile {
     fn value(&self, key: ConfigKey) -> Option<&str> {
         match key {
@@ -408,6 +434,9 @@ impl ConfigFile {
                 self.journal.as_ref()?.undo.as_ref()?.min_entries.as_deref()
             }
             ConfigKey::LifecycleHooksEnabled => self.lifecycle_hooks.as_ref()?.enabled.as_deref(),
+            ConfigKey::DoctorIndexLockStaleHours => {
+                self.doctor.as_ref()?.index_lock_stale_hours.as_deref()
+            }
         }
     }
 }
@@ -693,14 +722,43 @@ impl ConfigResolver {
     }
 
     fn git_value(&self, key: ConfigKey) -> Result<Option<(String, PathBuf)>, ConfigError> {
-        let Some(git_root) = self.git_root.as_deref() else {
-            return Ok(None);
-        };
         let git_key = match key {
             ConfigKey::UserName => "user.name",
             ConfigKey::UserEmail => "user.email",
             ConfigKey::PackClient => "soda.client",
             _ => return Ok(None),
+        };
+        let Some(config) = self.git_config()? else {
+            return Ok(None);
+        };
+        let Ok((value, section)) = config.raw_value_with_section(git_key) else {
+            return Ok(None);
+        };
+        let Some(source_path) = section.meta().path.clone() else {
+            return Err(ConfigError::Git(format!(
+                "Git config value {git_key} has no source path"
+            )));
+        };
+        let value = String::from_utf8_lossy(value.as_ref()).into_owned();
+        if value.trim().is_empty() && !matches!(key, ConfigKey::UserName | ConfigKey::UserEmail) {
+            return Ok(None);
+        }
+        Ok(Some((value, source_path)))
+    }
+
+    pub(crate) fn git_identity_defaults_forbidden(&self) -> Result<bool, ConfigError> {
+        let Some(config) = self.git_config()? else {
+            return Ok(false);
+        };
+        config
+            .boolean("user.useConfigOnly")
+            .map(|value| value.unwrap_or(false))
+            .map_err(|error| ConfigError::Git(format!("invalid user.useConfigOnly: {error}")))
+    }
+
+    fn git_config(&self) -> Result<Option<gix_config::File>, ConfigError> {
+        let Some(git_root) = self.git_root.as_deref() else {
+            return Ok(None);
         };
         let repository = GitRepository::discover(git_root)
             .map_err(|error| ConfigError::Git(error.to_string()))?;
@@ -723,7 +781,7 @@ impl ConfigResolver {
                 gix_config::file::Metadata::from(gix_config::Source::User).at(global_path);
             source_paths.push(metadata);
         }
-        let local_path = git_dir.join("config");
+        let local_path = repository.info().common_git_dir.join("config");
         if local_path.is_file() {
             let metadata =
                 gix_config::file::Metadata::from(gix_config::Source::Local).at(local_path);
@@ -747,25 +805,13 @@ impl ConfigResolver {
         include_options.conditional = conditional;
         let eligible_remote_urls =
             collect_eligible_remote_urls(&source_paths, &self.home_dir, include_options)?;
-        let config = load_git_config_with_includes(
+        load_git_config_with_includes(
             &source_paths,
             &self.home_dir,
             &eligible_remote_urls,
             include_options,
-        )?;
-        let Ok((value, section)) = config.raw_value_with_section(git_key) else {
-            return Ok(None);
-        };
-        let Some(source_path) = section.meta().path.clone() else {
-            return Err(ConfigError::Git(format!(
-                "Git config value {git_key} has no source path"
-            )));
-        };
-        let value = String::from_utf8_lossy(value.as_ref()).into_owned();
-        if value.trim().is_empty() {
-            return Ok(None);
-        }
-        Ok(Some((value, source_path)))
+        )
+        .map(Some)
     }
 }
 
@@ -1488,6 +1534,8 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
         ConfigKey::LifecycleHooksEnabled => Some("true"),
+        // Operator recovery policy, not proof that the lock owner has stopped.
+        ConfigKey::DoctorIndexLockStaleHours => Some("24"),
         ConfigKey::UserEmail
         | ConfigKey::SidequestRoot
         | ConfigKey::SidequestSparse
@@ -1640,9 +1688,23 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                 .as_ref()
                 .and_then(|value| value.enabled.as_deref()),
         ),
+        (
+            ConfigKey::DoctorIndexLockStaleHours,
+            config
+                .doctor
+                .as_ref()
+                .and_then(|value| value.index_lock_stale_hours.as_deref()),
+        ),
     ];
     for (key, value) in fields {
         if let Some(value) = value {
+            if key == ConfigKey::DoctorIndexLockStaleHours {
+                parse_index_lock_stale_age(value).map_err(|message| ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: key.as_str(),
+                    message,
+                })?;
+            }
             if value.trim().is_empty() {
                 return Err(ConfigError::InvalidField {
                     path: path.to_owned(),
@@ -2129,6 +2191,10 @@ fn validate_set(
     key: ConfigKey,
     value: &str,
 ) -> Result<(), ConfigCommandError> {
+    if key == ConfigKey::DoctorIndexLockStaleHours {
+        parse_index_lock_stale_age(value)
+            .map_err(|message| invalid(&format!("config key {key} {message}"), ""))?;
+    }
     if value.trim().is_empty() {
         return Err(invalid(&format!("config key {key} cannot be empty."), ""));
     }
@@ -2176,6 +2242,7 @@ fn list_scope(
             sidequest: None,
             journal: None,
             lifecycle_hooks: None,
+            doctor: None,
         });
     let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
     let commit = get_scope(resolver, scope, ConfigKey::CommitBlocked)?;
@@ -2494,6 +2561,12 @@ fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
                 .get_or_insert_with(LifecycleHooksConfig::default)
                 .enabled = Some(value.to_owned())
         }
+        ConfigKey::DoctorIndexLockStaleHours => {
+            config
+                .doctor
+                .get_or_insert_with(DoctorConfig::default)
+                .index_lock_stale_hours = Some(value.to_owned())
+        }
     }
 }
 
@@ -2544,6 +2617,10 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
             .lifecycle_hooks
             .as_mut()
             .map(|value| value.enabled = None),
+        ConfigKey::DoctorIndexLockStaleHours => config
+            .doctor
+            .as_mut()
+            .map(|value| value.index_lock_stale_hours = None),
     };
     if config.user.as_ref().is_some_and(UserConfig::is_empty) {
         config.user = None;
@@ -2580,6 +2657,13 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
         .is_some_and(LifecycleHooksConfig::is_empty)
     {
         config.lifecycle_hooks = None;
+    }
+    if config
+        .doctor
+        .as_ref()
+        .is_some_and(|value| value.index_lock_stale_hours.is_none())
+    {
+        config.doctor = None;
     }
 }
 
@@ -2622,6 +2706,22 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn index_lock_age_config_parser_checks_hours_and_overflow() {
+        for hours in [1, 24, 48, u64::MAX / 3_600] {
+            assert_eq!(
+                super::parse_index_lock_stale_age(&hours.to_string()).required("valid hours"),
+                std::time::Duration::from_secs(hours * 3_600)
+            );
+        }
+        for value in ["0", "-1", "1.5", "abc", "18446744073709551615"] {
+            assert_eq!(
+                super::parse_index_lock_stale_age(value).required_err("invalid hours"),
+                "must be a positive whole number of hours representable in seconds."
+            );
+        }
+    }
 
     #[test]
     fn legacy_workspace_routing_survives_native_setting_updates() {
@@ -2788,6 +2888,115 @@ pub(crate) mod tests {
             ));
             fs::remove_dir_all(&temporary).required("remove invalid push config fixture");
         }
+    }
+
+    #[test]
+    fn git_identity_defaults_policy_uses_git_boolean_semantics() {
+        let temporary = fixture_root();
+        let root = temporary.join("repo");
+        let repository = git2::Repository::init(&root).required("initialize policy repository");
+        let config_path = repository.path().join("config");
+        let original = fs::read_to_string(&config_path).required("policy fixture config");
+        let resolver =
+            ConfigResolver::new(temporary.join("home"), Some(root.clone()), BTreeMap::new())
+                .with_git_root(Some(root))
+                .with_git_config_paths(
+                    Some(temporary.join("system")),
+                    Some(temporary.join("global")),
+                );
+        let mut observed = Vec::new();
+        for (setting, expected) in [
+            ("", false),
+            ("[user]\nuseConfigOnly\n", true),
+            ("[user]\nuseConfigOnly =\n", false),
+            ("[user]\nuseConfigOnly = yes\n", true),
+            ("[user]\nuseConfigOnly = off\n", false),
+        ] {
+            fs::write(&config_path, format!("{original}{setting}"))
+                .required("write owned policy form");
+            observed.push((
+                setting,
+                expected,
+                resolver.git_identity_defaults_forbidden(),
+            ));
+        }
+        fs::write(
+            &config_path,
+            format!("{original}[user]\nuseConfigOnly = invalid\n"),
+        )
+        .required("write malformed owned policy");
+        let malformed = resolver.git_identity_defaults_forbidden();
+        drop(repository);
+        fs::remove_dir_all(&temporary).required("remove owned policy fixture");
+        for (setting, expected, value) in observed {
+            assert_eq!(
+                value.required("read Git Boolean policy"),
+                expected,
+                "G9_GIT_BOOLEAN_POLICY: {setting:?}"
+            );
+        }
+        assert!(
+            matches!(malformed, Err(ConfigError::Git(_))),
+            "G9_GIT_BOOLEAN_ERROR"
+        );
+    }
+
+    #[test]
+    fn linked_worktree_identity_uses_common_git_config() {
+        let temporary = fixture_root();
+        let root = temporary.join("repo");
+        let linked = temporary.join("linked");
+        let repository = git2::Repository::init(&root).required("initialize identity repository");
+        let mut config = repository.config().required("identity Git config");
+        config
+            .set_str("user.name", "Marcus Markiewicz")
+            .required("Git identity name");
+        config
+            .set_str("user.email", "audit@example.invalid")
+            .required("Git identity email");
+        drop(config);
+        let tree_id = repository
+            .index()
+            .required("identity index")
+            .write_tree()
+            .required("identity tree");
+        let tree = repository
+            .find_tree(tree_id)
+            .required("identity tree object");
+        let signature = git2::Signature::now("Marcus Markiewicz", "audit@example.invalid")
+            .required("identity seed signature");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .required("identity seed");
+        repository
+            .worktree("linked", &linked, None)
+            .required("linked identity worktree");
+        let source = repository.path().join("config");
+        let resolver = ConfigResolver::new(temporary.join("home"), Some(root), BTreeMap::new())
+            .with_git_root(Some(linked));
+        let observed = [ConfigKey::UserName, ConfigKey::UserEmail].map(|key| {
+            resolver
+                .resolve(key)
+                .required("resolve linked identity")
+                .map(|value| {
+                    (
+                        value.value,
+                        value.source == ConfigSource::Git,
+                        value.source_path.as_ref() == Some(&source),
+                    )
+                })
+        });
+        drop(tree);
+        drop(repository);
+        fs::remove_dir_all(&temporary).required("remove linked identity fixture");
+        assert_eq!(
+            observed,
+            [
+                Some(("Marcus Markiewicz".to_owned(), true, true)),
+                Some(("audit@example.invalid".to_owned(), true, true)),
+            ],
+            "G9_LINKED_GIT_IDENTITY"
+        );
     }
 
     #[test]

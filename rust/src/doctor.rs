@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
 use serde_json::{Map, Value};
 
+use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 use crate::interlock;
 use crate::reconcile;
-use crate::sidecar::{self, PendingState};
+use crate::sidecar::{self, PendingState, PENDING_VERSION};
 use crate::undo;
 use crate::workspace::normalize_workspace_path;
 use crate::workspace_init;
@@ -76,13 +77,22 @@ impl Check {
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorError> {
-    let fix = match args {
-        [] => false,
-        [arg] if arg == "fix" => true,
-        _ => return Err(DoctorError::Invalid("usage: sd doctor [fix]".to_owned())),
-    };
+    let (fix, recovery) = parse_doctor_args(args)?;
 
     let mut checks = Vec::new();
+    if let Some((baseline, backup)) = recovery {
+        let recovery_check = match crate::hook_recovery::recover(
+            repo_root,
+            Path::new(&baseline),
+            Path::new(&backup),
+        ) {
+            Ok(receipt) => recovery_success_check(receipt),
+            Err(error) => recovery_failure_check(error, &baseline),
+        };
+        checks.push(recovery_check);
+        return Ok(result_from_checks(checks));
+    }
+
     checks.extend(stream_diagnostics(repo_root, fix));
 
     checks.push(node_check());
@@ -104,14 +114,19 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(stale_opened_check(repo_root, fix));
     checks.push(sidecar_opened_check(repo_root, fix));
     checks.push(missing_workspace_opened_check(repo_root, fix));
+    checks.push(git_index_lock_check(repo_root, fix));
+    checks.push(git_index_check(repo_root, fix));
     checks.push(phantom_dirty_check(repo_root, fix));
     checks.push(case_collision_check(repo_root, fix));
-    checks.push(git_index_check(repo_root, fix));
     checks.push(ignored_opened_check(repo_root, fix));
     checks.push(git_interlock_check(repo_root, fix));
     checks.push(semantic_recovery_check(repo_root, fix));
     checks.push(oversized_publish_range_check(repo_root));
 
+    Ok(result_from_checks(checks))
+}
+
+fn result_from_checks(checks: Vec<Check>) -> DoctorResult {
     let mut data = Vec::new();
     for check in checks {
         let mut records = check.records;
@@ -133,10 +148,111 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     }
 
     let failed = data.iter().any(|entry| entry["ok"] == Value::Bool(false));
-    Ok(DoctorResult {
+    DoctorResult {
         data: Value::Array(data),
         failed,
-    })
+    }
+}
+
+fn parse_doctor_args(args: &[String]) -> Result<(bool, Option<(String, String)>), DoctorError> {
+    if args.is_empty() {
+        return Ok((false, None));
+    }
+    if args == ["fix"] {
+        return Ok((true, None));
+    }
+    if args.first().map(String::as_str) != Some("fix") {
+        return Err(DoctorError::Invalid(
+            "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]".to_owned(),
+        ));
+    }
+    let mut baseline = None;
+    let mut backup = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        index += 1;
+        let Some(value) = args.get(index).filter(|value| !value.is_empty()) else {
+            return Err(DoctorError::Invalid(
+                "doctor fix -p and -o each require a path".to_owned(),
+            ));
+        };
+        match flag {
+            "-p" if baseline.is_none() => baseline = Some(value.clone()),
+            "-o" if backup.is_none() => backup = Some(value.clone()),
+            _ => {
+                return Err(DoctorError::Invalid(
+                    "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]"
+                        .to_owned(),
+                ))
+            }
+        }
+        index += 1;
+    }
+    match (baseline, backup) {
+        (None, None) => Ok((true, None)),
+        (Some(baseline), Some(backup)) => Ok((true, Some((baseline, backup)))),
+        _ => Err(DoctorError::Invalid(
+            "doctor fix requires -p <user-hook-directory> and -o <external-backup> together"
+                .to_owned(),
+        )),
+    }
+}
+
+fn recovery_success_check(receipt: crate::hook_recovery::RecoveryReceipt) -> Check {
+    let mut record = fixed_record(
+        "git-interlock",
+        Some("git-interlock-provenance"),
+        "verified an external hook-state backup and repaired managed hooks using the explicit fresh baseline",
+        "repaired",
+        Some(&receipt.backup),
+        "repaired",
+    );
+    record["action"] = Value::String("repaired".to_owned());
+    record["baseline"] = Value::String(receipt.baseline.to_string_lossy().into_owned());
+    record["backup"] = Value::String(receipt.backup.to_string_lossy().into_owned());
+    record["worktrees"] = recovery_worktrees(&receipt.worktrees);
+    record["protected"] = Value::Bool(true);
+    record["verified"] = Value::Bool(true);
+    Check {
+        name: "git-interlock",
+        ok: true,
+        detail: "fresh baseline recovery is backed up and verified".to_owned(),
+        hint: None,
+        records: vec![record],
+    }
+}
+
+fn recovery_failure_check(error: crate::hook_recovery::RecoveryError, baseline: &str) -> Check {
+    let mut record = record(
+        "issue",
+        "git-interlock",
+        false,
+        Some("git-interlock-recovery"),
+        &error.detail,
+        "inspect the reported paths and remaining native hook recovery steps",
+        error.backup.as_deref(),
+    );
+    record["baseline"] = Value::String(baseline.to_owned());
+    if let Some(backup) = error.backup {
+        record["backup"] = Value::String(backup.to_string_lossy().into_owned());
+    }
+    record["worktrees"] = recovery_worktrees(&error.worktrees);
+    Check {
+        name: "git-interlock",
+        ok: false,
+        detail: error.detail,
+        hint: Some(
+            "inspect the reported paths and remaining native hook recovery steps".to_owned(),
+        ),
+        records: vec![record],
+    }
+}
+
+fn recovery_worktrees(worktrees: &[crate::hook_recovery::AffectedWorktree]) -> Value {
+    Value::Array(worktrees.iter().map(|worktree| {
+        serde_json::json!({"repoRoot": worktree.repo_root.to_string_lossy(), "worktree": worktree.worktree})
+    }).collect())
 }
 
 fn record(
@@ -547,6 +663,7 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "git-hooks",
         "git-hooks-trusted",
         "git-hooks-meta.json",
+        "vdiff",
         "resolution-cache.json",
         "unsubmit-guard",
     ]
@@ -907,7 +1024,7 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
             }
             inspect_version_file(
                 &path.join("pending.json"),
-                2,
+                PENDING_VERSION.into(),
                 "pending-state",
                 &mut problems,
             );
@@ -965,7 +1082,13 @@ fn inspect_version_file(
             return;
         }
     };
-    if value.get("version").and_then(Value::as_u64) != Some(expected) {
+    let found = value.get("version").and_then(Value::as_u64);
+    let supported = if kind == "pending-state" {
+        matches!(found, Some(1 | 2 | 3))
+    } else {
+        found == Some(expected)
+    };
+    if !supported {
         problems.push((
             kind.to_owned(),
             path.to_path_buf(),
@@ -995,7 +1118,10 @@ fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
     match meta.as_ref() {
         None => issues.push("repo metadata file is missing".to_owned()),
         Some(meta) => {
-            if meta.repo_path != repo_root.to_string_lossy() {
+            if !interlock::paths_equal(
+                &interlock::normalize_path(Path::new(&meta.repo_path)),
+                &interlock::normalize_path(repo_root),
+            ) {
                 issues.push(format!(
                     "repo meta repoPath {} does not match current repo root {}",
                     meta.repo_path,
@@ -2037,6 +2163,135 @@ fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
     }
 }
 
+fn index_lock_is_stale(modified: SystemTime, now: SystemTime, stale_age: Duration) -> bool {
+    now.duration_since(modified)
+        .is_ok_and(|age| age >= stale_age)
+}
+
+fn git_index_lock_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => return Check::ok("git-index-lock", "not in a repo; skipped"),
+    };
+    let lock_path = context.repository.info().git_dir.join("index.lock");
+    let metadata = match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Check::ok("git-index-lock", "no index lock");
+        }
+        Err(error) => return error_check("git-index-lock", error),
+    };
+    if !metadata.is_file() {
+        return Check::issue(
+            "git-index-lock",
+            "index lock is not a regular file",
+            "inspect the index lock manually",
+            record(
+                "issue",
+                "git-index-lock",
+                false,
+                Some("unsupported-index-lock"),
+                "index lock is not a regular file; retained",
+                "inspect the index lock manually",
+                Some(&lock_path),
+            ),
+        );
+    }
+    let modified = match metadata.modified() {
+        Ok(modified) => modified,
+        Err(error) => return error_check("git-index-lock", error),
+    };
+    let stale_age = (|| -> Result<Duration, String> {
+        let resolver = ConfigResolver::from_platform(Some(repo_root.to_owned()), BTreeMap::new())
+            .map_err(|error| error.to_string())?;
+        let configured = resolver
+            .resolve(ConfigKey::DoctorIndexLockStaleHours)
+            .map_err(|error| error.to_string())?
+            .ok_or("doctor.indexLockStaleHours has no effective value")?;
+        parse_index_lock_stale_age(&configured.value)
+            .map_err(|message| format!("doctor.indexLockStaleHours {message}"))
+    })();
+    let stale_age = match stale_age {
+        Ok(age) => age,
+        Err(error) => return error_check("git-index-lock", error),
+    };
+    let hours = stale_age.as_secs() / (60 * 60);
+    let stale = index_lock_is_stale(modified, SystemTime::now(), stale_age);
+    if stale && fix {
+        let remove = (|| -> Result<(), String> {
+            let current = fs::symlink_metadata(&lock_path).map_err(|error| error.to_string())?;
+            let current_modified = current.modified().map_err(|error| error.to_string())?;
+            if !current.is_file()
+                || current.len() != metadata.len()
+                || current_modified != modified
+                || !index_lock_is_stale(current_modified, SystemTime::now(), stale_age)
+            {
+                return Err("index lock changed during inspection; retained".to_owned());
+            }
+            fs::remove_file(&lock_path).map_err(|error| error.to_string())
+        })();
+        return match remove {
+            Ok(()) => Check {
+                name: "git-index-lock",
+                ok: true,
+                detail: format!("removed index lock at least {hours}h old"),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-index-lock",
+                    Some("stale-index-lock"),
+                    &format!("removed index lock at least {hours}h since its last write"),
+                    "removed",
+                    Some(&lock_path),
+                    "removed",
+                )],
+            },
+            Err(error) => Check::issue(
+                "git-index-lock",
+                &error,
+                "inspect the index lock manually",
+                record(
+                    "issue",
+                    "git-index-lock",
+                    false,
+                    Some("inspection-error"),
+                    &error,
+                    "inspect the index lock manually",
+                    Some(&lock_path),
+                ),
+            ),
+        };
+    }
+    let (kind, detail, action) = if stale {
+        (
+            "stale-index-lock",
+            format!("index lock is at least {hours}h old"),
+            "run `sd doctor fix` to remove the old index lock",
+        )
+    } else {
+        (
+            "index-lock",
+            format!(
+                "index lock is less than {hours}h old or has a future last-write time; retained"
+            ),
+            "wait for the index writer to finish or inspect the lock manually",
+        )
+    };
+    Check::issue(
+        "git-index-lock",
+        &detail,
+        action,
+        record(
+            "issue",
+            "git-index-lock",
+            false,
+            Some(kind),
+            &detail,
+            action,
+            Some(&lock_path),
+        ),
+    )
+}
+
 fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) => context,
@@ -2047,7 +2302,81 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         return Check::ok("git-index", "no git index; skipped");
     }
     if context.repository.list_index_entries().is_ok() {
-        return Check::ok("git-index", "git index is readable");
+        let issues = match context.repository.staged_index_issues() {
+            Ok(issues) => issues,
+            Err(error) => return error_check("git-index-staged", error),
+        };
+        if issues.is_empty() {
+            return Check::ok("git-index", "git index is readable");
+        }
+        if fix {
+            let paths = issues
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>();
+            let backup = match context.repository.unstage_index_paths(&paths) {
+                Ok(backup) => backup,
+                Err(error) => return error_check("git-index-staged", error),
+            };
+            let remaining = match crate::git_engine::GitRepository::discover(repo_root)
+                .and_then(|repository| repository.staged_index_issues())
+            {
+                Ok(remaining) => remaining,
+                Err(error) => {
+                    return error_check(
+                        "git-index-staged",
+                        format!("{error}; original index backup: {}", backup.display()),
+                    )
+                }
+            };
+            if !remaining.is_empty() {
+                return error_check(
+                    "git-index-staged",
+                    format!(
+                        "staged index paths remain after repair; original index backup: {}",
+                        backup.display()
+                    ),
+                );
+            }
+            return Check {
+                name: "git-index-staged",
+                ok: true,
+                detail: format!("unstaged {} path(s) without changing worktree files", issues.len()),
+                hint: None,
+                records: issues.into_iter().map(|(path, issue)| {
+                    let mut record = fixed_record(
+                        "git-index-staged",
+                        Some(issue),
+                        "unstaged index content without changing worktree files; original index saved in backupPath",
+                        "unstaged",
+                        Some(&repo_root.join(&path)),
+                        "unstaged",
+                    );
+                    record["backupPath"] = Value::String(backup.to_string_lossy().into_owned());
+                    record
+                }).collect(),
+            };
+        }
+        return Check {
+            name: "git-index-staged",
+            ok: false,
+            detail: format!("{} path(s) have staged or conflicted index content", issues.len()),
+            hint: None,
+            records: issues
+                .into_iter()
+                .map(|(path, issue)| {
+                    record(
+                        "issue",
+                        "git-index-staged",
+                        false,
+                        Some(issue),
+                        &crate::git_engine::staged_index_detail(&path, issue),
+                        "run `sd doctor fix` to back up the index and unstage this path without changing worktree files",
+                        Some(&repo_root.join(&path)),
+                    )
+                })
+                .collect(),
+        };
     }
     if !fix {
         return Check::issue(
@@ -2187,6 +2516,25 @@ fn git_interlock_check(repo_root: &Path, fix: bool) -> Check {
         Ok(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
+    match crate::hook_recovery::diagnose(repo_root) {
+        Ok(diagnosis) => {
+            if let Some(detail) = diagnosis.issue {
+                let hint = "restore the original provenance, or run `sd doctor fix -p <user-hook-directory> -o <new-external-backup>` to capture an explicit fresh baseline";
+                let mut issue = record(
+                    "issue",
+                    "git-interlock",
+                    false,
+                    Some("git-interlock-provenance"),
+                    &detail,
+                    hint,
+                    None,
+                );
+                issue["worktrees"] = recovery_worktrees(&diagnosis.worktrees);
+                return Check::issue("git-interlock", detail, hint, issue);
+            }
+        }
+        Err(error) => return error_check("git-interlock", error),
+    }
     let inspection = match interlock::inspect_git_interlock(repo_root) {
         Ok(inspection) => inspection,
         Err(error) => return error_check("git-interlock", error),
@@ -2311,6 +2659,30 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_TEST_REPO: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn index_lock_age_policy_includes_the_exact_configured_boundary() {
+        let now = UNIX_EPOCH + Duration::from_secs(200_000);
+        for seconds in [3_600, 86_400, 172_800] {
+            let boundary = Duration::from_secs(seconds);
+            assert!(index_lock_is_stale(now - boundary, now, boundary));
+            assert!(index_lock_is_stale(
+                now - Duration::from_secs(seconds + 1),
+                now,
+                boundary
+            ));
+            assert!(!index_lock_is_stale(
+                now - Duration::from_secs(seconds - 1),
+                now,
+                boundary
+            ));
+            assert!(!index_lock_is_stale(
+                now + Duration::from_secs(1),
+                now,
+                boundary
+            ));
+        }
+    }
 
     fn test_repo(label: &str) -> PathBuf {
         let id = NEXT_TEST_REPO.fetch_add(1, Ordering::Relaxed);

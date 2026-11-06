@@ -60,6 +60,44 @@ rule is in §11.
 
 ## 2. One chokepoint, no exceptions
 
+Remote success records are command-specific. Fetch-only `sd pull -e` reports
+`status`, `remote`, `upstream`, `fetched`, `behind`, `worktreeUpdated: false`,
+and `published: false`. A missing remote branch has `fetched: null` and
+`status: "up-to-date"`. If no remote is configured, the record omits `fetched`.
+A default-stream fast-forward reports `status`, `branch`, `remote`, `upstream`,
+`commit`, `worktree`, `attempts`, `unioned`, and `combined`. The native
+single-CAS/checkout path reports one attempt and zero merge-plan path counts.
+A successful named-stream publication reports `status`, `stream`, `branch`,
+`remote`, `upstream`, and `commit`. These shapes do not depend on the transport.
+
+Mutating commands back up and unstage index changes. Conflict-input reads and
+recovery validation happen before clearing index data needed by the command.
+Commands also clear any staging produced by their own work.
+Read-only commands preserve it and warn on stderr only. Warnings and automatic
+unstaging backup paths do not add JSON fields. `status` retains its existing
+`diagnostics: string[]` staged-path guidance. Doctor emits flat issue
+records with `name: "git-index-staged"`, `ok: false`, an absolute `path`,
+`issueKind` (`staged`, `staged-and-worktree`, `staged-delete`,
+`staged-typechange`, or `conflicted`), and an `action` to run `sd doctor fix`.
+Plain doctor preserves staging. `sd doctor fix` saves the original index to
+`backupPath`, restores the reported paths' index entries to HEAD, and keeps
+worktree files unchanged. Successful repairs use `recordType: "fix"`,
+`ok: true`, and `fixStatus: "unstaged"`. Staged additions become untracked.
+In a repository without a commit, repaired entries are removed from the index.
+Conflicted index stages are cleared, but worktree conflict markers remain.
+The backup is an exact index snapshot stored in the worktree's Git directory.
+Repair errors remain issues and cause a nonzero exit.
+
+Doctor reports the current worktree's Git `index.lock` using
+`name: "git-index-lock"` and an absolute `path`. A regular lock whose last-write
+age meets `doctor.indexLockStaleHours` (default: 24 hours) has
+`issueKind: "stale-index-lock"`. The detail includes the effective age boundary.
+`sd doctor fix` removes it before index repair and emits
+`recordType: "fix"`, `ok: true`, and `fixStatus: "removed"`.
+Fresh or future-dated locks use `issueKind: "index-lock"` and remain issues.
+Nonregular entries use `unsupported-index-lock`; inspection or removal failures
+remain issues. Age is a recovery policy, not a claim of abandoned ownership.
+
 There is exactly one place that builds each envelope. All command output routes
 through `src/formatters/index.ts`:
 
@@ -135,8 +173,11 @@ Examples in-tree:
 the detached worker is ready and emits one record with `url`, `window`,
 `sessionId`, `workerPid`, `logPath`, and `sessionPath`. It does not emit
 `recordCount` in live worker mode because the worker computes and serves diff
-data lazily through the browser endpoints. Static `-o` and captured input
-modes may still report `recordCount` because they already have the bundle.
+data lazily through the browser endpoints. Captured input modes may still report
+`recordCount` because they already have the bundle. Static HTML export with
+`sd vdiff -o <file>` is retired as an approved compatibility departure from the
+immutable reference, not a parity claim; migrate to captured `sd diff` JSON
+with `sd vdiff -p <file>` or `-i`, or open a DPK input directly in the viewer.
 
 A flat `ResultSet` (one record per row) renders to the **List** shape and is the
 right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**

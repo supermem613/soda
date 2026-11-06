@@ -31,6 +31,19 @@ Native start records the child worktree's active stream before it reports
 success. Its detached HEAD is intentional: `sd submit` advances the registered
 named stream, not the origin branch.
 
+Fold and refresh commits use the resolved `user.name` and `user.email`
+for both author and committer. Workspace values take precedence over profile
+values, then Git configuration. Both operations use the origin's shared
+workspace configuration, including refresh completed with `sd continue`.
+Missing values use native Git-compatible account
+defaults, including the standard Git `EMAIL` fallback and a qualified account
+or host domain. If a valid default cannot be obtained, the command reports an
+error instead of writing a synthetic `soda@localhost` identity.
+An explicitly empty Git `user.email` is retained as an empty author and
+committer email, as Git permits. It is not a missing value.
+An explicitly empty Git `user.name` is invalid. Git `user.useConfigOnly`
+prevents account defaults when a required identity value is missing.
+
 For an older child that reports `default` despite belonging to a registered
 named sidequest, first verify the registered stream and that its tip equals
 the child's HEAD. With a build that supports same-tip preservation, run
@@ -192,6 +205,14 @@ object store and `.sd/` state, but the worktree starts as a sparse checkout
 that excludes unrelated tracked files. Invalid sparse paths are rejected before
 the sidequest is registered, so a failed sparse start does not leave an active
 sidequest entry.
+Nested directories such as `src/cli` retain cone semantics: files in the
+repository root and ancestor directories remain materialized, selected
+directories include their descendants, and sibling subtrees have skip-worktree
+index entries. The public native and frozen controls compare these bytes,
+patterns and flags, then read committed selected content with `sd print`.
+This uses an ordinary index, not the unsupported sparse-directory index format.
+Both runtimes currently report absent skipped files as pending deletes in
+`sd opened`; that shared discovery limitation is not selected-only correctness.
 
 Set `sidequest.sparse` to make sparse sidequests the default for a repo:
 
@@ -255,13 +276,13 @@ current HEAD. The operator cookbook lives in
 `sd recovery import -i <file>` to restore one, then run `sd recovery scan`
 or `sd doctor` to confirm the workspace state.
 
-### Staged index data blocks recovery and refresh
+### Staged index recovery
 
 An unsubmit preview is read-only and may report `previewBlockers`. When the
-blocker is index-only staged data, that data is preserved; recovery does not
-proceed by clearing it. Preview success does not make the sidequest ready for
-mutation: sidequest recovery and sidequest refresh remain blocked until the
-staged-data blocker is resolved, and actual unsubmit remains blocked.
+blocker is index-only staged data, preview preserves it and warns on stderr.
+Actual mutating commands save an exact index backup and unstage all paths
+without changing worktree bytes. Preview success does not waive the remaining
+sidequest recovery, refresh or unsubmit preconditions.
 
 ---
 
@@ -298,6 +319,12 @@ The outcome is reported on the start record as `bootstrapStatus`
 and any `bootstrapHint` or `bootstrapNodeWarning`, and is persisted on the
 sidequest entry so a failed or interrupted install stays visible.
 
+Native `sd` reports `base`, `originStream`, `status: "started"`,
+`bootstrapStatus`, and `bootstrapReason` on the start record. These response
+fields do not change the registry's lifecycle states. Native setup runs in the
+registered child worktree, inherits the caller's environment, and never rolls
+back the worktree or registry after a setup failure.
+
 **Contract, stated honestly:**
 
 - It **installs only**; soda does not run a build. Run your build/test the normal
@@ -306,6 +333,9 @@ sidequest entry so a failed or interrupted install stays visible.
 - It is **best-effort**. A failed or timed-out install **never** rolls back the
   sidequest — the worktree stays and the failure is reported so you can rerun the
   install manually.
+- Setup has a 10-minute deadline and captures at most 256 MiB of combined
+  stdout/stderr. A timeout or output overflow is reported as failed bootstrap;
+  owned descendants are terminated before the command returns.
 - Installing populates `node_modules/.bin`, so `npm run lint` / `npm test` work.
   A bare `oxlint` on your shell `PATH` still needs the package runner.
 - Install runs the project's `postinstall` scripts, i.e. repo code. This is fine
@@ -394,6 +424,9 @@ The sidequest directory is `<root>/<name>`, where `<root>` is, in precedence ord
 1. the `-r <dir>` flag on `sd sidequest start`;
 2. the `sidequest.root` config key (see [`CONFIG.md`](./CONFIG.md));
 3. the global default `~/.sd/sidequests/<name>`.
+
+Native `sd` resolves a relative `-r` from the discovered origin worktree root,
+including when start runs from a subdirectory.
 
 The default is the global sidequests root, a sibling of the global registry, so a
 sidequest is never a checkout nested inside the main worktree and every repo's
@@ -553,11 +586,10 @@ finish refuses instead of selecting another checkout.
   to preserve unrelated changes.
 - `-n` reports the plan without mutating. A stale plan says to refresh
   before finishing. The plan also reports the resolved `finishCheck` gate
-  (`configured`, `mode`, `command`, `cwd`). Native preview also reports
-  `processSupported: false` and whether the check requires a process. It does not
+  (`configured`, `mode`, `command`, `cwd`). It does not
   run the check, refresh a stale batch, or change files, refs, indexes, or
   registry state. Named and batch previews include review commands and a `next`
-  argument array.
+  array of command strings.
 - Bare finish refuses stale sidequests before writing to the origin. This is the
   main safety rule: upfront conflicts belong in the sidequest via
   `sd sidequest refresh`, not in the origin checkout.
@@ -577,11 +609,20 @@ finish refuses instead of selecting another checkout.
 - A conflicted finish is still represented as a transaction and `sd continue`
   runs the same prune path after resolution. In the normal user flow, however,
   stale content conflicts should be found during refresh first.
-- Every finish returns a **cleanup receipt**: `pruned` (the worktree directory
-  was removed), `orphaned` (the fold is committed but the directory could not be
-  removed yet, so it is reclaimed later), or `finishing` (the stream advanced
-  during finish, so retry). Finishing from inside always reports `orphaned`,
-  because a process cannot delete the directory it is standing in.
+- Every native finish returns an array of records: a named finish or preview
+  contains one record, while batch finish returns its ordered per-sidequest
+  records directly (not nested arrays). Successful finish records always use
+  `status: "finished"`; the separate `cleanup` field is `pruned` when the
+  worktree directory was removed or `orphaned` when cleanup could not remove it
+  yet. Finishing from inside always reports `orphaned`, because a process cannot
+  delete the directory it is standing in. `commit` names the new fold commit,
+  or the current origin commit when the sidequest is already integrated. For a
+  new fold, `parents` lists the origin tip followed by the sidequest tip. An
+  already-integrated result has empty `parents`. The nested `receipt` mirrors
+  those values as `mergeCommit` and `parents`, and includes `reviewCommands`
+  targeting that commit. `finishCheck.bypassed` is always a boolean. With a
+  configured process-requiring check, native execution remains unsupported;
+  `-f` records a bypass and never represents the check as passed.
 
 ### Finishing many at once: `-o` and `-a`
 
@@ -620,13 +661,19 @@ sd config unset sidequest.finishCheck   # back to off
 
 ### Native check boundary
 
-The native core cannot launch finish-check child processes. If a configured
-check requires a process, finish reports an error. Run `cargo xtask ci` manually
-before a fold and record that result separately. An explicit `-f` bypass is
-audited; it is not proof that a check passed.
+The native core runs the configured command in the registered sidequest
+worktree before folding. `auto` selects the detected package manager's real
+`scripts.test` command and skips when no real script exists. An explicit
+command is tokenized on ECMAScript whitespace. Preview resolves this plan
+without executing it. A failed check returns command, exit/timeout state,
+duration, and trimmed output tails while retaining the active worktree and
+registry entry; the origin and fold metadata remain untouched.
 
-The historical TypeScript performance-gate runner is not shipped in this
-workspace.
+Checks have a 10-minute deadline, except `npm run ci` and `npm run perf-gate`,
+which have 30 minutes. Captured stdout/stderr is bounded to 256 MiB. A check
+failure includes the last 4,000 UTF-16 units of each nonempty trimmed output
+tail. `-f` skips execution and records the bypass; it is not proof of a passing
+check.
 
 Where and when the check runs:
 

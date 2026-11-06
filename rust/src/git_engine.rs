@@ -5,13 +5,19 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use crate::checkout_form::{convert_checkout_form, CheckoutFormError, CheckoutFormPolicy};
+#[path = "ssh_transport.rs"]
+mod ssh_transport;
+
+use crate::checkout_form::{
+    convert_checkout_form, CheckoutEncoding, CheckoutFormEol, CheckoutFormError, CheckoutFormPolicy,
+};
 use git2::{
     build::CheckoutBuilder, AttrCheckFlags, AttrValue, Cred, CredentialType, DiffOptions,
     Direction, ErrorCode, FetchOptions, MergeOptions, ObjectFormat as LibgitObjectFormat, Oid,
     PushOptions, Reference, RemoteCallbacks, Repository, RepositoryState as LibgitRepositoryState,
     ResetType, Signature, Sort, Status as LibgitStatus, StatusOptions, Time,
 };
+use gix_config::AsBStr;
 
 pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
     let url = url?.trim();
@@ -127,6 +133,42 @@ pub struct WorktreeEntry {
     pub ignored: bool,
 }
 
+pub(crate) fn staged_index_issue(status: LibgitStatus) -> Option<&'static str> {
+    if status.contains(LibgitStatus::CONFLICTED) {
+        return Some("conflicted");
+    }
+    if !status.intersects(
+        LibgitStatus::INDEX_NEW
+            | LibgitStatus::INDEX_MODIFIED
+            | LibgitStatus::INDEX_DELETED
+            | LibgitStatus::INDEX_RENAMED
+            | LibgitStatus::INDEX_TYPECHANGE,
+    ) {
+        return None;
+    }
+    // Status deltas describe staging, not permission to discard an index snapshot.
+    if status.intersects(LibgitStatus::INDEX_TYPECHANGE | LibgitStatus::WT_TYPECHANGE) {
+        Some("staged-typechange")
+    } else if status.contains(LibgitStatus::INDEX_DELETED) {
+        Some("staged-delete")
+    } else if status.intersects(
+        LibgitStatus::WT_NEW
+            | LibgitStatus::WT_MODIFIED
+            | LibgitStatus::WT_DELETED
+            | LibgitStatus::WT_RENAMED,
+    ) {
+        Some("staged-and-worktree")
+    } else {
+        Some("staged")
+    }
+}
+
+pub(crate) fn staged_index_detail(path: &str, issue: &str) -> String {
+    format!(
+        "{path}: Git index state is {issue}. Run 'sd doctor fix' to back up the index and unstage this path without changing worktree files."
+    )
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitWorktreeInfo {
     pub path: PathBuf,
@@ -180,6 +222,30 @@ pub struct GitCommit {
     pub summary: String,
     pub author: GitSignature,
     pub committer: GitSignature,
+}
+
+#[derive(Debug)]
+pub(crate) struct GitFileHistoryRevision {
+    pub commit: GitCommit,
+    pub diff: String,
+}
+
+#[derive(Clone)]
+struct FileHistorySelection {
+    path: String,
+    ranges: Option<Vec<std::ops::Range<usize>>>,
+}
+
+struct FileHistoryParent {
+    oid: Option<Oid>,
+    selections: Vec<FileHistorySelection>,
+    changed: bool,
+    patches: Vec<String>,
+}
+
+struct FileHistoryHunk {
+    old: std::ops::Range<usize>,
+    new: std::ops::Range<usize>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -283,12 +349,14 @@ pub enum ObjectFormat {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GitAuthenticationError {
     Provider,
+    SshProvider,
 }
 
 impl fmt::Display for GitAuthenticationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Provider => write!(formatter, "credential provider rejected the request"),
+            Self::SshProvider => write!(formatter, "SSH authentication credentials were rejected"),
         }
     }
 }
@@ -308,6 +376,9 @@ pub enum GitCredential {
         public_key: Option<PathBuf>,
         private_key: PathBuf,
         passphrase: Option<String>,
+    },
+    SshAgent {
+        username: String,
     },
 }
 
@@ -341,12 +412,17 @@ impl fmt::Debug for GitCredential {
                 .field("private_key", private_key)
                 .field("passphrase", &"<redacted>")
                 .finish(),
+            Self::SshAgent { username } => formatter
+                .debug_struct("SshAgent")
+                .field("username", username)
+                .finish(),
         }
     }
 }
 
 pub struct GitCredentialProvider {
     callback: Box<GitCredentialCallback>,
+    ssh_transport: Option<ssh_transport::SshTransport>,
 }
 
 impl GitCredentialProvider {
@@ -361,6 +437,7 @@ impl GitCredentialProvider {
     {
         Self {
             callback: Box::new(callback),
+            ssh_transport: None,
         }
     }
 
@@ -380,9 +457,13 @@ impl GitCredentialProvider {
         username: Option<&str>,
         allowed_types: CredentialType,
     ) -> Result<GitCredential, GitErrorDetails> {
-        (self.callback)(url, username, allowed_types).map_err(|_| GitErrorDetails {
-            code: "CredentialProvider".to_owned(),
-            message: "credential provider rejected the request".to_owned(),
+        (self.callback)(url, username, allowed_types).map_err(|error| GitErrorDetails {
+            code: match error {
+                GitAuthenticationError::Provider => "CredentialProvider",
+                GitAuthenticationError::SshProvider => "SshCredentialProvider",
+            }
+            .to_owned(),
+            message: error.to_string(),
         })
     }
 }
@@ -411,6 +492,7 @@ impl GitCredential {
                 private_key,
                 passphrase.as_deref(),
             ),
+            Self::SshAgent { username } => Cred::ssh_key_from_agent(username),
         };
         result.map_err(|_| GitErrorDetails {
             code: "CredentialConstruction".to_owned(),
@@ -611,6 +693,264 @@ pub struct GitRepository {
     info: RepositoryInfo,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum CheckoutSelection {
+    Selected,
+    NotSelected,
+}
+
+struct CheckoutConversion {
+    ident: bool,
+    eol: gix_filter::eol::AttributesDigest,
+    eol_config: gix_filter::eol::Configuration,
+    encoding: Option<CheckoutEncoding>,
+    driver: Option<crate::checkout_filter::Driver>,
+}
+
+struct CheckoutLeaf {
+    entry: git2::IndexEntry,
+    path: PathBuf,
+    conversion: Option<CheckoutConversion>,
+}
+
+fn materialization_options(path: &Path) -> CheckoutBuilder<'_> {
+    let mut options = CheckoutBuilder::new();
+    options
+        .force()
+        .disable_filters(true)
+        .update_index(false)
+        .refresh(false)
+        .disable_pathspec_match(true)
+        .path(path);
+    options
+}
+
+fn materialization_selection(
+    repository: &Repository,
+    target: &mut git2::Index,
+    path: &Path,
+) -> Result<CheckoutSelection, GitRepositoryError> {
+    let mut selection = CheckoutSelection::NotSelected;
+    let mut options = materialization_options(path);
+    options
+        .notify_on(git2::CheckoutNotificationType::UPDATED)
+        .notify(|_, _, _, _, _| {
+            selection = CheckoutSelection::Selected;
+            false
+        });
+    repository
+        .checkout_index(Some(target), Some(&mut options))
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+    drop(options);
+    // git2 maps positive callback cancellation to Ok, not checkout completion.
+    Ok(selection)
+}
+
+fn materialization_batch_selection(
+    repository: &Repository,
+    target: &mut git2::Index,
+    scope: &Path,
+) -> Result<BTreeSet<PathBuf>, GitRepositoryError> {
+    let mut selected = BTreeSet::new();
+    let mut missing_path = false;
+    let mut options = CheckoutBuilder::new();
+    options
+        .force()
+        .disable_filters(true)
+        .update_index(false)
+        .refresh(false)
+        .disable_pathspec_match(true)
+        .dry_run_with_notifications();
+    let mut has_paths = false;
+    for entry in target.iter() {
+        let path = materialization_path(&entry)?;
+        if path.starts_with(scope) {
+            options.path(path);
+            has_paths = true;
+        }
+    }
+    if !has_paths {
+        return Ok(selected);
+    }
+    options
+        .notify_on(git2::CheckoutNotificationType::UPDATED)
+        .notify(|_, path, _, _, _| match path {
+            Some(path) => {
+                selected.insert(path.to_path_buf());
+                true
+            }
+            None => {
+                missing_path = true;
+                false
+            }
+        });
+    repository
+        .checkout_index(Some(target), Some(&mut options))
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+    drop(options);
+    if missing_path {
+        return Err(index_input_error(
+            "native checkout notification has no path",
+        ));
+    }
+    Ok(selected)
+}
+
+fn materialization_scratch(
+    target: &git2::Index,
+    excluded: Option<&Path>,
+) -> Result<git2::Index, GitRepositoryError> {
+    let mut scratch =
+        git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+    for entry in target.iter() {
+        let path = materialization_path(&entry)?;
+        if excluded.is_some_and(|excluded| path.starts_with(excluded)) {
+            continue;
+        }
+        scratch
+            .add(&entry)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+    }
+    Ok(scratch)
+}
+
+fn materialization_path(entry: &git2::IndexEntry) -> Result<PathBuf, GitRepositoryError> {
+    let path = std::str::from_utf8(&entry.path).map_err(|_| GitRepositoryError::NonUtf8Path)?;
+    let path = PathBuf::from(path);
+    validate_repository_relative_path(&path)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+fn materialization_prepare(
+    repository: &Repository,
+    target: &git2::Index,
+    root: &Path,
+    path: &Path,
+) -> Result<(), GitRepositoryError> {
+    let mut removal = materialization_scratch(target, Some(path))?;
+    let preparation = Repository::open(repository.path())
+        .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+    let odb = preparation
+        .odb()
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+    let _memory = odb
+        .add_new_mempack_backend(3)
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+    // Tree checkout retains the original index's native gitlink-removal semantics.
+    let tree_id = removal
+        .write_tree_to(&preparation)
+        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+    let tree = preparation
+        .find_tree(tree_id)
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    materialization_remove(&preparation, &tree, root, path)
+}
+
+fn materialization_remove(
+    preparation: &Repository,
+    tree: &git2::Tree<'_>,
+    root: &Path,
+    path: &Path,
+) -> Result<(), GitRepositoryError> {
+    let mut options = materialization_options(path);
+    options.remove_untracked(true);
+    preparation
+        .checkout_tree(tree.as_object(), Some(&mut options))
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+    match std::fs::symlink_metadata(root.join(path)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(worktree_file_error(path, error)),
+        Ok(_) => Err(GitRepositoryError::Head(GitErrorDetails {
+            code: "CheckoutPreparation".to_owned(),
+            message: format!("native checkout did not remove {}", path.display()),
+        })),
+    }
+}
+
+fn materialization_blocker(
+    root: &Path,
+    path: &Path,
+    target_mode: u32,
+) -> Result<Option<PathBuf>, GitRepositoryError> {
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
+        match std::fs::symlink_metadata(root.join(&prefix)) {
+            Ok(metadata) => {
+                let blocked = if prefix == path {
+                    metadata.is_dir() && target_mode != 0o160000
+                } else {
+                    !metadata.is_dir()
+                };
+                if blocked {
+                    return Ok(Some(prefix));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(worktree_file_error(&prefix, error)),
+        }
+    }
+    Ok(None)
+}
+
+impl CheckoutConversion {
+    fn apply(
+        &self,
+        root: &Path,
+        path: &Path,
+        canonical: Oid,
+        input: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let mut bytes = if self.ident {
+            let mut bytes = Vec::new();
+            let mut remaining = input;
+            // gix's ident expansion omits Git's space before the closing dollar.
+            let expansion = format!("$Id: {canonical} $");
+            while let Some(position) = remaining.windows(b"$Id$".len()).position(|v| v == b"$Id$") {
+                bytes.extend_from_slice(&remaining[..position]);
+                bytes.extend_from_slice(expansion.as_bytes());
+                remaining = &remaining[position + b"$Id$".len()..];
+            }
+            bytes.extend_from_slice(remaining);
+            bytes
+        } else {
+            input.to_vec()
+        };
+        convert_checkout_eol(&mut bytes, self.eol, self.eol_config)?;
+        if let Some(encoding) = self.encoding {
+            let policy =
+                CheckoutFormPolicy::with_encoding(Some(encoding), CheckoutFormPolicy::Preserve);
+            match convert_checkout_form(&bytes, &policy) {
+                Ok(encoded) => bytes = encoded,
+                Err(CheckoutFormError::MalformedWorkingTreeEncoding { encoding, .. }) => {
+                    crate::checkout_filter::report_diagnostic(
+                        format!(
+                            "error: failed to encode '{}' from UTF-8 to {encoding}\n",
+                            path.display()
+                        )
+                        .as_bytes(),
+                    )
+                    .map_err(|reason| {
+                        GitRepositoryError::CheckoutForm(CheckoutFormError::FilterFailed {
+                            filter: "working-tree-encoding".to_owned(),
+                            operation: "smudge".to_owned(),
+                            reason,
+                        })
+                    })?;
+                }
+                Err(error) => return Err(GitRepositoryError::CheckoutForm(error)),
+            }
+        }
+        match &self.driver {
+            Some(driver) => driver
+                .apply(root, path, &bytes, gix_filter::driver::Operation::Smudge)
+                .map_err(GitRepositoryError::CheckoutForm),
+            None => Ok(bytes),
+        }
+    }
+}
+
 impl GitRepository {
     pub fn discover<P: AsRef<Path>>(path: P) -> Result<Self, GitRepositoryError> {
         let repository = Repository::discover(path)
@@ -683,14 +1023,63 @@ impl GitRepository {
         url: &str,
         destination: P,
     ) -> Result<Self, GitRepositoryError> {
+        let provider = if is_https_remote_url(url) {
+            let config = git2::Config::open_default()
+                .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+            Some(git_config_credential_provider(config))
+        } else {
+            None
+        };
+        Self::clone_repository_authenticated(url, destination, provider)
+    }
+
+    pub(crate) fn clone_repository_authenticated<P: AsRef<Path>>(
+        url: &str,
+        destination: P,
+        provider: Option<GitCredentialProvider>,
+    ) -> Result<Self, GitRepositoryError> {
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
                 code: "EmptyCloneSource".to_owned(),
                 message: "clone source must not be empty".to_owned(),
             }));
         }
-        Repository::clone(url, destination.as_ref())
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let failure = Rc::new(RefCell::new(None));
+        let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
+        let fetch_options = || {
+            let mut options = FetchOptions::new();
+            options.remote_callbacks(authentication_callbacks(
+                provider.clone(),
+                Rc::clone(&failure),
+                None,
+            ));
+            options
+        };
+        let result = git2::build::RepoBuilder::new()
+            .fetch_options(fetch_options())
+            .clone(url, destination.as_ref())
+            .map(|_| ());
+        #[cfg(windows)]
+        if let Some(provider) = &provider {
+            if let Some(header) =
+                winhttp_compatibility_header(&result, Some(url), provider, &failure)?
+            {
+                let mut options = fetch_options();
+                options
+                    .custom_headers(&[header.as_str()])
+                    .follow_redirects(git2::RemoteRedirect::None);
+                // libgit2 removes the incomplete clone before returning a fetch error.
+                map_winhttp_compatibility_result(
+                    git2::build::RepoBuilder::new()
+                        .fetch_options(options)
+                        .clone(url, destination.as_ref())
+                        .map(|_| ()),
+                    failure,
+                )?;
+                return Self::discover(destination);
+            }
+        }
+        map_authentication_result(result, failure)?;
         Self::discover(destination)
     }
 
@@ -720,65 +1109,8 @@ impl GitRepository {
     ) -> Result<(), GitRepositoryError> {
         let path = path.as_ref();
         validate_repository_relative_path(path)?;
-        let commit = self.commit_start(target)?;
-        let tree = commit
-            .tree()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let exists = tree.get_path(path).is_ok();
-        let mut checkout = CheckoutBuilder::new();
-        checkout.force().update_index(true).path(path);
-        self._repository
-            .checkout_tree(commit.as_object(), Some(&mut checkout))
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        if !exists {
-            let worktree_path = self
-                ._repository
-                .workdir()
-                .ok_or_else(|| {
-                    GitRepositoryError::InvalidInput(GitErrorDetails {
-                        code: "MissingWorktree".to_owned(),
-                        message: "repository has no worktree".to_owned(),
-                    })
-                })?
-                .join(path);
-            match std::fs::symlink_metadata(&worktree_path) {
-                Ok(metadata)
-                    if metadata.file_type().is_file() || metadata.file_type().is_symlink() =>
-                {
-                    std::fs::remove_file(&worktree_path).map_err(|error| {
-                        GitRepositoryError::Head(GitErrorDetails {
-                            code: format!("Io({:?})", error.kind()),
-                            message: format!(
-                                "could not remove rewound path {}: {error}",
-                                worktree_path.display()
-                            ),
-                        })
-                    })?;
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(GitRepositoryError::Head(GitErrorDetails {
-                        code: format!("Io({:?})", error.kind()),
-                        message: format!(
-                            "could not inspect rewound path {}: {error}",
-                            worktree_path.display()
-                        ),
-                    }));
-                }
-            }
-            let mut index = self
-                ._repository
-                .index()
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-            index
-                .remove_path(path)
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-            index
-                .write()
-                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        }
-        Ok(())
+        self.commit_start(target)?;
+        self.materialize_checkout(target, path, None)
     }
 
     pub fn local_config_value(&self, key: &str) -> Result<Option<String>, GitRepositoryError> {
@@ -864,38 +1196,20 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
-        let path = path.as_ref();
+        self.checkout_form_policy_with_flags(path.as_ref(), AttrCheckFlags::default())
+    }
+
+    fn checkout_form_policy_with_flags(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+    ) -> Result<CheckoutFormPolicy, GitRepositoryError> {
         validate_checkout_form_path(path)?;
 
-        let encoding = checkout_form_attribute(&self._repository, path, "working-tree-encoding")?;
-        match encoding {
-            AttrValue::Unspecified | AttrValue::False => {}
-            AttrValue::True => {
-                return Err(GitRepositoryError::CheckoutForm(
-                    CheckoutFormError::UnsupportedAttribute {
-                        attribute: "working-tree-encoding".to_owned(),
-                        value: "true".to_owned(),
-                    },
-                ));
-            }
-            AttrValue::String(encoding) => {
-                return Err(GitRepositoryError::CheckoutForm(
-                    CheckoutFormError::UnsupportedAttribute {
-                        attribute: "working-tree-encoding".to_owned(),
-                        value: encoding.to_owned(),
-                    },
-                ));
-            }
-            AttrValue::Bytes(encoding) => {
-                return Err(malformed_checkout_attribute_bytes(
-                    "working-tree-encoding",
-                    encoding,
-                ));
-            }
-        }
+        let encoding = self.checkout_encoding_with_flags(path, flags)?;
 
         // A diff driver selects presentation only. It does not change the blob or the worktree bytes.
-        let diff = checkout_form_attribute(&self._repository, path, "diff")?;
+        let diff = checkout_form_attribute(&self._repository, path, "diff", flags)?;
         match diff {
             AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
             AttrValue::Bytes(diff) => {
@@ -903,49 +1217,58 @@ impl GitRepository {
             }
         }
 
-        let filter = checkout_form_attribute(&self._repository, path, "filter")?;
+        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
         match filter {
-            AttrValue::Unspecified | AttrValue::False => {}
-            AttrValue::True => {
-                return Err(GitRepositoryError::CheckoutForm(
-                    CheckoutFormError::UnsupportedFilter {
-                        filter: "true".to_owned(),
-                    },
-                ));
-            }
-            AttrValue::String(filter) => {
-                return Err(GitRepositoryError::CheckoutForm(
-                    CheckoutFormError::UnsupportedFilter {
-                        filter: filter.to_owned(),
-                    },
-                ));
-            }
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
             AttrValue::Bytes(filter) => {
                 return Err(malformed_checkout_attribute_bytes("filter", filter));
             }
         }
 
-        let eol = checkout_form_attribute(&self._repository, path, "eol")?;
+        let eol = checkout_form_attribute(&self._repository, path, "eol", flags)?;
         match eol {
             AttrValue::Unspecified => {}
-            AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
+            AttrValue::False => {
+                return Ok(CheckoutFormPolicy::with_encoding(
+                    encoding,
+                    CheckoutFormPolicy::Preserve,
+                ));
+            }
             AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
             AttrValue::String(eol) => match eol.to_ascii_lowercase().as_str() {
-                "lf" => return Ok(CheckoutFormPolicy::Lf),
-                "crlf" => return Ok(CheckoutFormPolicy::Crlf),
+                "lf" => {
+                    return Ok(CheckoutFormPolicy::with_encoding(
+                        encoding,
+                        CheckoutFormPolicy::Lf,
+                    ));
+                }
+                "crlf" => {
+                    return Ok(CheckoutFormPolicy::with_encoding(
+                        encoding,
+                        CheckoutFormPolicy::Crlf,
+                    ));
+                }
                 _ => return Err(malformed_checkout_attribute("eol", eol)),
             },
             AttrValue::Bytes(eol) => return Err(malformed_checkout_attribute_bytes("eol", eol)),
         }
 
-        let text = checkout_form_attribute(&self._repository, path, "text")?;
+        let text = checkout_form_attribute(&self._repository, path, "text", flags)?;
         match text {
             AttrValue::Unspecified | AttrValue::True => {}
-            AttrValue::False => return Ok(CheckoutFormPolicy::Preserve),
+            AttrValue::False => {
+                return Ok(CheckoutFormPolicy::with_encoding(
+                    encoding,
+                    CheckoutFormPolicy::Preserve,
+                ));
+            }
             AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
                 "false" | "auto" | "true" => {
                     if text.eq_ignore_ascii_case("false") {
-                        return Ok(CheckoutFormPolicy::Preserve);
+                        return Ok(CheckoutFormPolicy::with_encoding(
+                            encoding,
+                            CheckoutFormPolicy::Preserve,
+                        ));
                     }
                 }
                 _ => return Err(malformed_checkout_attribute("text", text)),
@@ -956,6 +1279,39 @@ impl GitRepository {
         }
 
         self.checkout_form_config_policy()
+            .map(|policy| CheckoutFormPolicy::with_encoding(encoding, policy))
+    }
+
+    fn checkout_encoding_with_flags(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+    ) -> Result<Option<CheckoutEncoding>, GitRepositoryError> {
+        let value =
+            checkout_form_attribute(&self._repository, path, "working-tree-encoding", flags)?;
+        match value {
+            AttrValue::Unspecified | AttrValue::False => Ok(None),
+            AttrValue::True => Err(GitRepositoryError::CheckoutForm(
+                CheckoutFormError::UnsupportedAttribute {
+                    attribute: "working-tree-encoding".to_owned(),
+                    value: "true".to_owned(),
+                },
+            )),
+            AttrValue::String(label) => {
+                CheckoutEncoding::from_label(label)
+                    .map(Some)
+                    .ok_or_else(|| {
+                        GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
+                            attribute: "working-tree-encoding".to_owned(),
+                            value: label.to_owned(),
+                        })
+                    })
+            }
+            AttrValue::Bytes(label) => Err(malformed_checkout_attribute_bytes(
+                "working-tree-encoding",
+                label,
+            )),
+        }
     }
 
     fn checkout_form_config_policy(&self) -> Result<CheckoutFormPolicy, GitRepositoryError> {
@@ -1465,17 +1821,19 @@ impl GitRepository {
         &self,
         remote_name: &str,
         refspecs: &[&str],
-        provider: Option<GitCredentialProvider>,
+        mut provider: Option<GitCredentialProvider>,
     ) -> Result<Option<Oid>, GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
 
-        let mut remote = self
-            ._repository
+        let (scoped, ssh) =
+            self.ssh_remote_repository(remote_name, Direction::Fetch, &mut provider)?;
+        let repository = scoped.as_ref().unwrap_or(&self._repository);
+        let mut remote = repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        fetch_remote_with_provider(&mut remote, refspecs, provider)?;
+        fetch_remote_with_provider(&mut remote, refspecs, provider, ssh.map(|ssh| ssh.trust))?;
 
         let mut fetched_target = None;
         match self._repository.fetchhead_foreach(|_, _, oid, _| {
@@ -1504,15 +1862,83 @@ impl GitRepository {
         refspecs: &[&str],
         provider: Option<GitCredentialProvider>,
     ) -> Result<(), GitRepositoryError> {
+        self.push_remote_authenticated_with_lease(remote_name, refspecs, provider, None)
+    }
+
+    pub fn push_remote_with_lease(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+        target_ref: &str,
+        expected: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let provider =
+            self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
+        self.push_remote_authenticated_with_lease(
+            remote_name,
+            refspecs,
+            provider,
+            Some((target_ref.to_owned(), expected)),
+        )
+    }
+
+    fn push_remote_authenticated_with_lease(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+        mut provider: Option<GitCredentialProvider>,
+        lease: Option<(String, Oid)>,
+    ) -> Result<(), GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
         }
 
-        let mut remote = self
+        let (scoped, ssh) =
+            self.ssh_remote_repository(remote_name, Direction::Push, &mut provider)?;
+        let repository = scoped.as_ref().unwrap_or(&self._repository);
+        let mut remote = repository
+            .find_remote(remote_name)
+            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        push_remote_with_provider(
+            &mut remote,
+            refspecs,
+            provider,
+            lease,
+            ssh.map(|ssh| ssh.trust),
+        )
+    }
+
+    fn ssh_remote_repository(
+        &self,
+        remote_name: &str,
+        direction: Direction,
+        provider: &mut Option<GitCredentialProvider>,
+    ) -> Result<(Option<Repository>, Option<ssh_transport::SshTransport>), GitRepositoryError> {
+        let remote = self
             ._repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        push_remote_with_provider(&mut remote, refspecs, provider)
+        let url = match direction {
+            Direction::Fetch => remote.url().map(Some),
+            Direction::Push => remote.pushurl().and_then(|url| match url {
+                Some(url) => Ok(Some(url)),
+                None => remote.url().map(Some),
+            }),
+        }
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let Some(url) = url.filter(|url| is_ssh_remote_url(url)) else {
+            return Ok((None, None));
+        };
+        let ssh = match provider
+            .as_mut()
+            .and_then(|provider| provider.ssh_transport.take())
+        {
+            Some(ssh) => ssh,
+            None => ssh_transport::SshTransport::resolve(url)?,
+        };
+        let scoped =
+            ssh.repository(&self._repository, remote_name, direction == Direction::Push)?;
+        Ok((Some(scoped), Some(ssh)))
     }
 
     fn configured_credential_provider_for_remote(
@@ -1536,6 +1962,12 @@ impl GitRepository {
             }),
         }
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        if let Some(url) = remote_url.filter(|url| is_ssh_remote_url(url)) {
+            let ssh = ssh_transport::SshTransport::resolve(url)?;
+            let mut provider = ssh.credential_provider()?;
+            provider.ssh_transport = Some(ssh);
+            return Ok(Some(provider));
+        }
         if !remote_url.map(is_https_remote_url).unwrap_or(false) {
             return Ok(None);
         }
@@ -1552,16 +1984,26 @@ impl GitRepository {
             return Err(empty_remote_name_error());
         }
 
-        let mut remote = self
-            ._repository
+        let mut provider =
+            self.configured_credential_provider_for_remote(remote_name, Direction::Fetch)?;
+        let (scoped, ssh) =
+            self.ssh_remote_repository(remote_name, Direction::Fetch, &mut provider)?;
+        let repository = scoped.as_ref().unwrap_or(&self._repository);
+        let mut remote = repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        remote
-            .connect(Direction::Fetch)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        remote
-            .prune(None)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let failure = Rc::new(RefCell::new(None));
+        let callbacks = authentication_callbacks(
+            provider.map(|provider| Rc::new(RefCell::new(provider))),
+            Rc::clone(&failure),
+            ssh.map(|ssh| ssh.trust),
+        );
+        let mut connection = match remote.connect_auth(Direction::Fetch, Some(callbacks), None) {
+            Ok(connection) => connection,
+            Err(error) => return map_authentication_result(Err(error), failure),
+        };
+        map_authentication_result(connection.remote().prune(None), failure)?;
+        drop(connection);
         remote
             .disconnect()
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
@@ -1607,6 +2049,23 @@ impl GitRepository {
         })?;
         let reference_name = reference_name(&reference)?;
         reference_value(&reference, reference_name)
+    }
+
+    /// Resolve a ref without loading its object, so recovery can inspect damaged object storage.
+    pub fn resolve_reference_oid(&self, name: &str) -> Result<Oid, GitRepositoryError> {
+        if name.is_empty() {
+            return Err(empty_reference_input_error(
+                "EmptyReferenceName",
+                "reference name must not be empty",
+            ));
+        }
+        self._repository.refname_to_id(name).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_reference_error(name)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })
     }
 
     pub fn delete_reference(
@@ -1723,6 +2182,225 @@ impl GitRepository {
                 commit_value(&commit)
             })
             .collect()
+    }
+
+    pub(crate) fn file_history(
+        &self,
+        path: &str,
+        limit: usize,
+        search: Option<&str>,
+        range: Option<std::ops::Range<usize>>,
+    ) -> Result<Vec<GitFileHistoryRevision>, GitRepositoryError> {
+        if search == Some("") {
+            return Err(file_history_error("search text must not be empty"));
+        }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let head = self.head_commit()?;
+        let line_mode = range.is_some();
+        let mut selections = BTreeMap::from([(
+            head,
+            vec![FileHistorySelection {
+                path: path.to_owned(),
+                ranges: range.map(|range| vec![range]),
+            }],
+        )]);
+        let mut walk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        walk.set_sorting(if line_mode {
+            Sort::TOPOLOGICAL
+        } else {
+            Sort::TIME
+        })
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        walk.push(head)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut revisions = Vec::new();
+        for oid in walk {
+            let oid = oid.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let Some(selected) = selections.remove(&oid) else {
+                continue;
+            };
+            let selected = merge_file_history_selections(selected);
+            let commit = self.commit_start(oid)?;
+            let mut parents = Vec::new();
+            if commit.parent_count() == 0 {
+                parents.push(self.file_history_parent(&commit, None, &selected, search)?);
+            } else {
+                for parent in commit.parents() {
+                    parents.push(self.file_history_parent(
+                        &commit,
+                        Some(&parent),
+                        &selected,
+                        search,
+                    )?);
+                }
+            }
+            // An unchanged parent is the ancestry of the selected content, not
+            // an instruction to visit unrelated changes on every merge side.
+            let unchanged = parents.iter().position(|parent| !parent.changed);
+            let changed = unchanged.is_none();
+            let patches = if line_mode && commit.parent_count() <= 1 && changed {
+                parents[0].patches.concat()
+            } else {
+                String::new()
+            };
+            for (index, parent) in parents.into_iter().enumerate() {
+                if unchanged.is_some_and(|selected| selected != index) {
+                    continue;
+                }
+                if let Some(oid) = parent.oid {
+                    selections.entry(oid).or_default().extend(parent.selections);
+                }
+            }
+            if changed && (line_mode || commit.parent_count() <= 1) {
+                revisions.push(GitFileHistoryRevision {
+                    commit: commit_value(&commit)?,
+                    diff: patches,
+                });
+                if revisions.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(revisions)
+    }
+
+    fn file_history_parent(
+        &self,
+        commit: &git2::Commit<'_>,
+        parent: Option<&git2::Commit<'_>>,
+        selected: &[FileHistorySelection],
+        search: Option<&str>,
+    ) -> Result<FileHistoryParent, GitRepositoryError> {
+        let new_tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let old_tree = parent
+            .map(git2::Commit::tree)
+            .transpose()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut options = DiffOptions::new();
+        options
+            .context_lines(0)
+            .force_text(true)
+            .include_typechange(true);
+        let mut diff = self
+            ._repository
+            .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        diff.find_similar(None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut result = FileHistoryParent {
+            oid: parent.map(git2::Commit::id),
+            selections: Vec::new(),
+            changed: false,
+            patches: Vec::new(),
+        };
+        for selection in selected {
+            let delta = diff.deltas().enumerate().find(|(_, delta)| {
+                delta.new_file().path().and_then(Path::to_str) == Some(&selection.path)
+                    || (delta.status() == git2::Delta::Deleted
+                        && delta.old_file().path().and_then(Path::to_str) == Some(&selection.path))
+            });
+            let old_path = match delta.as_ref() {
+                Some((_, delta)) if delta.status() == git2::Delta::Added => None,
+                Some((_, delta)) => diff_path(delta.old_file().path())?,
+                None => Some(selection.path.clone()),
+            };
+            let old_oid = match (parent, old_path.as_ref()) {
+                (Some(parent), Some(path)) => self.lookup_blob_at(parent.id(), path)?,
+                _ => None,
+            };
+            let new_oid = self.lookup_blob_at(commit.id(), &selection.path)?;
+            match &selection.ranges {
+                None => {
+                    let changed = if let Some(search) = search {
+                        let old = old_oid.map(|oid| self.read_blob(oid)).transpose()?;
+                        let new = new_oid.map(|oid| self.read_blob(oid)).transpose()?;
+                        literal_occurrences(old.as_deref().unwrap_or(&[]), search.as_bytes())
+                            != literal_occurrences(new.as_deref().unwrap_or(&[]), search.as_bytes())
+                    } else {
+                        delta.is_some()
+                    };
+                    result.changed |= changed;
+                    result.selections.push(FileHistorySelection {
+                        path: old_path.unwrap_or_else(|| selection.path.clone()),
+                        ranges: None,
+                    });
+                }
+                Some(ranges) => {
+                    let hunks = match delta.as_ref() {
+                        Some((index, _)) => match git2::Patch::from_diff(&diff, *index)
+                            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                        {
+                            Some(patch) => file_history_hunks(&patch)?,
+                            None => {
+                                return Err(file_history_error("native line patch unavailable"))
+                            }
+                        },
+                        None => Vec::new(),
+                    };
+                    let mut old_ranges = Vec::new();
+                    let mut rendered = String::new();
+                    for range in ranges {
+                        let old_range = map_file_history_range(range, &hunks)?;
+                        let changed = hunks.iter().any(|hunk| {
+                            if hunk.new.is_empty() {
+                                range.start < hunk.new.start && hunk.new.start < range.end
+                            } else {
+                                range.start < hunk.new.end && hunk.new.start < range.end
+                            }
+                        });
+                        result.changed |= changed;
+                        if changed {
+                            let (index, _) = delta.as_ref().ok_or_else(|| {
+                                file_history_error("changed range has no native delta")
+                            })?;
+                            let mut patch = git2::Patch::from_diff(&diff, *index)
+                                .map_err(|error| {
+                                    GitRepositoryError::Reference(error_details(error))
+                                })?
+                                .ok_or_else(|| {
+                                    file_history_error("native line patch unavailable")
+                                })?;
+                            let old = old_oid.map(|oid| self.read_blob(oid)).transpose()?;
+                            let new = new_oid
+                                .ok_or_else(|| file_history_error("selected file has no blob"))
+                                .and_then(|oid| self.read_blob(oid))?;
+                            let (header, body) = render_file_history_range(
+                                &mut patch,
+                                old.as_deref().unwrap_or(&[]),
+                                &new,
+                                &old_range,
+                                range,
+                            )?;
+                            if rendered.is_empty() {
+                                rendered.push_str(&header);
+                            }
+                            rendered.push_str(&body);
+                        }
+                        if old_oid.is_some() && !old_range.is_empty() {
+                            old_ranges.push(old_range);
+                        }
+                    }
+                    if !rendered.is_empty() {
+                        result.patches.push(rendered);
+                    }
+                    if !old_ranges.is_empty() {
+                        result.selections.push(FileHistorySelection {
+                            path: old_path
+                                .ok_or_else(|| file_history_error("missing ancestor path"))?,
+                            ranges: Some(old_ranges),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(result)
     }
 
     pub fn list_commits_between(
@@ -2398,25 +3076,46 @@ impl GitRepository {
             ._repository
             .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut entries = diff
-            .deltas()
-            .map(|delta| {
-                let old_path = diff_path(delta.old_file().path())?;
-                let new_path = diff_path(delta.new_file().path())?;
-                let (old_path, new_path) = match delta.status() {
-                    git2::Delta::Added | git2::Delta::Untracked => (None, new_path),
-                    git2::Delta::Deleted => (old_path, None),
-                    _ => (old_path, new_path),
-                };
-                Ok(GitDiffEntry {
-                    status: delta.status(),
-                    old_path,
-                    new_path,
-                    old_oid: diff_oid(delta.old_file().id()),
-                    new_oid: diff_oid(delta.new_file().id()),
-                })
-            })
-            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        let mut entries = Vec::new();
+        for delta in diff.deltas() {
+            let old_path = diff_path(delta.old_file().path())?;
+            let new_path = diff_path(delta.new_file().path())?;
+            if delta.status() == git2::Delta::Modified
+                && matches!(
+                    delta.new_file().mode(),
+                    git2::FileMode::Blob | git2::FileMode::BlobExecutable
+                )
+            {
+                if let Some(path) = new_path.as_deref() {
+                    let bytes = self.read_worktree_bytes(path)?.ok_or_else(|| {
+                        GitRepositoryError::Reference(GitErrorDetails {
+                            code: "NotFound".to_owned(),
+                            message: format!("worktree diff path disappeared: {path}"),
+                        })
+                    })?;
+                    let clean = self.clean_worktree_form(path, &bytes)?;
+                    let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    if oid == delta.old_file().id()
+                        && delta.old_file().mode() == delta.new_file().mode()
+                    {
+                        continue;
+                    }
+                }
+            }
+            let (old_path, new_path) = match delta.status() {
+                git2::Delta::Added | git2::Delta::Untracked => (None, new_path),
+                git2::Delta::Deleted => (old_path, None),
+                _ => (old_path, new_path),
+            };
+            entries.push(GitDiffEntry {
+                status: delta.status(),
+                old_path,
+                new_path,
+                old_oid: diff_oid(delta.old_file().id()),
+                new_oid: diff_oid(delta.new_file().id()),
+            });
+        }
         entries.sort_by(|left, right| {
             left.new_path
                 .as_deref()
@@ -2559,13 +3258,86 @@ impl GitRepository {
             .transpose()
     }
 
+    fn filter_checkout_bytes(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        operation: gix_filter::driver::Operation,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let Some(driver) =
+            self.checkout_filter_driver(path, AttrCheckFlags::default(), operation)?
+        else {
+            return Ok(bytes.to_vec());
+        };
+        driver
+            .apply(
+                self.info.worktree.as_deref().unwrap_or(&self.info.git_dir),
+                path,
+                bytes,
+                operation,
+            )
+            .map_err(GitRepositoryError::CheckoutForm)
+    }
+
+    fn checkout_filter_driver(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+        operation: gix_filter::driver::Operation,
+    ) -> Result<Option<crate::checkout_filter::Driver>, GitRepositoryError> {
+        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
+        let name = match filter {
+            AttrValue::String(name) => name,
+            AttrValue::Bytes(bytes) => {
+                return Err(malformed_checkout_attribute_bytes("filter", bytes));
+            }
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True => {
+                return Ok(None);
+            }
+        };
+        let process = self
+            .config_value(&format!("filter.{name}.process"))?
+            .filter(|command| !command.is_empty());
+        let command = match &process {
+            Some(command) => Some(command.clone()),
+            None => self
+                .config_value(&format!("filter.{name}.{}", operation.as_str()))?
+                .filter(|command| !command.is_empty()),
+        };
+        let config = self
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let required = match config.get_bool(&format!("filter.{name}.required")) {
+            Ok(value) => value,
+            Err(error) if error.code() == ErrorCode::NotFound => false,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        Ok(Some(crate::checkout_filter::Driver {
+            name: name.to_owned(),
+            command,
+            process: process.is_some(),
+            required,
+        }))
+    }
+
     pub fn clean_worktree_form<P: AsRef<Path>>(
         &self,
         path: P,
         bytes: &[u8],
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let path = path.as_ref();
-        self.checkout_form_policy(path)?;
+        let policy = self.checkout_form_policy(path)?;
+        let bytes =
+            self.filter_checkout_bytes(path, bytes, gix_filter::driver::Operation::Clean)?;
+        let bytes = if policy.has_encoding() {
+            policy
+                .clean(&bytes)
+                .map_err(GitRepositoryError::CheckoutForm)?
+        } else {
+            bytes
+        };
+        let bytes = bytes.as_slice();
         // The supplied bytes can be a partial submit, not the file currently on disk.
         // The path hint preserves Git's attribute and automatic binary-detection rules.
         let mut writer = self
@@ -2590,8 +3362,141 @@ impl GitRepository {
         path: P,
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let bytes = self.read_blob(oid)?;
+        self.worktree_form_from_bytes(path, &bytes)
+    }
+
+    pub(crate) fn worktree_form_from_bytes<P: AsRef<Path>>(
+        &self,
+        path: P,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let path = path.as_ref();
         let policy = self.checkout_form_policy(path)?;
-        convert_checkout_form(&bytes, &policy).map_err(GitRepositoryError::CheckoutForm)
+        let bytes = self.checkout_builtin_form(path, bytes, policy, AttrCheckFlags::default())?;
+        self.filter_checkout_bytes(path, &bytes, gix_filter::driver::Operation::Smudge)
+    }
+
+    pub(crate) fn checkout_form_reader_at(&self, commit: Oid) -> Result<Self, GitRepositoryError> {
+        let reader = Self::discover(&self.info.git_dir)?;
+        let tree = reader
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index = git2::Index::new()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        drop(tree);
+        // Base attributes must not come from pending edits. This index is memory-only
+        // and belongs to a separate repository handle, not the source handle.
+        reader
+            ._repository
+            .set_index(&mut index)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(reader)
+    }
+
+    pub(crate) fn read_blob_index_worktree_form(
+        &self,
+        oid: Oid,
+        path: &Path,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let policy = self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY)?;
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        self.checkout_builtin_form(path, blob.content(), policy, AttrCheckFlags::INDEX_ONLY)
+    }
+
+    fn checkout_builtin_form(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        policy: CheckoutFormPolicy,
+        flags: AttrCheckFlags,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let (encoding, policy) = match policy {
+            CheckoutFormPolicy::Encoded { encoding, eol } => (
+                Some(encoding),
+                match eol {
+                    CheckoutFormEol::Preserve => CheckoutFormPolicy::Preserve,
+                    CheckoutFormEol::Lf => CheckoutFormPolicy::Lf,
+                    CheckoutFormEol::Crlf => CheckoutFormPolicy::Crlf,
+                },
+            ),
+            policy => (None, policy),
+        };
+        let bytes = self.checkout_eol_form(path, bytes, policy, flags)?;
+        // Reads fail before smudge on malformed encoding. SDK mutation's diagnostic
+        // and continue behavior must not be used for reads or public DPK apply.
+        convert_checkout_form(
+            &bytes,
+            &CheckoutFormPolicy::with_encoding(encoding, CheckoutFormPolicy::Preserve),
+        )
+        .map_err(GitRepositoryError::CheckoutForm)
+    }
+
+    fn checkout_eol_form(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        policy: CheckoutFormPolicy,
+        flags: AttrCheckFlags,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let text = checkout_form_attribute(&self._repository, path, "text", flags)?;
+        let automatic = match text {
+            AttrValue::False => return Ok(bytes.to_vec()),
+            AttrValue::True => false,
+            AttrValue::Unspecified => {
+                let eol = checkout_form_attribute(&self._repository, path, "eol", flags)?;
+                if matches!(eol, AttrValue::Unspecified)
+                    && !self
+                        .local_config_value("core.autocrlf")?
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                {
+                    return Ok(bytes.to_vec());
+                }
+                matches!(eol, AttrValue::Unspecified)
+            }
+            AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
+                "false" => return Ok(bytes.to_vec()),
+                "true" => false,
+                "auto" => true,
+                _ => return Err(malformed_checkout_attribute("text", text)),
+            },
+            AttrValue::Bytes(text) => {
+                return Err(malformed_checkout_attribute_bytes("text", text));
+            }
+        };
+        let policy = if policy == CheckoutFormPolicy::Preserve
+            && matches!(
+                checkout_form_attribute(&self._repository, path, "eol", flags,)?,
+                AttrValue::Unspecified
+            ) {
+            if cfg!(windows) {
+                CheckoutFormPolicy::Crlf
+            } else {
+                CheckoutFormPolicy::Lf
+            }
+        } else {
+            policy
+        };
+        // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
+        // Automatic expansion preserves existing CR and full-buffer binary data.
+        if policy != CheckoutFormPolicy::Crlf || (automatic && automatic_checkout_preserves(bytes))
+        {
+            return Ok(bytes.to_vec());
+        }
+        let mut bytes = bytes.to_vec();
+        convert_checkout_eol(
+            &mut bytes,
+            gix_filter::eol::AttributesDigest::TextCrlf,
+            gix_filter::eol::Configuration::default(),
+        )?;
+        Ok(bytes)
     }
 
     pub fn read_head_worktree_form<P: AsRef<Path>>(
@@ -2602,10 +3507,7 @@ impl GitRepository {
         let Some(bytes) = self.read_blob_at_head(path)? else {
             return Ok(None);
         };
-        let policy = self.checkout_form_policy(path)?;
-        convert_checkout_form(&bytes, &policy)
-            .map(Some)
-            .map_err(GitRepositoryError::CheckoutForm)
+        self.worktree_form_from_bytes(path, &bytes).map(Some)
     }
 
     pub fn visit_blob_chunks<F>(
@@ -3059,10 +3961,104 @@ impl GitRepository {
 
     pub fn reset_hard(&self, target: Oid) -> Result<(), GitRepositoryError> {
         let commit = self.commit_start(target)?;
+        let sparse = self.sparse_reset_selection(target)?;
+        self.materialize_checkout_selected(target, Path::new(""), Some(target), sparse.as_ref())?;
         self._repository
-            .reset(commit.as_object(), ResetType::Hard, None)
+            .reset(commit.as_object(), ResetType::Mixed, None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        if let Some(selected) = sparse {
+            let mut index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let entries: Vec<_> = index.iter().collect();
+            for mut entry in entries {
+                if !selected.contains(&materialization_path(&entry)?) {
+                    entry.flags |= git2::IndexEntryFlag::EXTENDED.bits();
+                    entry.flags_extended |= git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
         Ok(())
+    }
+
+    fn sparse_reset_selection(
+        &self,
+        target: Oid,
+    ) -> Result<Option<BTreeSet<PathBuf>>, GitRepositoryError> {
+        let config = self
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let boolean = |key| match config.get_bool(key) {
+            Ok(value) => Ok(value),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(false),
+            Err(error) => Err(GitRepositoryError::Reference(error_details(error))),
+        };
+        if !boolean("core.sparseCheckout")? {
+            return Ok(None);
+        }
+        let path = self._repository.path().join("info").join("sparse-checkout");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(sparse_checkout_file_error(
+                    &path,
+                    "read sparse-checkout file",
+                    error,
+                ));
+            }
+        };
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let mut patterns = Vec::new();
+        for mut line in bytes.split(|byte| *byte == b'\n') {
+            line = line.strip_suffix(b"\r").unwrap_or(line);
+            while line.last() == Some(&b' ') {
+                let escapes = line[..line.len() - 1]
+                    .iter()
+                    .rev()
+                    .take_while(|byte| **byte == b'\\')
+                    .count();
+                if escapes % 2 != 0 {
+                    break;
+                }
+                line = &line[..line.len() - 1];
+            }
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            if let Some(pattern) = gix_glob::Pattern::from_bytes(line) {
+                patterns.push(pattern);
+            }
+        }
+        let case = if boolean("core.ignoreCase")? {
+            gix_glob::pattern::Case::Fold
+        } else {
+            gix_glob::pattern::Case::Sensitive
+        };
+        let tree = self
+            .commit_start(target)?
+            .tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut index =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut selected = BTreeSet::new();
+        for entry in index.iter() {
+            if sparse_reset_path_selected(&entry.path, entry.mode, &patterns, case) {
+                selected.insert(materialization_path(&entry)?);
+            }
+        }
+        Ok(Some(selected))
     }
 
     pub fn rebase_abort(&self) -> Result<(), GitRepositoryError> {
@@ -3168,36 +4164,18 @@ impl GitRepository {
             return Err(fast_forward_required_error("HEAD", current, target));
         }
 
+        self.checkout_clean_admission()?;
+        self.materialize_checkout(target, Path::new(""), Some(target))?;
         self._repository
-            .reset(target_commit.as_object(), ResetType::Hard, None)
+            .reset(target_commit.as_object(), ResetType::Mixed, None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         Ok(())
     }
 
     pub fn checkout_detached(&self, target: Oid) -> Result<(), GitRepositoryError> {
-        let commit = self.commit_start(target)?;
-        let mut checkout = CheckoutBuilder::new();
-        checkout.force();
-        checkout.update_index(true);
-        self._repository
-            .checkout_tree(commit.as_object(), Some(&mut checkout))
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        let tree = commit
-            .tree()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        let mut index = self
-            ._repository
-            .index()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .clear()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .read_tree(&tree)
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .write()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        self.commit_start(target)?;
+        self.checkout_clean_admission()?;
+        self.materialize_checkout(target, Path::new(""), Some(target))?;
         self._repository
             .set_head_detached(target)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
@@ -3268,14 +4246,434 @@ impl GitRepository {
             }
         }
 
-        let mut checkout = CheckoutBuilder::new();
-        checkout.force();
-        checkout.update_index(true);
-        checkout.path(path);
-        self._repository
-            .checkout_tree(commit.as_object(), Some(&mut checkout))
+        self.materialize_checkout(target, path, None)
+    }
+
+    fn checkout_conversion(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+    ) -> Result<CheckoutConversion, GitRepositoryError> {
+        use gix_filter::eol::{AttributesDigest, AutoCrlf, Configuration, Mode};
+        self.checkout_form_policy_with_flags(path, flags)?;
+        let attribute = |name| checkout_form_attribute(&self._repository, path, name, flags);
+        let encoding = self.checkout_encoding_with_flags(path, flags)?;
+        let text = attribute("text")?;
+        let eol = attribute("eol")?;
+        let automatic =
+            matches!(text, AttrValue::String(value) if value.eq_ignore_ascii_case("auto"));
+        let binary = matches!(text, AttrValue::False)
+            || matches!(text, AttrValue::String(value) if value.eq_ignore_ascii_case("false"));
+        let autocrlf = self
+            .config_value("core.autocrlf")?
+            .map(|value| value.to_ascii_lowercase());
+        let auto_crlf = match autocrlf.as_deref() {
+            Some("true") => AutoCrlf::Enabled,
+            Some("input") => AutoCrlf::Input,
+            None | Some("false") => AutoCrlf::Disabled,
+            Some(value) => return Err(malformed_checkout_config("core.autocrlf", value)),
+        };
+        let configured_eol = self
+            .config_value("core.eol")?
+            .map(|value| value.to_ascii_lowercase());
+        let config_eol = match configured_eol.as_deref() {
+            Some("lf") => Some(Mode::Lf),
+            Some("crlf") => Some(Mode::CrLf),
+            None | Some("native") => None,
+            Some(value) => return Err(malformed_checkout_config("core.eol", value)),
+        };
+        let eol_config = Configuration {
+            auto_crlf,
+            eol: config_eol,
+        };
+        let eol = if binary || matches!(eol, AttrValue::False) {
+            AttributesDigest::Binary
+        } else {
+            match eol {
+                AttrValue::String(value) if value.eq_ignore_ascii_case("crlf") => {
+                    if automatic {
+                        AttributesDigest::TextAutoCrlf
+                    } else {
+                        AttributesDigest::TextCrlf
+                    }
+                }
+                AttrValue::String(value) if value.eq_ignore_ascii_case("lf") => {
+                    if automatic {
+                        AttributesDigest::TextAutoInput
+                    } else {
+                        AttributesDigest::TextInput
+                    }
+                }
+                _ if automatic => AttributesDigest::TextAuto,
+                _ if matches!(text, AttrValue::True | AttrValue::String(_)) => {
+                    AttributesDigest::Text
+                }
+                _ => auto_crlf.into(),
+            }
+        };
+        let driver =
+            self.checkout_filter_driver(path, flags, gix_filter::driver::Operation::Smudge)?;
+        Ok(CheckoutConversion {
+            ident: matches!(attribute("ident")?, AttrValue::True),
+            eol,
+            eol_config,
+            encoding,
+            driver,
+        })
+    }
+
+    fn checkout_clean_admission(&self) -> Result<(), GitRepositoryError> {
+        let admission = Self::discover(&self.info.git_dir)?;
+        let odb = admission
+            ._repository
+            .odb()
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        // Clean admission must not persist a dirty buffer through blob_writer.
+        let _memory = odb
+            .add_new_mempack_backend(3)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let diff = admission
+            ._repository
+            .diff_index_to_workdir(None, None)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        for delta in diff.deltas() {
+            if delta.status() != git2::Delta::Modified
+                || !matches!(
+                    delta.new_file().mode(),
+                    git2::FileMode::Blob | git2::FileMode::BlobExecutable
+                )
+            {
+                continue;
+            }
+            let path = delta
+                .new_file()
+                .path()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| index_input_error("checkout admission path is missing"))?;
+            let bytes = admission
+                .read_worktree_bytes(&path)?
+                .ok_or_else(|| index_input_error("checkout admission path disappeared"))?;
+            admission.clean_worktree_form(&path, &bytes)?;
+        }
         Ok(())
+    }
+
+    fn materialize_checkout(
+        &self,
+        target: Oid,
+        scope: &Path,
+        attribute_commit: Option<Oid>,
+    ) -> Result<(), GitRepositoryError> {
+        self.materialize_checkout_selected(target, scope, attribute_commit, None)
+    }
+
+    fn materialize_checkout_selected(
+        &self,
+        target: Oid,
+        scope: &Path,
+        attribute_commit: Option<Oid>,
+        sparse: Option<&BTreeSet<PathBuf>>,
+    ) -> Result<(), GitRepositoryError> {
+        self.with_index_transaction(|| {
+            self.materialize_checkout_locked(target, scope, attribute_commit, sparse)
+        })
+    }
+
+    fn materialize_checkout_locked(
+        &self,
+        target: Oid,
+        scope: &Path,
+        attribute_commit: Option<Oid>,
+        sparse: Option<&BTreeSet<PathBuf>>,
+    ) -> Result<(), GitRepositoryError> {
+        let root = self
+            .info
+            .worktree
+            .as_deref()
+            .ok_or_else(|| index_input_error("checkout requires a working tree"))?;
+        let native = Repository::open(&self.info.git_dir)
+            .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+        let original = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let tree = native
+            .find_commit(target)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut target_index =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        target_index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let attributes = match attribute_commit {
+            Some(commit) => self.checkout_form_reader_at(commit)?,
+            None => Self::discover(&self.info.git_dir)?,
+        };
+        let attribute_flags = if attribute_commit.is_some() {
+            AttrCheckFlags::INDEX_ONLY
+        } else {
+            AttrCheckFlags::default()
+        };
+        // Resolve all source policies before a selected .gitattributes can change.
+        let mut leaves = Vec::new();
+        let mut blockers = BTreeSet::new();
+        let mut sparse_index = if let Some(selected) = sparse {
+            let mut index = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for entry in target_index.iter() {
+                if selected.contains(&materialization_path(&entry)?) {
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            Some(index)
+        } else {
+            None
+        };
+        let selection = materialization_batch_selection(
+            &native,
+            sparse_index.as_mut().unwrap_or(&mut target_index),
+            scope,
+        );
+        let target_entries: Vec<_> = target_index.iter().collect();
+        for entry in target_entries {
+            let path = materialization_path(&entry)?;
+            if !path.starts_with(scope) || sparse.is_some_and(|selected| !selected.contains(&path))
+            {
+                continue;
+            }
+            let selected = match &selection {
+                Ok(selected) => selected.contains(&path),
+                // Replay selection and policy in the original order. A later
+                // native tree error must not hide an earlier selected policy.
+                Err(_) => {
+                    let mut selected = git2::Index::new()
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    selected
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    materialization_selection(&native, &mut selected, &path)?
+                        == CheckoutSelection::Selected
+                }
+            };
+            if !selected {
+                continue;
+            }
+            if let Some(blocker) = materialization_blocker(root, &path, entry.mode)? {
+                blockers.insert(blocker);
+            }
+            let conversion = if matches!(entry.mode, 0o100644 | 0o100755) {
+                Some(attributes.checkout_conversion(&path, attribute_flags)?)
+            } else {
+                None
+            };
+            leaves.push(CheckoutLeaf {
+                entry,
+                path,
+                conversion,
+            });
+        }
+        selection?;
+        let mut deletions = BTreeSet::new();
+        let mut baseline =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        match native.head().and_then(|head| head.peel_to_tree()) {
+            Ok(head_tree) => baseline
+                .read_tree(&head_tree)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?,
+            Err(error) if error.code() == ErrorCode::UnbornBranch => {}
+            Err(error) => return Err(GitRepositoryError::Head(error_details(error))),
+        }
+        for entry in original.iter().chain(baseline.iter()) {
+            let path = materialization_path(&entry)?;
+            if path.starts_with(scope) && target_index.get_path(&path, 0).is_none() {
+                if entry.mode == 0o160000 && leaves.iter().any(|leaf| leaf.path.starts_with(&path))
+                {
+                    blockers.insert(path.clone());
+                }
+                deletions.insert(path);
+            }
+        }
+        if leaves.is_empty() && deletions.is_empty() && sparse.is_none() {
+            return Ok(());
+        }
+        let (preparation, writer, metadata) = {
+            let open = || {
+                Repository::open(&self.info.git_dir)
+                    .map_err(|error| GitRepositoryError::Discover(error_details(error)))
+            };
+            (open()?, open()?, open()?)
+        };
+        let preparation_odb = preparation
+            .odb()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let _preparation_memory = preparation_odb
+            .add_new_mempack_backend(3)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        // Literal native scope excludes every path outside the removal target.
+        let empty_tree = preparation
+            .find_tree(
+                preparation
+                    .treebuilder(None)
+                    .and_then(|builder| builder.write())
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?,
+            )
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut writer_original = materialization_scratch(&original, None)?;
+        writer
+            .set_index(&mut writer_original)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let writer_odb = writer
+            .odb()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let writer_memory = writer_odb
+            .add_new_mempack_backend(3)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let metadata_odb = metadata
+            .odb()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let metadata_memory = metadata_odb
+            .add_new_mempack_backend(3)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut metadata_index = metadata
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        metadata_index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if let Some(selected) = sparse {
+            for entry in original.iter() {
+                let path = materialization_path(&entry)?;
+                if !selected.contains(&path) && target_index.get_path(&path, 0).is_some() {
+                    preparation
+                        .checkout_tree(
+                            empty_tree.as_object(),
+                            Some(&mut materialization_options(&path)),
+                        )
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                }
+            }
+        }
+        for path in &deletions {
+            if leaves.iter().any(|leaf| leaf.path.starts_with(path)) {
+                continue;
+            }
+            native
+                .checkout_index(
+                    Some(sparse_index.as_mut().unwrap_or(&mut target_index)),
+                    Some(&mut materialization_options(path)),
+                )
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        }
+        for path in &blockers {
+            materialization_remove(&preparation, &empty_tree, root, path)?;
+        }
+        leaves.sort_by_key(|leaf| match leaf.entry.mode {
+            0o120000 => 1,
+            0o160000 => 2,
+            _ => 0,
+        });
+        let publication_source = if scope.as_os_str().is_empty() {
+            &target_index
+        } else {
+            &original
+        };
+        let mut publication = materialization_scratch(publication_source, None)?;
+        for path in &deletions {
+            if publication.get_path(path, 0).is_some() {
+                publication
+                    .remove_path(path)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        }
+        for leaf in leaves {
+            let mut entry = leaf.entry;
+            let canonical = entry.id;
+            let nonregular = leaf.conversion.is_none();
+            let converted = if let Some(conversion) = leaf.conversion {
+                materialization_remove(&preparation, &empty_tree, root, &leaf.path)?;
+                let blob = native
+                    .find_blob(entry.id)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                Some(conversion.apply(root, &leaf.path, entry.id, blob.content())?)
+            } else {
+                None
+            };
+            {
+                if let Some(bytes) = converted {
+                    entry.id = writer_odb
+                        .write(git2::ObjectType::Blob, &bytes)
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                }
+                if nonregular {
+                    let writer_tree = writer
+                        .find_tree(tree.id())
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    writer
+                        .checkout_tree(
+                            writer_tree.as_object(),
+                            Some(&mut materialization_options(&leaf.path)),
+                        )
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                } else {
+                    let mut scratch = git2::Index::new()
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    scratch
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    writer
+                        .checkout_index(
+                            Some(&mut scratch),
+                            Some(&mut materialization_options(&leaf.path)),
+                        )
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                }
+            }
+            if entry.mode != 0o160000 {
+                // Keep native index capabilities (notably core.filemode), on a
+                // target-backed handle distinct from the original-index writer.
+                metadata_index
+                    .add_path(&leaf.path)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                entry = metadata_index
+                    .get_path(&leaf.path, 0)
+                    .ok_or_else(|| index_input_error("native checkout metadata is missing"))?;
+                entry.id = canonical;
+                metadata_index
+                    .add(&entry)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+            // Temporary writer indexes have left scope. Every retained index now
+            // contains canonical IDs before either private backend is cleared.
+            writer_memory
+                .reset()
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            metadata_memory
+                .reset()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            publication
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        {
+            let mut index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            index
+                .clear()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for entry in publication.iter() {
+                index
+                    .add(&entry)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))
+        }
     }
 
     pub fn checkout_branch(&self, name: &str) -> Result<(), GitRepositoryError> {
@@ -3296,33 +4694,171 @@ impl GitRepository {
                 message: format!("local branch has no direct commit target: {reference_name}"),
             })
         })?;
-        let commit = self.commit_start(target)?;
-        let tree = commit
-            .tree()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        let mut checkout = CheckoutBuilder::new();
-        checkout.force();
-        checkout.update_index(true);
-        self._repository
-            .checkout_tree(commit.as_object(), Some(&mut checkout))
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        let mut index = self
-            ._repository
-            .index()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .clear()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .read_tree(&tree)
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .write()
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        self.commit_start(target)?;
+        self.checkout_clean_admission()?;
+        self.materialize_checkout(target, Path::new(""), Some(target))?;
         self._repository
             .set_head(&reference_name)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         Ok(())
+    }
+
+    pub(crate) fn with_index_transaction<T, E>(
+        &self,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<GitRepositoryError> + fmt::Display,
+    {
+        let mut original = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let index_path = self._repository.path().join("index");
+        // Nested checkouts use the reserved private index, not another index.lock.
+        if original.path() != Some(index_path.as_path()) {
+            return operation();
+        }
+        let result = write_index_transaction(self._repository.path(), |temporary_index, _| {
+            let mut private = git2::Index::open(temporary_index)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            self._repository
+                .set_index(&mut private)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let edited = operation();
+            let restored = self
+                ._repository
+                .set_index(&mut original)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)));
+            match (edited, restored) {
+                (Err(error), Err(restore)) => Err(index_input_error(&format!(
+                    "{error}; restoring the repository index handle failed: {restore}"
+                ))
+                .into()),
+                (Err(error), Ok(())) => Err(error),
+                (Ok(_), Err(error)) => Err(error.into()),
+                (Ok(value), Ok(())) => Ok(value),
+            }
+        });
+        if result.is_ok() {
+            original
+                .read(true)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        result
+    }
+
+    pub(crate) fn checkout_reference_cas(
+        &self,
+        reference_name: &str,
+        expected: Oid,
+        target: Oid,
+        attached: bool,
+    ) -> Result<(), GitRepositoryError> {
+        self.with_index_transaction(|| {
+            let mut transaction = self
+                ._repository
+                .transaction()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            transaction
+                .lock_ref("HEAD")
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            transaction
+                .lock_ref(reference_name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let reference = self
+                ._repository
+                .find_reference(reference_name)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if reference.target() != Some(expected) || self.head_commit()? != expected {
+                return Err(GitRepositoryError::Head(GitErrorDetails {
+                    code: "HeadTipMismatch".to_owned(),
+                    message: format!("HEAD or {reference_name} no longer points to {expected}"),
+                }));
+            }
+            self.checkout_clean_admission()?;
+            self.materialize_checkout(target, Path::new(""), Some(target))?;
+            transaction
+                .set_target(reference_name, target, None, "pull")
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if attached {
+                transaction.set_symbolic_target("HEAD", reference_name, None, "pull")
+            } else {
+                transaction.set_target("HEAD", target, None, "pull")
+            }
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+            transaction
+                .commit()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+        })
+    }
+
+    pub(crate) fn backup_index(&self) -> Result<PathBuf, GitRepositoryError> {
+        let git_dir = self._repository.path();
+        let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
+        write_index_transaction(git_dir, |_temporary_index, bytes| {
+            write_index_backup(&backup_path, bytes)
+        })?;
+        Ok(backup_path)
+    }
+
+    pub(crate) fn unstage_index_paths(
+        &self,
+        paths: &[String],
+    ) -> Result<PathBuf, GitRepositoryError> {
+        for path in paths {
+            validate_repository_relative_path(Path::new(path))?;
+        }
+        let git_dir = self._repository.path();
+        let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
+        let publish = write_index_transaction(git_dir, |temporary_index, bytes| {
+            write_index_backup(&backup_path, bytes)?;
+            let mut baseline = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            if let Some(head) = self.info().head.as_deref() {
+                let target = Oid::from_str(head)
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                let tree = self
+                    .commit_start(target)?
+                    .tree()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                baseline
+                    .read_tree(&tree)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+            let mut index = git2::Index::open(temporary_index)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            for path in paths {
+                let path = Path::new(path);
+                for stage in 0..=3 {
+                    if index.get_path(path, stage).is_some() {
+                        index
+                            .remove(path, stage)
+                            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    }
+                }
+                if let Some(entry) = baseline.get_path(path, 0) {
+                    index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let current = Self::discover(git_dir)?;
+            if current.info().head != self.info().head {
+                return Err(index_input_error("HEAD changed during index unstaging"));
+            }
+            Ok(())
+        });
+        if let Err(error) = publish {
+            return Err(GitRepositoryError::Index(GitErrorDetails {
+                code: "IndexUnstage".to_owned(),
+                message: format!("{error}; original index backup: {}", backup_path.display()),
+            }));
+        }
+        Ok(backup_path)
     }
 
     pub(crate) fn refresh_phantom_path(
@@ -3331,36 +4867,9 @@ impl GitRepository {
         path: &Path,
     ) -> Result<(), GitRepositoryError> {
         validate_repository_relative_path(path)?;
-        let index_path = self._repository.path().join("index");
-        let lock_path = self._repository.path().join("index.lock");
-        // Hold Git's writer lock from the initial read through atomic publication.
-        let mut lock = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-            .map_err(|error| index_file_error(&lock_path, error))?;
-        let publish = (|| {
-            let bytes =
-                std::fs::read(&index_path).map_err(|error| index_file_error(&index_path, error))?;
-            lock.write_all(&bytes)
-                .map_err(|error| index_file_error(&lock_path, error))?;
-            drop(lock);
-            self.refresh_locked_phantom_index(target, path, &lock_path)?;
-            std::fs::rename(&lock_path, &index_path)
-                .map_err(|error| index_file_error(&index_path, error))
-        })();
-        if let Err(error) = publish {
-            std::fs::remove_file(&lock_path).map_err(|cleanup| {
-                GitRepositoryError::Index(GitErrorDetails {
-                    code: "PhantomRefreshCleanup".to_owned(),
-                    message: format!(
-                        "{error}; could not remove owned index lock {}: {cleanup}",
-                        lock_path.display()
-                    ),
-                })
-            })?;
-            return Err(error);
-        }
+        write_index_transaction(self._repository.path(), |temporary_index, _bytes| {
+            self.refresh_locked_phantom_index(target, path, temporary_index)
+        })?;
         let persisted = Repository::open(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         if persisted
@@ -3460,6 +4969,14 @@ impl GitRepository {
             .find_commit(oid)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
 
+        if let Some(name) = ref_name
+            .filter(|name| name.starts_with("refs/heads/") && name.len() > "refs/heads/".len())
+        {
+            git2::Reference::normalize_name(name, git2::ReferenceFormat::NORMAL)
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        }
+        self.materialize_checkout(oid, Path::new(""), Some(oid))?;
+
         match ref_name {
             Some(name) if name.starts_with("refs/heads/") && name.len() > "refs/heads/".len() => {
                 self._repository
@@ -3476,7 +4993,7 @@ impl GitRepository {
         }
 
         self._repository
-            .reset(commit.as_object(), ResetType::Hard, None)
+            .reset(commit.as_object(), ResetType::Mixed, None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         Ok(())
     }
@@ -3545,6 +5062,17 @@ impl GitRepository {
     }
 
     pub fn worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+        self.worktree_status_with_normalization(true)
+    }
+
+    pub(crate) fn raw_worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+        self.worktree_status_with_normalization(false)
+    }
+
+    fn worktree_status_with_normalization(
+        &self,
+        normalize: bool,
+    ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
         let mut options = StatusOptions::new();
         options
             .include_untracked(true)
@@ -3557,10 +5085,15 @@ impl GitRepository {
         let mut entries = Vec::new();
 
         for status_entry in statuses.iter() {
-            let status = status_entry.status();
+            let raw_status = status_entry.status();
             let path = std::str::from_utf8(status_entry.path_bytes())
                 .map_err(|_| GitRepositoryError::NonUtf8Path)?
                 .to_owned();
+            let status = if normalize {
+                self.normalize_worktree_status(Path::new(&path), raw_status)?
+            } else {
+                raw_status
+            };
             let staged = map_change_kinds(
                 status,
                 LibgitStatus::INDEX_NEW,
@@ -3597,6 +5130,156 @@ impl GitRepository {
 
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
+    }
+
+    pub(crate) fn normalize_worktree_status(
+        &self,
+        path: &Path,
+        mut status: LibgitStatus,
+    ) -> Result<LibgitStatus, GitRepositoryError> {
+        if status.contains(LibgitStatus::WT_DELETED) && !status.contains(LibgitStatus::CONFLICTED) {
+            let index = self
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            if index.get_path(path, 0).is_some_and(|entry| {
+                entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
+            }) {
+                // libgit2 reports sparse omissions as deletes. Keep staged changes intact.
+                status.remove(LibgitStatus::WT_DELETED);
+            }
+        }
+        if !status.contains(LibgitStatus::WT_MODIFIED)
+            || status.intersects(
+                LibgitStatus::CONFLICTED
+                    | LibgitStatus::WT_NEW
+                    | LibgitStatus::WT_DELETED
+                    | LibgitStatus::WT_RENAMED
+                    | LibgitStatus::WT_TYPECHANGE,
+            )
+        {
+            return Ok(status);
+        }
+
+        let encoding = self.checkout_encoding_with_flags(path, AttrCheckFlags::default())?;
+        let filter =
+            checkout_form_attribute(&self._repository, path, "filter", AttrCheckFlags::default())?;
+        let text =
+            checkout_form_attribute(&self._repository, path, "text", AttrCheckFlags::default())?;
+        let eol =
+            checkout_form_attribute(&self._repository, path, "eol", AttrCheckFlags::default())?;
+        if encoding.is_none()
+            && !matches!(filter, AttrValue::String(_) | AttrValue::Bytes(_))
+            && matches!(text, AttrValue::Unspecified | AttrValue::False)
+            && matches!(eol, AttrValue::Unspecified | AttrValue::False)
+        {
+            return Ok(status);
+        }
+
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let Some(entry) = index.get_path(path, 0) else {
+            return Ok(status);
+        };
+        let index_executable = match entry.mode {
+            0o100644 => false,
+            0o100755 => true,
+            _ => return Ok(status),
+        };
+
+        let worktree = self.info.worktree.as_deref().ok_or_else(|| {
+            GitRepositoryError::Status(GitErrorDetails {
+                code: "MissingWorktree".to_owned(),
+                message: "repository has no configured worktree".to_owned(),
+            })
+        })?;
+        let worktree_path = worktree.join(path);
+        let metadata = match std::fs::symlink_metadata(&worktree_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
+        };
+        if !metadata.file_type().is_file() {
+            return Ok(status);
+        }
+
+        let filemode_enabled = match self.local_config_value("core.filemode")? {
+            None => !cfg!(windows),
+            Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+                "" | "true" | "yes" | "on" | "1" => true,
+                "false" | "no" | "off" | "0" => false,
+                _ => return Err(malformed_checkout_config("core.filemode", &value)),
+            },
+        };
+        if filemode_enabled {
+            #[cfg(unix)]
+            let worktree_executable = {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let worktree_executable = false;
+            if worktree_executable != index_executable {
+                return Ok(status);
+            }
+        }
+
+        let bytes = match std::fs::read(&worktree_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
+        };
+        let clean = self.clean_worktree_form(path, &bytes)?;
+        let blob = self
+            ._repository
+            .find_blob(entry.id)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if clean == blob.content() {
+            Ok(status & !LibgitStatus::WT_MODIFIED)
+        } else {
+            Ok(status)
+        }
+    }
+
+    pub(crate) fn staged_index_paths(&self) -> Result<Vec<String>, GitRepositoryError> {
+        let mut options = StatusOptions::new();
+        options
+            .show(git2::StatusShow::Index)
+            .include_untracked(false)
+            .update_index(false);
+        let statuses = self
+            ._repository
+            .statuses(Some(&mut options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        statuses
+            .iter()
+            .map(|entry| {
+                std::str::from_utf8(entry.path_bytes())
+                    .map(str::to_owned)
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)
+            })
+            .collect()
+    }
+
+    pub(crate) fn staged_index_issues(
+        &self,
+    ) -> Result<Vec<(String, &'static str)>, GitRepositoryError> {
+        let statuses = self
+            ._repository
+            .statuses(None)
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut issues = Vec::new();
+        for entry in statuses.iter() {
+            if let Some(issue) = staged_index_issue(entry.status()) {
+                let path = std::str::from_utf8(entry.path_bytes())
+                    .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+                issues.push((path.to_owned(), issue));
+            }
+        }
+        issues.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(issues)
     }
 
     pub fn read_worktree_bytes<P: AsRef<Path>>(
@@ -4246,6 +5929,29 @@ impl GitRepository {
             })
             .collect::<Result<Vec<_>, GitRepositoryError>>()?;
         let parent_refs = parents.iter().collect::<Vec<_>>();
+        if author.email.is_empty() || committer.email.is_empty() {
+            let author_header = commit_signature_header(author)?;
+            let committer_header = commit_signature_header(committer)?;
+            if message.contains('\0') {
+                return Err(GitRepositoryError::Reference(error_details(
+                    git2::Error::from_str("commit message contains a NUL byte"),
+                )));
+            }
+            let mut contents = format!("tree {}\n", tree.id());
+            for parent in parent_oids {
+                contents.push_str(&format!("parent {parent}\n"));
+            }
+            contents.push_str(&format!(
+                "author {author_header}committer {committer_header}\n"
+            ));
+            contents.push_str(message);
+            self.require_commit_allowed()?;
+            return self
+                ._repository
+                .odb()
+                .and_then(|odb| odb.write(git2::ObjectType::Commit, contents.as_bytes()))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)));
+        }
         let author = commit_signature(author)?;
         let committer = commit_signature(committer)?;
 
@@ -4368,12 +6074,32 @@ impl GitRepository {
             ));
         }
         let prior_entry = index.get_path(path, 0);
-        index
+        // Prepare native metadata before a cleaner can change the worktree.
+        // A separate handle keeps failed conversion out of this repository's cached index.
+        let staging_repository = Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut staging_index = staging_repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        staging_index
             .add_path(path)
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index.get_path(path, 0).ok_or_else(|| {
+        let mut entry = staging_index.get_path(path, 0).ok_or_else(|| {
             index_input_error("staging succeeded without creating an index entry")
         })?;
+        if entry.mode & 0o170000 == 0o100000 {
+            let bytes = self
+                .read_worktree_bytes(path)?
+                .ok_or_else(|| index_input_error("worktree file disappeared while staging"))?;
+            let bytes = self.clean_worktree_form(path, &bytes)?;
+            entry.id = self
+                ._repository
+                .blob(&bytes)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        index
+            .add(&entry)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         index
             .write()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -4603,6 +6329,39 @@ fn append_marker_side(target: &mut Vec<u8>, side: Option<&[u8]>) {
     }
 }
 
+fn sparse_reset_path_selected(
+    path: &[u8],
+    mode: u32,
+    patterns: &[gix_glob::Pattern],
+    case: gix_glob::pattern::Case,
+) -> bool {
+    let mut selected = false;
+    for end in path
+        .iter()
+        .enumerate()
+        .filter_map(|(index, byte)| (*byte == b'/').then_some(index))
+        .chain(std::iter::once(path.len()))
+    {
+        let prefix = &path[..end];
+        let basename = prefix
+            .iter()
+            .rposition(|byte| *byte == b'/')
+            .map(|index| index + 1);
+        if let Some(pattern) = patterns.iter().rev().find(|pattern| {
+            pattern.matches_repo_relative_path(
+                prefix.as_bstr(),
+                basename,
+                Some(end < path.len() || mode == 0o160000),
+                case,
+                gix_glob::wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
+            )
+        }) {
+            selected = !pattern.is_negative();
+        }
+    }
+    selected
+}
+
 fn validate_sparse_checkout_paths<'a>(
     paths: &'a [&'a str],
 ) -> Result<Vec<&'a str>, GitRepositoryError> {
@@ -4612,15 +6371,14 @@ fn validate_sparse_checkout_paths<'a>(
 
     let mut selected = BTreeSet::new();
     for path in paths {
-        if path.is_empty()
-            || *path == "."
-            || *path == ".."
-            || path.contains('/')
+        if path
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
             || path.contains('\\')
             || path.contains('\0')
         {
             return Err(index_input_error(
-                "sparse checkout paths must be non-empty top-level directories",
+                "sparse checkout paths must be non-empty repository-relative directories",
             ));
         }
         selected.insert(*path);
@@ -4630,24 +6388,49 @@ fn validate_sparse_checkout_paths<'a>(
 
 fn sparse_checkout_patterns(paths: &[&str]) -> String {
     let mut patterns = String::from("/*\n!/*/\n");
+    let mut directories = BTreeSet::new();
     for path in paths {
+        directories.insert(*path);
+        let mut ancestor = *path;
+        while let Some((parent, _)) = ancestor.rsplit_once('/') {
+            directories.insert(parent);
+            ancestor = parent;
+        }
+    }
+    for directory in directories {
+        if paths.iter().any(|path| {
+            directory
+                .strip_prefix(path)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        }) {
+            continue;
+        }
         patterns.push('/');
-        patterns.push_str(path);
+        patterns.push_str(directory);
         patterns.push_str("/\n");
+        if !paths.contains(&directory) {
+            patterns.push_str("!/");
+            patterns.push_str(directory);
+            patterns.push_str("/*/\n");
+        }
     }
     patterns
 }
 
 fn sparse_checkout_entry_selected(path: &[u8], selected: &[&str]) -> bool {
-    let Some(separator) = path.iter().position(|byte| *byte == b'/') else {
+    let Some(separator) = path.iter().rposition(|byte| *byte == b'/') else {
         return true;
     };
+    let parent = &path[..separator];
     selected.iter().any(|directory| {
         let directory = directory.as_bytes();
-        path.get(..separator) == Some(directory)
-            && path
-                .get(separator + 1..)
-                .is_some_and(|suffix| !suffix.is_empty())
+        parent == directory
+            || parent
+                .strip_prefix(directory)
+                .is_some_and(|suffix| suffix.starts_with(b"/"))
+            || directory
+                .strip_prefix(parent)
+                .is_some_and(|suffix| suffix.starts_with(b"/"))
     })
 }
 
@@ -4965,23 +6748,35 @@ fn test_https_certificate_pin_is_active() -> bool {
 }
 
 fn authentication_callbacks(
-    provider: Rc<RefCell<GitCredentialProvider>>,
+    provider: Option<Rc<RefCell<GitCredentialProvider>>>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
+    trust: Option<ssh_transport::SshTrust>,
 ) -> RemoteCallbacks<'static> {
     let mut callbacks = RemoteCallbacks::new();
-    callbacks.credentials(move |url, username, allowed_types| {
-        let credential = provider
-            .borrow_mut()
-            .provide_details(url, username, allowed_types)
-            .and_then(|credential| credential.to_libgit_credential_details());
-        match credential {
-            Ok(credential) => Ok(credential),
-            Err(details) => {
-                *failure.borrow_mut() = Some(details);
-                Err(git2::Error::from_str("remote authentication failed"))
+    if let Some(provider) = provider {
+        let failure = Rc::clone(&failure);
+        callbacks.credentials(move |url, username, allowed_types| {
+            let credential = provider
+                .borrow_mut()
+                .provide_details(url, username, allowed_types)
+                .and_then(|credential| credential.to_libgit_credential_details());
+            match credential {
+                Ok(credential) => Ok(credential),
+                Err(details) => {
+                    *failure.borrow_mut() = Some(details);
+                    Err(git2::Error::from_str("remote authentication failed"))
+                }
             }
-        }
-    });
+        });
+    }
+    if let Some(trust) = trust {
+        callbacks.certificate_check(move |certificate, host| {
+            trust.check(certificate, host).map_err(|details| {
+                *failure.borrow_mut() = Some(details);
+                git2::Error::from_str("SSH host verification failed")
+            })
+        });
+    }
     #[cfg(test)]
     if test_https_certificate_pin_is_active() {
         callbacks.certificate_check(|certificate, host| {
@@ -5006,6 +6801,23 @@ fn authentication_callbacks(
 fn is_https_remote_url(url: &str) -> bool {
     match url.split_once("://") {
         Some((scheme, _)) => scheme.eq_ignore_ascii_case("https"),
+        None => false,
+    }
+}
+
+fn is_ssh_remote_url(url: &str) -> bool {
+    if let Some((scheme, _)) = url.split_once("://") {
+        return matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "ssh" | "git+ssh" | "ssh+git"
+        );
+    }
+    match url.split_once(':') {
+        Some((host, _)) => {
+            !host.is_empty()
+                && !host.contains('/')
+                && !(cfg!(windows) && host.len() == 1 && host.as_bytes()[0].is_ascii_alphabetic())
+        }
         None => false,
     }
 }
@@ -5131,39 +6943,42 @@ fn fetch_remote_with_provider(
     remote: &mut git2::Remote<'_>,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
+    trust: Option<ssh_transport::SshTrust>,
 ) -> Result<(), GitRepositoryError> {
-    let Some(provider) = provider else {
+    if provider.is_none() && trust.is_none() {
         return remote
             .fetch(refspecs, None, None)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)));
-    };
+    }
 
     let failure = Rc::new(RefCell::new(None));
-    let provider = Rc::new(RefCell::new(provider));
-    let callbacks = authentication_callbacks(Rc::clone(&provider), Rc::clone(&failure));
+    let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
+    let callbacks = authentication_callbacks(provider.clone(), Rc::clone(&failure), trust);
     let mut options = FetchOptions::new();
     options.remote_callbacks(callbacks);
     let result = remote.fetch(refspecs, Some(&mut options), None);
     #[cfg(windows)]
-    if let Some(header) = winhttp_compatibility_header(
-        &result,
-        remote
-            .url()
-            .map(Some)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
-        &provider,
-        &failure,
-    )? {
-        remote
-            .disconnect()
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        options
-            .custom_headers(&[header.as_str()])
-            .follow_redirects(git2::RemoteRedirect::None);
-        return map_winhttp_compatibility_result(
-            remote.fetch(refspecs, Some(&mut options), None),
-            failure,
-        );
+    if let Some(provider) = &provider {
+        if let Some(header) = winhttp_compatibility_header(
+            &result,
+            remote
+                .url()
+                .map(Some)
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
+            provider,
+            &failure,
+        )? {
+            remote
+                .disconnect()
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            options
+                .custom_headers(&[header.as_str()])
+                .follow_redirects(git2::RemoteRedirect::None);
+            return map_winhttp_compatibility_result(
+                remote.fetch(refspecs, Some(&mut options), None),
+                failure,
+            );
+        }
     }
     map_authentication_result(result, failure)
 }
@@ -5172,42 +6987,58 @@ fn push_remote_with_provider(
     remote: &mut git2::Remote<'_>,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
+    lease: Option<(String, Oid)>,
+    trust: Option<ssh_transport::SshTrust>,
 ) -> Result<(), GitRepositoryError> {
-    let Some(provider) = provider else {
-        return remote
-            .push(refspecs, None)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)));
-    };
-
     let failure = Rc::new(RefCell::new(None));
-    let provider = Rc::new(RefCell::new(provider));
-    let callbacks = authentication_callbacks(Rc::clone(&provider), Rc::clone(&failure));
+    let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
+    let mut callbacks = authentication_callbacks(provider.clone(), Rc::clone(&failure), trust);
+    callbacks.push_update_reference(|reference, status| match status {
+        Some(status) => Err(git2::Error::from_str(&format!(
+            "push to '{reference}' rejected: {status}"
+        ))),
+        None => Ok(()),
+    });
+    if let Some((target_ref, expected)) = lease {
+        callbacks.push_negotiation(move |updates| {
+            for update in updates {
+                if update.dst_refname()? == target_ref && update.src() != expected {
+                    return Err(git2::Error::from_str(&format!(
+                        "{target_ref} moved since it was fetched; the lease refused the force"
+                    )));
+                }
+            }
+            Ok(())
+        });
+    }
     let mut options = PushOptions::new();
     options.remote_callbacks(callbacks);
     let result = remote.push(refspecs, Some(&mut options));
     #[cfg(windows)]
-    if let Some(header) = winhttp_compatibility_header(
-        &result,
-        remote
-            .pushurl()
-            .and_then(|push_url| match push_url {
-                Some(url) => Ok(Some(url)),
-                None => remote.url().map(Some),
-            })
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
-        &provider,
-        &failure,
-    )? {
-        remote
-            .disconnect()
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        options
-            .custom_headers(&[header.as_str()])
-            .follow_redirects(git2::RemoteRedirect::None);
-        return map_winhttp_compatibility_result(
-            remote.push(refspecs, Some(&mut options)),
-            failure,
-        );
+    if let Some(provider) = &provider {
+        if let Some(header) = winhttp_compatibility_header(
+            &result,
+            remote
+                .pushurl()
+                .and_then(|push_url| match push_url {
+                    Some(url) => Ok(Some(url)),
+                    None => remote.url().map(Some),
+                })
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
+            provider,
+            &failure,
+        )? {
+            remote
+                .disconnect()
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            options
+                .custom_headers(&[header.as_str()])
+                .follow_redirects(git2::RemoteRedirect::None);
+            return map_winhttp_compatibility_result(
+                remote.push(refspecs, Some(&mut options)),
+                failure,
+            );
+        }
     }
     map_authentication_result(result, failure)
 }
@@ -5321,6 +7152,113 @@ fn index_file_error(path: &Path, error: std::io::Error) -> GitRepositoryError {
     })
 }
 
+fn write_index_backup(path: &Path, bytes: &[u8]) -> Result<(), GitRepositoryError> {
+    let mut backup = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| index_file_error(path, error))?;
+    backup
+        .write_all(bytes)
+        .and_then(|()| backup.sync_all())
+        .map_err(|error| index_file_error(path, error))
+}
+
+fn write_index_transaction<T, E>(
+    git_dir: &Path,
+    edit: impl FnOnce(&Path, &[u8]) -> Result<T, E>,
+) -> Result<T, E>
+where
+    E: From<GitRepositoryError> + fmt::Display,
+{
+    let index_path = git_dir.join("index");
+    let lock_path = git_dir.join("index.lock");
+    let mut lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                GitRepositoryError::Index(GitErrorDetails {
+                    code: "Locked".to_owned(),
+                    message: format!("the index is locked: {}", lock_path.display()),
+                })
+            } else {
+                index_file_error(&lock_path, error)
+            }
+        })?;
+    let temporary_dir = git_dir.join(format!("index.doctor-{}.tmp", uuid::Uuid::new_v4()));
+    let temporary_index = temporary_dir.join("index");
+    let mut owns_temporary_dir = false;
+    // libgit2 replaces the index it writes. Keep that replacement inside our
+    // private directory, not on Git's lock pathname, which excludes other writers.
+    let write: Result<T, E> = (|| {
+        let bytes = match std::fs::read(&index_path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(index_file_error(&index_path, error).into()),
+        };
+        std::fs::create_dir(&temporary_dir)
+            .map_err(|error| index_file_error(&temporary_dir, error))?;
+        owns_temporary_dir = true;
+        if let Some(bytes) = &bytes {
+            std::fs::write(&temporary_index, bytes)
+                .map_err(|error| index_file_error(&temporary_index, error))?;
+        } else {
+            let mut index = git2::Index::open(&temporary_index)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            index
+                .write()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        let value = edit(&temporary_index, bytes.as_deref().unwrap_or(&[]))?;
+        let mut completed = std::fs::File::open(&temporary_index)
+            .map_err(|error| index_file_error(&temporary_index, error))?;
+        std::io::copy(&mut completed, &mut lock)
+            .and_then(|_| lock.sync_all())
+            .map_err(|error| index_file_error(&lock_path, error))?;
+        Ok(value)
+    })();
+    drop(lock);
+    let mut cleanup_errors = Vec::new();
+    if owns_temporary_dir {
+        for path in [temporary_dir.join("index.lock"), temporary_index] {
+            if let Err(error) = std::fs::remove_file(&path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    cleanup_errors.push(format!("{}: {error}", path.display()));
+                }
+            }
+        }
+        if let Err(error) = std::fs::remove_dir(&temporary_dir) {
+            cleanup_errors.push(format!("{}: {error}", temporary_dir.display()));
+        }
+    }
+    let publish = write.and_then(|value| {
+        if !cleanup_errors.is_empty() {
+            return Err(index_input_error("temporary index cleanup failed").into());
+        }
+        std::fs::rename(&lock_path, &index_path)
+            .map_err(|error| index_file_error(&index_path, error))?;
+        Ok(value)
+    });
+    match publish {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            if let Err(cleanup) = std::fs::remove_file(&lock_path) {
+                cleanup_errors.push(format!("{}: {cleanup}", lock_path.display()));
+            }
+            if !cleanup_errors.is_empty() {
+                return Err(GitRepositoryError::Index(GitErrorDetails {
+                    code: "IndexWriteCleanup".to_owned(),
+                    message: format!("{error}; cleanup failed: {}", cleanup_errors.join(", ")),
+                })
+                .into());
+            }
+            Err(error)
+        }
+    }
+}
+
 fn rollback_conflict_error(message: &str) -> GitRepositoryError {
     GitRepositoryError::Rollback(GitErrorDetails {
         code: "RollbackConflict".to_owned(),
@@ -5369,6 +7307,203 @@ fn map_change_kinds(
     changes
 }
 
+fn file_history_error(message: &str) -> GitRepositoryError {
+    GitRepositoryError::InvalidInput(GitErrorDetails {
+        code: "FileHistory".to_owned(),
+        message: message.to_owned(),
+    })
+}
+
+fn merge_file_history_selections(
+    selections: Vec<FileHistorySelection>,
+) -> Vec<FileHistorySelection> {
+    let mut paths: BTreeMap<String, Option<Vec<std::ops::Range<usize>>>> = BTreeMap::new();
+    for selection in selections {
+        match paths.entry(selection.path) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(selection.ranges);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if let (Some(existing), Some(ranges)) = (entry.get_mut(), selection.ranges) {
+                    existing.extend(ranges);
+                }
+            }
+        }
+    }
+    paths
+        .into_iter()
+        .map(|(path, ranges)| FileHistorySelection {
+            path,
+            ranges: ranges.map(|mut ranges| {
+                ranges.sort_by_key(|range| (range.start, range.end));
+                let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+                for range in ranges {
+                    if let Some(previous) = merged.last_mut().filter(|old| old.end >= range.start) {
+                        previous.end = previous.end.max(range.end);
+                    } else {
+                        merged.push(range);
+                    }
+                }
+                merged
+            }),
+        })
+        .collect()
+}
+
+fn literal_occurrences(bytes: &[u8], needle: &[u8]) -> usize {
+    let mut count = 0;
+    let mut rest = bytes;
+    while let Some(start) = rest.windows(needle.len()).position(|part| part == needle) {
+        count += 1;
+        rest = &rest[start + needle.len()..];
+    }
+    count
+}
+
+fn file_history_hunks(patch: &git2::Patch<'_>) -> Result<Vec<FileHistoryHunk>, GitRepositoryError> {
+    (0..patch.num_hunks())
+        .map(|index| {
+            let (hunk, _) = patch
+                .hunk(index)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let start = |line: u32, count: u32| -> Result<usize, GitRepositoryError> {
+                let start = if count == 0 {
+                    line
+                } else {
+                    line.checked_sub(1)
+                        .ok_or_else(|| file_history_error("invalid native hunk coordinate"))?
+                };
+                usize::try_from(start)
+                    .map_err(|_| file_history_error("native hunk coordinate is not representable"))
+            };
+            let old = start(hunk.old_start(), hunk.old_lines())?;
+            let new = start(hunk.new_start(), hunk.new_lines())?;
+            Ok(FileHistoryHunk {
+                old: old..old + hunk.old_lines() as usize,
+                new: new..new + hunk.new_lines() as usize,
+            })
+        })
+        .collect()
+}
+
+fn map_file_history_range(
+    range: &std::ops::Range<usize>,
+    hunks: &[FileHistoryHunk],
+) -> Result<std::ops::Range<usize>, GitRepositoryError> {
+    let endpoint = |point: usize, start: bool| -> Result<usize, GitRepositoryError> {
+        let mut offset = 0_i128;
+        for hunk in hunks {
+            if point < hunk.new.start || (point == hunk.new.start && !hunk.new.is_empty()) {
+                break;
+            }
+            if hunk.new.is_empty() && point == hunk.new.start {
+                // A deletion at a boundary is outside the selected lines.
+                return Ok(if start { hunk.old.end } else { hunk.old.start });
+            }
+            if point <= hunk.new.end {
+                return Ok(if point == hunk.new.end {
+                    hunk.old.end
+                } else if start {
+                    hunk.old.start
+                } else {
+                    hunk.old.end
+                });
+            }
+            offset += hunk.old.len() as i128 - hunk.new.len() as i128;
+        }
+        usize::try_from(point as i128 + offset)
+            .map_err(|_| file_history_error("mapped line coordinate is not representable"))
+    };
+    Ok(endpoint(range.start, true)?..endpoint(range.end, false)?)
+}
+
+fn render_file_history_range(
+    full: &mut git2::Patch<'_>,
+    old: &[u8],
+    new: &[u8],
+    old_range: &std::ops::Range<usize>,
+    new_range: &std::ops::Range<usize>,
+) -> Result<(String, String), GitRepositoryError> {
+    let old_lines = old
+        .split_inclusive(|byte| *byte == b'\n')
+        .collect::<Vec<_>>();
+    let new_lines = new
+        .split_inclusive(|byte| *byte == b'\n')
+        .collect::<Vec<_>>();
+    let old_selected = old_lines
+        .get(old_range.clone())
+        .ok_or_else(|| file_history_error("ancestor range exceeds file contents"))?
+        .concat();
+    let new_selected = new_lines
+        .get(new_range.clone())
+        .ok_or_else(|| file_history_error("selected range exceeds file contents"))?
+        .concat();
+    let mut options = DiffOptions::new();
+    // All selected context is contractual. Derive context from the input,
+    // rather than relying on a fixed unified-diff context size.
+    let context = u32::try_from(old_range.len().max(new_range.len()))
+        .map_err(|_| file_history_error("selected context exceeds native patch representation"))?;
+    options.context_lines(context).force_text(true);
+    let mut patch =
+        git2::Patch::from_buffers(&old_selected, None, &new_selected, None, Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    if patch.num_hunks() != 1 {
+        return Err(file_history_error(
+            "selected patch must contain one contextual hunk",
+        ));
+    }
+    let buffer = patch
+        .to_buf()
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    let text = String::from_utf8_lossy(&buffer);
+    let body_start = text
+        .find("\n@@")
+        .and_then(|index| text[index + 1..].find('\n').map(|end| index + 2 + end))
+        .ok_or_else(|| file_history_error("selected native patch has no hunk"))?;
+    let coordinate = |range: &std::ops::Range<usize>| {
+        if range.is_empty() {
+            range.start
+        } else {
+            range.start + 1
+        }
+    };
+    let body = format!(
+        "@@ -{},{} +{},{} @@\n{}",
+        coordinate(old_range),
+        old_range.len(),
+        coordinate(new_range),
+        new_range.len(),
+        &text[body_start..]
+    )
+    .replace("\r\n", "\n");
+    let mut header = Vec::new();
+    full.print(&mut |_, _, line| {
+        if line.origin() == 'F' {
+            header.extend_from_slice(line.content());
+        }
+        true
+    })
+    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    // Line-log headers retain file identity, not whole-file rename scoring.
+    let header = String::from_utf8_lossy(&header)
+        .split_inclusive('\n')
+        .filter(|line| {
+            ![
+                "similarity index ",
+                "dissimilarity index ",
+                "rename from ",
+                "rename to ",
+                "copy from ",
+                "copy to ",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        })
+        .collect::<String>()
+        .replace("\r\n", "\n");
+    Ok((header, body))
+}
+
 fn commit_value(commit: &git2::Commit<'_>) -> Result<GitCommit, GitRepositoryError> {
     Ok(GitCommit {
         oid: commit.id(),
@@ -5413,6 +7548,48 @@ fn commit_signature(signature: &GitSignature) -> Result<Signature<'static>, GitR
         &Time::new(signature.timestamp_seconds, signature.offset_minutes),
     )
     .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+}
+
+fn commit_signature_header(signature: &GitSignature) -> Result<String, GitRepositoryError> {
+    // Git permits <>. libgit2's signature constructor does not, so this path
+    // writes the native commit object without inventing an email address.
+    let (name, email) = if signature.email.is_empty() {
+        let name = signature.name.trim_matches(|character| {
+            character <= ' ' || matches!(character, ',' | ':' | ';' | '"' | '\\' | '\'')
+        });
+        if name.is_empty() || signature.name.contains(['<', '>', '\0', '\n', '\r']) {
+            return Err(GitRepositoryError::Reference(error_details(
+                git2::Error::from_str("commit signature has an invalid name"),
+            )));
+        }
+        (name.to_owned(), String::new())
+    } else {
+        let validated = commit_signature(signature)?;
+        let name = validated
+            .name()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let email = validated
+            .email()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if name.contains(['\n', '\r']) || email.contains(['\n', '\r']) {
+            return Err(GitRepositoryError::Reference(error_details(
+                git2::Error::from_str("commit signature contains a line break"),
+            )));
+        }
+        (name.to_owned(), email.to_owned())
+    };
+    let offset = signature.offset_minutes.unsigned_abs();
+    Ok(format!(
+        "{name} <{email}> {} {}{:02}{:02}\n",
+        signature.timestamp_seconds,
+        if signature.offset_minutes < 0 {
+            '-'
+        } else {
+            '+'
+        },
+        offset / 60,
+        offset % 60,
+    ))
 }
 
 fn commit_object_lookup_error(
@@ -5499,13 +7676,52 @@ fn validate_checkout_form_path(path: &Path) -> Result<(), GitRepositoryError> {
     Ok(())
 }
 
+fn convert_checkout_eol(
+    bytes: &mut Vec<u8>,
+    eol: gix_filter::eol::AttributesDigest,
+    config: gix_filter::eol::Configuration,
+) -> Result<(), GitRepositoryError> {
+    let mut converted = Vec::new();
+    if gix_filter::eol::convert_to_worktree(bytes, eol, &mut converted, config).map_err(
+        |error| {
+            GitRepositoryError::Head(GitErrorDetails {
+                code: "CheckoutConversion".to_owned(),
+                message: error.to_string(),
+            })
+        },
+    )? {
+        *bytes = converted;
+    }
+    Ok(())
+}
+
+fn automatic_checkout_preserves(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_suffix(b"\x1a").unwrap_or(bytes);
+    if bytes.iter().any(|byte| matches!(byte, b'\0' | b'\r')) {
+        return true;
+    }
+    let (printable, nonprintable) =
+        bytes
+            .iter()
+            .fold((0usize, 0usize), |counts, byte| match byte {
+                b'\n' => counts,
+                b'\t' | b'\x0c' | b'\x0b' | b'\x08' | b'\x1b' => (counts.0 + 1, counts.1),
+                _ if byte.is_ascii_control() => (counts.0, counts.1 + 1),
+                _ => (counts.0 + 1, counts.1),
+            });
+    // This is libgit2's full-buffer CRLF-filter classification, not a file-size cap.
+    // Its 1:128 boundary is checked against native checkout in the sidequest guards.
+    nonprintable > printable / 128
+}
+
 fn checkout_form_attribute<'repo>(
     repository: &'repo Repository,
     path: &Path,
     name: &str,
+    flags: AttrCheckFlags,
 ) -> Result<AttrValue<'repo>, GitRepositoryError> {
     let value = repository
-        .get_attr_bytes(path, name, AttrCheckFlags::default())
+        .get_attr_bytes(path, name, flags)
         .map_err(|error| GitRepositoryError::Attributes(error_details(error)))?;
     Ok(AttrValue::from_bytes(value))
 }
@@ -5591,7 +7807,7 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .required("system clock is before Unix epoch")
                 .as_nanos();
-            let path = PathBuf::from("target")
+            let path = std::env::temp_dir()
                 .join("git-engine-tests")
                 .join(format!("{name}-{unique}"));
             fs::create_dir_all(&path).required("create test repository directory");
@@ -5660,6 +7876,908 @@ mod tests {
         let repository = Repository::init(test_repository.path()).required("initialize repository");
         commit(&repository);
         (test_repository, repository)
+    }
+
+    #[test]
+    fn materialization_preserves_selected_policy_before_later_missing_baseline_tree() {
+        let (owned, repository) = committed_test_repository("materialization-drain-error-order");
+        repository
+            .config()
+            .required("config")
+            .set_bool("core.autocrlf", false)
+            .required("disable autocrlf");
+        commit_file(&repository, "a.txt", "old\n");
+        fs::create_dir(owned.path().join("z")).required("baseline directory");
+        commit_file(&repository, "z/old.txt", "old child\n");
+        commit_file(
+            &repository,
+            ".gitattributes",
+            "a.txt working-tree-encoding=qualification-invalid\n",
+        );
+        let head = repository
+            .head()
+            .required("HEAD")
+            .peel_to_commit()
+            .required("commit");
+        let tree = head.tree().required("HEAD tree");
+        let missing = tree.get_name("z").required("baseline subtree").id();
+        let mut nested = repository.treebuilder(None).required("new subtree");
+        nested
+            .insert(
+                "new.txt",
+                repository.blob(b"new child\n").required("new child"),
+                0o100644,
+            )
+            .required("new child entry");
+        let mut builder = repository
+            .treebuilder(Some(&tree))
+            .required("target builder");
+        builder
+            .insert("z", nested.write().required("new subtree tree"), 0o040000)
+            .required("new subtree entry");
+        builder
+            .insert(
+                "a.txt",
+                repository.blob(b"new\n").required("new blob"),
+                0o100644,
+            )
+            .required("selected target entry");
+        let target_tree = repository
+            .find_tree(builder.write().required("target tree"))
+            .required("find target tree");
+        let signature =
+            Signature::now("Marcus Markiewicz", "audit@example.invalid").required("signature");
+        let target_commit = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "target",
+                &target_tree,
+                &[&head],
+            )
+            .required("target commit");
+        fs::write(owned.path().join("protected.keep"), b"untracked\n")
+            .required("protected untracked file");
+        // A later unavailable baseline tree must not hide an earlier selected
+        // policy error. A full-target native diff traverses it before notifying.
+        let missing_hex = missing.to_string();
+        fs::remove_file(
+            repository
+                .path()
+                .join("objects")
+                .join(&missing_hex[..2])
+                .join(&missing_hex[2..]),
+        )
+        .required("simulate unavailable later baseline subtree");
+        let selector = Repository::open(owned.path()).required("fresh selector");
+        let original = selector.index().required("attached original index");
+        let original_path = original.path().required("disk index path").to_path_buf();
+        let fields = || {
+            Repository::open(owned.path())
+                .required("canonical repository")
+                .index()
+                .required("canonical index")
+                .iter()
+                .map(|entry| format!("{entry:?}"))
+                .collect::<Vec<_>>()
+        };
+        let original_fields = fields();
+        let index_bytes = fs::read(repository.path().join("index")).required("index bytes");
+        let head_bytes = fs::read(repository.path().join("HEAD")).required("HEAD bytes");
+        let references = || {
+            let mut references: Vec<_> = repository
+                .references()
+                .required("references")
+                .map(|reference| {
+                    let reference = reference.required("reference");
+                    (
+                        reference.name().required("reference name").to_owned(),
+                        reference.target(),
+                        reference
+                            .symbolic_target()
+                            .required("symbolic target")
+                            .map(str::to_owned),
+                    )
+                })
+                .collect();
+            references.sort();
+            references
+        };
+        let references_before = references();
+        let objects = || {
+            let mut ids = std::collections::BTreeSet::new();
+            repository
+                .odb()
+                .required("ODB")
+                .foreach(|id| {
+                    ids.insert(*id);
+                    true
+                })
+                .required("ODB enumeration");
+            ids
+        };
+        let objects_before = objects();
+        let paths = [".gitattributes", "a.txt", "z/old.txt", "protected.keep"];
+        let worktree = || {
+            paths.map(|path| fs::read(owned.path().join(path)).required("protected worktree bytes"))
+        };
+        let worktree_before = worktree();
+        let assert_state = || {
+            assert_eq!(fields(), original_fields);
+            assert_eq!(
+                original
+                    .iter()
+                    .map(|entry| format!("{entry:?}"))
+                    .collect::<Vec<_>>(),
+                original_fields
+            );
+            assert_eq!(original.path(), Some(original_path.as_path()));
+            assert_eq!(
+                fs::read(repository.path().join("index")).required("index after"),
+                index_bytes
+            );
+            assert_eq!(
+                fs::read(repository.path().join("HEAD")).required("HEAD after"),
+                head_bytes
+            );
+            assert_eq!(references(), references_before);
+            assert_eq!(objects(), objects_before);
+            assert_eq!(worktree(), worktree_before);
+        };
+        let sdk = GitRepository::discover(owned.path()).required("SDK");
+        let baseline = sdk
+            .reset_hard(target_commit)
+            .required_err("accepted materializer must report the earlier selected policy");
+        assert!(matches!(
+            baseline,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
+                ref attribute,
+                ref value
+            }) if attribute == "working-tree-encoding" && value == "qualification-invalid"
+        ));
+        assert_state();
+        let mut target = git2::Index::new().required("fixed full target");
+        target.read_tree(&target_tree).required("read target tree");
+        let target_fields: Vec<_> = target.iter().map(|entry| format!("{entry:?}")).collect();
+        let mut notification = None;
+        let mut options = CheckoutBuilder::new();
+        options
+            .force()
+            .disable_filters(true)
+            .update_index(false)
+            .refresh(false)
+            .disable_pathspec_match(true);
+        for entry in target.iter() {
+            options.path(super::materialization_path(&entry).required("literal target leaf"));
+        }
+        options
+            .notify_on(git2::CheckoutNotificationType::UPDATED)
+            .notify(|_, path, _, _, _| {
+                notification = Some(path.map(Path::to_path_buf));
+                false
+            });
+        let native_error = selector
+            .checkout_index(Some(&mut target), Some(&mut options))
+            .required_err("full-target native diff requires the later baseline subtree");
+        drop(options);
+        assert_eq!(
+            (native_error.code(), notification),
+            (git2::ErrorCode::NotFound, None)
+        );
+        assert_eq!(
+            native_error.message(),
+            format!("object not found - no match for id ({missing})")
+        );
+        assert_eq!(
+            target
+                .iter()
+                .map(|entry| format!("{entry:?}"))
+                .collect::<Vec<_>>(),
+            target_fields
+        );
+        assert_state();
+    }
+
+    #[test]
+    #[ignore = "compares native full/scoped canonical index selection on the smallest scaling workload"]
+    fn materialization_native_selection_index_cardinality_probe() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        // Match the existing 512-data-entry/64-change scaling workload. This
+        // regular-file guard does not qualify other native index/path forms.
+        let total = 512;
+        let changed = 64;
+        let (owned, repository) = committed_test_repository("materialization-selector-cardinality");
+        repository
+            .config()
+            .required("config")
+            .set_bool("core.autocrlf", false)
+            .required("disable autocrlf");
+        let old = repository.blob(b"old\n").required("old blob");
+        let new = repository.blob(b"new\n").required("new blob");
+        let attributes = repository
+            .blob(b"*.txt text eol=crlf\n")
+            .required("attributes");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+        let mut commits = Vec::new();
+        for target in [false, true] {
+            let mut files = repository.treebuilder(None).required("files builder");
+            for entry in 0..total {
+                files
+                    .insert(
+                        format!("{entry:05}.txt"),
+                        if target && entry < changed { new } else { old },
+                        0o100644,
+                    )
+                    .required("insert file");
+            }
+            let mut root = repository.treebuilder(None).required("root builder");
+            root.insert(".gitattributes", attributes, 0o100644)
+                .required("insert attributes");
+            root.insert("source", files.write().required("files tree"), 0o040000)
+                .required("insert source");
+            let tree = repository
+                .find_tree(root.write().required("root tree"))
+                .required("tree");
+            commits.push(
+                repository
+                    .commit(None, &signature, &signature, "workload", &tree, &[])
+                    .required("commit"),
+            );
+        }
+        let start = repository.find_commit(commits[0]).required("start commit");
+        let target = repository.find_commit(commits[1]).required("target commit");
+        repository
+            .reset(
+                start.as_object(),
+                git2::ResetType::Hard,
+                Some(CheckoutBuilder::new().force().disable_filters(true)),
+            )
+            .required("native initial reset");
+        let objects = || {
+            let mut ids = BTreeSet::new();
+            repository
+                .odb()
+                .required("odb")
+                .foreach(|id| {
+                    ids.insert(*id);
+                    true
+                })
+                .required("object enumeration");
+            ids
+        };
+        let before = repository_snapshot(&repository);
+        let original = repository.index().required("original index");
+        assert_eq!(original.len(), total + 1);
+        let canonical = || {
+            Repository::open(owned.path())
+                .required("canonical role")
+                .index()
+                .required("canonical index")
+                .iter()
+                .map(|entry| format!("{entry:?}"))
+                .collect::<Vec<_>>()
+        };
+        let canonical_before = canonical();
+        let index_before = fs::read(repository.path().join("index")).required("index bytes");
+        let head_before = fs::read(repository.path().join("HEAD")).required("HEAD bytes");
+        let objects_before = objects();
+        let mut target_index = git2::Index::new().required("target index");
+        target_index
+            .read_tree(&target.tree().required("target tree"))
+            .required("read target index");
+        let expected: BTreeSet<_> = (0..changed)
+            .map(|entry| PathBuf::from(format!("source/{entry:05}.txt")))
+            .collect();
+        let reconstructed_reference =
+            super::materialization_scratch(&original, None).required("previous reconstruction");
+        let previous_reconstructed_entries: BTreeMap<_, _> = reconstructed_reference
+            .iter()
+            .map(|entry| {
+                (
+                    super::materialization_path(&entry).required("previous reconstructed path"),
+                    format!("{entry:?}"),
+                )
+            })
+            .collect();
+        let mut outcomes = Vec::new();
+        let mut reconstructed_entries = BTreeMap::new();
+        for (arm, reconstructed, scoped) in
+            [("A", false, false), ("B", true, false), ("C", true, true)]
+        {
+            let selector = Repository::open(owned.path()).required("independent selector role");
+            let mut full_input = selector.index().required("selector original index");
+            let input_path = full_input.path().required("disk index path").to_path_buf();
+            assert_eq!(full_input.len(), total + 1);
+            // Path is observable. Native capabilities and on_disk are not.
+            // Clear also resets native stamp/tree/conflict state, not only entries.
+            assert_eq!(full_input.path(), Some(input_path.as_path()));
+            if reconstructed && !scoped {
+                full_input.clear().required("clear attached full input");
+                assert_eq!(full_input.path(), Some(input_path.as_path()));
+                for entry in original.iter() {
+                    full_input.add(&entry).required("reconstruct attached full");
+                }
+                assert_eq!(full_input.path(), Some(input_path.as_path()));
+            }
+            if reconstructed && !scoped {
+                reconstructed_entries = full_input
+                    .iter()
+                    .map(|entry| {
+                        (
+                            super::materialization_path(&entry).required("reconstructed path"),
+                            format!("{entry:?}"),
+                        )
+                    })
+                    .collect();
+                assert_eq!(reconstructed_entries, previous_reconstructed_entries);
+            }
+            let mut input_entries = 0;
+            let mut calls = 0;
+            let mut selected = BTreeSet::new();
+            for entry in target_index.iter() {
+                let path = super::materialization_path(&entry).required("candidate path");
+                if scoped {
+                    full_input.clear().required("clear attached scoped input");
+                    assert_eq!(full_input.path(), Some(input_path.as_path()));
+                    for original_entry in original.iter() {
+                        let original_path =
+                            super::materialization_path(&original_entry).required("original path");
+                        // Component-wise ancestry retains native path relationships,
+                        // without consulting target content or worktree eligibility.
+                        if original_path.starts_with(&path) || path.starts_with(&original_path) {
+                            full_input
+                                .add(&original_entry)
+                                .required("copy canonical entry");
+                        }
+                    }
+                    assert_eq!(full_input.path(), Some(input_path.as_path()));
+                }
+                let input = &full_input;
+                assert_eq!(input.len(), if scoped { 1 } else { total + 1 });
+                for copied in input.iter() {
+                    let copied_path = super::materialization_path(&copied).required("copied path");
+                    let expected_fields = if reconstructed {
+                        // Compare native reconstruction with native reconstruction.
+                        // Runtime flags remain part of this exact comparison.
+                        reconstructed_entries
+                            .get(&copied_path)
+                            .required("reconstructed full entry")
+                            .clone()
+                    } else {
+                        let original_entry = original
+                            .get_path(&copied_path, 0)
+                            .required("canonical original entry");
+                        format!("{original_entry:?}")
+                    };
+                    assert_eq!(format!("{copied:?}"), expected_fields, "arm={arm}");
+                }
+                input_entries += input.len();
+                let mut single_target = git2::Index::new().required("single target");
+                single_target.add(&entry).required("target entry");
+                let selection =
+                    super::materialization_selection(&selector, &mut single_target, &path)
+                        .required("native cancellation selector");
+                calls += 1;
+                if selection == super::CheckoutSelection::Selected {
+                    selected.insert(path);
+                }
+                assert_eq!(input.len(), if scoped { 1 } else { total + 1 });
+                assert_eq!(input.path(), Some(input_path.as_path()));
+            }
+            assert_eq!(calls, total + 1);
+            assert_eq!(
+                input_entries,
+                if scoped {
+                    total + 1
+                } else {
+                    (total + 1) * (total + 1)
+                }
+            );
+            assert_eq!(canonical(), canonical_before);
+            assert_eq!(repository_snapshot(&repository), before);
+            assert_eq!(
+                fs::read(repository.path().join("index")).required("unchanged index bytes"),
+                index_before
+            );
+            assert_eq!(
+                fs::read(repository.path().join("HEAD")).required("unchanged HEAD bytes"),
+                head_before
+            );
+            assert_eq!(
+                fs::read(owned.path().join(".gitattributes")).required("worktree attributes"),
+                b"*.txt text eol=crlf\n"
+            );
+            for entry in 0..total {
+                assert_eq!(
+                    fs::read(owned.path().join(format!("source/{entry:05}.txt")))
+                        .required("unchanged worktree bytes"),
+                    b"old\n"
+                );
+            }
+            assert_eq!(objects(), objects_before);
+            assert_eq!(selected, expected, "arm={arm}");
+            outcomes.push(selected);
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+        assert_eq!(outcomes[1], outcomes[2]);
+        repository
+            .reset(target.as_object(), git2::ResetType::Hard, None)
+            .required("native workload control");
+        assert_eq!(
+            repository.head().required("native HEAD").target(),
+            Some(target.id())
+        );
+        assert_eq!(
+            repository
+                .index()
+                .required("native index")
+                .write_tree_to(&repository)
+                .required("native index tree"),
+            target.tree_id()
+        );
+        for entry in 0..total {
+            let expected: &[u8] = if entry < changed {
+                b"new\r\n"
+            } else {
+                b"old\n"
+            };
+            assert_eq!(
+                fs::read(owned.path().join(format!("source/{entry:05}.txt")))
+                    .required("native workload bytes"),
+                expected
+            );
+        }
+        assert_eq!(objects(), objects_before);
+        drop(reconstructed_reference);
+        drop(target_index);
+        drop(original);
+        drop(target);
+        drop(start);
+        drop(repository);
+        drop(owned);
+    }
+
+    #[test]
+    #[ignore = "retains native/SDK state and ODB controls for the existing smaller scaling workloads"]
+    fn materialization_role_work_measurement() {
+        for (total, selected) in [(512, 64), (2048, 64), (2048, 256)] {
+            for native in [true, false] {
+                let (owned, repository) = committed_test_repository("materialization-role-work");
+                repository
+                    .config()
+                    .required("config")
+                    .set_bool("core.autocrlf", false)
+                    .required("disable autocrlf");
+                let old = repository.blob(b"old\n").required("old blob");
+                let new = repository.blob(b"new\n").required("new blob");
+                let attributes = repository
+                    .blob(b"*.txt text eol=crlf\n")
+                    .required("attributes");
+                let signature =
+                    Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+                let mut commits = Vec::new();
+                for target in [false, true] {
+                    let mut files = repository.treebuilder(None).required("files builder");
+                    for entry in 0..total {
+                        files
+                            .insert(
+                                format!("{entry:05}.txt"),
+                                if target && entry < selected { new } else { old },
+                                0o100644,
+                            )
+                            .required("insert file");
+                    }
+                    let mut root = repository.treebuilder(None).required("root builder");
+                    root.insert(".gitattributes", attributes, 0o100644)
+                        .required("insert attributes");
+                    root.insert("source", files.write().required("files tree"), 0o040000)
+                        .required("insert source");
+                    let tree = repository
+                        .find_tree(root.write().required("root tree"))
+                        .required("tree");
+                    commits.push(
+                        repository
+                            .commit(None, &signature, &signature, "workload", &tree, &[])
+                            .required("commit"),
+                    );
+                }
+                let start = repository.find_commit(commits[0]).required("start commit");
+                let target = repository.find_commit(commits[1]).required("target commit");
+                repository
+                    .reset(
+                        start.as_object(),
+                        git2::ResetType::Hard,
+                        Some(
+                            git2::build::CheckoutBuilder::new()
+                                .force()
+                                .disable_filters(true),
+                        ),
+                    )
+                    .required("native initial reset");
+                let objects = || {
+                    let mut ids = std::collections::BTreeSet::new();
+                    repository
+                        .odb()
+                        .required("odb")
+                        .foreach(|id| {
+                            ids.insert(*id);
+                            true
+                        })
+                        .required("object enumeration");
+                    ids
+                };
+                let before = objects();
+                let sdk = GitRepository::discover(owned.path()).required("SDK");
+                if native {
+                    repository
+                        .reset(target.as_object(), git2::ResetType::Hard, None)
+                        .required("native reset");
+                } else {
+                    sdk.reset_hard(target.id()).required("SDK reset");
+                }
+                let reopened = Repository::open(owned.path()).required("reopen");
+                assert_eq!(reopened.head().required("HEAD").target(), Some(target.id()));
+                assert_eq!(
+                    reopened
+                        .index()
+                        .required("index")
+                        .write_tree_to(&reopened)
+                        .required("index tree"),
+                    target.tree_id()
+                );
+                for entry in 0..total {
+                    let expected: &[u8] = if entry < selected {
+                        b"new\r\n"
+                    } else {
+                        b"old\n"
+                    };
+                    assert_eq!(
+                        fs::read(owned.path().join(format!("source/{entry:05}.txt")))
+                            .required("worktree bytes"),
+                        expected
+                    );
+                }
+                assert_eq!(objects(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn materialization_native_selector_cancels_before_df_and_content_writes() {
+        let (owned, repository) = committed_test_repository("materialization-selector");
+        repository
+            .config()
+            .required("read config")
+            .set_bool("core.autocrlf", false)
+            .required("disable CRLF");
+        commit_file(&repository, "tracked.txt", "old\n");
+        commit_file(&repository, "same.txt", "same\n");
+        commit_file(&repository, "dir", "blocker\n");
+        let head = repository
+            .head()
+            .required("read head")
+            .peel_to_commit()
+            .required("read commit");
+        let tree = head.tree().required("read tree");
+        let mut target = repository.treebuilder(Some(&tree)).required("build target");
+        target
+            .insert(
+                "tracked.txt",
+                repository.blob(b"new\n").required("write blob"),
+                0o100644,
+            )
+            .required("insert target");
+        let mut nested = repository.treebuilder(None).required("build nested target");
+        nested
+            .insert(
+                "leaf.txt",
+                repository.blob(b"leaf\n").required("write leaf"),
+                0o100644,
+            )
+            .required("insert leaf");
+        target
+            .insert(
+                "dir",
+                nested.write().required("write nested tree"),
+                0o040000,
+            )
+            .required("insert directory");
+        let tree = repository
+            .find_tree(target.write().required("write target tree"))
+            .required("find target");
+        let native = Repository::open(owned.path()).required("open independent selector");
+        let mut index = git2::Index::new().required("create target scratch");
+        index.read_tree(&tree).required("read target scratch");
+        let original = fs::read(repository.path().join("index")).required("read original index");
+        let target_fields: Vec<_> = index.iter().map(|entry| format!("{entry:?}")).collect();
+        assert_eq!(
+            super::materialization_batch_selection(&native, &mut index, Path::new(""))
+                .required("state-safe full batch"),
+            ["dir/leaf.txt", "tracked.txt"]
+                .map(PathBuf::from)
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(
+            super::materialization_batch_selection(&native, &mut index, Path::new("dir"))
+                .required("state-safe source scope"),
+            [PathBuf::from("dir/leaf.txt")].into_iter().collect()
+        );
+        assert_eq!(
+            super::materialization_batch_selection(&native, &mut index, Path::new("absent"))
+                .required("empty target scope"),
+            std::collections::BTreeSet::new()
+        );
+        assert_eq!(
+            index
+                .iter()
+                .map(|entry| format!("{entry:?}"))
+                .collect::<Vec<_>>(),
+            target_fields
+        );
+        for (path, expected) in [
+            ("tracked.txt", super::CheckoutSelection::Selected),
+            ("same.txt", super::CheckoutSelection::NotSelected),
+            ("dir/leaf.txt", super::CheckoutSelection::Selected),
+        ] {
+            assert_eq!(
+                super::materialization_selection(&native, &mut index, Path::new(path))
+                    .required("native selection"),
+                expected
+            );
+            let mut scoped = git2::Index::new().required("scoped target");
+            scoped
+                .add(&index.get_path(Path::new(path), 0).required("target entry"))
+                .required("scoped entry");
+            assert_eq!(
+                super::materialization_selection(&native, &mut scoped, Path::new(path))
+                    .required("scoped native selection"),
+                expected
+            );
+        }
+        assert_eq!(
+            fs::read(owned.path().join("tracked.txt")).required("read selected"),
+            b"old\n"
+        );
+        assert_eq!(
+            fs::read(owned.path().join("dir")).required("read blocker"),
+            b"blocker\n"
+        );
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read index"),
+            original
+        );
+        super::materialization_prepare(&native, &index, owned.path(), Path::new("dir"))
+            .required("native blocker preparation");
+        native
+            .checkout_index(
+                Some(&mut index),
+                Some(&mut super::materialization_options(Path::new(
+                    "dir/leaf.txt",
+                ))),
+            )
+            .required("native leaf writer");
+        assert_eq!(
+            fs::read(owned.path().join("dir/leaf.txt")).required("read leaf"),
+            b"leaf\n"
+        );
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read unchanged index"),
+            original
+        );
+    }
+
+    #[test]
+    fn materialization_scoped_removal_and_reused_memory_match_native() {
+        for empty in [false, true] {
+            let (owned, repository) = committed_test_repository("materialization-scoped-roles");
+            fs::create_dir(owned.path().join("dir")).required("directory");
+            commit_file(&repository, "dir/selected.txt", "old\n");
+            commit_file(&repository, "dir/keep.txt", "keep\n");
+            let original_bytes = fs::read(repository.path().join("index")).required("disk index");
+            let mut target = repository.index().required("target");
+            let path = Path::new("dir/selected.txt");
+            let canonical = target.get_path(path, 0).required("selected entry");
+            let preparation = Repository::open(owned.path()).required("preparation role");
+            if empty {
+                let tree = preparation
+                    .find_tree(
+                        preparation
+                            .treebuilder(None)
+                            .required("empty builder")
+                            .write()
+                            .required("empty tree"),
+                    )
+                    .required("empty tree");
+                preparation
+                    .checkout_tree(
+                        tree.as_object(),
+                        Some(super::materialization_options(path).remove_untracked(true)),
+                    )
+                    .required("scoped empty removal");
+            } else {
+                super::materialization_prepare(&preparation, &target, owned.path(), path)
+                    .required("full target removal");
+            }
+            let writer = Repository::open(owned.path()).required("writer role");
+            let mut original =
+                super::materialization_scratch(&target, None).required("memory original");
+            writer.set_index(&mut original).required("install original");
+            let odb = writer.odb().required("writer odb");
+            let memory = odb.add_new_mempack_backend(3).required("writer memory");
+            for bytes in [
+                b"one\n".as_slice(),
+                b"two different\n".as_slice(),
+                b"three\n".as_slice(),
+            ] {
+                {
+                    let mut entry = target.get_path(path, 0).required("canonical entry");
+                    entry.id = odb
+                        .write(git2::ObjectType::Blob, bytes)
+                        .required("temporary blob");
+                    let mut scoped = git2::Index::new().required("scoped writer");
+                    scoped.add(&entry).required("temporary entry");
+                    writer
+                        .checkout_index(
+                            Some(&mut scoped),
+                            Some(&mut super::materialization_options(path)),
+                        )
+                        .required("native writer");
+                }
+                memory.reset().required("release completed buffer");
+                let mut pack = git2::Buf::new();
+                memory
+                    .dump(&writer, &mut pack)
+                    .required("empty memory pack");
+                assert_eq!(&pack[..12], b"PACK\0\0\0\x02\0\0\0\0");
+                assert_eq!(
+                    fs::read(owned.path().join(path)).required("selected bytes"),
+                    bytes
+                );
+                assert_eq!(
+                    fs::read(owned.path().join("dir").join("keep.txt")).required("sibling bytes"),
+                    b"keep\n"
+                );
+                assert_eq!(
+                    writer
+                        .index()
+                        .required("writer index")
+                        .get_path(path, 0)
+                        .required("original entry")
+                        .id,
+                    canonical.id
+                );
+                assert_eq!(
+                    fs::read(repository.path().join("index")).required("unchanged disk index"),
+                    original_bytes
+                );
+            }
+            target.add(&canonical).required("canonical target");
+        }
+    }
+
+    #[test]
+    fn materialization_target_index_source_and_canonical_native_metadata() {
+        let (owned, repository) = committed_test_repository("materialization-target-source");
+        let mut config = repository.config().required("read config");
+        config
+            .set_bool("core.autocrlf", false)
+            .required("disable CRLF");
+        config
+            .set_bool("core.filemode", false)
+            .required("disable executable-bit probing");
+        commit_file(
+            &repository,
+            ".gitattributes",
+            "tracked.txt working-tree-encoding=UTF-16BE\n",
+        );
+        commit_file(&repository, "tracked.txt", "old\n");
+        let start = repository
+            .head()
+            .required("read head")
+            .target()
+            .required("head target");
+        let parent = repository.find_commit(start).required("find parent");
+        let mut target = repository
+            .treebuilder(Some(&parent.tree().required("find parent tree")))
+            .required("build target");
+        target
+            .insert(
+                ".gitattributes",
+                repository
+                    .blob(b"tracked.txt text eol=lf working-tree-encoding=UTF-16LE filter=owned\n")
+                    .required("write target attributes"),
+                0o100644,
+            )
+            .required("insert target attributes");
+        let canonical = repository.blob(b"new\n").required("write canonical blob");
+        target
+            .insert("tracked.txt", canonical, 0o100755)
+            .required("insert executable target");
+        let tree = repository
+            .find_tree(target.write().required("write target tree"))
+            .required("read target tree");
+        let signature =
+            Signature::now("Marcus Markiewicz", "audit@example.invalid").required("signature");
+        let target = repository
+            .commit(None, &signature, &signature, "target", &tree, &[&parent])
+            .required("commit target");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("support")
+            .join("checkout_filter_fixture.mjs");
+        config
+            .set_str(
+                "filter.owned.smudge",
+                &format!("node \"{}\" fail", script.display()),
+            )
+            .required("configure owned driver");
+        config
+            .set_bool("filter.owned.required", true)
+            .required("require driver");
+        let sdk = GitRepository::discover(owned.path()).required("discover SDK");
+        let cached = sdk._repository.index().required("prime caller index");
+        let before = cached
+            .get_path(Path::new("tracked.txt"), 0)
+            .required("cached entry")
+            .id;
+        let raw = fs::read(repository.path().join("index")).required("read raw index");
+        let error = sdk
+            .materialize_checkout(target, Path::new("tracked.txt"), Some(target))
+            .required_err("real target-source smudge must fail");
+        assert!(matches!(
+            error,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::FilterFailed { .. })
+        ));
+        assert_eq!(
+            cached
+                .get_path(Path::new("tracked.txt"), 0)
+                .required("unchanged cache")
+                .id,
+            before
+        );
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read preserved index"),
+            raw
+        );
+        config
+            .set_str(
+                "filter.owned.smudge",
+                &format!("node \"{}\" smudge", script.display()),
+            )
+            .required("configure successful retry");
+        sdk.materialize_checkout(target, Path::new("tracked.txt"), Some(target))
+            .required("materialize target-source seam");
+        let bytes = fs::read(owned.path().join("tracked.txt")).required("read output");
+        assert_eq!(bytes, b"WORK:n\0e\0w\0\n\0");
+        assert_eq!(
+            cached
+                .get_path(Path::new("tracked.txt"), 0)
+                .required("published cached entry")
+                .id,
+            canonical
+        );
+        let fresh = Repository::open(owned.path()).required("open fresh reader");
+        let metadata = fresh
+            .index()
+            .required("read published index")
+            .get_path(Path::new("tracked.txt"), 0)
+            .required("read published entry");
+        assert_eq!(metadata.id, canonical);
+        assert_eq!(metadata.mode, 0o100755);
+        assert_eq!(metadata.file_size as usize, bytes.len());
+        assert!(metadata.mtime.seconds() > 0);
+        assert_eq!(
+            fresh.head().required("read retained head").target(),
+            Some(start)
+        );
+        assert_eq!(
+            fs::read(owned.path().join(".gitattributes")).required("read current attributes"),
+            b"tracked.txt working-tree-encoding=UTF-16BE\n"
+        );
     }
 
     fn bare_commit(repository: &Repository, branch: &str) -> Oid {
@@ -6072,7 +9190,7 @@ mod tests {
     }
 
     #[test]
-    fn checkout_policy_rejects_unsupported_filters() {
+    fn checkout_policy_preserves_builtin_rules_with_optional_named_filters() {
         let (test_repository, repository) = committed_test_repository("checkout-policy-filters");
         commit_file(
             &repository,
@@ -6083,25 +9201,17 @@ mod tests {
 
         let named = discovered
             .checkout_form_policy(Path::new("named.txt"))
-            .required_err("named filter must be rejected");
-        assert!(matches!(
-            named,
-            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
-                if filter == "lfs"
-        ));
+            .required("optional named filter keeps builtin policy");
 
         let true_filter = discovered
             .checkout_form_policy(Path::new("true.txt"))
-            .required_err("true filter must be rejected");
-        assert!(matches!(
-            true_filter,
-            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
-                if filter == "true"
-        ));
+            .required("optional true-named filter keeps builtin policy");
 
         let plain = discovered
             .checkout_form_policy(Path::new("plain.txt"))
             .required("plain checkout policy");
+        assert_eq!(named, plain);
+        assert_eq!(true_filter, plain);
         assert_eq!(
             discovered
                 .checkout_form_policy(Path::new("diff.txt"))
@@ -6109,16 +9219,25 @@ mod tests {
             plain
         );
 
-        let encoded = discovered
-            .checkout_form_policy(Path::new("encoded.txt"))
-            .required_err("unsupported checkout integration must be rejected");
-        assert!(matches!(
-            encoded,
-            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedAttribute {
-                attribute,
-                value
-            }) if attribute == "working-tree-encoding" && value == "UTF-16"
-        ));
+        let encoded_blob = repository.blob(b"encoded\n").required("encoded blob");
+        assert_eq!(
+            discovered
+                .read_blob_worktree_form(encoded_blob, Path::new("encoded.txt"))
+                .required("supported UTF-16 checkout conversion"),
+            vec![
+                0xfe, 0xff, 0x00, b'e', 0x00, b'n', 0x00, b'c', 0x00, b'o', 0x00, b'd', 0x00, b'e',
+                0x00, b'd', 0x00, b'\n'
+            ]
+        );
+        assert_eq!(
+            discovered
+                .read_blob_index_worktree_form(encoded_blob, Path::new("encoded.txt"))
+                .required("supported INDEX_ONLY UTF-16 checkout conversion"),
+            vec![
+                0xfe, 0xff, 0x00, b'e', 0x00, b'n', 0x00, b'c', 0x00, b'o', 0x00, b'd', 0x00, b'e',
+                0x00, b'd', 0x00, b'\n'
+            ]
+        );
         drop(repository);
     }
 
@@ -8634,6 +11753,342 @@ mod tests {
     }
 
     #[test]
+    fn byte_checkout_matches_native_forms_without_changing_stored_bytes() {
+        for (attributes, canonical, expected) in [
+            (
+                "text=auto eol=lf",
+                "base\0\r\nbinary\n",
+                "base\0\r\nbinary\n",
+            ),
+            (
+                "text=auto eol=crlf",
+                "base\0\r\nbinary\n",
+                "base\0\r\nbinary\n",
+            ),
+            ("-text eol=lf", "base\r\nmixed\n", "base\r\nmixed\n"),
+            ("-text eol=crlf", "base\r\nmixed\n", "base\r\nmixed\n"),
+            ("text eol=crlf", "base\0\n", "base\0\r\n"),
+            ("text eol=lf", "stored\r\nmixed\n", "stored\r\nmixed\n"),
+            ("text eol=crlf", "stored\n", "stored\r\n"),
+            (
+                "text=auto eol=crlf",
+                "stored\r\nmixed\n",
+                "stored\r\nmixed\n",
+            ),
+        ] {
+            let (owned, repository) = committed_test_repository("byte-checkout-native");
+            repository
+                .config()
+                .required("config")
+                .set_bool("core.autocrlf", false)
+                .required("disable autocrlf");
+            commit_file(&repository, "tracked.txt", canonical);
+            commit_file(
+                &repository,
+                ".gitattributes",
+                &format!("tracked.txt {attributes}\n"),
+            );
+            let oid = repository
+                .head()
+                .required("head")
+                .peel_to_tree()
+                .required("tree")
+                .get_path(Path::new("tracked.txt"))
+                .required("entry")
+                .id();
+            fs::remove_file(owned.path().join("tracked.txt"))
+                .required("require native materialization");
+            repository
+                .checkout_head(Some(CheckoutBuilder::new().force().path("tracked.txt")))
+                .required("native checkout");
+            assert_eq!(
+                fs::read(owned.path().join("tracked.txt")).required("native bytes"),
+                expected.as_bytes(),
+                "{attributes}"
+            );
+            let index_before = fs::read(repository.path().join("index")).required("index snapshot");
+            let reader = GitRepository::discover(owned.path()).required("reader");
+            assert_eq!(
+                reader
+                    .read_blob_worktree_form(oid, "tracked.txt")
+                    .required("blob checkout"),
+                expected.as_bytes(),
+                "{attributes}"
+            );
+            assert_eq!(
+                reader
+                    .read_head_worktree_form("tracked.txt")
+                    .required("head checkout"),
+                Some(expected.as_bytes().to_vec()),
+                "{attributes}"
+            );
+            assert_eq!(
+                reader
+                    .read_blob_index_worktree_form(oid, Path::new("tracked.txt"))
+                    .required("index checkout"),
+                expected.as_bytes(),
+                "{attributes}"
+            );
+            assert_eq!(
+                reader.read_blob(oid).required("canonical bytes"),
+                canonical.as_bytes()
+            );
+            assert_eq!(
+                fs::read(repository.path().join("index")).required("preserved index"),
+                index_before
+            );
+            assert_eq!(
+                fs::read(owned.path().join("tracked.txt")).required("preserved worktree"),
+                expected.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn byte_checkout_preserves_attribute_sources_and_local_config_scope() {
+        let (owned, repository) = committed_test_repository("byte-checkout-sources");
+        repository
+            .config()
+            .required("config")
+            .set_bool("core.autocrlf", false)
+            .required("disable autocrlf");
+        commit_file(&repository, "tracked.txt", "canonical\n");
+        commit_file(&repository, ".gitattributes", "tracked.txt text eol=lf\n");
+        let head = repository
+            .head()
+            .required("head")
+            .target()
+            .required("head oid");
+        let oid = repository
+            .head()
+            .required("head")
+            .peel_to_tree()
+            .required("tree")
+            .get_path(Path::new("tracked.txt"))
+            .required("entry")
+            .id();
+        fs::write(
+            owned.path().join(".gitattributes"),
+            "tracked.txt text eol=crlf\n",
+        )
+        .required("pending attributes");
+        let reader = GitRepository::discover(owned.path()).required("reader");
+        let frozen = reader
+            .checkout_form_reader_at(head)
+            .required("frozen reader");
+        assert_eq!(
+            reader
+                .read_blob_worktree_form(oid, "tracked.txt")
+                .required("worktree attributes"),
+            b"canonical\r\n"
+        );
+        assert_eq!(
+            frozen
+                .read_blob_index_worktree_form(oid, Path::new("tracked.txt"))
+                .required("frozen attributes"),
+            b"canonical\n"
+        );
+        fs::remove_file(owned.path().join(".gitattributes")).required("remove worktree attributes");
+        let reader = GitRepository::discover(owned.path()).required("fresh fallback reader");
+        assert_eq!(
+            reader
+                .read_blob_worktree_form(oid, "tracked.txt")
+                .required("index fallback"),
+            b"canonical\n"
+        );
+        fs::write(
+            repository.path().join("info").join("attributes"),
+            "tracked.txt -text eol=crlf\n",
+        )
+        .required("info attributes");
+        let reader = GitRepository::discover(owned.path()).required("fresh reader");
+        assert_eq!(
+            reader
+                .read_blob_worktree_form(oid, "tracked.txt")
+                .required("info override"),
+            b"canonical\n"
+        );
+        assert_eq!(
+            reader
+                .read_blob_index_worktree_form(oid, Path::new("tracked.txt"))
+                .required("index info override"),
+            b"canonical\n"
+        );
+        assert_eq!(
+            reader
+                .local_config_value("core.autocrlf")
+                .required("local config"),
+            Some("false".to_owned())
+        );
+        let override_path = owned.path().join("effective.config");
+        fs::write(&override_path, "[core]\n\tautocrlf = true\n").required("effective override");
+        let mut effective = git2::Config::new().required("effective config");
+        effective
+            .add_file(
+                &repository.path().join("config"),
+                git2::ConfigLevel::Local,
+                false,
+            )
+            .required("local level");
+        effective
+            .add_file(&override_path, git2::ConfigLevel::App, false)
+            .required("application level");
+        reader
+            ._repository
+            .set_config(&effective)
+            .required("effective SDK config");
+        assert_eq!(
+            reader
+                .config_value("core.autocrlf")
+                .required("effective value"),
+            Some("true".to_owned())
+        );
+        assert_eq!(
+            reader
+                .worktree_form_from_bytes("other.txt", b"canonical\n")
+                .required("reader local policy"),
+            b"canonical\n"
+        );
+        assert_eq!(
+            reader
+                .checkout_conversion(Path::new("other.txt"), git2::AttrCheckFlags::default())
+                .required("SDK effective policy")
+                .apply(owned.path(), Path::new("other.txt"), oid, b"canonical\n")
+                .required("SDK conversion"),
+            b"canonical\r\n"
+        );
+    }
+
+    #[test]
+    fn byte_checkout_encodes_after_eol_and_smudges_once_with_strict_errors() {
+        for label in ["UTF-16LE", "UTF-16BE", "UTF-16"] {
+            let (owned, repository) = committed_test_repository("byte-checkout-encoding");
+            repository
+                .config()
+                .required("config")
+                .set_bool("core.autocrlf", false)
+                .required("disable autocrlf");
+            commit_file(&repository, "tracked.txt", "stored\r\n");
+            commit_file(
+                &repository,
+                ".gitattributes",
+                &format!("tracked.txt text eol=lf working-tree-encoding={label} filter=owned\n"),
+            );
+            let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join("support")
+                .join("checkout_filter_fixture.mjs");
+            repository
+                .config()
+                .required("config")
+                .set_str(
+                    "filter.owned.smudge",
+                    &format!("node \"{}\" smudge", helper.display()),
+                )
+                .required("smudge driver");
+            repository
+                .config()
+                .required("config")
+                .set_bool("filter.owned.required", true)
+                .required("required driver");
+            let reader = GitRepository::discover(owned.path()).required("reader");
+            let canonical = b"stored\r\n";
+            let mut expected = if label == "UTF-16" {
+                vec![0xfe, 0xff]
+            } else {
+                Vec::new()
+            };
+            for unit in "stored\r\n".encode_utf16() {
+                expected.extend(if label == "UTF-16LE" {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            let oid = repository.blob(canonical).required("canonical blob");
+            assert_eq!(
+                reader
+                    .read_blob_index_worktree_form(oid, Path::new("tracked.txt"))
+                    .required("filter-free index reader"),
+                expected
+            );
+            let smudged = [b"WORK:".as_slice(), expected.as_slice()].concat();
+            assert_eq!(
+                reader
+                    .read_blob_worktree_form(oid, "tracked.txt")
+                    .required("encoded then smudged"),
+                smudged
+            );
+            assert_eq!(
+                reader
+                    .read_head_worktree_form("tracked.txt")
+                    .required("encoded head"),
+                Some(smudged)
+            );
+            let index_before = fs::read(repository.path().join("index")).required("index snapshot");
+            let work_before = fs::read(owned.path().join("tracked.txt")).required("work snapshot");
+            let invalid = repository
+                .blob(b"\xff")
+                .required("malformed canonical blob");
+            let head = repository
+                .head()
+                .required("head")
+                .peel_to_commit()
+                .required("commit");
+            let tree = head.tree().required("head tree");
+            let mut builder = repository
+                .treebuilder(Some(&tree))
+                .required("malformed tree");
+            builder
+                .insert("tracked.txt", invalid, 0o100644)
+                .required("malformed entry");
+            let tree = repository
+                .find_tree(builder.write().required("write malformed tree"))
+                .required("malformed tree object");
+            let signature =
+                Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+            let target = repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "malformed checkout",
+                    &tree,
+                    &[&head],
+                )
+                .required("malformed head");
+            let reader = GitRepository::discover(owned.path()).required("malformed reader");
+            for result in [
+                reader.worktree_form_from_bytes("tracked.txt", b"\xff"),
+                reader.read_blob_worktree_form(invalid, "tracked.txt"),
+                reader.read_blob_index_worktree_form(invalid, Path::new("tracked.txt")),
+                reader
+                    .read_head_worktree_form("tracked.txt")
+                    .map(|bytes| bytes.required("head bytes")),
+            ] {
+                assert!(matches!(
+                    result.required_err("strict encoding failure"),
+                    GitRepositoryError::CheckoutForm(
+                        CheckoutFormError::MalformedWorkingTreeEncoding { .. }
+                    )
+                ));
+            }
+            assert_eq!(
+                fs::read(repository.path().join("index")).required("preserved index"),
+                index_before
+            );
+            assert_eq!(
+                fs::read(owned.path().join("tracked.txt")).required("preserved worktree"),
+                work_before
+            );
+            assert_eq!(
+                repository.head().required("preserved head").target(),
+                Some(target)
+            );
+        }
+    }
+
+    #[test]
     fn head_worktree_form_converts_crlf_without_reading_worktree_bytes() {
         let (test_repository, repository) = committed_test_repository("head-worktree-form-crlf");
         commit_file(&repository, "tracked.txt", "first\nsecond\n");
@@ -8686,20 +12141,31 @@ mod tests {
     }
 
     #[test]
-    fn head_worktree_form_propagates_unsupported_filters() {
+    fn head_worktree_form_preserves_bytes_for_unconfigured_optional_filters() {
         let (test_repository, repository) = committed_test_repository("head-worktree-form-filter");
         commit_file(&repository, "named.txt", "stored\n");
-        commit_file(&repository, ".gitattributes", "named.txt filter=lfs\n");
+        commit_file(
+            &repository,
+            ".gitattributes",
+            "named.txt filter=soda-test-optional\n",
+        );
+        let mut config = repository.config().required("open owned filter config");
+        for operation in ["process", "clean", "smudge"] {
+            config
+                .set_str(&format!("filter.soda-test-optional.{operation}"), "")
+                .required("override ambient filter command");
+        }
+        config
+            .set_bool("filter.soda-test-optional.required", false)
+            .required("set optional owned filter policy");
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
 
-        let error = discovered
-            .read_head_worktree_form(Path::new("named.txt"))
-            .required_err("unsupported HEAD worktree filter must fail");
-        assert!(matches!(
-            error,
-            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
-                if filter == "lfs"
-        ));
+        assert_eq!(
+            discovered
+                .read_head_worktree_form(Path::new("named.txt"))
+                .required("unconfigured optional HEAD filter preserves bytes"),
+            Some(b"stored\n".to_vec())
+        );
     }
 
     #[test]
@@ -13602,6 +17068,150 @@ mod tests {
     }
 
     #[test]
+    fn doctor_index_writes_preserve_an_unrelated_nested_lock() {
+        let (test_repository, repository) = committed_test_repository("doctor-private-index");
+        commit_file(&repository, "tracked.txt", "committed");
+        let nested_lock = repository.path().join("index.lock.lock");
+        fs::write(&nested_lock, "unrelated lock").required("create unrelated nested lock");
+        fs::write(test_repository.path().join("tracked.txt"), "staged edit")
+            .required("write staged edit");
+        let mut index = repository.index().required("read index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage edit");
+        index.write().required("persist edit");
+        let original_index = fs::read(repository.path().join("index")).required("snapshot index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let backup = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required("unstage through a private index");
+        assert_eq!(fs::read(backup).required("read backup"), original_index);
+        let persisted = Repository::open(test_repository.path()).required("reopen");
+        assert_eq!(
+            persisted
+                .status_file(Path::new("tracked.txt"))
+                .required("read status"),
+            git2::Status::WT_MODIFIED
+        );
+        assert_eq!(
+            fs::read_to_string(&nested_lock).required("read retained nested lock"),
+            "unrelated lock"
+        );
+    }
+
+    #[test]
+    fn phantom_index_write_preserves_an_unrelated_nested_lock() {
+        let (test_repository, repository) = committed_test_repository("phantom-private-index");
+        commit_file(&repository, "tracked.txt", "committed");
+        let target = repository
+            .head()
+            .required("read HEAD")
+            .target()
+            .required("HEAD target");
+        let nested_lock = repository.path().join("index.lock.lock");
+        fs::write(&nested_lock, "unrelated lock").required("create unrelated nested lock");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        discovered
+            .refresh_phantom_path(target, Path::new("tracked.txt"))
+            .required("refresh through a private index");
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen")
+                .status_file(Path::new("tracked.txt"))
+                .required("read clean status"),
+            git2::Status::CURRENT
+        );
+        assert_eq!(
+            fs::read_to_string(&nested_lock).required("read retained nested lock"),
+            "unrelated lock"
+        );
+    }
+
+    #[test]
+    fn doctor_index_write_retries_after_an_invalid_index() {
+        let (test_repository, repository) = committed_test_repository("doctor-invalid-index");
+        commit_file(&repository, "tracked.txt", "committed");
+        let index_path = repository.path().join("index");
+        let original = fs::read(&index_path).required("save valid index");
+        fs::write(&index_path, "invalid index").required("write invalid index");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let error = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required_err("reject invalid index");
+        assert!(matches!(error, GitRepositoryError::Index(details)
+            if details.code == "IndexUnstage" && details.message.contains("index")));
+        assert_eq!(
+            fs::read_to_string(&index_path).required("read retained invalid index"),
+            "invalid index"
+        );
+        fs::write(&index_path, &original).required("restore valid fixture index");
+
+        let backup = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required("retry after failed index edit");
+        assert_eq!(fs::read(backup).required("read retry backup"), original);
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen")
+                .status_file(Path::new("tracked.txt"))
+                .required("read clean status"),
+            git2::Status::CURRENT
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_index_write_retries_after_windows_publication_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (test_repository, repository) = committed_test_repository("doctor-publish-failure");
+        commit_file(&repository, "tracked.txt", "committed");
+        fs::write(test_repository.path().join("tracked.txt"), "staged edit")
+            .required("write staged edit");
+        let mut index = repository.index().required("read index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage edit");
+        index.write().required("persist edit");
+        drop(index);
+        let index_path = repository.path().join("index");
+        let original = fs::read(&index_path).required("save staged index");
+        // Windows FILE_SHARE_READ | FILE_SHARE_WRITE permits the snapshot but
+        // withholds FILE_SHARE_DELETE, so atomic publication must fail.
+        let held_index = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&index_path)
+            .required("hold index against replacement");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+
+        let error = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required_err("report publication failure");
+        assert!(matches!(error, GitRepositoryError::Index(details)
+            if details.code == "IndexUnstage" && details.message.contains("PermissionDenied")));
+        assert_eq!(
+            fs::read(&index_path).required("read preserved index"),
+            original
+        );
+        drop(held_index);
+
+        let backup = discovered
+            .unstage_index_paths(&["tracked.txt".to_owned()])
+            .required("retry after publication failure");
+        assert_eq!(fs::read(backup).required("read retry backup"), original);
+        assert_eq!(
+            Repository::open(test_repository.path())
+                .required("reopen")
+                .status_file(Path::new("tracked.txt"))
+                .required("read unstaged status"),
+            git2::Status::WT_MODIFIED
+        );
+    }
+
+    #[test]
     fn refresh_phantom_path_preserves_real_and_staged_changes_on_rejection() {
         let (test_repository, repository) = committed_test_repository("phantom-refresh-edits");
         commit_file(&repository, "tracked.txt", "committed");
@@ -14765,6 +18375,161 @@ mod tests {
     }
 
     #[test]
+    fn commit_object_preserves_empty_email_metadata() {
+        let (fixture, repository) = committed_test_repository("commit-object-empty-email");
+        let parent = repository
+            .head()
+            .required("HEAD")
+            .peel_to_commit()
+            .required("parent");
+        let tree = parent.tree_id();
+        let second_parent = repository
+            .commit(
+                None,
+                &parent.author(),
+                &parent.committer(),
+                "second parent",
+                &parent.tree().required("parent tree"),
+                &[&parent],
+            )
+            .required("second parent object");
+        let before = repository_snapshot(&repository);
+        let discovered = GitRepository::discover(fixture.path()).required("discover");
+        for (author_email, committer_email) in [
+            ("", "committer@example.invalid"),
+            ("author@example.invalid", ""),
+            ("", ""),
+        ] {
+            let author = GitSignature {
+                name: "Empty Email Author".to_owned(),
+                email: author_email.to_owned(),
+                timestamp_seconds: 1_701_234_567,
+                offset_minutes: 330,
+            };
+            let committer = GitSignature {
+                name: "Empty Email Committer".to_owned(),
+                email: committer_email.to_owned(),
+                timestamp_seconds: 1_701_234_890,
+                offset_minutes: -30,
+            };
+            for parents in [vec![], vec![parent.id(), second_parent]] {
+                let oid = discovered
+                    .commit_object(tree, &parents, "empty email metadata", &author, &committer)
+                    .required("G9_EMPTY_EMAIL_COMMIT_OBJECT");
+                let commit = repository
+                    .find_commit(oid)
+                    .required("read empty-email commit");
+                assert_eq!(commit.tree_id(), tree);
+                assert_eq!(commit.parent_ids().collect::<Vec<_>>(), parents);
+                assert_eq!(commit.message().required("message"), "empty email metadata");
+                for (actual, expected) in
+                    [(commit.author(), &author), (commit.committer(), &committer)]
+                {
+                    assert_eq!(actual.name().required("identity name"), expected.name);
+                    assert_eq!(actual.email().required("identity email"), expected.email);
+                    assert_eq!(actual.when().seconds(), expected.timestamp_seconds);
+                    assert_eq!(actual.when().offset_minutes(), expected.offset_minutes);
+                }
+                assert_eq!(repository_snapshot(&repository), before);
+            }
+        }
+        drop(parent);
+        drop(repository);
+    }
+
+    #[test]
+    fn commit_object_empty_email_retains_validation_and_commit_policy() {
+        let (fixture, repository) = committed_test_repository("commit-object-empty-email-policy");
+        let parent = repository
+            .head()
+            .required("HEAD")
+            .peel_to_commit()
+            .required("parent");
+        let discovered = GitRepository::discover(fixture.path()).required("discover");
+        let mut signature = GitSignature {
+            name: "Empty Email Policy".to_owned(),
+            email: String::new(),
+            timestamp_seconds: parent.time().seconds(),
+            offset_minutes: 0,
+        };
+        let before = repository_snapshot(&repository);
+        for name in [
+            "",
+            "\0name",
+            "name<invalid>",
+            "name\ninjected",
+            "name\rinjected",
+        ] {
+            signature.name = name.to_owned();
+            let error = discovered
+                .commit_object(
+                    parent.tree_id(),
+                    &[parent.id()],
+                    "validation",
+                    &signature,
+                    &signature,
+                )
+                .required_err("invalid identity must refuse");
+            assert!(error.to_string().contains("signature"), "{error}");
+            assert_eq!(repository_snapshot(&repository), before);
+        }
+        signature.name = "Empty Email Policy".to_owned();
+        let error = discovered
+            .commit_object(
+                parent.tree_id(),
+                &[parent.id()],
+                "message\0invalid",
+                &signature,
+                &signature,
+            )
+            .required_err("NUL message must refuse");
+        assert!(error.to_string().contains("NUL"), "{error}");
+        assert_eq!(repository_snapshot(&repository), before);
+        let policy_path = fixture.path().join(".sd").join("config.json");
+        fs::create_dir_all(policy_path.parent().required("policy parent"))
+            .required("policy directory");
+        fs::write(&policy_path, r#"{"version":1,"commit":{"blocked":"true"}}"#)
+            .required("block commits");
+        let protected = repository_snapshot(&repository);
+        let error = discovered
+            .commit_object(
+                parent.tree_id(),
+                &[parent.id()],
+                "blocked",
+                &signature,
+                &signature,
+            )
+            .required_err("empty email must retain commit policy");
+        assert!(error.to_string().contains("commit.blocked"), "{error}");
+        assert_eq!(repository_snapshot(&repository), protected);
+        fs::write(
+            &policy_path,
+            r#"{"version":1,"commit":{"blocked":"false"}}"#,
+        )
+        .required("allow commits");
+        let oid = discovered
+            .commit_object(
+                parent.tree_id(),
+                &[parent.id()],
+                "allowed",
+                &signature,
+                &signature,
+            )
+            .required("updated policy permits empty email");
+        assert_eq!(
+            repository
+                .find_commit(oid)
+                .required("allowed commit")
+                .author()
+                .email()
+                .required("email"),
+            ""
+        );
+        drop(parent);
+        drop(repository);
+    }
+
+    #[test]
     fn commit_object_rejects_invalid_tree_parent_and_signature_inputs() {
         let (test_repository, repository) = committed_test_repository("commit-object-invalid");
         let tree_id = repository
@@ -15266,6 +19031,63 @@ mod tests {
     }
 
     #[test]
+    fn sparse_worktree_status_preserves_staged_changes_and_real_deletions() {
+        let (fixture, repository) = sparse_test_repository("sparse-status");
+        let sdk =
+            GitRepository::discover(fixture.path()).required("discover sparse status fixture");
+        sdk.sparse_checkout_init_cone()
+            .required("initialize sparse status");
+        sdk.sparse_checkout_set_cone(&["src"])
+            .required("select sparse src");
+        let head = repository.head().required("read sparse HEAD").target();
+        let mut index = repository.index().required("read sparse index");
+        let mut entry = index
+            .get_path(Path::new("docs/readme.md"), 0)
+            .required("read skipped entry");
+        entry.id = repository
+            .blob(b"staged documentation\n")
+            .required("stage sparse blob");
+        index.add(&entry).required("preserve skipped staged entry");
+        index.write().required("write sparse staged index");
+        drop(index);
+        fs::remove_file(fixture.path().join("README.md")).required("delete selected file");
+        fs::write(
+            fixture.path().join("src").join("main.rs"),
+            b"local change\n",
+        )
+        .required("edit selected file");
+        let index_bytes =
+            fs::read(repository.path().join("index")).required("capture sparse index");
+
+        let actual: Vec<_> = sdk
+            .worktree_status()
+            .required("read normalized sparse status")
+            .into_iter()
+            .map(|entry| (entry.path, entry.staged, entry.worktree))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("README.md".to_owned(), vec![], vec![ChangeKind::Deleted]),
+                (
+                    "docs/readme.md".to_owned(),
+                    vec![ChangeKind::Modified],
+                    vec![]
+                ),
+                ("src/main.rs".to_owned(), vec![], vec![ChangeKind::Modified]),
+            ]
+        );
+        assert_eq!(
+            fs::read(repository.path().join("index")).required("read preserved sparse index"),
+            index_bytes
+        );
+        assert_eq!(
+            repository.head().required("read preserved HEAD").target(),
+            head
+        );
+    }
+
+    #[test]
     fn sparse_checkout_set_cone_deduplicates_paths_in_order() {
         let (test_repository, repository) = sparse_test_repository("sparse-order");
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
@@ -15302,7 +19124,9 @@ mod tests {
         let invalid_paths = [
             Vec::<&str>::new(),
             vec![""],
-            vec!["src/child"],
+            vec!["src/../child"],
+            vec!["src//child"],
+            vec!["/src"],
             vec!["src\\child"],
             vec!["."],
             vec![".."],

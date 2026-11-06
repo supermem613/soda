@@ -496,7 +496,7 @@ fn assert_planned_row(
     assert_eq!(row["incoming"], incoming.to_string());
     assert_eq!(row["base"], base.to_string());
     assert_eq!(row["tip"], incoming.to_string());
-    assert_eq!(row["next"], json!(["sd", "sidequest", next, name]));
+    assert_eq!(row["next"], json!([format!("sd sidequest {next} {name}")]));
 }
 
 fn assert_merge_ancestry(fixture: &Fixture, merged_oid: Oid) {
@@ -523,7 +523,7 @@ fn previews_nested_finish_without_changing_workspaces() {
     let row = successful_preview(&["finish", "teams", "-n"], &fixture.photon, &fixture.home);
 
     assert_planned_row(
-        &row,
+        &row[0],
         "teams",
         fixture.photon_oid,
         fixture.teams_oid,
@@ -549,7 +549,7 @@ fn previews_stale_nested_finish_without_changing_workspaces() {
     let row = successful_preview(&["finish", "teams", "-n"], &fixture.photon, &fixture.home);
 
     assert_planned_row(
-        &row,
+        &row[0],
         "teams",
         current,
         fixture.teams_oid,
@@ -575,7 +575,7 @@ fn previews_already_integrated_nested_finish_without_pruning() {
     let row = successful_preview(&["finish", "teams", "-n"], &fixture.photon, &fixture.home);
 
     assert_planned_row(
-        &row,
+        &row[0],
         "teams",
         fixture.photon_oid,
         fixture.photon_oid,
@@ -598,10 +598,10 @@ fn finishes_into_recorded_nested_origin() {
 
     let receipt = successful_nested_finish(&["finish", "teams"], &fixture.photon, &fixture.home);
 
-    let merged_text = receipt["mergedCommit"]
+    let merged_text = receipt[0]["commit"]
         .as_str()
-        .expect("finish receipt mergedCommit");
-    let merged_oid = Oid::from_str(merged_text).expect("parse finish mergedCommit");
+        .expect("finish receipt commit");
+    let merged_oid = Oid::from_str(merged_text).expect("parse finish commit");
     let photon_repository = Repository::open(&fixture.photon).expect("open photon worktree");
     assert_eq!(
         photon_repository.head().expect("read photon HEAD").target(),
@@ -647,10 +647,10 @@ fn finishes_from_inside_without_changing_main_checkout() {
     );
     let receipt = result.expect("nested finish success and main preservation asserted");
 
-    let merged_text = receipt["mergedCommit"]
+    let merged_text = receipt[0]["commit"]
         .as_str()
-        .expect("finish receipt mergedCommit");
-    let merged_oid = Oid::from_str(merged_text).expect("parse finish mergedCommit");
+        .expect("finish receipt commit");
+    let merged_oid = Oid::from_str(merged_text).expect("parse finish commit");
     let repository = Repository::open(&fixture.main).expect("open fixture repository");
     assert_eq!(
         direct_ref_target(&repository, "refs/sd/streams/photon"),

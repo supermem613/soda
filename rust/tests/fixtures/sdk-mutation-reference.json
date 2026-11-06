@@ -1,0 +1,4306 @@
+{
+  "provenance": "Reference-only frozen product PAL calls. Git add uses frozen backend because PAL has no staging entry. No native expected values.",
+  "gitVersion": "git version 2.55.0.windows.5",
+  "nodeVersion": "v24.20.0",
+  "cases": {
+    "stage/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": []
+    },
+    "stage/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": []
+    },
+    "stage/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": []
+    },
+    "stage/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": []
+    },
+    "stage/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": []
+    },
+    "stage/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": [
+        "clean"
+      ]
+    },
+    "stage/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": true,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "stage/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": true,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "stage/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "61"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "61"
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": true,
+      "driverOperations": []
+    },
+    "path/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "smudge"
+      ]
+    },
+    "path/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "path/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": null
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "path/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path_at/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path_at/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path_at/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path_at/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path_at/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "path_at/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "smudge"
+      ]
+    },
+    "path_at/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "path_at/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": null
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "path_at/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "detached/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "detached/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "detached/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "detached/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "detached/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "detached/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "clean",
+        "smudge"
+      ]
+    },
+    "detached/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "detached/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": true,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "detached/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "detached",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "branch/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "branch/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "branch/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "branch/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "branch/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "branch/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "clean",
+        "smudge"
+      ]
+    },
+    "branch/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "branch/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": true,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "branch/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/target",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "reset/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "reset/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "reset/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "reset/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "reset/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "reset/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "smudge"
+      ]
+    },
+    "reset/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "reset/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": null
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "reset/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "merge_ff/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "merge_ff/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "merge_ff/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "merge_ff/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "merge_ff/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "merge_ff/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "clean",
+        "smudge"
+      ]
+    },
+    "merge_ff/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "merge_ff/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": true,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "merge_ff/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "restore_head/plain": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874202d746578740a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "restore_head/crlf": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6265666f726520c3a90d0a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d63726c660a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "68656c6c6f20c3a90d0a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "restore_head/utf16le": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "680065006c006c006f002000e9000a00"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "restore_head/utf16be": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d313642450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "restore_head/utf16bom": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff006200650066006f00720065002000e9000a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31360a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "feff00680065006c006c006f002000e9000a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    },
+    "restore_head/oneshot": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "smudge"
+      ]
+    },
+    "restore_head/process": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "68656c6c6f20c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a68656c6c6f20c3a90a"
+      },
+      "status": 0,
+      "conversionDiagnostic": false,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "process"
+      ]
+    },
+    "restore_head/required_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "574f524b3a6265666f726520c3a90a"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e7478742066696c7465723d6f776e65640a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": null
+      },
+      "status": 128,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": true,
+      "allWorktreePreserved": false,
+      "driverOperations": [
+        "fail"
+      ]
+    },
+    "restore_head/encoding_failure": {
+      "before": {
+        "attachment": "refs/heads/main",
+        "head": "start",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "6265666f726520c3a90a",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "start",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "6200650066006f00720065002000e9000a00"
+      },
+      "state": {
+        "attachment": "refs/heads/main",
+        "head": "target",
+        "index": {
+          ".gitattributes": {
+            "hex": "747261636b65642e747874207465787420656f6c3d6c6620776f726b696e672d747265652d656e636f64696e673d5554462d31364c450a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "protected.txt": {
+            "hex": "70726f7465637465642063616e6f6e6963616c0a",
+            "mode": 33188,
+            "stage": 0
+          },
+          "tracked.txt": {
+            "hex": "ff",
+            "mode": 33188,
+            "stage": 0
+          }
+        },
+        "refs": {
+          "refs/heads/main": "target",
+          "refs/heads/target": "target"
+        },
+        "trackedHex": "ff"
+      },
+      "status": 0,
+      "conversionDiagnostic": true,
+      "rawIndexPreserved": false,
+      "allWorktreePreserved": false,
+      "driverOperations": []
+    }
+  }
+}

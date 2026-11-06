@@ -325,7 +325,7 @@ fn resolve_legacy_carried_whole_locked(
             if snapshot
                 .bytes
                 .as_deref()
-                .is_some_and(contains_conflict_marker)
+                .is_some_and(conflicts::contains_conflict_marker)
             {
                 return Err(ResolveError::Invalid(format!(
                     "conflict markers remain in {relative}"
@@ -661,7 +661,7 @@ fn resolve_locked(
                         "cannot resolve missing worktree file {relative} without a delete choice"
                     ))
                 })?;
-            if contains_conflict_marker(&bytes) {
+            if conflicts::contains_conflict_marker(&bytes) {
                 return Err(ResolveError::Failed(format!(
                     "conflict markers remain in {relative}; edit them before resolving"
                 )));
@@ -859,7 +859,7 @@ fn resolve_carried_whole_locked(
         })?;
         let live = fs::read(repo_root.join(relative));
         match live {
-            Ok(ref bytes) if contains_conflict_marker(bytes) => {}
+            Ok(ref bytes) if conflicts::contains_conflict_marker(bytes) => {}
             Ok(_) => merge::materialize_write(
                 repo_root,
                 relative,
@@ -905,7 +905,10 @@ fn resolve_carried_whole_locked(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(ResolveError::Failed(error.to_string())),
             };
-            if bytes.as_deref().is_some_and(contains_conflict_marker) {
+            if bytes
+                .as_deref()
+                .is_some_and(conflicts::contains_conflict_marker)
+            {
                 return Err(ResolveError::Failed(format!(
                     "conflict markers remain in {relative}"
                 )));
@@ -1113,12 +1116,6 @@ fn remove_resolved_file(path: &Path) -> Result<(), ResolveError> {
     .map_err(|error| ResolveError::Failed(format!("could not remove resolved file: {error}")))
 }
 
-fn contains_conflict_marker(bytes: &[u8]) -> bool {
-    bytes
-        .windows(7)
-        .any(|window| matches!(window, b"<<<<<<<" | b"=======" | b">>>>>>>"))
-}
-
 #[cfg(test)]
 mod chunk_tests {
     use super::*;
@@ -1130,6 +1127,19 @@ mod chunk_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn conflict_marker_scan_requires_marker_lines() {
+        assert!(!conflicts::contains_conflict_marker(
+            b"let marker = b\"<<<<<<< current\\n\";\n"
+        ));
+        assert!(!conflicts::contains_conflict_marker(
+            b"marker.extend_from_slice(b\">>>>>>> incoming\\n\");\n"
+        ));
+        assert!(conflicts::contains_conflict_marker(
+            b"<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        ));
     }
 
     #[test]

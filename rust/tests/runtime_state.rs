@@ -623,7 +623,10 @@ fn invalid_doctor_inputs_preserve_worktree_and_workspace() {
     repo.write("tracked.txt", "keep this edit\n");
     let before = repo.durable_state();
     for (args, error) in [
-        (vec!["doctor", "bogus"], "soda: usage: sd doctor [fix]"),
+        (
+            vec!["doctor", "bogus"],
+            "soda: usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]",
+        ),
         (
             vec!["doctor", "fix", "extra"],
             "soda: too many arguments for 'doctor'. Expected 1 arguments but got 2.",
@@ -761,4 +764,143 @@ fn status_file_types_preserve_opened_types_from_fixture() {
         "opened binary type must match the captured TypeScript fixture\n{}",
         status.stdout
     );
+}
+
+#[test]
+fn range_unsubmit_revert_preserves_only_real_edits() {
+    let repo = StateRepo::new();
+    let repository = Repository::open(&repo.cwd).expect("open runtime-state repository");
+    commit_path(
+        &repository,
+        "keep.txt",
+        "keep base\n",
+        "runtime-state keep base\n",
+    );
+
+    let upstream_path = repo.root.join("remote");
+    Repository::clone(
+        repo.cwd
+            .to_str()
+            .expect("runtime-state repository path must be UTF-8"),
+        &upstream_path,
+    )
+    .expect("clone runtime-state upstream");
+    let mut config = repository.config().expect("open runtime-state Git config");
+    config
+        .set_str(
+            "remote.origin.url",
+            upstream_path
+                .to_str()
+                .expect("runtime-state upstream path must be UTF-8"),
+        )
+        .expect("set runtime-state upstream URL");
+    config
+        .set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        .expect("set runtime-state upstream fetch refspec");
+    config
+        .set_str("branch.main.remote", "origin")
+        .expect("set runtime-state branch remote");
+    config
+        .set_str("branch.main.merge", "refs/heads/main")
+        .expect("set runtime-state branch merge ref");
+
+    let tracked_modes = |repository: &Repository| {
+        let head = repository
+            .head()
+            .expect("read runtime-state HEAD")
+            .peel_to_commit()
+            .expect("peel runtime-state HEAD")
+            .tree()
+            .expect("read runtime-state HEAD tree");
+        let head_mode = head
+            .get_path(Path::new("tracked.txt"))
+            .expect("tracked.txt must exist in runtime-state HEAD")
+            .filemode() as u32;
+        let index = repository.index().expect("open runtime-state index");
+        let index_mode = index
+            .get_path(Path::new("tracked.txt"), 0)
+            .expect("tracked.txt must exist in runtime-state index")
+            .mode;
+        (head_mode, index_mode)
+    };
+    let before_modes = tracked_modes(&repository);
+    assert_eq!(
+        before_modes,
+        (0o100644, 0o100644),
+        "tracked.txt must start with regular-file HEAD and index modes"
+    );
+
+    require_ok(repo.run_sd(&["init"]), "init");
+    repo.write("tracked.txt", "first edit\n");
+    require_ok(
+        repo.run_sd(&["submit", "-d", "first edit"]),
+        "submit first edit",
+    );
+    repo.write("tracked.txt", "second edit\n");
+    require_ok(
+        repo.run_sd(&["submit", "-d", "second edit"]),
+        "submit second edit",
+    );
+
+    let unsubmit = require_ok(repo.run_sd(&["unsubmit", "-a"]), "unsubmit all");
+    let unsubmit_json = parse_json(&unsubmit.stdout);
+    let changelist = unsubmit_json["data"]["changelist"]
+        .as_str()
+        .expect("unsubmit must return its changelist string");
+
+    repo.write("keep.txt", "keep real edit\n");
+    require_ok(
+        repo.run_sd(&["revert", "-c", changelist, "-a"]),
+        "revert unsubmit changelist",
+    );
+    assert_eq!(
+        fs::read(repo.cwd.join("tracked.txt")).expect("read restored tracked.txt"),
+        b"base\n",
+        "reverting the unsubmit changelist must restore tracked.txt base bytes"
+    );
+    assert_eq!(
+        fs::read(repo.cwd.join("keep.txt")).expect("read retained keep.txt"),
+        b"keep real edit\n",
+        "reverting the unsubmit changelist must preserve keep.txt real edit"
+    );
+    let after_modes = tracked_modes(&Repository::open(&repo.cwd).expect("reopen repository"));
+    assert_eq!(
+        after_modes, before_modes,
+        "reverting the unsubmit changelist must preserve tracked.txt HEAD and index modes"
+    );
+    assert_eq!(
+        after_modes,
+        (0o100644, 0o100644),
+        "tracked.txt must retain regular-file HEAD and index modes"
+    );
+
+    let status = require_ok(
+        repo.run_sd(&["status"]),
+        "status after range-unsubmit revert",
+    );
+    let status_json = parse_json(&status.stdout);
+    let paths = status_json["data"]["files"]
+        .as_array()
+        .expect("status files must be an array")
+        .iter()
+        .map(|file| {
+            file["path"]
+                .as_str()
+                .expect("status file path must be a string")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        vec!["keep.txt"],
+        "range-unsubmit revert must preserve only the unrelated real edit"
+    );
+    assert_eq!(status_json["data"]["summary"]["changed"], 1);
+    assert_eq!(status_json["data"]["summary"]["opened"], 1);
+
+    require_ok(repo.run_sd(&["revert", "keep.txt"]), "revert keep.txt");
+    let clean_status = require_ok(repo.run_sd(&["status"]), "status after keep.txt revert");
+    let clean_status_json = parse_json(&clean_status.stdout);
+    assert_eq!(clean_status_json["data"]["summary"]["clean"], true);
+    assert_eq!(clean_status_json["data"]["summary"]["changed"], 0);
+    assert_eq!(clean_status_json["data"]["summary"]["opened"], 0);
 }

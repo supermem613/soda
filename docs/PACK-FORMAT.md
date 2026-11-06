@@ -5,10 +5,84 @@ soda uses `.dpk` as a portable single-change package for checkpointing, shipping
 ## Native path alias handling
 
 Windows workspace-path equivalence is separate from exact Git path spelling.
-When packing, soda resolves the canonical HEAD path for a file and uses that
+When packing pending files, soda resolves the canonical HEAD path and uses that
 path for its base and changed facets. Ambiguous exact path keys in HEAD and in
 the index are refused separately. Soda never omits a base facet to bypass an
 alias error.
+
+## Pending and submitted changes
+
+`sd pack [change] -o <file.dpk>` first checks the pending changelist namespace.
+A pending name such as `HEAD` takes precedence over a Git revision. With no
+operand, a populated `default` changelist wins. Otherwise the sole populated
+changelist is selected. Ambiguous selection reports the candidate names.
+Pending packing retains the carried-conflict and recovery guards.
+
+Other operands resolve to submitted commits, including `HEAD`, full commit
+IDs, and unique abbreviations. A submitted commit must have exactly one parent
+and a nonempty file delta. Root commits, merge commits, unknown revisions,
+and empty changes are refused before archive publication.
+
+Submitted facets contain exact parent-tree and selected-tree blob bytes,
+independent of pending work and current worktree edits. Adds have base revision
+0; edits and deletes have base revision 1. Binary deletes have no content facets.
+The description comes from the selected commit. Provenance identifies the
+current source workspace and HEAD, even when an older commit is selected.
+Packing does not change source HEAD, refs, index, or pending work.
+
+Submitted file type uses the portable DPK contract: a NUL in the first 8192
+bytes means binary. Other bytes are text, including non-UTF-8 bytes and a NUL
+outside that probe. Text facets remain raw bytes during packing and applying.
+This archive rule does not change native workspace file classification.
+Apply a submitted package in a clean recipient at the selected commit's parent.
+
+## Sidequest net-change backups
+
+`sd pack -s <name> -o <external-file.dpk>` exports one DPK for a registered active
+sidequest. Run it from the origin or another worktree of the same repository.
+Inside the child, `-s .` selects the current registered sidequest. This mode
+cannot be combined with a changelist operand, `-p`, `-i`, or `-v`.
+The recorded profile directory is authoritative. If it is absent, export uses
+the standard user profile without changing workspace configuration.
+
+The export compares the merge base of the recorded origin ref and sidequest
+HEAD with the final source state. The recorded creation base must still be an
+ancestor of both tips. Missing refs, unrelated or ambiguous history, stale registration,
+unfinished operations, and conflicts fail without a fallback to another HEAD.
+Submitted changes, every pending changelist, and raw nonignored edits contribute
+to one final endpoint per path. Net reversions disappear. Base and final presence
+determine add, edit, or delete, regardless of a pending file's HEAD-relative action.
+Original facets use base-tree attributes. Changed facets retain exact raw bytes.
+Base checkout conversion preserves stored CRLF and automatic binary content,
+while explicit text attributes retain native checkout behavior.
+An unchanged sidequest produces a valid zero-record archive.
+
+The source HEAD, refs, index, pending state, and chunk assignments are not
+rewritten. A source lease coordinates Soda operations; repeated capture checks
+detect changes in files and control state before publication. The lease does
+not block external editors. A detected change fails the export. The archive is
+written to a temporary file, flushed, and decoded for verification before atomic
+publication without overwrite. The existing output parent directory must be
+outside all repository worktrees and Git metadata. Use a new output filename
+for each backup.
+Publication requires filesystem hard-link support. An unsupported filesystem
+fails without publishing an archive.
+
+The result reports `sidequest`, `file`, `fileCount`, `paths`, `base`, `head`,
+`readOnly`, and `provenance`. Manifest provenance adds `sourceSidequest`,
+`sourceBase`, `sourceRecordedBase`, `sourceOriginRef`, and `sourceOriginHead`
+to the normal source fields. Small backups remain version 6; backups with more
+than 100 records use version 7 and require an upgraded reader.
+`sourceRepoRoot` identifies the source child worktree, not the invoking origin.
+
+Restore with ordinary `sd apply <backup.dpk>` in a clean workspace at the
+reported base, with matching base checkout bytes. The correct base repository
+must be available. This is a final-state delta, not a full history or workspace
+backup. It does not preserve ignored untracked files, changelist or chunk
+ownership, shelves, undo history, or file modes. Changed special files, mode
+changes, text/binary type changes, unrepresentable paths, and case collisions
+fail explicitly. Unmaterialized skip-worktree paths retain their indexed
+content; combining them with pending attribute changes is refused.
 
 ## Container
 
@@ -21,7 +95,7 @@ A plain-text file at the top of the archive, ASCII, line-oriented. Each line is 
 ### Header lines (fixed order)
 
 ```
-VerSDPak:<integer>            mandatory; soda writes 6, reads 1-6
+VerSDPak:<integer>            mandatory; soda writes 6 or 7; apply reads 1-3 and 6-7; diff reads 1-7
 Port:<host>:<port>            v3+; soda writes a synthetic value
 User:<user>                   any text; soda emits config user.name
 Client:<clientname>           any text; soda emits config pack.client
@@ -43,13 +117,18 @@ Format depends on `VerSDPak`:
 version 1: <seqno>:<action>:<type>:<depotspec>:<base>
 version 2: <seqno>:<action>:<type>:<depotspec>:<base>:<mappedspec>
 version 6: <seqno>:<action>:<type>:<ocd>:<depotspec>:<base>:<mappedspec>
+version 7: <seqno>:<action>:<type>:<ocd>:<depotspec>:<base>:<mappedspec>
 ```
 
-soda writes record-format version 6 only. soda reads record-format versions 1, 2, 3, and 6 (version 3 uses the version-2 record layout but with a version-3 header).
+soda writes record-format version 6 when every sequence number is at most 99, preserving the existing small-archive encoding. It writes version 7 when any sequence number is greater than 99. Version 7 uses the version-6 record layout. soda reads record-format versions 1, 2, 3, 6, and 7 (version 3 uses the version-2 record layout but with a version-3 header).
+
+There is no 100-file limit. Sequence IDs retain the `u32` representation bound. Older strict readers must be upgraded before they can restore a version-7 archive.
 
 Field definitions:
 
-- `seqno` — zero-padded 2-digit decimal. Identifies the file within the pack; matches the filename prefix of the facet entries in the zip.
+- `seqno` — versions 1, 2, 3, and 6 require exactly 2 decimal digits (`00` through `99`). Version 7 uses canonical ASCII unsigned decimal `u32`, padded to a minimum of 2 digits (for example, `00`, `99`, `100`, and `4294967295`). Leading zeroes beyond the minimum width, signs, whitespace, and values above `u32::MAX` are invalid. The sequence identifies the file within the pack and matches the filename prefix of its facet entries in the zip.
+
+The read-only diff reader preserves its broader legacy support: versions 1 through 6 accept unsigned decimal sequence IDs without the strict reader's two-digit restriction. Version 7 requires canonical sequence IDs in both readers.
 - `action` — one of `edit`, `add`, `delete`, `branch`, `integrate`. soda writes only `edit`, `add`, `delete` and rejects `branch` / `integrate` on apply with a clear error.
 - `type` — one of `text`, `binary`. soda writes only these; other variants seen in older packs are rejected when applied.
 - `ocd` — three characters, one per facet (orig, changed, diff).
@@ -96,7 +175,7 @@ For each per-file record, the archive contains zero to three entries named with 
 stem = sprintf("%02d_%s_v%s", seqno, leaf, baseRev)
 ```
 
-where `leaf` is the last path segment of `depotspec` (everything after the last `/`).
+where `%02d` is a minimum width of two digits and `leaf` is the last path segment of `depotspec` (everything after the last `/`).
 
 The three facet entries are named:
 
@@ -133,7 +212,7 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 
 ## Pack semantics
 
-`soda pack <change>` writes a `.dpk` package for one change. `soda pack --from-diff <bundle.json> [-o <file.dpk>]` writes the same version-6 package from a native diff bundle without reading a pending changelist:
+`soda pack <change>` writes a `.dpk` package for one change. `soda pack --from-diff <bundle.json> [-o <file.dpk>]` writes the same version-6 or version-7 package from a native diff bundle without reading a pending changelist:
 
 1. Load the change.
 2. For each file in the change, classify the action and type.
@@ -146,21 +225,36 @@ On preflight failure: nothing on disk is mutated, no pending change is created, 
 
 soda writes archives with deflate compression for facets larger than 64 bytes and store for smaller ones.
 
+Pending-change packs and `sd shelf save <change>` check the selected file paths
+against the structured carried-conflict store under the pending lock. An
+unresolved carried conflict stops archive creation and identifies the change and
+conflicting paths. A different change with no conflicting paths can still be
+packed or shelved. An incomplete carried-worktree recovery stops both operations.
+Malformed conflict state is an error, not permission to package conflict markers.
+
+After you edit the conflict and run `sd resolve <path>`, the change can be packed
+or shelved. Shelf cleanup restores whole-file tracked edits to their recorded
+opening revision, which can differ from HEAD after carried work moves to a new
+commit. When another chunk in the same file has since advanced HEAD, cleanup
+validates against the current HEAD's worktree-form bytes rather than stale
+opening bytes. A refused shelf
+does not publish an archive or clear the source change.
+
 ### `pack --from-diff` input
 
-The bundle may be a JSON array or an object containing a `records`, `items`, `results`, `resultSet`, or `entries` array. A single `record` object is also accepted. Records with `kind:meta` are skipped. Records with `action` equal to `add`, `edit`, or `delete` are converted; other action values are ignored.
+The bundle may be a JSON array or an object containing a `records`, `items`, `results`, `resultSet`, `entries`, or `data` array. This accepts the complete JSON result from `sd diff` without first extracting `data`. A single `record` object is also accepted. Records with `kind:meta` are skipped. Records with `action` equal to `add`, `edit`, or `delete` are converted; other action values are ignored.
 
-Each converted record uses `depotSpec` (or `path`) for the depot path, `mappedSpec` (or the depot path) for the mapped path, and `baseRev` (defaulting to `0` for adds and `1` otherwise). Paths without the `//depot/` prefix are normalized by adding it. `format` or `type` selects `binary`; all other values select `text`.
+Each converted record uses `depotSpec` (or `path`) for the depot path, `mappedSpec` (or the depot path) for the mapped path, and `baseRev` (defaulting to `0` for adds and `1` otherwise). Paths without the `//depot/` prefix are normalized by adding it. Explicit `type` selects the file type; `format` is used only when `type` is absent for compatibility with legacy bundles. The value `binary` selects binary; all other values select text. A diff presentation such as `format: unified` does not override `type: binary`.
 
 Facet data is read from `orig` and `changed`, their `Data`, `Blob`, `Bytes`, `Content`, `Text`, `Value`, or `Base64` variants, or the same names under `payload` or `facets`. Facets may be inline UTF-8 strings, base64 strings, byte arrays, data URLs, or objects with `encoding` plus `content`/`data`/`buffer`/`value`. The required facets are `orig` and `changed` for edits, `changed` for adds, and `orig` for text deletes. Missing required facets are rejected; no converted record is silently dropped. Binary deletes carry no facet.
 
 Records retain their bundle order when `seqno` and facet names are assigned. This matches the TypeScript transform and keeps archive reconstruction stable for ordered inputs.
 
-The command writes `diff.dpk` by default when `-o` is omitted. It writes the normal version-6 manifest metadata and the same `X-Soda-sourceRepoRoot`, `X-Soda-sourceWorktree`, `X-Soda-sourceHead`, and `X-Soda-sourceRef` provenance headers as pending-changelist packs.
+The command writes `diff.dpk` by default when `-o` is omitted. It writes the normal version-6 or version-7 manifest metadata according to the assigned sequence numbers, and the same `X-Soda-sourceRepoRoot`, `X-Soda-sourceWorktree`, `X-Soda-sourceHead`, and `X-Soda-sourceRef` provenance headers as pending-changelist packs.
 
 ## Clean recovery archives
 
-`sd clean` writes a version-6 DPK recovery archive before deleting a non-empty clean plan. Each planned path is an `add` record with a `changed` facet containing the exact working-tree bytes. Text and binary file types are preserved. The archive is written under `clean-recovery` in the configured profile directory, with a deterministic name in the form `clean-<safe-worktree>-<timestamp>.dpk`; characters outside ASCII letters, digits, `_`, `.`, and `-` in the worktree name are replaced with `_`.
+`sd clean` writes a version-6 or version-7 DPK recovery archive before deleting a non-empty clean plan, depending on the assigned sequence numbers. Each planned path is an `add` record with a `changed` facet containing the exact working-tree bytes. Text and binary file types are preserved. The archive is written under `clean-recovery` in the configured profile directory, with a deterministic name in the form `clean-<safe-worktree>-<timestamp>.dpk`; characters outside ASCII letters, digits, `_`, `.`, and `-` in the worktree name are replaced with `_`.
 
 Dry-run output reports the number of planned files and the recovery path without writing the archive. An empty plan reports `recovery: null` and does not publish an archive. Recovery publication remains before deletion so a failed deletion can restore already removed files from the same DPK records.
 
@@ -168,7 +262,7 @@ Dry-run output reports the number of planned files and the recovery path without
 
 `sd diff -p <file.dpk>` and `sd diff --from-dpk <file.dpk>` read a DPK archive as a portable, read-only diff source. The file-backed read path uses a buffered seekable reader and does not first copy the complete archive into a second byte buffer. The command returns a bundle whose first record has `kind:meta`, `source:dpk`, `readOnly:true`, the resolved `archive` path, the archive `version`, its joined `description`, and manifest `provenance`. The command does not initialize or read a Soda workspace.
 
-Canonical `edit`, `add`, and `delete` records with `text` or `binary` types become `kind:file` records. They include `path`, `oldPath`, `newPath`, `action`, `format`, `type`, `readOnly`, `depotSpec`, `baseRev`, `mappedSpec`, `ocd` when present, and a `passthrough` list of archive facet names. Text facets are normalized from CRLF to LF and rendered as unified hunks with `additions` and `deletions`; binary records have an empty `diff` and zero line counts. Read-only decoding retains payloads only for facet entries selected by the manifest. Version-6 records use their OCD declarations (`o`, `c`, and `d`) to select `orig`, `changed`, and `diff`; legacy version 1, 2, and 3 records infer facet presence from archive entry names. Unreferenced archive entries remain name-visible but are not copied into the returned facet map. If a selected facet entry is absent, its read-only rendering uses empty bytes.
+Canonical `edit`, `add`, and `delete` records with `text` or `binary` types become `kind:file` records. They include `path`, `oldPath`, `newPath`, `action`, `format`, `type`, `readOnly`, `depotSpec`, `baseRev`, `mappedSpec`, `ocd` when present, and a `passthrough` list of archive facet names. Text facets are normalized from CRLF to LF and rendered as unified hunks with `additions` and `deletions`; binary records have an empty `diff` and zero line counts. Read-only decoding retains payloads only for facet entries selected by the manifest. Version-6 and version-7 records use their OCD declarations (`o`, `c`, and `d`) to select `orig`, `changed`, and `diff`; legacy version 1, 2, and 3 records infer facet presence from archive entry names. Unreferenced archive entries remain name-visible but are not copied into the returned facet map. If a selected facet entry is absent, its read-only rendering uses empty bytes.
 
 Legacy version 1, 2, and 3 records have no OCD field. The renderer infers facet presence from the archive entries. Unsupported actions and file types are returned as `kind:opaque` records with `opaqueType:record` and an `opaqueData` JSON string containing the sequence, action, type, OCD, depot and mapped specs, base revision, and facet stem. Malformed ZIP or manifest structure fails with a clear error. DPK source selection cannot be combined with other diff source selectors.
 
@@ -189,7 +283,7 @@ The following produce a clear refusal:
 
 - `branch` / `integrate` actions and their adjunct records.
 - file types beyond the handled text and binary cases.
-- format versions 4 and 5 on read (write supports version 6 only; read supports versions 1, 2, 3, and 6).
+- format versions 4 and 5 on read (write supports versions 6 and 7; read supports versions 1, 2, 3, 6, and 7).
 - type-change records.
 
 The primary use case is to round-trip a single change through a `.dpk` package

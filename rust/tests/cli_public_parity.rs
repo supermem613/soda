@@ -85,6 +85,46 @@ impl PublicRepo {
         }
     }
 
+    fn add_remote_branch(&self, remote: &str, branch: &str) -> Oid {
+        let remote_path = self.root.join(format!("{remote}.git"));
+        let remote_repository =
+            Repository::init_bare(&remote_path).expect("initialize public-parity bare remote");
+        let blob = remote_repository
+            .blob(b"incoming-only\n")
+            .expect("write public-parity remote blob");
+        let mut builder = remote_repository
+            .treebuilder(None)
+            .expect("create public-parity remote tree builder");
+        builder
+            .insert("incoming-only.txt", blob, 0o100644)
+            .expect("insert public-parity remote tree entry");
+        let tree_id = builder.write().expect("write public-parity remote tree");
+        let tree = remote_repository
+            .find_tree(tree_id)
+            .expect("open public-parity remote tree");
+        let signature = fixture_signature();
+        let incoming = remote_repository
+            .commit(
+                Some(&format!("refs/heads/{branch}")),
+                &signature,
+                &signature,
+                "public-parity incoming",
+                &tree,
+                &[],
+            )
+            .expect("create public-parity remote commit");
+        Repository::open(&self.cwd)
+            .expect("open public-parity repository for remote")
+            .remote(
+                remote,
+                remote_path
+                    .to_str()
+                    .expect("public-parity remote path is UTF-8"),
+            )
+            .expect("configure public-parity remote");
+        incoming
+    }
+
     fn expected_git_add_blob(&self, path: &str) -> Oid {
         let repository = Repository::open(&self.cwd).expect("open Git-add oracle repository");
         let scratch_index = repository.path().join("parity-expected.index");
@@ -303,6 +343,145 @@ fn require_ok(result: &RunResult, label: &str) {
         result.status, 0,
         "{label} failed\nstdout:\n{}\nstderr:\n{}",
         result.stdout, result.stderr
+    );
+}
+
+#[test]
+fn merge_ancestry_records_remote_parent_without_changing_the_tree() {
+    let repo = PublicRepo::new();
+    let incoming = repo.add_remote_branch("origin", "main");
+    let repository = Repository::open(&repo.cwd).expect("open ancestry-merge repository");
+    let current = repository
+        .head()
+        .expect("read ancestry-merge HEAD")
+        .peel_to_commit()
+        .expect("peel ancestry-merge HEAD");
+    let current_id = current.id();
+    let current_tree = current.tree_id();
+    let before = repo.git_snapshot();
+
+    for reason in ["", "   "] {
+        let result = repo.run_sd(&["merge", "ancestry", "origin/main", "-d", reason]);
+        assert_eq!(result.status, 1, "empty ancestry reason must fail");
+        assert!(parse_json(&result, "empty ancestry reason")["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("requires -d <text>")));
+    }
+
+    let status = parse_json(&repo.run_sd(&["status"]), "ancestry status");
+    let worktree = status["data"]["summary"]["worktree"]
+        .as_str()
+        .expect("ancestry status has a worktree");
+    let unsubmit_path = repo
+        .cwd
+        .join(".sd")
+        .join("worktrees")
+        .join(worktree)
+        .join("unsubmit-transaction.json");
+    fs::write(&unsubmit_path, "{}").expect("seed active unsubmit transaction");
+    let blocked = repo.run_sd(&[
+        "merge",
+        "ancestry",
+        "origin/main",
+        "-d",
+        "record upstream ancestry",
+    ]);
+    assert_eq!(
+        blocked.status, 1,
+        "active unsubmit transaction must block ancestry merge"
+    );
+    assert_git_snapshot_unchanged(&repo, &before, "blocked ancestry merge");
+    fs::remove_file(unsubmit_path).expect("remove seeded unsubmit transaction");
+
+    let preview = repo.run_sd(&["merge", "ancestry", "origin/main", "-n"]);
+    require_ok(&preview, "preview ancestry merge");
+    let preview_data = parse_json(&preview, "preview ancestry merge")["data"].clone();
+    assert_eq!(preview_data["status"], "preview");
+    assert_eq!(preview_data["current"], current_id.to_string());
+    assert_eq!(preview_data["incoming"], incoming.to_string());
+    assert_eq!(preview_data["tree"], current_tree.to_string());
+    assert_eq!(
+        preview_data["parents"],
+        json!([current_id.to_string(), incoming.to_string()])
+    );
+    assert_git_snapshot_unchanged(&repo, &before, "preview ancestry merge");
+
+    let missing_reason = repo.run_sd(&["merge", "ancestry", "origin/main"]);
+    assert_eq!(
+        missing_reason.status, 1,
+        "ancestry merge must require a reason"
+    );
+    assert!(
+        parse_json(&missing_reason, "missing ancestry reason")["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("requires -d <text>"))
+    );
+
+    let result = repo.run_sd(&[
+        "merge",
+        "ancestry",
+        "origin/main",
+        "-d",
+        "record upstream ancestry",
+    ]);
+    require_ok(&result, "execute ancestry merge");
+    let data = parse_json(&result, "execute ancestry merge")["data"].clone();
+    assert_eq!(data["status"], "completed");
+    assert_eq!(data["current"], current_id.to_string());
+    assert_eq!(data["incoming"], incoming.to_string());
+    assert_eq!(data["tree"], current_tree.to_string());
+
+    let repository = Repository::open(&repo.cwd).expect("reopen ancestry-merge repository");
+    let recovery_ref = data["recoveryRef"]
+        .as_str()
+        .expect("ancestry merge returns a recovery ref");
+    assert_eq!(
+        repository
+            .find_reference(recovery_ref)
+            .expect("find ancestry recovery ref")
+            .target(),
+        Some(current_id)
+    );
+    let merged = repository
+        .head()
+        .expect("read merged ancestry HEAD")
+        .peel_to_commit()
+        .expect("peel merged ancestry HEAD");
+    assert_eq!(merged.parent_count(), 2);
+    assert_eq!(
+        merged.parent_id(0).expect("first ancestry parent"),
+        current_id
+    );
+    assert_eq!(
+        merged.parent_id(1).expect("second ancestry parent"),
+        incoming
+    );
+    assert_eq!(merged.tree_id(), current_tree);
+    assert_eq!(
+        fs::read(repo.cwd.join("tracked.txt")).expect("read retained tracked file"),
+        b"base\n"
+    );
+    assert!(!repo.cwd.join("incoming-only.txt").exists());
+
+    let repeated = repo.run_sd(&[
+        "merge",
+        "ancestry",
+        "origin/main",
+        "-d",
+        "record upstream ancestry",
+    ]);
+    require_ok(&repeated, "repeat ancestry merge");
+    assert_eq!(
+        parse_json(&repeated, "repeat ancestry merge")["data"]["status"],
+        "already-integrated"
+    );
+    assert_eq!(
+        Repository::open(&repo.cwd)
+            .expect("reopen repeated ancestry repository")
+            .head()
+            .expect("read repeated ancestry HEAD")
+            .target(),
+        Some(merged.id())
     );
 }
 
@@ -541,6 +720,13 @@ fn crlf_opened_lists_each_changelists_owned_file() {
             json!({"cl": "default", "paths": ["tracked.txt"]}),
             json!({"cl": "cl-a", "paths": ["tracked.txt"]}),
         ]
+    );
+    let all = repo.run_sd(&["opened", "-a"]);
+    require_ok(&all, "inspect all shared opened files");
+    assert_eq!(
+        parse_json(&all, "all shared opened files")["data"],
+        output["data"],
+        "opened -a remains a compatibility alias for the all-changelist view"
     );
 }
 

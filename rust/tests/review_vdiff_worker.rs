@@ -252,7 +252,7 @@ fn source_selector_pending_changelist_keeps_mutation_authority() {
             .any(|file| file.workspace_path == "tracked.txt"));
         shutdown_worker(url, query);
     };
-    fs::remove_dir_all(root).expect("remove pending source fixture");
+    remove_dir_after_worker_shutdown(&root);
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn source_selector_commit_is_read_only() {
         );
         shutdown_worker(url, query);
     };
-    fs::remove_dir_all(root).expect("remove commit source fixture");
+    remove_dir_after_worker_shutdown(&root);
 }
 
 #[test]
@@ -344,7 +344,7 @@ fn source_selector_stream_and_dot_are_read_only() {
             shutdown_worker(url, query);
         }
     };
-    fs::remove_dir_all(root).expect("remove stream source fixture");
+    remove_dir_after_worker_shutdown(&root);
 }
 
 #[test]
@@ -753,7 +753,7 @@ fn history_vdiff_keeps_tabs_independent_and_advertises_new_commits() {
 
         assert_eq!(request(url, "POST", &format!("/shutdown?{query}")).0, 200);
     };
-    fs::remove_dir_all(root).expect("remove history fixture");
+    remove_dir_after_worker_shutdown(&root);
 }
 
 #[test]

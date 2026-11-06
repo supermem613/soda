@@ -541,6 +541,39 @@ pub fn cli_workspace(
     cli_workspace_impl(repo_root, timestamp)
 }
 
+pub(crate) fn readonly_workspace(
+    repo_root: impl AsRef<Path>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    let repo_root = repository.info().worktree.clone().ok_or_else(|| {
+        WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
+            code: "MissingWorktree".to_owned(),
+            message: "the current repository has no worktree".to_owned(),
+        }))
+    })?;
+    let paths = paths_for_repository(&repository)?;
+    read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
+    let worktree = worktree_name(&repository)?;
+    let store = WorkspaceStore::new(paths, &worktree).with_repository(&repo_root);
+    let profile_dir = read_optional_profile_dir(store.workspace_root());
+    if history_restore_journal_path(store.undo_history_path()).exists()
+        || redo_retention_journal_path(store.undo_history_path()).exists()
+    {
+        return Err(WorkspaceInitError::Recovery(
+            "workspace recovery is in progress; complete it before packing".to_owned(),
+        ));
+    }
+    let context = WorkspaceContext {
+        repository,
+        repo_root,
+        store,
+        worktree,
+        profile_dir,
+    };
+    reject_incomplete_transactions(&context)?;
+    Ok(context)
+}
+
 pub fn cli_workspace_for_transaction_recovery(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
@@ -555,6 +588,32 @@ pub fn cli_workspace_with_transaction_barrier(
     let context = cli_workspace_impl(repo_root, timestamp)?;
     reject_incomplete_transactions(&context)?;
     Ok(context)
+}
+
+pub(crate) fn index_recovery_pending(
+    repository: &GitRepository,
+) -> Result<bool, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
+    let worktree = worktree_name(repository)?;
+    let history = paths.journal_undo_history_path();
+    for path in [
+        paths.merge_transaction_path(&worktree),
+        paths.unsubmit_transaction_path(&worktree),
+        paths.carry_journal_path(&worktree),
+        history_restore_journal_path(&history),
+        redo_retention_journal_path(&history),
+    ] {
+        if path.try_exists().map_err(|source| {
+            WorkspaceInitError::Filesystem(FilesystemError {
+                operation: "inspect index recovery state at".to_owned(),
+                path,
+                source,
+            })
+        })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn transaction_barrier(
@@ -595,7 +654,7 @@ fn cli_workspace_impl(
             .reconcile(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
-    crate::interlock::install_git_interlock(&repo_root).map_err(|error| {
+    crate::interlock::ensure_git_interlock(&repo_root).map_err(|error| {
         WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}"))
     })?;
     Ok(WorkspaceContext {
@@ -959,6 +1018,38 @@ fn create_layout(paths: &WorkspacePaths, worktree_name: &str) -> Result<(), Work
     create_directory(paths.root())?;
     create_directory(&paths.worktree_dir(worktree_name))?;
     create_directory(&paths.shelves_root())?;
+    let guard_dir = paths.unsubmit_guard_dir();
+    create_directory(&guard_dir)?;
+    // Both runtimes retain this sentinel after releasing the unsubmit lease.
+    // Prepare it with the layout so the first other-runtime read need not add it.
+    let sentinel = guard_dir.join(".lock");
+    let prepared = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sentinel)
+    {
+        Ok(_) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            fs::symlink_metadata(&sentinel).and_then(|metadata| {
+                if metadata.is_file() && !metadata.file_type().is_symlink() {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unsubmit guard sentinel is not a regular file",
+                    ))
+                }
+            })
+        }
+        Err(source) => Err(source),
+    };
+    prepared.map_err(|source| {
+        WorkspaceInitError::Filesystem(FilesystemError {
+            operation: "prepare shared unsubmit guard".to_owned(),
+            path: sentinel,
+            source,
+        })
+    })?;
     Ok(())
 }
 
@@ -1282,6 +1373,33 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.path).required("remove test repository");
         }
+    }
+
+    #[test]
+    fn initialization_prepares_shared_unsubmit_guard_without_replacing_state() {
+        let repository = TestRepository::new("shared-unsubmit-guard");
+        initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize interoperable layout");
+        let paths = super::WorkspacePaths::from_repo_root(repository.path());
+        let guard = paths.unsubmit_guard_dir();
+        let sentinel = guard.join(".lock");
+        assert_eq!(
+            fs::read(&sentinel).required("read shared guard sentinel"),
+            b""
+        );
+        fs::write(&sentinel, b"existing sentinel").required("preserve existing sentinel contents");
+        fs::create_dir(guard.join(".lock.lock")).required("create live foreign lease");
+        fs::write(guard.join(".lock.lock").join("owner"), b"foreign-owner")
+            .required("record foreign ownership");
+        initialize(repository.path(), "2026-01-03T03:04:05.000Z").required("reuse existing layout");
+        assert_eq!(
+            fs::read(&sentinel).required("read retained sentinel"),
+            b"existing sentinel"
+        );
+        assert_eq!(
+            fs::read(guard.join(".lock.lock").join("owner")).required("read retained owner"),
+            b"foreign-owner"
+        );
     }
 
     #[test]

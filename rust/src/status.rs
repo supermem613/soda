@@ -155,7 +155,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         diagnostics.push(warning);
     }
 
-    let native_files = read_native_files(&repository, &repo_root, &mut diagnostics)?;
+    let native_files = read_native_files(&repository, &discovered, &repo_root, &mut diagnostics)?;
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name
@@ -170,7 +170,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         .map(str::to_owned);
     let remote_info = read_remote_info(&repository, &branch)?;
     let files = project_files(&pending, &native_files, &repo_root);
-    let conflicts = project_conflicts(&native_files);
+    let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(&worktree))
+        .map_err(|error| StatusError::Failed(error.to_string()))?;
+    let conflicts = project_conflicts(&native_files, &carried, &pending);
     let initialized = meta.is_some();
     let case_collisions = case_collisions(&files);
     let default_opened = if initialized {
@@ -455,6 +457,7 @@ fn read_state(workspace: &WorkspacePaths, worktree: &str) -> sidecar::LenientRea
 
 fn read_native_files(
     repository: &Repository,
+    git_repository: &GitRepository,
     repo_root: &Path,
     diagnostics: &mut Vec<String>,
 ) -> Result<Vec<NativeFile>, StatusError> {
@@ -497,6 +500,19 @@ fn read_native_files(
         if is_workspace_path(&path) {
             continue;
         }
+        let status = git_repository
+            .normalize_worktree_status(Path::new(&path), status)
+            .map_err(|error| {
+                StatusError::Failed(format!(
+                    "could not normalize worktree status for {path}: {error}"
+                ))
+            })?;
+        if status.is_empty() {
+            continue;
+        }
+        if let Some(issue) = crate::git_engine::staged_index_issue(status) {
+            diagnostics.push(crate::git_engine::staged_index_detail(&path, issue));
+        }
         let file_type = if status.intersects(Status::WT_DELETED | Status::INDEX_DELETED) {
             String::new()
         } else {
@@ -537,37 +553,38 @@ fn project_files(
     repo_root: &Path,
 ) -> Vec<Value> {
     let mut files_by_path = BTreeMap::new();
-    for (changelist, value) in &pending.changelists {
-        for file in &value.files {
-            let path = workspace_path(repo_root, &file.workspace_path);
-            files_by_path.entry(path.clone()).or_insert_with(|| {
-                json!({
-                    "cl": changelist,
-                    "action": file.action,
-                    "path": path,
-                    "type": file.file_type,
-                    "auto": file.auto.unwrap_or(false),
-                })
-            });
-        }
-    }
     for file in native_files {
-        files_by_path
-            .entry(file.path.clone())
-            .and_modify(|entry| {
-                if file.action == "delete" {
-                    entry["action"] = json!(file.action);
-                }
-            })
-            .or_insert_with(|| {
-                json!({
-                    "cl": "default",
-                    "action": file.action,
-                    "path": file.path,
-                    "type": project_native_file_type(&file.file_type),
-                    "auto": true,
-                })
-            });
+        let pending_file = pending.changelists.iter().find_map(|(changelist, value)| {
+            value
+                .files
+                .iter()
+                .find(|opened| workspace_path(repo_root, &opened.workspace_path) == file.path)
+                .map(|opened| (changelist, opened))
+        });
+        let (changelist, file_type, auto) = pending_file.map_or_else(
+            || ("default", project_native_file_type(&file.file_type), true),
+            |(changelist, opened)| {
+                (
+                    changelist.as_str(),
+                    if opened.file_type.is_empty() {
+                        project_native_file_type(&file.file_type)
+                    } else {
+                        opened.file_type.as_str()
+                    },
+                    opened.auto.unwrap_or(false),
+                )
+            },
+        );
+        files_by_path.insert(
+            file.path.clone(),
+            json!({
+                "cl": changelist,
+                "action": file.action,
+                "path": file.path,
+                "type": file_type,
+                "auto": auto,
+            }),
+        );
     }
     let mut files: Vec<Value> = files_by_path.into_values().collect();
     files.sort_by(|left, right| {
@@ -593,12 +610,26 @@ fn project_native_file_type(file_type: &str) -> &'static str {
     }
 }
 
-fn project_conflicts(native_files: &[NativeFile]) -> Vec<Value> {
-    native_files
+fn project_conflicts(
+    native_files: &[NativeFile],
+    carried: &[crate::conflicts::CarriedConflict],
+    pending: &PendingState,
+) -> Vec<Value> {
+    let mut conflicts: BTreeMap<_, _> = native_files
         .iter()
         .filter(|file| file.conflicted)
-        .map(|file| json!({ "path": file.path }))
-        .collect()
+        .map(|file| (file.path.clone(), json!({ "path": file.path })))
+        .collect();
+    for conflict in carried {
+        conflicts.insert(
+            conflict.path.clone(),
+            json!({
+                "path": conflict.path,
+                "cls": crate::conflicts::conflict_owners(pending, conflict),
+            }),
+        );
+    }
+    conflicts.into_values().collect()
 }
 
 fn case_collisions(files: &[Value]) -> Vec<Value> {
@@ -720,6 +751,53 @@ mod tests {
         assert_eq!(
             project_native_file_type(""),
             native["delete"].as_str().expect("native delete fixture")
+        );
+    }
+
+    #[test]
+    fn carried_conflict_projection_uses_live_owners_and_merges_native_paths() {
+        let mut pending: PendingState = serde_json::from_value(json!({
+            "version": 2,
+            "changelists": {
+                "moved": {
+                    "description": "",
+                    "createdAt": "fixture",
+                    "updatedAt": "fixture",
+                    "files": [{
+                        "workspacePath": "tracked.txt",
+                        "depotPath": "//depot/tracked.txt",
+                        "action": "edit",
+                        "type": "text",
+                        "haveRev": "fixture",
+                        "openedAt": "fixture"
+                    }]
+                }
+            }
+        }))
+        .required("pending owner fixture");
+        let carried = vec![serde_json::from_value(json!({
+            "path": "tracked.txt",
+            "cls": ["recorded"]
+        }))
+        .required("carried conflict fixture")];
+        let native = ["tracked.txt", "index-only.txt"].map(|path| NativeFile {
+            path: path.to_owned(),
+            action: "edit",
+            file_type: "text".to_owned(),
+            conflicted: true,
+        });
+
+        assert_eq!(
+            project_conflicts(&native, &carried, &pending),
+            vec![
+                json!({ "path": "index-only.txt" }),
+                json!({ "path": "tracked.txt", "cls": ["moved"] })
+            ]
+        );
+        pending.changelists.clear();
+        assert_eq!(
+            project_conflicts(&[], &carried, &pending),
+            vec![json!({ "path": "tracked.txt", "cls": ["recorded"] })]
         );
     }
 

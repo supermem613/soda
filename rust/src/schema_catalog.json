@@ -54,7 +54,10 @@
             "required": false
           }
         ],
-        "flags": []
+        "flags": [
+          { "name": "-p", "type": "string", "value": "<directory>", "summary": "Explicit user-hook baseline; requires fix and -o." },
+          { "name": "-o", "type": "string", "value": "<backup>", "summary": "New external verified hook-recovery backup; requires fix and -p." }
+        ]
       },
       "output": {
         "documented": true,
@@ -62,9 +65,10 @@
       },
       "examples": [
         "doctor",
-        "doctor fix"
+        "doctor fix",
+        "doctor fix -p user-hooks -o external-backup.zip"
       ],
-      "usage": "doctor [fix]",
+      "usage": "doctor [fix [-p <directory> -o <backup>]]",
       "arguments": [
         {
           "name": "fix",
@@ -83,13 +87,21 @@
           "label": "Example 2",
           "command": "doctor fix",
           "explanation": "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
+        },
+        {
+          "label": "Fresh hook baseline",
+          "command": "doctor fix -p user-hooks -o external-backup.zip",
+          "explanation": "Select an existing user-hook directory and a new external backup file. Recover hooks only, preserving pending work across all affected worktrees."
         }
       ],
       "criticalCases": [
         "Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues."
       ],
       "pitfalls": [
-        "Use `sd help` for command-specific guidance."
+        "Use `sd help` for command-specific guidance.",
+        "Explicit fresh-baseline recovery repairs hooks only. Its git-interlock fix record includes baseline, backup, worktrees[].repoRoot, protected, verified, and fixStatus.",
+        "The -p and -o options require fix and each other. The backup parent must exist. Do not overwrite a backup or guess the original hook policy.",
+        "Failure after hook writes can leave a partial repair. Inspect the retained backup and affected roots, then retry with a new output file."
       ],
       "seeAlso": [
         {
@@ -1155,6 +1167,90 @@
     },
     {
       "path": [
+        "merge",
+        "ancestry"
+      ],
+      "summary": "Record remote ancestry while retaining the current tree.",
+      "effect": "local",
+      "input": {
+        "positionals": [
+          {
+            "name": "source",
+            "required": true
+          }
+        ],
+        "flags": [
+          {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "Preview without changing local history."
+          },
+          {
+            "name": "-d",
+            "type": "string",
+            "summary": "Explain why the ancestry is being recorded."
+          }
+        ]
+      },
+      "output": {
+        "documented": false
+      },
+      "examples": [
+        "merge ancestry origin/main -n",
+        "merge ancestry origin/main -d \"Record resolved upstream ancestry\""
+      ],
+      "arguments": [
+        {
+          "name": "source",
+          "summary": "Remote branch in remote/branch form."
+        }
+      ],
+      "aliases": [],
+      "description": "Fetch a remote branch and record it as the second parent without changing the current tree.",
+      "labeledExamples": [
+        {
+          "label": "Preview",
+          "command": "merge ancestry origin/main -n",
+          "explanation": "Fetch the remote branch and preview the ancestry operation."
+        },
+        {
+          "label": "Record",
+          "command": "merge ancestry origin/main -d \"Record resolved upstream ancestry\"",
+          "explanation": "Record the remote parent while retaining the current tree."
+        }
+      ],
+      "criticalCases": [
+        "Requires a clean worktree, no opened files, and no active merge or unsubmit transaction.",
+        "Execution requires non-empty -d text. Preview does not require -d.",
+        "Preview fetches the remote branch but does not change local history.",
+        "Execution retains the current tree exactly."
+      ],
+      "pitfalls": [
+        "This records ancestry. It does not merge incoming content."
+      ],
+      "seeAlso": [
+        {
+          "label": "merge",
+          "command": "sd merge"
+        },
+        {
+          "label": "help",
+          "command": "sd help merge ancestry"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": 0,
+          "summary": "Command completed successfully."
+        },
+        {
+          "code": 1,
+          "summary": "The command failed."
+        }
+      ]
+    },
+    {
+      "path": [
         "stream"
       ],
       "summary": "List streams, or manage them with create/switch/delete/compact.",
@@ -2101,8 +2197,8 @@
       "path": [
         "vdiff"
       ],
-      "summary": "Open, serve, or write the standalone visual diff surface.",
-      "description": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.",
+      "summary": "Open or serve the visual diff viewer.",
+      "description": "Open the visual diff viewer for live, captured JSON, or DPK inputs, or serve it without opening an app window. Use `sd vdiff ...` for the commit-history pane.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -2142,12 +2238,6 @@
             "summary": "Read captured sd diff JSON output from stdin."
           },
           {
-            "name": "-o",
-            "type": "string",
-            "value": "<file>",
-            "summary": "Write a self-contained HTML artifact and exit."
-          },
-          {
             "name": "-w",
             "type": "boolean",
             "summary": "Serve the live visual diff without opening an app window."
@@ -2167,8 +2257,6 @@
         "vdiff ...",
         "vdiff ... -m 50",
         "vdiff -w",
-        "vdiff -o vdiff.html",
-        "vdiff -p diff.json -o vdiff.html",
         "sd diff | sd vdiff -i"
       ],
       "arguments": [
@@ -2201,7 +2289,7 @@
       ],
       "criticalCases": [
         "A positional target cannot be combined with -s, -c, -i, or -p; -s cannot be combined with -c.",
-        "The commit-history pane is opened by the ... alias and is live-serve only, so it never appears in an -o snapshot. The ... alias forces the diff pane to the working tree and cannot be combined with -o."
+        "The ... alias opens the viewer with a commit-history side pane and focuses the diff pane on the working tree."
       ],
       "pitfalls": [
         "Bare names prefer an existing stream. Use -c to force commit-ish or pending-changelist interpretation."
@@ -3937,7 +4025,7 @@
       "path": [
         "materialize"
       ],
-      "summary": "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed.",
+      "summary": "Return base (HEAD) and changelist-owned post-image content for one file or selected DPK archive record, with split-file ownership reconstructed.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -3952,6 +4040,12 @@
             "type": "string",
             "value": "<cl>",
             "summary": "Changelist that owns the file (default: default)."
+          },
+          {
+            "name": "-r",
+            "type": "string",
+            "value": "<sequence>",
+            "summary": "Select a DPK archive record by its unsigned decimal sequence number."
           }
         ]
       },
@@ -3961,16 +4055,17 @@
       },
       "examples": [
         "materialize src/main.ts -c default",
-        "materialize src/main.ts -c feat"
+        "materialize src/main.ts -c feat",
+        "materialize package.dpk -r 100"
       ],
       "arguments": [
         {
           "name": "path",
-          "summary": "File path whose base and changelist-owned post-image to return."
+          "summary": "File path or DPK archive whose selected record content to return."
         }
       ],
       "aliases": [],
-      "description": "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed.",
+      "description": "Return base (HEAD) and changelist-owned post-image content for one file or selected DPK archive record, with split-file ownership reconstructed.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -3981,6 +4076,11 @@
           "label": "Example 2",
           "command": "materialize src/main.ts -c feat",
           "explanation": "Return base (HEAD) and changelist-owned post-image content for one file, with split-file ownership reconstructed."
+        },
+        {
+          "label": "Select DPK record",
+          "command": "materialize package.dpk -r 100",
+          "explanation": "Return the base and post-image content for sequence 100 in a DPK archive."
         }
       ],
       "criticalCases": [
@@ -4010,7 +4110,8 @@
       "path": [
         "describe"
       ],
-      "summary": "Describe changelist(s).",
+      "usage": "describe <cls...>",
+      "summary": "Describe one or more submitted changelists.",
       "effect": "read",
       "input": {
         "positionals": [
@@ -4026,25 +4127,25 @@
         "schema": "ChangeDescription[]"
       },
       "examples": [
-        "describe 1234.5"
+        "describe <cl>"
       ],
       "arguments": [
         {
           "name": "cls",
-          "summary": "One or more changelists or revisions to describe."
+          "summary": "Submitted changelist IDs to describe."
         }
       ],
       "aliases": [],
-      "description": "Describe changelist(s).",
+      "description": "Describe one or more submitted changelists.",
       "labeledExamples": [
         {
           "label": "Run",
-          "command": "describe 1234.5",
-          "explanation": "Describe changelist(s)."
+          "command": "describe <cl>",
+          "explanation": "Describe one or more submitted changelists."
         }
       ],
       "criticalCases": [
-        "Describe changelist(s)."
+        "Describe one or more submitted changelists."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -5004,7 +5105,7 @@
       "path": [
         "pack"
       ],
-      "summary": "Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
+      "summary": "Pack a changelist, captured diff, or sidequest net changes into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -5015,10 +5116,16 @@
         ],
         "flags": [
           {
+            "name": "-s",
+            "type": "string",
+            "value": "<sidequest>",
+            "summary": "Back up a registered active sidequest; . selects the current child. Requires external -o; excludes change, -p, -i, and -v."
+          },
+          {
             "name": "-o",
             "type": "string",
             "value": "<file>",
-            "summary": "Output .dpk path (default: <cl>.dpk)."
+            "summary": "Output .dpk path (default: <cl>.dpk). With -s: required, outside all source worktrees and Git metadata, and must not exist."
           },
           {
             "name": "-p",
@@ -5042,13 +5149,15 @@
       },
       "output": {
         "documented": true,
-        "schema": "[{ cl?, file, fileCount?, paths?, inferred?, kind?, summary? }]"
+        "schema": "[{ cl?, sidequest?, file, fileCount?, paths?, inferred?, kind?, summary?, base?, head?, readOnly?, provenance? }]"
       },
       "examples": [
         "pack",
         "pack 1234.5",
         "pack default -o my.dpk",
         "pack -p diff.json -o review.dpk",
+        "pack -s feature -o C:\\backups\\feature.dpk",
+        "pack -s . -o C:\\backups\\current.dpk",
         "pack -i my.dpk",
         "pack -v my.dpk"
       ],
@@ -5059,7 +5168,7 @@
         }
       ],
       "aliases": [],
-      "description": "Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
+      "description": "Pack a changelist, captured diff, or sidequest net changes into a portable .dpk archive. Sidequest mode includes submitted, pending, and raw nonignored changes from the merge base, preserves source state, and publishes a verified external file without overwrite. Restore requires the correct available base; this is not a history or workspace-state backup. Omitted change uses the non-empty default CL, else the sole non-empty pending CL.",
       "labeledExamples": [
         {
           "label": "Run",
@@ -5080,6 +5189,16 @@
           "label": "Example 4",
           "command": "pack -p diff.json -o review.dpk",
           "explanation": "Pack a changelist or captured diff into a portable .dpk archive. Omitted change uses the non-empty default CL, else the sole non-empty pending CL."
+        },
+        {
+          "label": "Back up a sidequest",
+          "command": "pack -s feature -o C:\\backups\\feature.dpk",
+          "explanation": "Export all net changes from the registered feature sidequest to an external file that does not already exist."
+        },
+        {
+          "label": "Back up the current sidequest",
+          "command": "pack -s . -o C:\\backups\\current.dpk",
+          "explanation": "Run inside a registered active child to export its net changes."
         },
         {
           "label": "Example 5",

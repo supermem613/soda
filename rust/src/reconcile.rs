@@ -196,6 +196,14 @@ fn worktree_diff_paths(
     repository: &GitRepository,
     commit: Oid,
 ) -> Result<BTreeSet<String>, ReconcileError> {
+    worktree_diff_paths_scoped(repository, commit, None)
+}
+
+fn worktree_diff_paths_scoped(
+    repository: &GitRepository,
+    commit: Oid,
+    path: Option<&str>,
+) -> Result<BTreeSet<String>, ReconcileError> {
     let worktree = repository.info().worktree.as_deref().ok_or_else(|| {
         GitRepositoryError::Status(GitErrorDetails {
             code: "MissingWorktree".to_owned(),
@@ -222,6 +230,9 @@ fn worktree_diff_paths(
     })?;
     let mut options = git2::DiffOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
+    if let Some(path) = path {
+        options.disable_pathspec_match(true).pathspec(path);
+    }
     let diff = raw
         .diff_tree_to_workdir(Some(&tree), Some(&mut options))
         .map_err(|error| {
@@ -250,7 +261,12 @@ fn observe_worktree(
     repository: &GitRepository,
     classify_phantoms: bool,
 ) -> Result<WorktreeObservation, ReconcileError> {
-    let entries = repository.worktree_status()?;
+    let entries = if classify_phantoms {
+        // Repair must see stale stat data that normal status correctly hides.
+        repository.raw_worktree_status()?
+    } else {
+        repository.worktree_status()?
+    };
     let real_paths = if classify_phantoms {
         let candidate_paths = entries
             .iter()
@@ -452,19 +468,6 @@ fn retire_consumed_opened(
     let head = head
         .map(|value| parse_commit_id("HEAD", value))
         .transpose()?;
-    let head_equivalent = if pending
-        .changelists
-        .values()
-        .any(|changelist| !changelist.files.is_empty())
-    {
-        head.map(|head| -> Result<BTreeSet<String>, ReconcileError> {
-            let differing_paths = worktree_diff_paths(repository, head)?;
-            Ok(differing_paths)
-        })
-        .transpose()?
-    } else {
-        None
-    };
     let mut consumed = Vec::new();
     let mut now_changed = false;
     let mut updated_changelists = BTreeSet::new();
@@ -478,7 +481,7 @@ fn retire_consumed_opened(
                 retained.push(file);
                 continue;
             };
-            if is_consumed_opened(repository, head, head_equivalent.as_ref(), &relative, &file)? {
+            if is_consumed_opened(repository, head, &relative, &file)? {
                 consumed.push(relative);
                 assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
                 now_changed = true;
@@ -512,7 +515,6 @@ fn retire_consumed_opened(
 fn is_consumed_opened(
     repository: &GitRepository,
     head: Option<Oid>,
-    head_equivalent: Option<&BTreeSet<String>>,
     relative: &str,
     file: &OpenedFile,
 ) -> Result<bool, ReconcileError> {
@@ -540,7 +542,8 @@ fn is_consumed_opened(
                     return Ok(false);
                 }
             }
-            Ok(head_equivalent.is_some_and(|paths| !paths.contains(relative)))
+            // Only retirement candidates need content comparison. Unrelated files may be busy.
+            Ok(!worktree_diff_paths_scoped(repository, head, Some(relative))?.contains(relative))
         }
         _ => Ok(false),
     }
@@ -794,5 +797,68 @@ mod tests {
             .required_err("malformed stale checkout must fail");
         assert!(matches!(error, ReconcileError::InvalidEvidence(_)));
         fs::remove_dir_all(root).required("remove malformed stale fixture");
+    }
+
+    #[test]
+    fn reconcile_compares_literal_pending_paths_and_preserves_new_edits() {
+        let (root, first, discovered) = fixture("literal-pending");
+        drop(discovered);
+        let raw = Repository::open(&root).required("open literal-path repository");
+        let before = commit_file(&raw, "[a].txt", b"before\n", "before", Some(first));
+        let head = commit_file(&raw, "[a].txt", b"after\n", "after", Some(before));
+        fs::write(root.join("a.txt"), b"unrelated\n").required("write glob-shaped sibling");
+        fs::write(root.join("[a].txt"), b"new work\n").required("write post-submit edit");
+        drop(raw);
+        let repository =
+            GitRepository::discover(&root).required("discover literal-path repository");
+        let mut pending = pending_edit(&before.to_string());
+        let file = &mut pending
+            .changelists
+            .get_mut("default")
+            .required("default CL")
+            .files[0];
+        file.workspace_path = root.join("[a].txt").to_string_lossy().into_owned();
+        file.depot_path = "//depot/[a].txt".to_owned();
+        let expected = pending.changelists["default"].files.clone();
+        let mut state = state();
+
+        reconcile(&repository, &mut pending, &mut state, "changed").required("retain literal edit");
+        assert_eq!(pending.changelists["default"].files, expected);
+        fs::write(root.join("[a].txt"), b"after\n").required("restore submitted bytes");
+        let report = reconcile(&repository, &mut pending, &mut state, "consumed")
+            .required("retire literal submitted edit");
+        assert_eq!(report.consumed_opened, vec!["[a].txt".to_owned()]);
+        assert_eq!(state.last_known_head, Some(head.to_string()));
+        drop(repository);
+        fs::remove_dir_all(root).required("remove literal-path fixture");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reconcile_retires_submitted_edit_while_unrelated_content_is_busy() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (root, before, discovered) = fixture("scoped-busy");
+        drop(discovered);
+        let raw = Repository::open(&root).required("open scoped-busy repository");
+        let head = commit_file(&raw, "tracked.txt", b"submitted\n", "submit", Some(before));
+        fs::write(root.join("unrelated.txt"), b"unrelated\n").required("write busy content");
+        let busy = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("unrelated.txt"))
+            .required("hold unrelated content");
+        drop(raw);
+        let repository = GitRepository::discover(&root).required("discover scoped-busy repository");
+        let mut pending = pending_edit(&before.to_string());
+        let mut state = state();
+
+        let result = reconcile(&repository, &mut pending, &mut state, "consumed");
+        drop(busy);
+        drop(repository);
+        fs::remove_dir_all(root).required("remove scoped-busy fixture");
+        let report = result.required("retire submitted edit without reading unrelated content");
+        assert_eq!(report.consumed_opened, vec!["tracked.txt".to_owned()]);
+        assert_eq!(state.last_known_head, Some(head.to_string()));
     }
 }
