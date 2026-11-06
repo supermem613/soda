@@ -1444,16 +1444,15 @@ mod tests {
             },
         ]);
 
-        let targets = select_submit_targets(&state, "feature")
-            .required("deduplicate submit targets");
+        let targets =
+            select_submit_targets(&state, "feature").required("deduplicate submit targets");
         assert_eq!(
             targets.len(),
             1,
             "case variants of one physical file must submit once"
         );
         assert_eq!(
-            targets[0].file.workspace_path,
-            "Cargo.lock",
+            targets[0].file.workspace_path, "Cargo.lock",
             "the canonical case variant wins"
         );
     }

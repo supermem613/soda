@@ -606,8 +606,7 @@ mod tests {
 
         write_pending(&pending_path, &migrated).required("write migrated pending");
         let stored = fs::read_to_string(&pending_path).required("read migrated pending");
-        let stored: PendingState =
-            serde_json::from_str(&stored).required("parse migrated pending");
+        let stored: PendingState = serde_json::from_str(&stored).required("parse migrated pending");
         assert_eq!(stored.version, PENDING_VERSION);
 
         remove_test_path(&root);

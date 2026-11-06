@@ -123,7 +123,7 @@
           },
           "repoIdentity": "<repo-identity>",
           "pending": {
-            "version": 2,
+            "version": 3,
             "changelists": {
               "default": {
                 "description": "<created by soda; use 'sd change' to add description>",
@@ -271,7 +271,7 @@
           },
           "repoIdentity": "<repo-identity>",
           "pending": {
-            "version": 2,
+            "version": 3,
             "changelists": {
               "default": {
                 "description": "<created by soda; use 'sd change' to add description>",
@@ -442,7 +442,7 @@
           },
           "repoIdentity": "<repo-identity>",
           "pending": {
-            "version": 2,
+            "version": 3,
             "changelists": {
               "default": {
                 "description": "<created by soda; use 'sd change' to add description>",
@@ -629,7 +629,7 @@
           },
           "repoIdentity": "<repo-identity>",
           "pending": {
-            "version": 2,
+            "version": 3,
             "changelists": {
               "default": {
                 "description": "<created by soda; use 'sd change' to add description>",
