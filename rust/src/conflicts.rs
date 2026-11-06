@@ -18,6 +18,20 @@ use crate::workspace_paths::WorkspacePaths;
 pub const CARRIED_CONFLICTS_VERSION: u32 = 3;
 pub const CARRY_JOURNAL_VERSION: u32 = 1;
 
+pub(crate) fn contains_conflict_marker(bytes: &[u8]) -> bool {
+    let mut phase = 0;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        match phase {
+            0 if line.starts_with(b"<<<<<<<") => phase = 1,
+            1 if line == b"=======" => phase = 2,
+            2 if line.starts_with(b">>>>>>>") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CarriedConflictStore {
     pub version: u32,

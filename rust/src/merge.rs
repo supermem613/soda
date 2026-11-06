@@ -742,7 +742,7 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
             .map_err(|error| MergeError::Failed(error.to_string()))?;
         match bytes {
             Some(bytes) => {
-                if contains_conflict_marker(&bytes) {
+                if conflicts::contains_conflict_marker(&bytes) {
                     return Err(MergeError::Failed(format!(
                         "cannot continue; conflict markers remain in {path}"
                     )));
@@ -1465,12 +1465,6 @@ fn parse_oid(value: &str, label: &str) -> Result<Oid, MergeError> {
         .map_err(|error| MergeError::Failed(format!("invalid {label} {value}: {error}")))
 }
 
-fn contains_conflict_marker(bytes: &[u8]) -> bool {
-    bytes
-        .windows(7)
-        .any(|window| matches!(window, b"<<<<<<<" | b"=======" | b">>>>>>>"))
-}
-
 fn encode_optional(bytes: Option<&[u8]>) -> Option<String> {
     bytes.map(encode_base64)
 }
@@ -1648,6 +1642,22 @@ mod tests {
             commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             extra: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn conflict_marker_scan_requires_marker_lines() {
+        assert!(!crate::conflicts::contains_conflict_marker(
+            b"let marker = b\"<<<<<<< current\\n\";\n"
+        ));
+        assert!(!crate::conflicts::contains_conflict_marker(
+            b"marker.extend_from_slice(b\">>>>>>> incoming\\n\");\n"
+        ));
+        assert!(crate::conflicts::contains_conflict_marker(
+            b"<<<<<<< current\nline\n=======\nother\n>>>>>>> incoming\n"
+        ));
+        assert!(crate::conflicts::contains_conflict_marker(
+            b"<<<<<<< current\r\nline\r\n=======\r\nother\r\n>>>>>>> incoming\r\n"
+        ));
     }
 
     #[test]

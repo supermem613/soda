@@ -1170,9 +1170,20 @@ fn walk_payload_tree(
 }
 
 fn is_lock_artifact(path: &Path, lock_paths: &[PathBuf]) -> bool {
-    lock_paths
-        .iter()
-        .any(|lock| path == lock.join(".lock") || path.starts_with(lock.join(".lock.lock")))
+    let volatile = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "worktrees" | "journal" | "perf" | "vdiff" | "review" |
+                "cl-counter" | "streams.json"
+            )
+        });
+    volatile
+        || lock_paths
+            .iter()
+            .any(|lock| path == lock.join(".lock") || path.starts_with(lock.join(".lock.lock")))
 }
 
 fn add_file_payload(
@@ -1674,6 +1685,34 @@ fn reader_digest(reader: impl Read) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volatile_workspace_entries_do_not_change_recovery_state() {
+        assert!(is_lock_artifact(
+            &std::env::temp_dir().join("workspace").join("journal"),
+            &[],
+        ));
+        assert!(is_lock_artifact(
+            &std::env::temp_dir().join("workspace").join("worktrees"),
+            &[],
+        ));
+        assert!(is_lock_artifact(
+            &std::env::temp_dir().join("workspace").join("vdiff"),
+            &[],
+        ));
+        assert!(is_lock_artifact(
+            &std::env::temp_dir().join("workspace").join("cl-counter"),
+            &[],
+        ));
+        assert!(is_lock_artifact(
+            &std::env::temp_dir().join("workspace").join("streams.json"),
+            &[],
+        ));
+        assert!(!is_lock_artifact(
+            &std::env::temp_dir().join("workspace").join("config.json"),
+            &[],
+        ));
+    }
 
     struct Fixture(PathBuf);
 

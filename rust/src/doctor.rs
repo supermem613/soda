@@ -10,7 +10,7 @@ use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 use crate::interlock;
 use crate::reconcile;
-use crate::sidecar::{self, PendingState};
+use crate::sidecar::{self, PendingState, PENDING_VERSION};
 use crate::undo;
 use crate::workspace::normalize_workspace_path;
 use crate::workspace_init;
@@ -663,6 +663,7 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "git-hooks",
         "git-hooks-trusted",
         "git-hooks-meta.json",
+        "vdiff",
         "resolution-cache.json",
         "unsubmit-guard",
     ]
@@ -1023,7 +1024,7 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
             }
             inspect_version_file(
                 &path.join("pending.json"),
-                2,
+                PENDING_VERSION.into(),
                 "pending-state",
                 &mut problems,
             );
@@ -1081,7 +1082,13 @@ fn inspect_version_file(
             return;
         }
     };
-    if value.get("version").and_then(Value::as_u64) != Some(expected) {
+    let found = value.get("version").and_then(Value::as_u64);
+    let supported = if kind == "pending-state" {
+        matches!(found, Some(1 | 2 | 3))
+    } else {
+        found == Some(expected)
+    };
+    if !supported {
         problems.push((
             kind.to_owned(),
             path.to_path_buf(),
