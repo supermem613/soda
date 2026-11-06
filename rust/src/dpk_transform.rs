@@ -62,7 +62,7 @@ fn transform_diff_bundle(bundle: &Value) -> Result<DiffBundle, DpkTransformError
         let Some(action) = normalize_action(fields.get("action")) else {
             continue;
         };
-        let file_type = normalize_type(fields.get("format").or_else(|| fields.get("type")));
+        let file_type = normalize_type(fields.get("type").or_else(|| fields.get("format")));
         let depot_path = normalize_depot_spec(
             fields
                 .get("depotSpec")
@@ -130,7 +130,14 @@ fn extract_bundle_records(bundle: &Value) -> Vec<Value> {
     let Value::Object(container) = bundle else {
         return Vec::new();
     };
-    for key in ["records", "items", "results", "resultSet", "entries"] {
+    for key in [
+        "records",
+        "items",
+        "results",
+        "resultSet",
+        "entries",
+        "data",
+    ] {
         if let Some(Value::Array(records)) = container.get(key) {
             return records.clone();
         }

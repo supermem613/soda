@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub const PENDING_VERSION: u32 = 2;
+pub const PENDING_VERSION: u32 = 3;
 pub const STATE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -315,8 +315,12 @@ pub fn read_pending(
     path: &Path,
     fallback: PendingState,
 ) -> Result<(PendingState, bool), SidecarError> {
-    let (value, existed) = read_json_strict(path, fallback)?;
-    validate_version(path, value.version, PENDING_VERSION)?;
+    let (mut value, existed) = read_json_strict(path, fallback)?;
+    if value.version == 2 {
+        value.version = PENDING_VERSION;
+    } else {
+        validate_version(path, value.version, PENDING_VERSION)?;
+    }
     Ok((value, existed))
 }
 
@@ -339,8 +343,12 @@ pub fn read_state(path: &Path, fallback: WorkspaceState) -> LenientRead<Workspac
 }
 
 pub fn write_pending(path: &Path, value: &PendingState) -> Result<(), SidecarError> {
-    validate_version(path, value.version, PENDING_VERSION)?;
-    write_json_atomic(path, value)
+    let mut normalized = value.clone();
+    if normalized.version == 2 {
+        normalized.version = PENDING_VERSION;
+    }
+    validate_version(path, normalized.version, PENDING_VERSION)?;
+    write_json_atomic(path, &normalized)
 }
 
 pub fn write_state(path: &Path, value: &WorkspaceState) -> Result<(), SidecarError> {
@@ -558,7 +566,7 @@ mod tests {
             .required_err("pending version must be rejected");
         assert!(matches!(
             pending_error,
-            SidecarError::UnsupportedVersion { path, expected: 2, found: 1 }
+            SidecarError::UnsupportedVersion { path, expected: 3, found: 1 }
                 if path == pending_path
         ));
         assert_eq!(
@@ -579,6 +587,29 @@ mod tests {
             fs::read(&state_path).required("read state sentinel"),
             b"state-original"
         );
+        remove_test_path(&root);
+    }
+
+    #[test]
+    fn read_pending_accepts_v2_and_migrates_to_v3() {
+        let root = test_path("pending-v2-migration");
+        fs::create_dir_all(&root).required("create test directory");
+        let pending_path = root.join("pending.json");
+        let mut pending = sample_pending();
+        pending.version = 2;
+        write_json_atomic(&pending_path, &pending).required("write v2 pending");
+
+        let (migrated, existed) =
+            read_pending(&pending_path, sample_pending()).required("read v2 pending");
+        assert!(existed);
+        assert_eq!(migrated.version, PENDING_VERSION);
+
+        write_pending(&pending_path, &migrated).required("write migrated pending");
+        let stored = fs::read_to_string(&pending_path).required("read migrated pending");
+        let stored: PendingState =
+            serde_json::from_str(&stored).required("parse migrated pending");
+        assert_eq!(stored.version, PENDING_VERSION);
+
         remove_test_path(&root);
     }
 

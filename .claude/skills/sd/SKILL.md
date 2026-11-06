@@ -6,6 +6,8 @@ description: |
 
 # sd — drive version control through soda, not git
 
+Resolve `<skill-base>` from this skill's reported base directory. All paths that use it are relative to that installed copy, not the repository working directory.
+
 In a soda-managed repo the day-to-day version-control loop runs through **`sd`**. It wraps
 git, adds changelists (a multi-level git stage), a divergence-unioning
 `sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
@@ -39,7 +41,7 @@ A skill that runs in many repos cannot assume soda. Outside an adopted repo only
 `sd status` works; every other verb exits 1. Instead of probing by hand, run:
 
 ```
-node C:/Users/marcusm/.copilot/skills/sd/scripts/vcs-mode.mjs [--cwd <path>]
+node "<skill-base>\scripts\vcs-mode.mjs" [--cwd <path>]
 ```
 
 It prints JSON with `mode` (`soda` or `git`), the repo facts from `sd status`
@@ -57,13 +59,6 @@ Soda has no staging step: changed files are already opened into a changelist, so
 `commands.stage` scopes a subset with `sd chunk` rather than mirroring `git add`.
 `git credential fill` is authentication, not version control, and has no `sd`
 equivalent; skills keep it as git in both modes.
-
-Mutating commands automatically back up the index and unstage all staged paths
-without changing worktree bytes. Read-only commands and previews leave the index
-unchanged and warn on stderr only, not in JSON. `sd doctor` detects staging;
-`sd doctor fix` backs up and unstages it. Keep the reported index backup.
-Conflict inputs and recovery state are read and validated before cleanup.
-No mutating command is exempt from unstaging.
 
 `scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
 through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
@@ -122,7 +117,7 @@ Navigate the live UI (no hang):
    The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
    for UI apply in the agent turn.
 
-When the user says **drain**, invoke skill `sd-review-drain` (`.claude/skills/sd-review-drain` and `.github/skills/sd-review-drain`). That skill is the short trigger. Do not require a long pasted prompt.
+When the user says **drain**, invoke skill `sd-review-drain` (the sibling installed `sd-review-drain` skill). That skill is the short trigger. Do not require a long pasted prompt.
 
 Thread drain (pull loop):
 
@@ -271,9 +266,9 @@ recovery ref and run `sd unsubmit` again to resume the recorded operation.
 `sd unsubmit -a -n` is read-only. Read `previewBlockers` in its JSON result as
 the list of conditions that still prevent the real rewrite; a successful
 preview does not authorize actual mutation. If the blocker is index-only
-staged data, preview preserves it and warns on stderr. Actual mutating commands
-back up and unstage it. Active recovery validates its original index state
-before cleanup. Unstaging does not discard worktree edits.
+staged data, preserve it and do not claim that recovery proceeds by clearing
+staged content. In that state, sidequest recovery and sidequest refresh remain
+blocked, and actual unsubmit remains blocked.
 
 ## Stream binding for pull and push
 

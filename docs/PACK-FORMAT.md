@@ -242,9 +242,9 @@ does not publish an archive or clear the source change.
 
 ### `pack --from-diff` input
 
-The bundle may be a JSON array or an object containing a `records`, `items`, `results`, `resultSet`, or `entries` array. A single `record` object is also accepted. Records with `kind:meta` are skipped. Records with `action` equal to `add`, `edit`, or `delete` are converted; other action values are ignored.
+The bundle may be a JSON array or an object containing a `records`, `items`, `results`, `resultSet`, `entries`, or `data` array. This accepts the complete JSON result from `sd diff` without first extracting `data`. A single `record` object is also accepted. Records with `kind:meta` are skipped. Records with `action` equal to `add`, `edit`, or `delete` are converted; other action values are ignored.
 
-Each converted record uses `depotSpec` (or `path`) for the depot path, `mappedSpec` (or the depot path) for the mapped path, and `baseRev` (defaulting to `0` for adds and `1` otherwise). Paths without the `//depot/` prefix are normalized by adding it. `format` or `type` selects `binary`; all other values select `text`.
+Each converted record uses `depotSpec` (or `path`) for the depot path, `mappedSpec` (or the depot path) for the mapped path, and `baseRev` (defaulting to `0` for adds and `1` otherwise). Paths without the `//depot/` prefix are normalized by adding it. Explicit `type` selects the file type; `format` is used only when `type` is absent for compatibility with legacy bundles. The value `binary` selects binary; all other values select text. A diff presentation such as `format: unified` does not override `type: binary`.
 
 Facet data is read from `orig` and `changed`, their `Data`, `Blob`, `Bytes`, `Content`, `Text`, `Value`, or `Base64` variants, or the same names under `payload` or `facets`. Facets may be inline UTF-8 strings, base64 strings, byte arrays, data URLs, or objects with `encoding` plus `content`/`data`/`buffer`/`value`. The required facets are `orig` and `changed` for edits, `changed` for adds, and `orig` for text deletes. Missing required facets are rejected; no converted record is silently dropped. Binary deletes carry no facet.
 

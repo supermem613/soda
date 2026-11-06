@@ -10,23 +10,18 @@ import { SODA_COMMANDS, GIT_COMMANDS, resolveVcsMode } from './vcs-mode.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, 'vcs-mode.mjs');
-// This file lives in the soda repo but guards the installed skills, which reach it through
-// a junction. Deriving the root from `here` would resolve differently depending on which
-// path the test was invoked through, so name the install root directly.
-const skillsRoot = path.join(os.homedir(), '.copilot', 'skills');
+const skillsRoot = path.resolve(here, '..', '..');
 
-// Skills that perform version control and must route through the resolver rather than
-// hardcoding one surface. Auth-only and scaffolding-only uses are deliberately excluded.
-const CONVERTED_SKILLS = [
-  'branch-create',
-  'commit',
-  'greenify-gh-ci',
-  'lint-code',
-  'pr-create',
-  'pr-feedback',
-  'pr-lift',
-  'pr-test-break'
-];
+const installedSkills = fs.readdirSync(skillsRoot, { withFileTypes: true })
+  .filter(entry => entry.isDirectory())
+  .map(entry => path.join(skillsRoot, entry.name, 'SKILL.md'))
+  .filter(skillPath => fs.existsSync(skillPath));
+const vcsSkillPaths = installedSkills.filter(
+  skillPath => fs.readFileSync(skillPath, 'utf8').includes('vcs-mode.mjs')
+);
+const authSkillPaths = ['pr-create', 'pr-retrieve', 'pr-fix', 'pr-test-break']
+  .map(skill => path.join(skillsRoot, skill, 'SKILL.md'))
+  .filter(skillPath => fs.existsSync(skillPath));
 
 function runCli(...args) {
   return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
@@ -90,8 +85,9 @@ test('the CLI rejects a --cwd with no value rather than silently using the proce
 });
 
 test('every version-control skill routes through the resolver', () => {
-  for (const skill of CONVERTED_SKILLS) {
-    const skillPath = path.join(skillsRoot, skill, 'SKILL.md');
+  assert.ok(vcsSkillPaths.length > 0, 'this installation must publish resolver commands');
+  for (const skillPath of vcsSkillPaths) {
+    const skill = path.basename(path.dirname(skillPath));
     assert.ok(fs.existsSync(skillPath), `${skill} must exist`);
     const text = fs.readFileSync(skillPath, 'utf8');
     assert.match(
@@ -107,19 +103,24 @@ test('every version-control skill routes through the resolver', () => {
   }
 });
 
-test('the resolver path every skill names is the file that actually exists', () => {
+test('the resolver command every skill names runs successfully', () => {
   const declared = new Set();
-  for (const skill of CONVERTED_SKILLS) {
-    const text = fs.readFileSync(path.join(skillsRoot, skill, 'SKILL.md'), 'utf8');
-    for (const match of text.matchAll(/node (\S*vcs-mode\.mjs)/g)) {
-      declared.add(match[1]);
+  for (const skillPath of vcsSkillPaths) {
+    const text = fs.readFileSync(skillPath, 'utf8');
+    for (const match of text.matchAll(/node (?:"([^"]*vcs-mode\.mjs)"|(\S*vcs-mode\.mjs))/g)) {
+      const commandPath = (match[1] ?? match[2]).replace('<skill-base>', path.dirname(skillPath));
+      declared.add(path.resolve(path.dirname(skillPath), commandPath));
     }
   }
   assert.ok(declared.size > 0, 'skills must name the resolver as a runnable command');
   for (const declaredPath of declared) {
-    assert.ok(
-      fs.existsSync(declaredPath),
-      `a skill names a resolver that does not exist on disk: ${declaredPath}`
+    assert.equal(fs.realpathSync(declaredPath), fs.realpathSync(script),
+      'each installed skill must call the resolver in its own tree');
+    const result = spawnSync(process.execPath, [declaredPath, '--help'], { encoding: 'utf8' });
+    assert.deepEqual(
+      { status: result.status, stdout: result.stdout },
+      { status: 0, stdout: runCli('--help').stdout },
+      `a skill must name a runnable resolver: ${declaredPath}\n${result.stderr}`
     );
   }
 });
@@ -129,20 +130,28 @@ test('the resolver path every skill names is the file that actually exists', () 
 // raw argv[1] text never fires and the CLI exits 0 printing nothing.
 test('the CLI runs when invoked through the installed skill path, not just the repo path', () => {
   const installed = path.join(skillsRoot, 'sd', 'scripts', 'vcs-mode.mjs');
-  assert.ok(fs.existsSync(installed), 'the resolver must be reachable at the installed path');
-  const result = spawnSync(process.execPath, [installed, '--cwd', here], { encoding: 'utf8' });
-  assert.notEqual(result.stdout.trim(), '', 'the CLI must print its JSON result, not exit silently');
-  const payload = JSON.parse(result.stdout);
-  assert.equal(payload.ok, true);
-  assert.equal(result.status, 0);
+  const dir = tempDir('vcs-installed-');
+  try {
+    const initialized = spawnSync('sd init', { cwd: dir, encoding: 'utf8', shell: true });
+    assert.equal(initialized.status, 0, `sd init must succeed to build the fixture: ${initialized.stderr}`);
+    const result = spawnSync(process.execPath, [installed, '--cwd', dir], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.mode, 'soda');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // git credential fill is authentication, not version control. sd has no equivalent, so
 // converting it would break ADO and GitHub token retrieval outright.
-test('authentication still uses git credential fill, which sd cannot replace', () => {
-  const authSkills = ['pr-create', 'pr-retrieve', 'pr-fix', 'pr-test-break'];
-  for (const skill of authSkills) {
-    const text = fs.readFileSync(path.join(skillsRoot, skill, 'SKILL.md'), 'utf8');
+test('authentication still uses git credential fill, which sd cannot replace', {
+  skip: authSkillPaths.length === 0 ? 'This tree has no PR authentication skills.' : false
+}, () => {
+  for (const skillPath of authSkillPaths) {
+    const skill = path.basename(path.dirname(skillPath));
+    const text = fs.readFileSync(skillPath, 'utf8');
     assert.match(
       text,
       /credential fill/,

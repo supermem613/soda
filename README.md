@@ -179,7 +179,10 @@ replay it later — without ever rewriting git history. The `.dpk` format is
 documented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
 contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
-For read-only tooling, `sd pack -p` accepts the full read-only Soda diff result envelope. Packing resolves that envelope only for archive output; the input remains unchanged.
+For read-only tooling, `sd pack -p` accepts the full read-only Soda diff result
+envelope, including its `data` array. Packing preserves each file's explicit
+`type` and exact original and changed facet bytes; `format` describes the diff
+presentation and does not override the file type. The input remains unchanged.
 
 Use `sd pack -s <name> -o <external-file.dpk>` to back up all net changes in an
 active sidequest, including submitted work, all pending changelists, and raw
@@ -269,6 +272,9 @@ Building requires a Rust toolchain and Git. Cargo installs the native binary
 directly.
 
 ### Build and install the Rust CLI on Windows
+
+Windows builds use vendored OpenSSL for SSH. With the MSVC Rust toolchain,
+also install Perl and the Visual Studio C++ build tools, including NMake.
 
 To install `sd.exe` from this checkout for the current Windows user, run
 `install.cmd` or `build-install-sd.cmd` from the repository root. Both scripts

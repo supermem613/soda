@@ -318,14 +318,13 @@ fn characterize(require_parity: bool) {
             let mut observations = Vec::new();
             for runtime in ["reference", "native"] {
                 let mut fixture = DisposableFixture::new(true);
-                let initialization = fixture.run(
-                    behavior_parity::ControlRuntime::Native,
-                    behavior_parity::ControlCommand::Init,
-                    &oracle,
-                );
-                assert!(
-                    initialization.success,
-                    "SETUP owned init: {initialization:?}"
+                let initialization =
+                    soda_rs::workspace_init::initialize(&fixture.cwd, "2026-09-30T00:00:00.000Z")
+                        .expect("SETUP owned Soda workspace");
+                assert_eq!(
+                    initialization.repo_path,
+                    fixture.cwd.to_string_lossy().as_ref(),
+                    "SETUP initialized repository path"
                 );
                 let (start, target) = seed(&fixture, form, operation);
                 let before = fixture.snapshot_origin();

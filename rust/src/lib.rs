@@ -4725,6 +4725,37 @@ fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError
     run_chunk_with_source(args, repo_root, None)
 }
 
+fn chunk_head_paths(repo_root: &Path) -> Result<BTreeSet<Vec<u8>>, CliCommandError> {
+    let repository =
+        Repository::open(repo_root).map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let tree = repository
+        .head()
+        .and_then(|head| head.peel_to_tree())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut paths = BTreeSet::new();
+    collect_git_tree_path_keys(&repository, &tree, b"", &mut paths)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(paths)
+}
+
+fn chunk_worktree_path(
+    head_paths: &BTreeSet<Vec<u8>>,
+    requested_path: &str,
+) -> Result<Option<String>, CliCommandError> {
+    let mut matches = matching_git_path_keys(head_paths, requested_path).into_iter();
+    let path = matches
+        .next()
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if matches.next().is_some() {
+        return Err(CliCommandError::Invalid(format!(
+            "multiple HEAD paths match '{requested_path}'"
+        )));
+    }
+    Ok(path)
+}
+
 pub(crate) fn run_review_chunk(
     args: &[String],
     repo_root: &Path,
@@ -4784,18 +4815,22 @@ fn run_chunk_with_source(
             "file is not opened: {requested_path}"
         )));
     };
+    let missing_head = || {
+        CliCommandError::Invalid(format!(
+            "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
+        ))
+    };
+    let head_paths = chunk_head_paths(repo_root)?;
+    let worktree_path =
+        chunk_worktree_path(&head_paths, &requested_path)?.ok_or_else(missing_head)?;
     let head = context
         .repository
-        .read_head_worktree_form(Path::new(&requested_path))
+        .read_head_worktree_form(Path::new(&worktree_path))
         .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .ok_or_else(|| {
-            CliCommandError::Invalid(format!(
-                "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
-            ))
-        })?;
+        .ok_or_else(missing_head)?;
     let work = context
         .repository
-        .read_worktree_bytes(Path::new(&requested_path))
+        .read_worktree_bytes(Path::new(&worktree_path))
         .map_err(|error| CliCommandError::Failed(error.to_string()))?
         .ok_or_else(|| {
             CliCommandError::Invalid(format!("{requested_path} does not exist in the worktree"))
@@ -4889,6 +4924,11 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .map(|path| (normalize_workspace_path(path), file.clone()))
         })
         .collect::<BTreeMap<_, _>>();
+    let head_paths = if live_files.values().any(|file| file["action"] == "edit") {
+        chunk_head_paths(repo_root)?
+    } else {
+        BTreeSet::new()
+    };
     let mut files = BTreeMap::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
@@ -4900,14 +4940,19 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             if live_file["action"].as_str() != Some("edit") {
                 continue;
             }
+            let Some(worktree_path) = chunk_worktree_path(&head_paths, &path)? else {
+                continue;
+            };
             let file_type = opened_workspace_type(
                 repo_root,
                 "edit",
-                &path,
+                &worktree_path,
                 live_file["type"].as_str().unwrap_or(&file.file_type),
             )?;
             if file_type == "text" {
-                files.entry(path).or_insert_with(|| file.depot_path.clone());
+                files
+                    .entry(path)
+                    .or_insert_with(|| (file.depot_path.clone(), worktree_path));
             }
         }
     }
@@ -4920,20 +4965,20 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
 
     let mut records = Vec::new();
-    for (path, depot_path) in files {
+    for (path, (depot_path, worktree_path)) in files {
         if filter.as_ref().is_some_and(|value| value != &path) {
             continue;
         }
         let Some(head) = context
             .repository
-            .read_head_worktree_form(Path::new(&path))
+            .read_head_worktree_form(Path::new(&worktree_path))
             .map_err(|error| CliCommandError::Failed(error.to_string()))?
         else {
             continue;
         };
         let Some(work) = context
             .repository
-            .read_worktree_bytes(Path::new(&path))
+            .read_worktree_bytes(Path::new(&worktree_path))
             .map_err(|error| CliCommandError::Failed(error.to_string()))?
         else {
             continue;
@@ -8453,6 +8498,71 @@ mod tests {
                 .cl,
             "feature"
         );
+    }
+
+    fn mixed_case_chunk_repository() -> TestRepository {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::create_dir(root.join("Rust")).required("create mixed-case chunk directory");
+        fs::write(root.join("Rust/Cargo.toml"), b"a\nb\nc\n")
+            .required("write mixed-case chunk baseline");
+        let git = Repository::open(root).required("open mixed-case chunk repository");
+        let mut index = git.index().required("read mixed-case chunk index");
+        index
+            .add_path(Path::new("Rust/Cargo.toml"))
+            .required("stage mixed-case chunk baseline");
+        index.write().required("persist mixed-case chunk index");
+        repository.commit_current_index("mixed-case chunk baseline");
+        fs::write(root.join("Rust/Cargo.toml"), b"A\nb\nC\n")
+            .required("edit mixed-case chunk file");
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        crate::workspace_init::cli_workspace(root, "seed")
+            .required("open mixed-case chunk workspace")
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "Rust/Cargo.toml".to_owned(),
+                    depot_path: "//depot/rust/cargo.toml".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open mixed-case chunk file");
+        repository
+    }
+
+    #[test]
+    fn chunk_mixed_case_assignment_preserves_separate_owners_and_bytes() {
+        let repository = mixed_case_chunk_repository();
+        let root = repository.path.as_path();
+        for (owner, spec) in [
+            ("feature", "Rust/Cargo.toml:1-1"),
+            ("other", "Rust/Cargo.toml:3-3"),
+        ] {
+            let assigned = assert_success(&render_at(root, ["chunk", "-c", owner, spec]), "chunk");
+            assert_eq!(assigned["data"][0]["chunkCount"], 1);
+        }
+        let chunks = assert_success(&render_at(root, ["chunks", "Rust/Cargo.toml"]), "chunks");
+        assert_eq!(chunks["data"][0]["cl"], "feature");
+        assert_eq!(chunks["data"][1]["cl"], "other");
+        assert_eq!(
+            fs::read(root.join("Rust/Cargo.toml")).required("read preserved mixed-case chunks"),
+            b"A\nb\nC\n"
+        );
+    }
+
+    #[test]
+    fn chunk_mixed_case_listing_reports_changed_lines() {
+        let repository = mixed_case_chunk_repository();
+        let chunks = assert_success(&render_at(repository.path.as_path(), ["chunks"]), "chunks");
+        assert_eq!(chunks["data"][0]["path"], "rust/cargo.toml");
+        assert_eq!(chunks["data"][0]["worktreeStart"], 1);
+        assert_eq!(chunks["data"][1]["worktreeStart"], 3);
     }
 
     #[test]
@@ -14204,6 +14314,108 @@ mod tests {
                 .required("read preview after-state"),
             before,
         );
+    }
+
+    #[test]
+    fn dpk_captured_diff_envelope_is_packable() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let changed = b"from captured diff envelope\n";
+
+        fs::write(root.join("src/main.rs"), changed).required("write captured diff edit");
+        let diff = assert_success(&render_at(root, ["diff"]), "diff");
+        let data = diff["data"].as_array().required("captured diff data array");
+        let file = data
+            .iter()
+            .find(|record| record["kind"] == "file")
+            .required("captured diff file record");
+        assert_eq!(file["path"], "src/main.rs");
+        assert_eq!(file["action"], "edit");
+        assert_eq!(file["newContent"], "from captured diff envelope\n");
+
+        fs::write(
+            root.join("captured-diff-envelope.json"),
+            serde_json::to_vec(&diff).required("serialize captured diff envelope"),
+        )
+        .required("write captured diff envelope fixture");
+        let artifact_path = root.join("captured-diff-envelope.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                root,
+                [
+                    "pack",
+                    "-p",
+                    "captured-diff-envelope.json",
+                    "-o",
+                    artifact_arg.as_str(),
+                ],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read captured diff DPK archive");
+        assert_eq!(packed.manifest.records.len(), 1);
+        let record = &packed.manifest.records[0];
+        assert_eq!(record.file_type, DpkFileType::Text);
+        assert_eq!(record.depot_path, "//depot/src/main.rs");
+        assert_eq!(record.action, DpkAction::Edit);
+        assert_eq!(record.orig, Some(b"a\nb\nc\n".to_vec()));
+        assert_eq!(record.changed, Some(changed.to_vec()));
+    }
+
+    #[test]
+    fn dpk_captured_diff_records_preserve_binary_type_and_bytes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let original = [80, 75, 3, 4, 0, 128];
+        let changed = [80, 75, 3, 4, 0, 255];
+        repository.commit_main_file_mode(0o100644, &original);
+        fs::write(root.join("src/main.rs"), changed).required("write captured binary edit");
+
+        let diff = assert_success(&render_at(root, ["diff"]), "diff");
+        let data = diff["data"]
+            .as_array()
+            .required("captured binary diff data array");
+        let file = data
+            .iter()
+            .find(|record| record["kind"] == "file")
+            .required("captured binary diff file record");
+        assert_eq!(file["format"], "unified");
+        assert_eq!(file["type"], "binary");
+
+        fs::write(
+            root.join("captured-binary-diff-data.json"),
+            serde_json::to_vec(data).required("serialize captured binary diff data"),
+        )
+        .required("write captured binary diff fixture");
+        let artifact_path = root.join("captured-binary-diff.dpk");
+        let artifact_arg = artifact_path.to_string_lossy().into_owned();
+        assert_success(
+            &render_at(
+                root,
+                [
+                    "pack",
+                    "-p",
+                    "captured-binary-diff-data.json",
+                    "-o",
+                    artifact_arg.as_str(),
+                ],
+            ),
+            "pack",
+        );
+        let packed = read_archive(&artifact_path).required("read captured binary DPK archive");
+        let record = packed
+            .manifest
+            .records
+            .first()
+            .required("captured binary DPK record");
+        assert_eq!(
+            record.file_type,
+            DpkFileType::Binary,
+            "captured binary type must survive DPK conversion"
+        );
+        assert_eq!(record.orig, Some(original.to_vec()));
+        assert_eq!(record.changed, Some(changed.to_vec()));
     }
 
     #[test]

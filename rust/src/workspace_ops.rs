@@ -328,9 +328,11 @@ pub fn select_submit_targets(
         ));
     }
 
+    let mut seen_paths = BTreeSet::new();
     let targets = value
         .files
         .iter()
+        .filter(|file| seen_paths.insert(normalize_workspace_path(&file.workspace_path)))
         .map(|file| SubmitTarget {
             changelist: changelist.to_owned(),
             file: file.clone(),
@@ -1412,6 +1414,48 @@ mod tests {
         create_changelist(&mut state, "feature", "Feature", "initial")
             .required("create feature changelist");
         state
+    }
+
+    #[test]
+    fn submit_targets_deduplicate_case_variant_workspace_paths() {
+        let mut state = state();
+        let value = state
+            .changelists
+            .get_mut("feature")
+            .required("feature changelist");
+        value.files.extend([
+            OpenedFile {
+                workspace_path: "Cargo.lock".to_owned(),
+                depot_path: "//depot/Cargo.lock".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "1".to_owned(),
+                opened_at: "initial".to_owned(),
+                auto: None,
+            },
+            OpenedFile {
+                workspace_path: "cargo.lock".to_owned(),
+                depot_path: "//depot/cargo.lock".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "1".to_owned(),
+                opened_at: "initial".to_owned(),
+                auto: None,
+            },
+        ]);
+
+        let targets = select_submit_targets(&state, "feature")
+            .required("deduplicate submit targets");
+        assert_eq!(
+            targets.len(),
+            1,
+            "case variants of one physical file must submit once"
+        );
+        assert_eq!(
+            targets[0].file.workspace_path,
+            "Cargo.lock",
+            "the canonical case variant wins"
+        );
     }
 
     fn assigned_state(changelist: &str) -> PendingState {
