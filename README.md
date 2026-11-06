@@ -179,7 +179,19 @@ replay it later — without ever rewriting git history. The `.dpk` format is
 documented in [`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), and the bundle
 contract is documented in [`docs/DIFF.md`](./docs/DIFF.md).
 
-For read-only tooling, `sd pack -p` accepts the full read-only Soda diff result envelope. Packing resolves that envelope only for archive output; the input remains unchanged.
+For read-only tooling, `sd pack -p` accepts the full read-only Soda diff result
+envelope, including its `data` array. Packing preserves each file's explicit
+`type` and exact original and changed facet bytes; `format` describes the diff
+presentation and does not override the file type. The input remains unchanged.
+
+Use `sd pack -s <name> -o <external-file.dpk>` to back up all net changes in an
+active sidequest, including submitted work, all pending changelists, and raw
+nonignored edits. Inside the child, `-s .` selects the current sidequest. The
+source state stays unchanged. The output must be a new file outside all source
+worktrees and Git metadata, in an existing directory. Restore with `sd apply`
+at the reported base with matching checkout bytes. This is a final-state delta,
+not a history or workspace-state backup. DPKs have no 100-file limit; archives
+with more than 100 records use version 7 and need an upgraded reader.
 
 ### Your repo stays plain git, with a managed raw-Git guard
 
@@ -243,15 +255,26 @@ sd history
 `sd init` is the one-time adoption step. `sd clone` and `sd connect` adopt for
 you as their final step, so a fresh clone is immediately soda-ready. For `sd clone`,
 omitting `dir` uses the remote's humanish repository name (for example,
-`dreaming` for `https://github.com/supermem613/dreaming`). Every repo-scoped
+`dreaming` for `https://github.com/supermem613/dreaming`). `sd clone` and
+`sd connect` accept `https://`, `http://`, `ssh://`, and `git://` remote URLs
+on Windows as well as local repository paths. HTTPS clones use the configured
+Git credential helpers, as pull and push do. Every repo-scoped
 command needs an adopted repo and fails loud with `run \`sd init\`` until
 then. The one exception is `sd status`: on an un-adopted repo it returns a
 git-only snapshot flagged `"initialized": false` and creates nothing. soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files.
+
+`sd clone`, `sd pull`, `sd push`, and `sd sync` show the current phase and an
+animated spinner on terminal stderr while they run. Animation continues during
+blocking operations. Redirected stderr and library calls stay quiet, and the
+final result format is unchanged.
 
 Building requires a Rust toolchain and Git. Cargo installs the native binary
 directly.
 
 ### Build and install the Rust CLI on Windows
+
+Windows builds use vendored OpenSSL for SSH. With the MSVC Rust toolchain,
+also install Perl and the Visual Studio C++ build tools, including NMake.
 
 To install `sd.exe` from this checkout for the current Windows user, run
 `install.cmd` or `build-install-sd.cmd` from the repository root. Both scripts
@@ -319,7 +342,7 @@ adopted repo.
 | `sd init` | Adopt the current git repo: mint the repo identity, install the git interlock, and create the `.sd` workspace. soda initializes git in place with `--initial-branch=main`, so both `.git` and `.sd` stay inside the repo. Idempotent — a no-op success on an already-adopted repo. |
 | `sd clone <url> [dir]` | Clone a repo with git, then adopt it as the final step so the fresh clone is immediately soda-ready. Omit `dir` to use the remote's humanish repository name (for example, `dreaming` for `https://github.com/supermem613/dreaming`). |
 | `sd connect <url> [dir]` | Attach soda to an existing local repo (recording its origin), then adopt it. |
-| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs or adopts a git-only repo through the same primitive. Stolen `core.hooksPath` is restored on the next sd command, not by doctor. |
+| `sd doctor [fix]` | Diagnose the workspace; `fix` repairs safe issues or adopts a git-only repo. For missing hook provenance or a managed-hook cycle, `doctor fix -p <user-hook-directory> -o <new-external-backup>` captures an explicit fresh baseline after a verified backup of all affected worktrees. See [Git interlock recovery](docs/GIT-INTERLOCK.md#explicit-fresh-baseline-recovery). |
 | `sd hooks status` | Report live managed-hooks state. Contention uses summary `hooks-path-contention`. Does not auto-reconcile. |
 
 ### Changelists & chunks
@@ -334,10 +357,10 @@ change auto-tracks into the `default` changelist.
 | `sd assign -c <cl> <files...>` | Move opened files between pending CLs (auto-creates the target). `.`, `...`, globs, and `dir/...` match against opened files under the invocation directory. |
 | `sd chunk -c <cl> <file>:<a>-<b>` | Assign a file's changed lines to a changelist so one dirty file splits across several CLs. `-d` returns the chunk to default. |
 | `sd chunks [<pathspec>]` | List the per-chunk ownership of opened text files (worktree range, HEAD anchor, owning CL) as JSON. The optional pathspec uses opened-file selectors. The structured read paired with `sd chunk`. |
-| `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
-| `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff -i-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. |
+| `sd revert <path>` | Reverts an open file. `sd revert .` selects opened files under the current directory; `dir/...` selects a subtree. Add `-c <cl>` to limit the selection to one pending CL. Bare directories are not selectors. |
+| `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff -i-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. Use `sd diff -i <base> -t <tip>` for a read-only committed range. If `-t` is omitted, the target is `HEAD`. Pending changes do not enter the range. |
 | `sd tdiff [target]` | Review captured JSON, DPK files, the working tree, changelists, commits, streams, or history synchronously in the terminal. Interactive terminals expose navigation and the shared seven mutation actions; piped and CI output is deterministic and read-only. |
-| `sd vdiff [target]` | Open, serve, or write the standalone visual diff surface with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation; the existing offline bundle and static HTML artifact flow remain available. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. A positional `.dpk` pack (`sd vdiff <file.dpk>`) renders the pack's reconstructed change read-only as a static two-pane view, and honors `-o` for a static artifact. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. The History pane is live-serve only, so it never appears in a static `-o` snapshot. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
+| `sd vdiff [target]` | Open or serve the visual diff viewer with a progressive review stream that hydrates file bodies in the background and keeps the left pane as jump navigation. Static HTML export with `-o` has been retired as an approved compatibility departure from the immutable reference, not as parity. Use `sd diff` to capture JSON, then open it with `sd vdiff -p <file>` or `sd vdiff -i`; DPK inputs remain supported with `sd vdiff <file.dpk>`. `sd vdiff .` targets the current stream; bare targets try stream first and then a commit-ish or pending changelist, while `-c` forces commit-ish or pending-changelist interpretation. The `sd vdiff ...` alias opens the live viewer with a collapsible **History** pane that lists submitted commits; selecting one swaps the diff pane to that commit (equivalent to `sd vdiff -c <sha>`) and focuses the diff pane on the working tree by default. Use `-m <n>` to change how many commits are listed (default 25). Plain `sd vdiff` and path targets stay two-pane. When a merge is in progress it also renders a 3-pane (base / current / other) conflict resolver with per-chunk **Accept &lt;ref&gt;** actions. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. |
 | `sd unsubmit` | Takes back the current unpublished local submit (v1): moves the active attached branch or named stream to HEAD's sole parent and reopens the removed add/edit/delete tree delta in one fresh CL. It refuses dirty state, roots, merges, published tips, and publication-proof failures. |
 | `sd unsubmit -a [-n]` | Takes back an unpublished range (v2). Range mode refreshes the authoritative upstream and derives its merge base with HEAD, so local commits can be taken back even when the upstream has advanced. It accepts no positional base or long alias, supports merge-containing ranges, proves every removed commit is unpublished, and preserves the aggregate base-to-tip tree delta. The exact preview form is `sd unsubmit -a -n`; `-n` requires `-a`. An empty delta creates no changelist. |
@@ -419,6 +442,7 @@ flow, ordinary bound `sd sync`, and argumentless `sd push`. See
 | Command | What it does |
 | --- | --- |
 | `sd pack [<cl>] -o <out.dpk>` | Build a portable `.dpk` archive of a pending or submitted CL. `sd pack -p <diff.json> -o <out.dpk>` packs captured diff JSON; `sd pack -i <file.dpk>` and `sd pack -v <file.dpk>` inspect or validate an archive. |
+| `sd pack -s <name> -o <external.dpk>` | Back up a registered active sidequest's net submitted, pending, and raw nonignored changes without changing source state. Use `-s .` inside the child. The external output must not exist; restore requires the correct available base. |
 | `sd apply [-f] [-c <cl>] <file.dpk>` | Applies a `.dpk` into a pending CL (new by default, named via `-c`). |
 | `sd shelf save <cl>` / `sd shelf list` / `sd shelf show <id>` / `sd shelf delete <id>` | Moves a pending CL into a `.dpk` in the `.sd/` workspace (never touches git stash) and prints an immutable shelf id (`s-…`); `save` is a one-way transform that drains the change and restores the working tree to have-rev. `list` shows each shelf's id, source change, and file count; `show`/`delete` address a shelf by its id, with the source change name kept only as metadata. |
 | `sd shelf restore <id> [-c <target>] [--keep] [-n] [-d <text>] [-f]` | Restores a shelf by id into the workspace and pops it (one-way, like `git stash pop`). 3-way merges shelved WIP onto current HEAD so sync-then-restore does not overwrite the new base with whole shelved files; pass `--keep` to apply without consuming (like `git stash apply`); `-n`/`-d` preview the plan; `-f` forces whole-file shelved WIP. |
@@ -437,11 +461,14 @@ Use `sd vdiff .` to open a live visual diff for the current stream, or
 `sd vdiff -w` to start the local worker and print its diagnostics
 without launching a browser. The live result includes `url`, `window`,
 `sessionId`, `workerPid`, `logPath`, and `sessionPath`; it intentionally omits
-`recordCount` because the worker loads file bodies lazily. Use
-`sd vdiff -o vdiff.html` for a static artifact, `sd vdiff -p
-diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
-the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
-behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
+`recordCount` because the worker loads file bodies lazily. Static HTML export
+with `sd vdiff -o <file>` has been retired as an approved
+compatibility departure from the immutable reference, not as a parity claim.
+Use `sd diff` to capture JSON and open it with `sd vdiff -p diff.json` or
+`sd diff | sd vdiff -i`; open portable packs with `sd vdiff <file.dpk>`. The
+viewer and History pane remain supported. See [`docs/DIFF.md`](./docs/DIFF.md)
+for selectors and viewer behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md)
+for the output schema.
 
 Use `sd tdiff` for the same review data and actions in the current terminal.
 `sd tdiff -p diff.json`, `sd tdiff change.dpk`, stream, commit, and
@@ -535,6 +562,18 @@ keep its changelist, type, and revision, and clear its old text-chunk assignment
 `sd opened` does not restore the file. Use `sd revert -c <cl> <path>` to restore
 the file explicitly. Explicit missing-workspace repair retains its HEAD
 restoration behavior for stale edit records.
+
+Reverting a pending addition keeps its file bytes and cancels its recorded ownership.
+Automatic discovery remains enabled, so retained files can appear again as
+additions in `default`. The `sd status` and `sd opened` lists reflect actual
+current changes, not stale saved records. To explicitly delete an untracked
+retained file, preview with `sd clean -n`, then run `sd clean`; it writes a
+recovery archive before removing untracked files.
+
+`sd shelf save` writes a shelf archive before it clears selected work, including
+added files. This differs from `sd revert`, which keeps additions on disk.
+If selected files no longer match the archive, cleanup stops and preserves the
+archive and current work.
 
 Submit resolves canonical Git file names before it checks staged changes. A
 refused submit leaves existing staged contents untouched.

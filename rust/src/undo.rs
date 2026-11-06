@@ -95,6 +95,8 @@ impl SnapshotHashEntry {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UndoHistory {
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
     pub version: u32,
     pub undo: Vec<UndoOperation>,
     pub redo: Vec<UndoOperation>,
@@ -106,6 +108,7 @@ impl Default for UndoHistory {
     fn default() -> Self {
         Self {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             stashes: None,
@@ -115,6 +118,8 @@ impl Default for UndoHistory {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UndoOperation {
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
     #[serde(rename = "eventId")]
     pub event_id: String,
     pub command: String,
@@ -2920,7 +2925,7 @@ fn entry_hash_bytes(entry: &SnapshotHashEntry) -> Vec<u8> {
     entry.bytes.clone()
 }
 
-fn append_canonical_json(value: &Value, output: &mut String) {
+pub(crate) fn append_canonical_json(value: &Value, output: &mut String) {
     match value {
         Value::Null => output.push_str("null"),
         Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
@@ -3022,6 +3027,7 @@ mod tests {
             before: snapshot_ref(),
             after: snapshot_ref(),
             worktree_extra: Some(serde_json::json!({"mode": "normal"})),
+            extra: BTreeMap::new(),
             stash: None,
         }
     }
@@ -3063,6 +3069,7 @@ mod tests {
     fn history_round_trip_uses_camel_case_and_preserves_optional_fields() {
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![operation()],
             redo: Vec::new(),
             stashes: None,
@@ -3113,6 +3120,7 @@ mod tests {
         }
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: operations,
             redo: Vec::new(),
             stashes: None,
@@ -3160,6 +3168,7 @@ mod tests {
         let expected_undo = vec![undo_operation.clone()];
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: expected_undo.clone(),
             redo: vec![redo_operation.clone()],
             stashes: None,
@@ -3208,6 +3217,7 @@ mod tests {
         ));
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![redo_operation],
             stashes: Some(vec![old, middle.clone()]),
@@ -3248,6 +3258,7 @@ mod tests {
         ));
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![first, second, stashed],
             stashes: None,
@@ -3283,6 +3294,7 @@ mod tests {
         let expected_undo = vec![undo_operation.clone()];
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: expected_undo.clone(),
             redo: vec![redo_operation],
             stashes: None,
@@ -3331,6 +3343,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: expected_undo.clone(),
                 redo: vec![first, second, stashed.clone()],
                 stashes: None,
@@ -3379,6 +3392,7 @@ mod tests {
         let history_path = root.join("history.json");
         let before = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![operation()],
             stashes: None,
@@ -3454,6 +3468,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: vec![operation()],
                 redo: Vec::new(),
                 stashes: None,
@@ -3507,6 +3522,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: Vec::new(),
                 redo: vec![redo],
                 stashes: None,
@@ -3550,6 +3566,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: Vec::new(),
                 redo: vec![redo],
                 stashes: None,
@@ -3589,6 +3606,7 @@ mod tests {
         let snapshot_root = root.join("snapshots");
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![operation()],
             stashes: None,
@@ -3638,6 +3656,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: Vec::new(),
                 redo: vec![redo],
                 stashes: None,
@@ -3744,12 +3763,14 @@ mod tests {
                 "new-after",
             ),
             worktree_extra: None,
+            extra: BTreeMap::new(),
             stash: None,
         };
         write_history(
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: Vec::new(),
                 redo: vec![redo_without_stash, redo_with_stash],
                 stashes: Some(vec![existing_stash]),
@@ -3834,6 +3855,7 @@ mod tests {
         );
         let history_before = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![redo],
             stashes: None,
@@ -3874,6 +3896,7 @@ mod tests {
                 "new-after",
             ),
             worktree_extra: None,
+            extra: BTreeMap::new(),
             stash: None,
         };
 
@@ -3930,6 +3953,7 @@ mod tests {
         );
         let initial_history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![redo],
             stashes: None,
@@ -4070,6 +4094,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: Vec::new(),
                 redo: vec![redo_operation],
                 stashes: Some(vec![existing]),
@@ -4112,6 +4137,7 @@ mod tests {
         ));
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![redo_operation],
             stashes: Some(vec![existing]),
@@ -4163,6 +4189,7 @@ mod tests {
             &path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: vec![operation()],
                 redo: Vec::new(),
                 stashes: None,
@@ -4179,6 +4206,7 @@ mod tests {
     fn history_move_requires_the_stack_top_and_moves_one_operation() {
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![
                 UndoOperation {
                     event_id: "event-1".to_owned(),
@@ -4225,6 +4253,7 @@ mod tests {
     fn history_move_rejects_missing_or_non_top_event_without_mutating() {
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![operation()],
             redo: Vec::new(),
             stashes: None,
@@ -4254,6 +4283,7 @@ mod tests {
         moved_operation.after.state_hash = "recorded-after".to_owned();
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![moved_operation],
             redo: Vec::new(),
             stashes: None,
@@ -4291,6 +4321,7 @@ mod tests {
         };
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![moved_operation.clone()],
             redo: Vec::new(),
             stashes: None,
@@ -4323,6 +4354,7 @@ mod tests {
         moved_operation.stash = Some(current_snapshot.clone());
         let mut history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: Vec::new(),
             redo: vec![moved_operation],
             stashes: None,
@@ -4355,6 +4387,7 @@ mod tests {
         operation.before.file = snapshot.to_string_lossy().into_owned();
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![operation.clone()],
             redo: Vec::new(),
             stashes: None,
@@ -4378,6 +4411,7 @@ mod tests {
         operation.before.file = root.join("missing-snapshot").to_string_lossy().into_owned();
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![operation],
             redo: Vec::new(),
             stashes: None,
@@ -4409,6 +4443,7 @@ mod tests {
         operation.before.file = snapshot.to_string_lossy().into_owned();
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![operation.clone()],
             redo: Vec::new(),
             stashes: None,
@@ -4460,6 +4495,7 @@ mod tests {
         operation.before.file = snapshot.to_string_lossy().into_owned();
         let history = UndoHistory {
             version: UNDO_VERSION,
+            extra: BTreeMap::new(),
             undo: vec![operation.clone()],
             redo: Vec::new(),
             stashes: None,
@@ -4713,6 +4749,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: vec![UndoOperation {
                     before: snapshot_ref_at(
                         &snapshot_root(&root)
@@ -4773,6 +4810,7 @@ mod tests {
             &history_path,
             &UndoHistory {
                 version: UNDO_VERSION,
+                extra: BTreeMap::new(),
                 undo: vec![UndoOperation {
                     before: snapshot_ref_at(
                         &snapshot_root(&root)

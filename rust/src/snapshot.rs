@@ -351,6 +351,16 @@ fn capture_snapshot_with_worktree_filter(
             Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
             Err(source) => return Err(io_error(&entry.source_path, source)),
         };
+        let bytes = if entry.name
+            == format!(
+                "{WORKSPACE_PREFIX}worktrees/{}/pending.json",
+                input.worktree
+            ) {
+            snapshot_pending_bytes(&bytes, input.repo_root)
+                .map_err(|source| io_error(&entry.source_path, source))?
+        } else {
+            bytes
+        };
         let destination = snapshot_dir.join(entry.name.split('/').collect::<PathBuf>());
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
@@ -426,6 +436,42 @@ fn capture_snapshot_with_worktree_filter(
     Ok(manifest)
 }
 
+fn snapshot_pending_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io::Error> {
+    let mut value: Value = serde_json::from_slice(bytes)?;
+    let changes = value["changelists"].as_object_mut().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pending changelists must be an object",
+        )
+    })?;
+    let mut changed = false;
+    for change in changes.values_mut() {
+        let files = change["files"].as_array_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "pending files must be an array")
+        })?;
+        for file in files {
+            let path = file["workspacePath"].as_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "pending workspacePath must be a string",
+                )
+            })?;
+            if Path::new(path).is_relative() {
+                // TypeScript expands this spelling before checking undo state hashes.
+                // Keep the captured payload and its hash consistent with that reader.
+                let absolute = repo_root.join(path).components().collect::<PathBuf>();
+                file["workspacePath"] = Value::String(absolute.to_string_lossy().into_owned());
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        serde_json::to_vec_pretty(&value).map_err(io::Error::other)
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
 fn default_state_info(
     input: &SnapshotCaptureInput<'_>,
     workspace_entries: &[SnapshotEntry],
@@ -437,13 +483,15 @@ fn default_state_info(
         .map(|bytes| canonical_json_value(&bytes))
         .unwrap_or_else(|| serde_json::json!({}));
 
-    serde_json::json!({
+    let state = serde_json::json!({
         "worktree": input.worktree,
         "head": input.head,
         "ref": input.ref_name,
         "streams": streams,
-    })
-    .to_string()
+    });
+    let mut canonical = String::new();
+    crate::undo::append_canonical_json(&state, &mut canonical);
+    canonical
 }
 
 pub(crate) fn canonical_json_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -858,8 +906,11 @@ mod tests {
         let third_snapshot = root.join("third");
         fs::create_dir_all(&workspace).required("create workspace");
         fs::create_dir_all(&repo).required("create repo");
-        fs::write(workspace.join("streams.json"), br#"{"z":1,"a":{"b":2}}"#)
-            .required("write streams");
+        fs::write(
+            workspace.join("streams.json"),
+            br#"{"z":1,"a":{"b":2,"createdAt":"earlier"},"updatedAt":"earlier"}"#,
+        )
+        .required("write streams");
         let pending = PendingState {
             version: 2,
             changelists: IndexMap::new(),
@@ -884,8 +935,11 @@ mod tests {
 
         let first = capture_snapshot(&first_snapshot, &first_input).required("capture first");
         let second = capture_snapshot(&second_snapshot, &second_input).required("capture second");
-        fs::write(workspace.join("streams.json"), br#"{"a":{"b":2},"z":1}"#)
-            .required("rewrite streams");
+        fs::write(
+            workspace.join("streams.json"),
+            br#"{"a":{"createdAt":"later","b":2},"updatedAt":"later","z":1}"#,
+        )
+        .required("rewrite streams");
         let third_input = SnapshotCaptureInput {
             head: Some("head-one"),
             ..second_input

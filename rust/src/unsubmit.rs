@@ -758,6 +758,9 @@ fn assert_worktree_matches_old_tip(
     for entry in &transaction.expected {
         let actual = repository
             .read_worktree_bytes(Path::new(&entry.path))
+            .map_err(git_error)?
+            .map(|bytes| repository.clean_worktree_form(Path::new(&entry.path), &bytes))
+            .transpose()
             .map_err(git_error)?;
         let expected = entry
             .old_blob

@@ -80,13 +80,18 @@ mutation controls.
 ```bash
 sd vdiff                         # open the visual diff in an app window
 sd vdiff -w             # serve the live visual diff without opening an app window
-sd vdiff -o vdiff.html       # write a self-contained HTML artifact
 sd vdiff -p diff.json   # open a captured bundle read-only
 sd vdiff foo.dpk                 # render a portable pack read-only
 sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
 sd vdiff ...                      # open the viewer with the commit-history pane, focused on the working tree
 sd vdiff ... -m 50                # list up to 50 commits in the history pane (default 25)
 ```
+
+Static HTML export with `sd vdiff -o <file>` has been retired as an approved
+compatibility departure from the immutable reference, not as a parity claim.
+Use `sd diff` to capture JSON, then open it with `sd vdiff -p <file>` or
+`sd diff | sd vdiff -i`; portable DPK inputs remain supported with
+`sd vdiff <file.dpk>`. The live viewer remains supported.
 
 `sd vdiff` accepts an optional target. `sd vdiff .` targets the current stream.
 A bare target tries stream first and then a commit-ish or pending changelist.
@@ -100,10 +105,10 @@ positional target cannot be combined with `-s`, `-c`, `-i`, or
 A positional path ending in `.dpk` (`sd vdiff <file.dpk>`) opens a portable pack
 read-only. It reconstructs the pack's change into the same two-pane surface used
 for captured bundles, with no live worker, no repository binding, and no History
-pane. It also honors `-o <file>` to write the pack's diff as a static
-artifact. End-of-line-only differences (CRLF versus LF) are ignored, matching
-git's `--ignore-cr-at-eol`, so a pack differing only in line endings renders as
-no change. Closing the viewer window returns the terminal promptly via the
+pane. Static HTML export is retired; DPK input continues to open in the viewer.
+End-of-line-only differences (CRLF versus LF) are ignored, matching git's
+`--ignore-cr-at-eol`, so a pack differing only in line endings renders as no
+change. Closing the viewer window returns the terminal promptly via the
 `/shutdown` endpoint instead of waiting for the ~90s idle timeout.
 
 The `sd vdiff ...` alias opens the live viewer with a collapsible **History**
@@ -114,10 +119,7 @@ commit swaps the diff pane to that commit's changes, equivalent to
 `sd vdiff -c <sha>`. `-m <n>` bounds how many commits are listed (default 25).
 Both side panes collapse and resize independently, and that layout persists
 across launches through a small state file under `.sd/`. Plain `sd vdiff` and
-path targets stay two-pane with no History pane. The History pane is live-serve
-only: it never appears in a static `-o` snapshot, and combining `...` with
-`-o` fails with a clear error. Export a single commit instead with
-`sd vdiff -c <sha> -o <file>`.
+path targets stay two-pane with no History pane.
 
 By default live `sd vdiff` starts a detached worker and returns after that worker
 reports readiness. The worker owns the loopback server and app-window launch, so
@@ -149,8 +151,10 @@ Live `sd vdiff` should preserve a continuous review stream contract. The initial
 `/data` response is the manifest/stream skeleton, `/file` hydrates file bodies in
 the background, the left pane stays as jump navigation, and the boot path does not
 block on all file bodies. The review surface should render incrementally so the
-initial viewport is available while later file bodies resolve. The existing
-offline bundle and static HTML artifact contracts remain unchanged.
+initial viewport is available while later file bodies resolve. Captured JSON and
+DPK inputs remain supported in the viewer; static HTML export is retired as an
+approved compatibility departure from the immutable reference, not a parity
+claim.
 
 The review stream reserves a right-side overview lane for the native scrollbar and
 the change overview rail. Scrollbar overview markers are colored by change kind
@@ -182,6 +186,8 @@ actions that funnel through the conflict-resolution contract in
 ```bash
 sd diff            # all opened files, grouped by CL
 sd diff -c <cl>    # one pending CL (chunk-scoped), or one submitted CL's patch
+sd diff -- <path>
+sd diff -c <cl> -- <path>
 sd diff .          # opened files under the invocation directory
 sd diff src/...    # opened files under src recursively
 sd diff src        # rejected: a bare directory is not a selector, use sd diff src/...
@@ -189,6 +195,10 @@ sd diff -i <a> -t <b>          # committed delta between two revisions (read-onl
 sd diff -i <a> -t <b> src/...  # narrow the range diff to a pathspec
 sd diff -p <file.dpk>          # diff the reconstructed contents of a portable pack (read-only)
 ```
+
+For ordinary diffs and `-c` selections, `--` ends option parsing. One path
+may follow it, including a name that starts with a dash. Omit the path to keep
+the current mode's normal selection.
 
 `-i <rev>` switches `sd diff` into a read-only two-revision mode: it reports
 the committed delta from `<rev>` to `-t <rev>`, defaulting `-t` to `HEAD`.
@@ -198,6 +208,13 @@ branch names, tags, and `HEAD~n` all work. A trailing pathspec narrows the
 range to the named files. `-i` cannot be combined with `-c`, `-s`, or
 a DPK source, and `-t` requires `-i`. Because it never inspects the
 working tree, the current-vs-worktree comparison stays on `sd diff -- <path>`.
+
+The native output identifies the resolved base and tip in its meta record.
+File records carry the committed old and new images and remain read-only.
+Pending changes and index contents do not enter the range. Multiple selectors
+can narrow the range. Exact paths, recursive `dir/...` selectors, and
+wildcards follow the existing path rules. `.` and `...` resolve from the
+invocation directory.
 
 `-p <file.dpk>` reads a portable pack directly and reports the change it
 carries, reconstructing each file's unified diff from the pack's original and
@@ -209,6 +226,47 @@ bundle** in one read: a `kind:"meta"` base anchor, one `kind:"file"` tile per
 file, and one `kind:"chunk"` record per chunk (the same ownership `sd chunks`
 returns). See "The bundle" below for the full stream; this section documents the
 `file` tile fields.
+
+### Small review views
+
+Narrow the selection first, then project the successful JSON envelope for
+display. `data` is an array of kind-discriminated records. The default
+full-content output stays unchanged; this review view omits chunk records and
+full-image facets. It is not a preservation or apply bundle. Keep the full
+bundle when reconstructing or preserving changes.
+
+```javascript
+function reviewDiff(result) {
+  if (result.ok !== true) {
+    throw new Error(result.error);
+  }
+
+  return {
+    ...result,
+    data: result.data
+      .filter(
+        (record) => record.kind === "meta" || record.kind === "file",
+      )
+      .map((record) => {
+        if (record.kind === "meta") {
+          return record;
+        }
+
+        const {
+          kind,
+          path,
+          action,
+          cl,
+          additions,
+          deletions,
+          diff,
+        } = record;
+
+        return { kind, path, action, cl, additions, deletions, diff };
+      }),
+  };
+}
+```
 
 ### File tile fields (`kind:"file"`)
 
@@ -475,7 +533,7 @@ two worktrees never edit the same region.
 | --- | --- | --- |
 | `sd diff [-c <cl>] [<file>...]` | change + offline visualizer data | structured JSON: flat `kind`-tagged stream (`meta`/`file`/`chunk`) |
 | `sd tdiff [target]` | synchronous terminal review | interactive TUI on a terminal; deterministic read-only text when redirected |
-| `sd vdiff [-p <file>\|-i] [-o <file>]` | visual diff surface | live localhost server by default; static HTML artifact with `-o`; captured `sd diff` JSON accepted offline |
+| `sd vdiff [-p <file>\|-i]` | visual diff surface | live localhost viewer by default; captured `sd diff` JSON and DPK inputs accepted offline |
 | `sd chunks [<file>]` | chunk ownership (focused) | `ChunkView[]` (7 fields) |
 | `sd chunk -c <cl> <file>:<a>-<b>` | assign chunk(s) | `ChunkResult` |
 | `sd chunk -d <file>:<a>-<b>` | unassign chunk(s) | `ChunkResult` |

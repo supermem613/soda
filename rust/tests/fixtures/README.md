@@ -56,7 +56,10 @@ altering the historical reference. The Rust-native self-update migration changes
 only the update descriptions. Doctor accepts its documented optional `fix`
 input, so its help declares `[fix]` and unknown inputs return the handler's usage
 error instead of the incorrect zero-argument error. Other reference comparisons
-retain their reviewed expectations.
+retain their reviewed expectations. Merge help includes the existing `ancestry`
+subcommand without rewriting the historical TypeScript reference.
+The existing merge ancestry command is now exposed in the native full schema
+and summary without changing the historical capture.
 
 Review changes to both the reference responses and its bundle inventory before
 accepting a refresh. Do not regenerate expectations to conceal a Rust failure.

@@ -4,7 +4,7 @@
       "path": [
         "doctor"
       ],
-      "help": "Usage: sd doctor [options] [fix]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -h   display help for command\n\nCommands:\n  fix  Repair safe workspace issues, including stale unreachable undo residue\n",
+      "help": "Usage: sd doctor [options] [fix]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -p <directory>  explicit user-hook baseline (requires fix and -o)\n  -o <backup>     new external verified backup (requires fix and -p)\n  -h             display help for command\n\nCommands:\n  fix  Repair safe workspace issues. With -p and -o, recover managed hooks across affected worktrees using an explicit fresh baseline.\n",
       "arguments": [
         {
           "name": "fix",
@@ -143,7 +143,7 @@
       "path": [
         "merge"
       ],
-      "help": "Usage: sd merge [options] [command] [stream]\n\nMerge a local stream into the current stream, or abort / continue an in-flight\nmerge\n\nOptions:\n  -f        force the merge even with opened files\n  -h        display help for command\n\nCommands:\n  abort     Abort an in-flight merge and restore the pre-merge state\n  continue  Finalize an in-flight merge once its conflicts are resolved\n",
+      "help": "Usage: sd merge [options] [command] [stream]\n\nMerge a local stream into the current stream, record remote ancestry without\nchanging the current tree, or abort / continue an in-flight merge\n\nOptions:\n  -f        force the merge even with opened files\n  -h        display help for command\n\nCommands:\n  abort     Abort an in-flight merge and restore the pre-merge state\n  ancestry  Record a remote branch as ancestry while retaining the current tree\n  continue  Finalize an in-flight merge once its conflicts are resolved\n",
       "arguments": [
         {
           "name": "stream",
@@ -167,6 +167,20 @@
       ],
       "help": "Usage: sd merge continue [options]\n\nFinalize an in-flight merge once its conflicts are resolved\n\nOptions:\n  -h  display help for command\n",
       "arguments": []
+    },
+    {
+      "path": [
+        "merge",
+        "ancestry"
+      ],
+      "help": "Usage: sd merge ancestry [options] <source>\n\nRecord a fetched remote branch as the second parent while retaining the current\ntree exactly\n\nOptions:\n  -n        preview without changing history\n  -d <text> explain why the ancestry is being recorded\n  -h        display help for command\n",
+      "arguments": [
+        {
+          "name": "source",
+          "required": true,
+          "variadic": false
+        }
+      ]
     },
     {
       "path": [
@@ -295,7 +309,7 @@
       "path": [
         "vdiff"
       ],
-      "help": "Usage: sd vdiff [options] [target]\n\nOpen, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for\nthe commit-history pane.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max submitted commits to list in the history pane (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -o <file>    write a self-contained HTML artifact and exit\n  -w           serve the live visual diff without opening an app window\n  -h           display help for command\n",
+      "help": "Usage: sd vdiff [options] [target]\n\nOpen or serve the visual diff viewer for live, captured JSON, or DPK inputs.\nUse `sd vdiff ...` for the commit-history pane.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max submitted commits to list in the history pane (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -w           serve the live visual diff without opening an app window\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "target",
@@ -554,7 +568,7 @@
       "path": [
         "materialize"
       ],
-      "help": "Usage: sd materialize [options] <path>\n\nReturn base (HEAD) and changelist-owned post-image content for one file\n\nOptions:\n  -c <cl>  changelist that owns the file (default: default)\n  -h       display help for command\n",
+      "help": "Usage: sd materialize [options] <path>\n\nReturn base (HEAD) and post-image content for a file or selected DPK record\n\nOptions:\n  -c <cl>        changelist that owns the file (default: default)\n  -r <sequence>  select a DPK archive record by unsigned decimal sequence number\n  -h             display help for command\n",
       "arguments": [
         {
           "name": "path",
@@ -567,7 +581,7 @@
       "path": [
         "describe"
       ],
-      "help": "Usage: sd describe [options] <cls...>\n\nDescribe one or more changelists (submitted = commit)\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd describe [options] <cls...>\n\nDescribe one or more submitted changelists.\n\nOptions:\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "cls",
@@ -724,7 +738,7 @@
       "path": [
         "pack"
       ],
-      "help": "Usage: sd pack [options] [change]\n\nPack a changelist into a portable .dpk archive (omitted change: non-empty\ndefault CL, else sole non-empty CL)\n\nOptions:\n  -o <file>  output .dpk path (default: <cl>.dpk)\n  -p <file>  pack a captured sd diff JSON output\n  -i <file>  inspect a .dpk archive\n  -v <file>  verify a .dpk archive\n  -h         display help for command\n",
+      "help": "Usage: sd pack [options] [change]\n\nPack a changelist, captured diff, or sidequest net changes into a portable .dpk\narchive (omitted change: non-empty default CL, else sole non-empty CL).\nSidequest mode includes submitted, pending, and raw nonignored changes. It\npreserves source state and requires the correct available base for restore.\n\nOptions:\n  -s <name>  back up a registered active sidequest (. for current child);\n             requires external -o; excludes change, -p, -i, and -v\n  -o <file>  output .dpk path (default: <cl>.dpk); with -s, must be outside\n             all source worktrees and Git metadata and must not exist\n  -p <file>  pack a captured sd diff JSON output\n  -i <file>  inspect a .dpk archive\n  -v <file>  verify a .dpk archive\n  -h         display help for command\n",
       "arguments": [
         {
           "name": "change",

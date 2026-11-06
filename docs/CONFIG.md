@@ -21,6 +21,34 @@ version still uses strict native validation. A native settings update retains
 `profileDir` and writes the current config version, so the workspace keeps its
 profile route.
 
+### Sidequest config compatibility
+
+Native 1.1.1 reads null optional sidequest values without rewriting them on
+read, and omits unset sidequest fields when it writes config. Native 1.1.0 can
+write null fields that legacy JavaScript 0.50.7 rejects. Reads alone do not
+migrate the config.
+
+For an existing workspace whose configured `sidequest.enabled` value is the
+string `false`, an explicit same-value rewrite removes null sidequest fields
+while preserving other populated settings. This is not a general migration for
+incompatible keys. Obtain authorization before changing a target checkout.
+Check that `sd -V` reports native 1.1.1 or later; if `PATH` selects an older
+binary, use the newly built native binary explicitly. Then run:
+
+```bash
+sd config get sidequest.enabled
+```
+
+Only if that confirms the workspace value is already the string `false`, run:
+
+```bash
+sd config set sidequest.enabled false
+```
+
+The rewrite preserves pending merge transaction state and resolved file bytes.
+Retry the original continuation entrypoint only after confirming the pending
+transaction origin is `remote-pull`; a `remote-pull` continuation is local-only.
+
 Effective values resolve in this order:
 
 ```text
@@ -49,6 +77,9 @@ sd config set sidequest.enabled false
 sd config set sidequest.setup off
 sd config set sidequest.sparse src,docs
 sd config set journal.undo.maxEntries 100
+sd config get doctor.indexLockStaleHours
+sd config set doctor.indexLockStaleHours 48
+sd config set doctor.indexLockStaleHours 48 -p
 sd config set grits.enabled true -p
 sd config unset pack.client
 sd config path
@@ -79,6 +110,7 @@ Known keys:
 | `journal.undo.maxBytes` | Maximum measured bytes across retained undo snapshots before oldest-first eviction. Default: `1073741824` (1 GiB). |
 | `journal.undo.minEntries` | Minimum newest undo operations preserved even when count or byte limits are exceeded. Default: `10`. |
 | `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream create <name>`, `sd stream switch <name>`, or deletion of the current named stream moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `-k` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
+| `doctor.indexLockStaleHours` | Minimum last-write age in hours for `sd doctor` to report a stale Git index lock and `sd doctor fix` to remove it before index repair. Default: `24`. Accepts positive whole hours representable in seconds. Workspace overrides profile; `unset` restores the inherited value. Age does not prove that the writer has stopped. A paused writer can resume after removal. |
 | `grits.enabled` | Whether non-config commands load the optional `@supermem613/grits` package and route git argv through its published `git` PAL. Profile-only. Default: `false`. Workspace values are ignored, and workspace mutations are rejected. Unmapped argv or a PAL error writes `soda: grits: …` to stderr immediately and falls back to a real git subprocess, which still writes `soda: git spawn: git …`. `git config --list` and `git ls-files -s` have no PAL slots; soda reads config files and the worktree index in-process instead. |
 
 The Grits package and its dogfood scripts belong to the historical TypeScript

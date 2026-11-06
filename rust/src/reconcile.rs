@@ -261,7 +261,12 @@ fn observe_worktree(
     repository: &GitRepository,
     classify_phantoms: bool,
 ) -> Result<WorktreeObservation, ReconcileError> {
-    let entries = repository.worktree_status()?;
+    let entries = if classify_phantoms {
+        // Repair must see stale stat data that normal status correctly hides.
+        repository.raw_worktree_status()?
+    } else {
+        repository.worktree_status()?
+    };
     let real_paths = if classify_phantoms {
         let candidate_paths = entries
             .iter()

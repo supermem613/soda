@@ -36,9 +36,19 @@ The branch only changes once, when the finished work is submitted.
 
 ## The loop
 
-`soda` auto-discovers working-tree edits into the `default` changelist at the
-start of every `sd` command. You never run `sd edit` first; just edit files,
-then snapshot.
+Live working-tree additions, edits, and deletions are discovered automatically.
+Use `sd status` and `sd opened -a` to see their current owners; no
+mark-for-edit step is required.
+
+Saved `pending.json` alone is not a complete live ownership view. Read-only
+views need not persist automatic records. An explicit same-owner assign can
+materialize saved records while reporting action `already`; that action does
+not prove the command made no writes.
+
+When comparing ownership on Windows, resolve case aliases through filesystem
+identity first, while retaining case-collision checks. A preservation workflow
+must keep staged-index, chunk-owner, transaction, file-mode, and byte-stability
+checks. A complete snapshot with hazards is not a passing preservation gate.
 
 Before any of this, the repo must be adopted once. `sd init` (or `sd clone` /
 `sd connect`, which adopt as their final step) creates the `.sd` workspace. No
@@ -90,8 +100,18 @@ matches the pack's base bytes, which is the normal case for a rewind.
 
 `sd apply` only touches the paths contained in the pack. If a later step
 added a brand-new file that the target step did not have, `sd revert -a`
-already restored tracked files to HEAD, but an untracked add may remain on
-disk. Delete it explicitly if a clean rewind needs it gone.
+restores tracked files to HEAD but leaves the added file's bytes on disk.
+Reverting a pending addition keeps its file bytes and cancels its recorded ownership.
+Automatic discovery remains enabled, so retained files can appear again as
+additions in `default`. The `sd status` and `sd opened` lists reflect actual
+current changes, not stale saved records. To explicitly delete a retained
+untracked file, preview with `sd clean -n`, then run `sd clean`; it writes a
+recovery archive before removing untracked files.
+
+`sd shelf save` writes a shelf archive before it clears selected work, including
+added files. This differs from `sd revert`, which keeps additions on disk.
+If selected files no longer match the archive, cleanup stops and preserves the
+archive and current work.
 
 ## Replay a step on another machine
 
@@ -270,8 +290,12 @@ semantics are in [`CONFLICTS.md`](./CONFLICTS.md).
 sd opened        # files open in this workspace, grouped by pending CL
 sd history       # stream-first history view for submitted changelists
 sd journal       # inspect the local event journal and recovery metadata
-sd describe <cl> # full description and file list of a changelist
+sd describe <cl> # full description and file list of a submitted CL
 ```
+
+`sd describe <cl> [<cl>...]` accepts submitted CL IDs from `sd history`.
+If any CL cannot be resolved, the command returns `ok:false` and exits with code `1`.
+Check `ok` before reading `data`.
 
 ## Where packs live
 

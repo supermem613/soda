@@ -6,7 +6,49 @@ pub enum CheckoutFormPolicy {
     Preserve,
     Lf,
     Crlf,
-    UnsupportedFilter { filter: String },
+    Encoded {
+        encoding: CheckoutEncoding,
+        eol: CheckoutFormEol,
+    },
+    UnsupportedFilter {
+        filter: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutEncoding {
+    Utf16Le,
+    Utf16Be,
+    Utf16Bom,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutFormEol {
+    Preserve,
+    Lf,
+    Crlf,
+}
+
+impl CheckoutEncoding {
+    pub fn from_label(label: &str) -> Option<Self> {
+        if label.eq_ignore_ascii_case("UTF-16LE") {
+            Some(Self::Utf16Le)
+        } else if label.eq_ignore_ascii_case("UTF-16BE") {
+            Some(Self::Utf16Be)
+        } else if label.eq_ignore_ascii_case("UTF-16") {
+            Some(Self::Utf16Bom)
+        } else {
+            None
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+            Self::Utf16Bom => "UTF-16",
+        }
+    }
 }
 
 impl CheckoutFormPolicy {
@@ -21,6 +63,13 @@ impl CheckoutFormPolicy {
             Self::Preserve => Ok(bytes.to_vec()),
             Self::Lf => Ok(to_lf(bytes)),
             Self::Crlf => Ok(to_crlf(bytes)),
+            Self::Encoded { encoding, eol } => {
+                let text = std::str::from_utf8(bytes).map_err(|error| {
+                    malformed_encoding(*encoding, format!("blob is not valid UTF-8: {error}"))
+                })?;
+                let normalized = apply_eol(text.as_bytes(), *eol, false);
+                encode_utf16(normalized.as_slice(), *encoding)
+            }
             Self::UnsupportedFilter { filter } => Err(CheckoutFormError::UnsupportedFilter {
                 filter: filter.clone(),
             }),
@@ -31,19 +80,61 @@ impl CheckoutFormPolicy {
         match self {
             Self::Preserve => Ok(bytes.to_vec()),
             Self::Lf | Self::Crlf => Ok(to_lf(bytes)),
+            Self::Encoded { encoding, eol } => {
+                let utf8 = decode_utf16(bytes, *encoding)?;
+                Ok(apply_eol(&utf8, *eol, true))
+            }
             Self::UnsupportedFilter { filter } => Err(CheckoutFormError::UnsupportedFilter {
                 filter: filter.clone(),
             }),
         }
     }
+
+    pub fn with_encoding(encoding: Option<CheckoutEncoding>, eol: Self) -> Self {
+        let Some(encoding) = encoding else {
+            return eol;
+        };
+        let eol = match eol {
+            Self::Preserve => CheckoutFormEol::Preserve,
+            Self::Lf => CheckoutFormEol::Lf,
+            Self::Crlf => CheckoutFormEol::Crlf,
+            Self::Encoded { eol, .. } => eol,
+            policy @ Self::UnsupportedFilter { .. } => return policy,
+        };
+        Self::Encoded { encoding, eol }
+    }
+
+    pub fn has_encoding(&self) -> bool {
+        matches!(self, Self::Encoded { .. })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckoutFormError {
-    UnsupportedFilter { filter: String },
-    UnsupportedAttribute { attribute: String, value: String },
-    MalformedAttribute { attribute: String, value: String },
-    MalformedConfig { key: String, value: String },
+    UnsupportedFilter {
+        filter: String,
+    },
+    FilterFailed {
+        filter: String,
+        operation: String,
+        reason: String,
+    },
+    UnsupportedAttribute {
+        attribute: String,
+        value: String,
+    },
+    MalformedAttribute {
+        attribute: String,
+        value: String,
+    },
+    MalformedConfig {
+        key: String,
+        value: String,
+    },
+    MalformedWorkingTreeEncoding {
+        encoding: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for CheckoutFormError {
@@ -51,6 +142,13 @@ impl fmt::Display for CheckoutFormError {
         match self {
             Self::UnsupportedFilter { filter } => {
                 write!(formatter, "unsupported checkout filter: {filter}")
+            }
+            Self::FilterFailed {
+                filter,
+                operation,
+                reason,
+            } => {
+                write!(formatter, "filter '{filter}' {operation} failed: {reason}")
             }
             Self::UnsupportedAttribute { attribute, value } => {
                 write!(
@@ -67,6 +165,10 @@ impl fmt::Display for CheckoutFormError {
             Self::MalformedConfig { key, value } => {
                 write!(formatter, "malformed checkout config {key}={value}")
             }
+            Self::MalformedWorkingTreeEncoding { encoding, reason } => write!(
+                formatter,
+                "malformed working-tree-encoding={encoding}: {reason}"
+            ),
         }
     }
 }
@@ -78,6 +180,109 @@ pub fn convert_checkout_form(
     policy: &CheckoutFormPolicy,
 ) -> Result<Vec<u8>, CheckoutFormError> {
     policy.convert(bytes)
+}
+
+fn malformed_encoding(encoding: CheckoutEncoding, reason: String) -> CheckoutFormError {
+    CheckoutFormError::MalformedWorkingTreeEncoding {
+        encoding: encoding.label().to_owned(),
+        reason,
+    }
+}
+
+fn decode_utf16(bytes: &[u8], encoding: CheckoutEncoding) -> Result<Vec<u8>, CheckoutFormError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (label, content) = match encoding {
+        CheckoutEncoding::Utf16Le => {
+            if starts_with_utf16_bom(bytes) {
+                return Err(malformed_encoding(
+                    encoding,
+                    "a byte order mark is prohibited for an explicit-endian label".to_owned(),
+                ));
+            }
+            ("UTF-16LE", bytes)
+        }
+        CheckoutEncoding::Utf16Be => {
+            if starts_with_utf16_bom(bytes) {
+                return Err(malformed_encoding(
+                    encoding,
+                    "a byte order mark is prohibited for an explicit-endian label".to_owned(),
+                ));
+            }
+            ("UTF-16BE", bytes)
+        }
+        CheckoutEncoding::Utf16Bom => {
+            if let Some(content) = bytes.strip_prefix(&[0xfe, 0xff]) {
+                ("UTF-16BE", content)
+            } else if let Some(content) = bytes.strip_prefix(&[0xff, 0xfe]) {
+                ("UTF-16LE", content)
+            } else {
+                return Err(malformed_encoding(
+                    encoding,
+                    "a byte order mark is required".to_owned(),
+                ));
+            }
+        }
+    };
+    let sdk_encoding = gix_filter::worktree::encoding::for_label(label).map_err(|error| {
+        malformed_encoding(
+            encoding,
+            format!("unsupported SDK decoder {label}: {error}"),
+        )
+    })?;
+    let mut utf8 = Vec::new();
+    gix_filter::worktree::encode_to_git(
+        content,
+        sdk_encoding,
+        &mut utf8,
+        gix_filter::worktree::encode_to_git::RoundTripCheck::Skip,
+    )
+    .map_err(|error| malformed_encoding(encoding, error.to_string()))?;
+    std::str::from_utf8(&utf8).map_err(|error| {
+        malformed_encoding(encoding, format!("decoded bytes are not UTF-8: {error}"))
+    })?;
+    Ok(utf8)
+}
+
+fn starts_with_utf16_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe])
+}
+
+fn encode_utf16(bytes: &[u8], encoding: CheckoutEncoding) -> Result<Vec<u8>, CheckoutFormError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        malformed_encoding(
+            encoding,
+            format!("UTF-16 input is not valid UTF-8: {error}"),
+        )
+    })?;
+    let mut encoded = Vec::with_capacity(bytes.len().saturating_mul(2));
+    match encoding {
+        CheckoutEncoding::Utf16Le => {}
+        CheckoutEncoding::Utf16Be => {}
+        CheckoutEncoding::Utf16Bom => encoded.extend_from_slice(&[0xfe, 0xff]),
+    }
+    for unit in text.encode_utf16() {
+        match encoding {
+            CheckoutEncoding::Utf16Le => encoded.extend_from_slice(&unit.to_le_bytes()),
+            CheckoutEncoding::Utf16Be | CheckoutEncoding::Utf16Bom => {
+                encoded.extend_from_slice(&unit.to_be_bytes())
+            }
+        }
+    }
+    Ok(encoded)
+}
+
+fn apply_eol(bytes: &[u8], eol: CheckoutFormEol, clean: bool) -> Vec<u8> {
+    match (eol, clean) {
+        (CheckoutFormEol::Preserve, _) => bytes.to_vec(),
+        (CheckoutFormEol::Lf, true) | (CheckoutFormEol::Crlf, true) => to_lf(bytes),
+        (CheckoutFormEol::Lf, false) => to_lf(bytes),
+        (CheckoutFormEol::Crlf, false) => to_crlf(bytes),
+    }
 }
 
 fn to_lf(bytes: &[u8]) -> Vec<u8> {
@@ -112,7 +317,10 @@ fn to_crlf(bytes: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{convert_checkout_form, CheckoutFormError, CheckoutFormPolicy};
+    use super::{
+        convert_checkout_form, CheckoutEncoding, CheckoutFormEol, CheckoutFormError,
+        CheckoutFormPolicy,
+    };
 
     #[test]
     fn preserve_returns_the_input_bytes_unchanged() {
@@ -168,5 +376,92 @@ mod tests {
                 filter: "lfs".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn encoding_composition_preserves_unsupported_filter_errors() {
+        let policy = CheckoutFormPolicy::with_encoding(
+            Some(CheckoutEncoding::Utf16Le),
+            CheckoutFormPolicy::unsupported_filter("owned"),
+        );
+        let expected = CheckoutFormError::UnsupportedFilter {
+            filter: "owned".to_owned(),
+        };
+        assert_eq!(policy.clean(b""), Err(expected.clone()));
+        assert_eq!(policy.convert(b""), Err(expected));
+    }
+
+    #[test]
+    fn explicit_utf16_endian_roundtrips_with_eol_conversion() {
+        let policy = CheckoutFormPolicy::Encoded {
+            encoding: CheckoutEncoding::Utf16Le,
+            eol: CheckoutFormEol::Crlf,
+        };
+        let worktree = [
+            b'h', 0, b'i', 0, b' ', 0, 0x3c, 0xd8, 0x0d, 0xdf, 0x0d, 0, 0x0a, 0,
+        ];
+
+        assert_eq!(policy.clean(&worktree), Ok("hi 🌍\n".as_bytes().to_vec()));
+        assert_eq!(policy.convert("hi 🌍\n".as_bytes()), Ok(worktree.to_vec()));
+    }
+
+    #[test]
+    fn generic_utf16_requires_and_emits_the_frozen_bom_form() {
+        let policy = CheckoutFormPolicy::Encoded {
+            encoding: CheckoutEncoding::Utf16Bom,
+            eol: CheckoutFormEol::Lf,
+        };
+
+        assert_eq!(
+            policy.clean(&[0xfe, 0xff, 0x00, b'h', 0x00, b'i', 0x00, 0x0d, 0x00, 0x0a]),
+            Ok(b"hi\n".to_vec())
+        );
+        assert_eq!(
+            policy.convert(b"hi\n"),
+            Ok(vec![0xfe, 0xff, 0x00, b'h', 0x00, b'i', 0x00, 0x0a])
+        );
+    }
+
+    #[test]
+    fn empty_utf16_forms_preserve_empty_bytes() {
+        for encoding in [
+            CheckoutEncoding::Utf16Le,
+            CheckoutEncoding::Utf16Be,
+            CheckoutEncoding::Utf16Bom,
+        ] {
+            let policy = CheckoutFormPolicy::Encoded {
+                encoding,
+                eol: CheckoutFormEol::Lf,
+            };
+            assert_eq!(policy.clean(b""), Ok(Vec::new()));
+            assert_eq!(policy.convert(b""), Ok(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn malformed_utf16_inputs_return_typed_encoding_errors() {
+        let explicit = CheckoutFormPolicy::Encoded {
+            encoding: CheckoutEncoding::Utf16Le,
+            eol: CheckoutFormEol::Lf,
+        };
+        let generic = CheckoutFormPolicy::Encoded {
+            encoding: CheckoutEncoding::Utf16Bom,
+            eol: CheckoutFormEol::Lf,
+        };
+
+        for malformed in [&[0x61][..], &[0x00, 0xd8], &[0xff, 0xfe, 0x61, 0x00]] {
+            assert!(matches!(
+                explicit.clean(malformed),
+                Err(CheckoutFormError::MalformedWorkingTreeEncoding { .. })
+            ));
+        }
+        assert!(matches!(
+            generic.clean(&[0x61, 0x00]),
+            Err(CheckoutFormError::MalformedWorkingTreeEncoding { .. })
+        ));
+        assert!(matches!(
+            explicit.convert(&[0xff]),
+            Err(CheckoutFormError::MalformedWorkingTreeEncoding { .. })
+        ));
     }
 }

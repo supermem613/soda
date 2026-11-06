@@ -145,6 +145,12 @@ pub struct RevertTarget {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevertResult {
+    pub target: RevertTarget,
+    pub replacement: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SubmitTarget {
     pub changelist: String,
     pub file: OpenedFile,
@@ -247,7 +253,30 @@ pub fn select_revert_targets(
     } else {
         for path in paths {
             let normalized = normalize_workspace_path(path);
-            if !seen.insert(normalized.clone()) {
+            let recursive_prefix = if normalized == "." || normalized == "..." {
+                Some("")
+            } else {
+                normalized.strip_suffix("/...")
+            };
+            if let Some(prefix) = recursive_prefix {
+                for (name, value) in &state.changelists {
+                    if changelist.is_some_and(|requested| requested != name) {
+                        continue;
+                    }
+                    for file in &value.files {
+                        let file_path = normalize_workspace_path(&file.workspace_path);
+                        let matches = prefix.is_empty()
+                            || file_path
+                                .strip_prefix(prefix)
+                                .is_some_and(|suffix| suffix.starts_with('/'));
+                        if matches && seen.insert((name.clone(), file_path)) {
+                            targets.push(RevertTarget {
+                                changelist: name.clone(),
+                                file: file.clone(),
+                            });
+                        }
+                    }
+                }
                 continue;
             }
             let Some((name, file)) = state.changelists.iter().find_map(|(name, value)| {
@@ -261,6 +290,9 @@ pub fn select_revert_targets(
             }) else {
                 return Err(WorkspaceOpError::FileNotOpened(path.clone()));
             };
+            if !seen.insert((name.clone(), normalized)) {
+                continue;
+            }
             targets.push(RevertTarget {
                 changelist: name,
                 file,
@@ -296,9 +328,11 @@ pub fn select_submit_targets(
         ));
     }
 
+    let mut seen_paths = BTreeSet::new();
     let targets = value
         .files
         .iter()
+        .filter(|file| seen_paths.insert(normalize_workspace_path(&file.workspace_path)))
         .map(|file| SubmitTarget {
             changelist: changelist.to_owned(),
             file: file.clone(),
@@ -1196,6 +1230,46 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn revert_directory_selectors_preserve_each_changelist_owner() {
+        let mut state = default_pending_state("seed");
+        for name in ["feature", "other"] {
+            create_changelist(&mut state, name, "", "seed").required("create selector owner");
+            state
+                .changelists
+                .get_mut(name)
+                .required("selector owner")
+                .files
+                .push(OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "seed".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                });
+        }
+        let targets = select_revert_targets(
+            &state,
+            &[
+                ".".to_owned(),
+                "src/...".to_owned(),
+                "src/main.rs".to_owned(),
+            ],
+            None,
+            false,
+        )
+        .required("select each directory owner once");
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.changelist.as_str())
+                .collect::<Vec<_>>(),
+            vec!["feature", "other"]
+        );
+    }
+
     struct TestRepository {
         path: PathBuf,
     }
@@ -1340,6 +1414,47 @@ mod tests {
         create_changelist(&mut state, "feature", "Feature", "initial")
             .required("create feature changelist");
         state
+    }
+
+    #[test]
+    fn submit_targets_deduplicate_case_variant_workspace_paths() {
+        let mut state = state();
+        let value = state
+            .changelists
+            .get_mut("feature")
+            .required("feature changelist");
+        value.files.extend([
+            OpenedFile {
+                workspace_path: "Cargo.lock".to_owned(),
+                depot_path: "//depot/Cargo.lock".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "1".to_owned(),
+                opened_at: "initial".to_owned(),
+                auto: None,
+            },
+            OpenedFile {
+                workspace_path: "cargo.lock".to_owned(),
+                depot_path: "//depot/cargo.lock".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "1".to_owned(),
+                opened_at: "initial".to_owned(),
+                auto: None,
+            },
+        ]);
+
+        let targets =
+            select_submit_targets(&state, "feature").required("deduplicate submit targets");
+        assert_eq!(
+            targets.len(),
+            1,
+            "case variants of one physical file must submit once"
+        );
+        assert_eq!(
+            targets[0].file.workspace_path, "Cargo.lock",
+            "the canonical case variant wins"
+        );
     }
 
     fn assigned_state(changelist: &str) -> PendingState {
@@ -1971,22 +2086,258 @@ mod tests {
     }
 
     #[test]
-    fn file_visible_for_changelist_from_repository_propagates_unsupported_filters() {
-        let (test_repository, repository) = committed_test_repository("visibility-filter-error");
+    fn file_visible_for_changelist_from_repository_compares_configured_filter_bytes() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("support")
+            .join("checkout_filter_fixture.mjs");
+        for process in [false, true] {
+            let (test_repository, repository) =
+                committed_test_repository("visibility-configured-filter");
+            let mut config = repository
+                .config()
+                .required("read config")
+                .open_level(git2::ConfigLevel::Local)
+                .required("open repository-local config");
+            config
+                .set_bool("core.autocrlf", false)
+                .required("disable automatic EOL conversion");
+            config
+                .set_str(
+                    "filter.lfs.process",
+                    &if process {
+                        format!("node \"{}\" process", script.display())
+                    } else {
+                        String::new()
+                    },
+                )
+                .required("override ambient process driver");
+            config
+                .set_str(
+                    "filter.lfs.clean",
+                    &format!("node \"{}\" clean", script.display()),
+                )
+                .required("configure owned clean driver");
+            config
+                .set_str(
+                    "filter.lfs.smudge",
+                    &format!("node \"{}\" smudge", script.display()),
+                )
+                .required("configure owned smudge driver");
+            config
+                .set_bool("filter.lfs.required", true)
+                .required("require owned driver");
+            commit_file(&repository, "tracked.txt", b"stored\n");
+            commit_file(
+                &repository,
+                ".gitattributes",
+                b"tracked.txt -text filter=lfs\n",
+            );
+            let worktree = repository.workdir().required("test worktree");
+            let discovered = GitRepository::discover(test_repository.path()).required("discover");
+            let state = repository_visibility_state("feature", "//depot/tracked.txt");
+            let opened = file("tracked.txt", "//depot/tracked.txt");
+            for (work, visible) in [
+                (b"WORK:stored\n".as_slice(), false),
+                (b"WORK:changed\n".as_slice(), true),
+            ] {
+                fs::write(worktree.join("tracked.txt"), work).required("write filtered worktree");
+                let snapshot = || {
+                    (
+                        fs::read(worktree.join("tracked.txt")).required("read worktree"),
+                        fs::read(worktree.join(".gitattributes")).required("read attributes"),
+                        fs::read(repository.path().join("index")).required("read index"),
+                        fs::read(repository.path().join("config")).required("read config"),
+                        repository.head().required("read HEAD").target(),
+                        serde_json::to_vec(&state).required("read pending state"),
+                    )
+                };
+                let before = snapshot();
+                assert_eq!(
+                    discovered
+                        .read_head_worktree_form("tracked.txt")
+                        .required("smudge HEAD"),
+                    Some(b"WORK:stored\n".to_vec())
+                );
+                assert_eq!(
+                    file_visible_for_changelist_from_repository(
+                        &state,
+                        "feature",
+                        &opened,
+                        &discovered
+                    )
+                    .required("read configured-filter visibility"),
+                    visible
+                );
+                assert_eq!(
+                    file_has_visible_chunks_for_changelist_from_repository(
+                        &state,
+                        "feature",
+                        &opened,
+                        &discovered
+                    )
+                    .required("read configured-filter chunk visibility"),
+                    visible
+                );
+                assert_eq!(snapshot(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn file_visible_for_changelist_from_repository_preserves_optional_unconfigured_filter_bytes() {
+        let (test_repository, repository) = committed_test_repository("visibility-optional-filter");
+        let mut config = repository
+            .config()
+            .required("read config")
+            .open_level(git2::ConfigLevel::Local)
+            .required("open repository-local config");
+        config
+            .set_bool("core.autocrlf", false)
+            .required("disable automatic EOL conversion");
+        for key in [
+            "filter.lfs.process",
+            "filter.lfs.clean",
+            "filter.lfs.smudge",
+        ] {
+            config.set_str(key, "").required("override ambient driver");
+        }
+        config
+            .set_bool("filter.lfs.required", false)
+            .required("make unconfigured driver optional");
         commit_file(&repository, "tracked.txt", b"stored\n");
-        commit_file(&repository, ".gitattributes", b"tracked.txt filter=lfs\n");
+        commit_file(
+            &repository,
+            ".gitattributes",
+            b"tracked.txt -text filter=lfs\n",
+        );
         let discovered = GitRepository::discover(test_repository.path()).required("discover");
         let state = repository_visibility_state("feature", "//depot/tracked.txt");
         let opened = file("tracked.txt", "//depot/tracked.txt");
+        let worktree = repository.workdir().required("test worktree");
+        for (work, visible) in [
+            (b"stored\n".as_slice(), false),
+            (b"changed\n".as_slice(), true),
+        ] {
+            fs::write(worktree.join("tracked.txt"), work).required("write unfiltered worktree");
+            let snapshot = || {
+                (
+                    fs::read(worktree.join("tracked.txt")).required("read worktree"),
+                    fs::read(worktree.join(".gitattributes")).required("read attributes"),
+                    fs::read(repository.path().join("index")).required("read index"),
+                    fs::read(repository.path().join("config")).required("read config"),
+                    repository.head().required("read HEAD").target(),
+                    serde_json::to_vec(&state).required("read pending state"),
+                )
+            };
+            let before = snapshot();
+            assert_eq!(
+                discovered
+                    .read_head_worktree_form("tracked.txt")
+                    .required("read unfiltered HEAD"),
+                Some(b"stored\n".to_vec())
+            );
+            assert_eq!(
+                file_visible_for_changelist_from_repository(
+                    &state,
+                    "feature",
+                    &opened,
+                    &discovered
+                )
+                .required("read optional-filter visibility"),
+                visible
+            );
+            assert_eq!(
+                file_has_visible_chunks_for_changelist_from_repository(
+                    &state,
+                    "feature",
+                    &opened,
+                    &discovered
+                )
+                .required("read optional-filter chunk visibility"),
+                visible
+            );
+            assert_eq!(snapshot(), before);
+        }
+    }
 
-        let error =
-            file_visible_for_changelist_from_repository(&state, "feature", &opened, &discovered)
-                .required_err("read unsupported filter visibility");
-        assert!(matches!(
-            error,
-            GitRepositoryError::CheckoutForm(CheckoutFormError::UnsupportedFilter { filter })
-                if filter == "lfs"
-        ));
+    #[test]
+    fn file_visible_for_changelist_from_repository_propagates_required_filter_failures() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("support")
+            .join("checkout_filter_fixture.mjs");
+        for (command, reason) in [
+            (String::new(), "no filter command is configured"),
+            (
+                format!("node \"{}\" fail", script.display()),
+                "exit 23: owned required filter failed",
+            ),
+        ] {
+            let (test_repository, repository) =
+                committed_test_repository("visibility-required-filter");
+            let mut config = repository
+                .config()
+                .required("read config")
+                .open_level(git2::ConfigLevel::Local)
+                .required("open repository-local config");
+            config
+                .set_bool("core.autocrlf", false)
+                .required("disable automatic EOL conversion");
+            for key in ["filter.lfs.process", "filter.lfs.clean"] {
+                config.set_str(key, "").required("override ambient driver");
+            }
+            config
+                .set_str("filter.lfs.smudge", &command)
+                .required("configure required smudge");
+            config
+                .set_bool("filter.lfs.required", true)
+                .required("require driver");
+            commit_file(&repository, "tracked.txt", b"stored\n");
+            commit_file(
+                &repository,
+                ".gitattributes",
+                b"tracked.txt -text filter=lfs\n",
+            );
+            let discovered = GitRepository::discover(test_repository.path()).required("discover");
+            let state = repository_visibility_state("feature", "//depot/tracked.txt");
+            let opened = file("tracked.txt", "//depot/tracked.txt");
+            let snapshot = || {
+                (
+                    fs::read(test_repository.path().join("tracked.txt")).required("read worktree"),
+                    fs::read(test_repository.path().join(".gitattributes"))
+                        .required("read attributes"),
+                    fs::read(repository.path().join("index")).required("read index"),
+                    fs::read(repository.path().join("config")).required("read config"),
+                    repository.head().required("read HEAD").target(),
+                    serde_json::to_vec(&state).required("read pending state"),
+                )
+            };
+            let before = snapshot();
+            for result in [
+                file_visible_for_changelist_from_repository(
+                    &state,
+                    "feature",
+                    &opened,
+                    &discovered,
+                ),
+                file_has_visible_chunks_for_changelist_from_repository(
+                    &state,
+                    "feature",
+                    &opened,
+                    &discovered,
+                ),
+            ] {
+                let error = result.required_err("propagate required smudge failure");
+                assert!(matches!(
+                    error,
+                    GitRepositoryError::CheckoutForm(CheckoutFormError::FilterFailed {
+                        filter, operation, reason: actual
+                    }) if filter == "lfs" && operation == "smudge" && actual == reason
+                ));
+            }
+            assert_eq!(snapshot(), before);
+        }
     }
 
     #[test]

@@ -138,7 +138,13 @@ pub fn empty_registry() -> SidequestRegistry {
 }
 
 pub fn read_global_sidequests(home_dir: &Path) -> Result<SidequestRegistry, SidequestStoreError> {
-    let path = registry_path(home_dir);
+    read_profile_sidequests(&profile_dir(home_dir))
+}
+
+pub(crate) fn read_profile_sidequests(
+    profile: &Path,
+) -> Result<SidequestRegistry, SidequestStoreError> {
+    let path = profile.join("sidequests.json");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(empty_registry()),
@@ -309,7 +315,10 @@ fn legacy_from_entry(entry: &SidequestEntry) -> LegacyEntry {
     }
 }
 
-fn parse_registry(path: &Path, text: &str) -> Result<SidequestRegistry, SidequestStoreError> {
+pub(crate) fn parse_registry(
+    path: &Path,
+    text: &str,
+) -> Result<SidequestRegistry, SidequestStoreError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|error| SidequestStoreError::Corrupt {
             path: path.to_path_buf(),

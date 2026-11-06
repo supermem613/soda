@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::chunks::{drop_assignments, ChunkView};
 use crate::git_engine::{rel_repo_path, GitFileMode, GitRepository};
 use crate::locks::{self, GuardedError, LockError, LockReleaseError};
+use crate::shelf::{ShelfArchive, ShelfFileRecord};
 use crate::sidecar::{self, OpenedFile, PendingState, SidecarError, WorkspaceState, STATE_VERSION};
 use crate::workspace::{default_pending_state, normalize_workspace_path, DEFAULT_CHANGELIST};
 use crate::workspace_ops::{self, ChunkAssignmentRequest, WorkspaceOpError};
@@ -238,6 +239,11 @@ struct SubmittedRevertRequest<'a> {
     target: git2::Oid,
     force: bool,
     timestamp: &'a str,
+}
+
+struct PendingRevertOptions<'a> {
+    all: bool,
+    shelved_archive: Option<&'a ShelfArchive>,
 }
 
 pub struct SubmitWorkspace<'a> {
@@ -565,7 +571,7 @@ impl WorkspaceStore {
         changelist: Option<&str>,
         all: bool,
         timestamp: &str,
-    ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError> {
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
         self.revert_opened_files_with_pending_writer(
             repo_root,
             paths,
@@ -584,7 +590,52 @@ impl WorkspaceStore {
         all: bool,
         timestamp: &str,
         write_pending: F,
-    ) -> Result<Vec<workspace_ops::RevertTarget>, WorkspaceStoreError>
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError>
+    where
+        F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
+    {
+        self.revert_opened_files_with_options(
+            repo_root,
+            paths,
+            changelist,
+            PendingRevertOptions {
+                all,
+                shelved_archive: None,
+            },
+            timestamp,
+            write_pending,
+        )
+    }
+
+    pub(crate) fn clear_shelved_files(
+        &self,
+        repo_root: &Path,
+        changelist: &str,
+        archive: &ShelfArchive,
+        timestamp: &str,
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
+        self.revert_opened_files_with_options(
+            repo_root,
+            &[],
+            Some(changelist),
+            PendingRevertOptions {
+                all: true,
+                shelved_archive: Some(archive),
+            },
+            timestamp,
+            sidecar::write_pending,
+        )
+    }
+
+    fn revert_opened_files_with_options<F>(
+        &self,
+        repo_root: &Path,
+        paths: &[String],
+        changelist: Option<&str>,
+        options: PendingRevertOptions<'_>,
+        timestamp: &str,
+        write_pending: F,
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError>
     where
         F: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
     {
@@ -598,8 +649,32 @@ impl WorkspaceStore {
             || {
                 let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
                     .map_err(MutationError::Sidecar)?;
-                let targets = workspace_ops::select_revert_targets(&state, paths, changelist, all)
-                    .map_err(MutationError::Workspace)?;
+                let targets =
+                    workspace_ops::select_revert_targets(&state, paths, changelist, options.all)
+                        .map_err(MutationError::Workspace)?;
+                let mut archived_records =
+                    std::collections::BTreeMap::<&str, &ShelfFileRecord>::new();
+                if let Some(archive) = options.shelved_archive {
+                    for record in &archive.files {
+                        if archived_records
+                            .insert(record.depot_path.as_str(), record)
+                            .is_some()
+                        {
+                            return Err(MutationError::Reconcile(format!(
+                                "shelf archive contains duplicate depot path '{}'.",
+                                record.depot_path
+                            )));
+                        }
+                    }
+                    if archived_records.len() != targets.len() {
+                        return Err(MutationError::Reconcile(format!(
+                            "selected files changed since shelf publication: archive contains {} \
+                             paths but {} files were selected.",
+                            archived_records.len(),
+                            targets.len()
+                        )));
+                    }
+                }
                 let repository = if targets
                     .iter()
                     .any(|target| target.file.action == "edit" || target.file.action == "delete")
@@ -613,6 +688,30 @@ impl WorkspaceStore {
                 };
                 let mut original_files = std::collections::BTreeMap::new();
                 for target in &targets {
+                    let archived_record = if options.shelved_archive.is_some() {
+                        let record = archived_records
+                            .get(target.file.depot_path.as_str())
+                            .copied()
+                            .ok_or_else(|| {
+                                MutationError::Reconcile(format!(
+                                    "opened file {} changed since shelf publication: no matching \
+                                     archived path.",
+                                    target.file.depot_path
+                                ))
+                            })?;
+                        if record.action.as_str() != target.file.action {
+                            return Err(MutationError::Reconcile(format!(
+                                "opened file {} changed since shelf publication: selected action \
+                                 '{}' does not match archived action '{}'.",
+                                target.file.depot_path,
+                                target.file.action,
+                                record.action.as_str()
+                            )));
+                        }
+                        Some(record)
+                    } else {
+                        None
+                    };
                     let path = repo_root.join(&target.file.workspace_path);
                     let recorded_path = Path::new(&target.file.workspace_path);
                     let repository_path = if recorded_path.is_absolute() {
@@ -671,6 +770,15 @@ impl WorkspaceStore {
                             });
                         }
                     };
+                    if let Some(record) = archived_record {
+                        if record.changed.as_deref() != before.as_deref() {
+                            return Err(MutationError::Reconcile(format!(
+                                "opened file {} changed since shelf publication: current bytes \
+                                 do not match the published archive.",
+                                target.file.depot_path
+                            )));
+                        }
+                    }
                     if target.file.action == "add" && before.is_none() {
                         return Err(MutationError::Filesystem {
                             path: path.clone(),
@@ -693,7 +801,7 @@ impl WorkspaceStore {
                 }
 
                 let mut planned_state = state.clone();
-                let mut planned_files = original_files.clone();
+                let mut planned_files = std::collections::BTreeMap::new();
                 for target in &targets {
                     let path = repo_root.join(&target.file.workspace_path);
                     let recorded_path = Path::new(&target.file.workspace_path);
@@ -702,9 +810,28 @@ impl WorkspaceStore {
                     } else {
                         target.file.workspace_path.replace('\\', "/")
                     };
-                    let current = planned_files.get(&path).cloned().flatten();
-                    let replacement = if target.file.action == "add" {
+                    let current = planned_files
+                        .get(&path)
+                        .or_else(|| original_files.get(&path))
+                        .and_then(Option::as_deref);
+                    let replacement = if target.file.action == "add"
+                        && options.shelved_archive.is_some()
+                    {
                         None
+                    } else if target.file.action == "add" {
+                        Some(
+                            original_files
+                                .get(&path)
+                                .and_then(Option::as_deref)
+                                .ok_or_else(|| MutationError::Filesystem {
+                                    path: path.clone(),
+                                    source: io::Error::new(
+                                        io::ErrorKind::NotFound,
+                                        "workspace file does not exist",
+                                    ),
+                                })?
+                                .to_vec(),
+                        )
                     } else if target.file.action == "edit"
                         && target.file.file_type == "text"
                         && planned_state
@@ -750,7 +877,7 @@ impl WorkspaceStore {
                             &target.changelist,
                             &target.file,
                             Some(&head),
-                            Some(&current),
+                            Some(current),
                         );
                         let fallback = if visible {
                             DEFAULT_CHANGELIST
@@ -759,7 +886,7 @@ impl WorkspaceStore {
                         };
                         let replacement = crate::chunks::materialize_excluding_ownership(
                             &head,
-                            &current,
+                            current,
                             &assignments,
                             &target.changelist,
                             fallback,
@@ -810,25 +937,85 @@ impl WorkspaceStore {
                     planned_files.insert(path, replacement);
                 }
 
-                let backups = original_files
-                    .into_iter()
-                    .map(|(path, before)| {
-                        let replacement =
-                            planned_files.get(&path).cloned().unwrap_or(before.clone());
-                        (path, before, replacement)
-                    })
-                    .collect::<Vec<_>>();
-                let original_files = backups
+                let mut result_indices = std::collections::BTreeMap::<PathBuf, Vec<usize>>::new();
+                let mut results = Vec::with_capacity(targets.len());
+                for target in targets.iter().cloned() {
+                    let path = repo_root.join(&target.file.workspace_path);
+                    let index = results.len();
+                    result_indices.entry(path.clone()).or_default().push(index);
+                    results.push(workspace_ops::RevertResult {
+                        target,
+                        replacement: None,
+                    });
+                }
+                for (path, indices) in &result_indices {
+                    let mut replacement = planned_files.remove(path).ok_or_else(|| {
+                        MutationError::Git(format!(
+                            "could not determine planned replacement for {}.",
+                            results[indices[0]].target.file.workspace_path
+                        ))
+                    })?;
+                    let last_index = indices.len() - 1;
+                    for (position, index) in indices.iter().copied().enumerate() {
+                        results[index].replacement = if position == last_index {
+                            replacement.take()
+                        } else {
+                            replacement.clone()
+                        };
+                    }
+                }
+                let original_files = original_files.into_iter().collect::<Vec<_>>();
+                let backup_result_indices = original_files
                     .iter()
-                    .map(|(path, before, _)| (path.clone(), before.clone()))
+                    .map(|(path, _)| {
+                        result_indices
+                            .get(path)
+                            .and_then(|indices| indices.first())
+                            .copied()
+                            .ok_or_else(|| {
+                                MutationError::Git(format!(
+                                    "could not determine planned replacement for {}.",
+                                    path.display()
+                                ))
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let unchanged_additions = if options.shelved_archive.is_none() {
+                    result_indices
+                        .iter()
+                        .filter(|(_, indices)| {
+                            indices
+                                .iter()
+                                .all(|index| results[*index].target.file.action == "add")
+                        })
+                        .map(|(path, _)| path.clone())
+                        .collect::<std::collections::BTreeSet<_>>()
+                } else {
+                    std::collections::BTreeSet::new()
+                };
+                let rollback_files = original_files
+                    .iter()
+                    .filter(|(path, _)| !unchanged_additions.contains(path))
+                    .cloned()
                     .collect::<Vec<_>>();
-                for (path, _, replacement) in &backups {
+                let mut created_directories = Vec::new();
+                for ((path, _), result_index) in original_files.iter().zip(backup_result_indices) {
+                    if unchanged_additions.contains(path) {
+                        continue;
+                    }
+                    let replacement = &results[result_index].replacement;
                     let result = match replacement {
-                        Some(bytes) => fs::write(path, bytes),
+                        Some(bytes) => {
+                            created_directories.extend(Self::missing_parent_directories(path));
+                            path.parent()
+                                .map(fs::create_dir_all)
+                                .transpose()
+                                .and_then(|_| fs::write(path, bytes))
+                        }
                         None => fs::remove_file(path),
                     };
                     if let Err(source) = result {
-                        Self::restore_files(&original_files)?;
+                        Self::restore_files_and_directories(&rollback_files, &created_directories)?;
                         return Err(MutationError::Filesystem {
                             path: path.clone(),
                             source,
@@ -838,14 +1025,14 @@ impl WorkspaceStore {
                 if let Err(error) =
                     workspace_ops::remove_reverted_files(&mut state, &targets, timestamp)
                 {
-                    Self::restore_files(&original_files)?;
+                    Self::restore_files_and_directories(&rollback_files, &created_directories)?;
                     return Err(MutationError::Workspace(error));
                 }
                 if let Err(error) = write_pending(&pending_path, &state) {
-                    Self::restore_files(&original_files)?;
+                    Self::restore_files_and_directories(&rollback_files, &created_directories)?;
                     return Err(MutationError::Sidecar(error));
                 }
-                Ok(targets)
+                Ok(results)
             },
         ))
     }
@@ -1613,6 +1800,7 @@ impl WorkspaceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shelf::{ShelfAction, ShelfFileType, ShelfMetadata};
     use crate::sidecar::{self, ChunkAssignment, PENDING_VERSION};
     use crate::test_support::Required;
     use crate::workspace::DEFAULT_CHANGELIST;
@@ -1650,6 +1838,130 @@ mod tests {
 
     fn remove_test_workspace(root: PathBuf) {
         fs::remove_dir_all(root).required("remove test workspace");
+    }
+
+    fn shelved_binary_addition_fixture(
+        name: &str,
+    ) -> (
+        WorkspaceStore,
+        PathBuf,
+        PathBuf,
+        OpenedFile,
+        Vec<u8>,
+        ShelfArchive,
+    ) {
+        let (store, root) = test_store(name);
+        let repo_root = root.join("repo");
+        let mut file = opened_file();
+        file.workspace_path = "src/addition.bin".to_owned();
+        file.depot_path = "//depot/src/addition.bin".to_owned();
+        file.action = "add".to_owned();
+        file.file_type = "binary".to_owned();
+        file.have_rev = "0".to_owned();
+        file.auto = Some(false);
+        let original = b"\0shelved binary addition\xff".to_vec();
+        fs::create_dir_all(repo_root.join("src")).required("create addition directory");
+        fs::write(repo_root.join(&file.workspace_path), &original)
+            .required("write binary addition");
+        store
+            .create_changelist("shelf", "Shelf cleanup fixture", "fixture-created")
+            .required("create shelf fixture changelist");
+        store
+            .open_file("shelf", file.clone(), "addition-opened")
+            .required("open binary addition");
+        assert_eq!(
+            store
+                .read("read addition ownership")
+                .required("read saved addition ownership")
+                .changelists["shelf"]
+                .files[0]
+                .auto,
+            Some(false)
+        );
+        let archive = ShelfArchive::new(
+            ShelfMetadata::new("soda:0", "soda", "SODA-CLIENT", 0, vec!["shelf".to_owned()]),
+            vec![ShelfFileRecord::new(
+                ShelfAction::Add,
+                ShelfFileType::Binary,
+                file.depot_path.clone(),
+                Some(original.clone()),
+                None,
+            )],
+        );
+        (store, root, repo_root, file, original, archive)
+    }
+
+    #[test]
+    fn shelved_cleanup_rejects_changed_addition_without_mutating_bytes() {
+        let (store, root, repo_root, file, _, archive) =
+            shelved_binary_addition_fixture("shelf-changed-addition");
+        let addition_path = repo_root.join(&file.workspace_path);
+        let current = b"\0changed after publication\xfe".to_vec();
+        fs::write(&addition_path, &current).required("change addition after publication");
+        let pending_before =
+            fs::read(store.pending_path()).required("read pending before changed cleanup");
+
+        let error = match store.clear_shelved_files(&repo_root, "shelf", &archive, "cleanup") {
+            Ok(_) => panic!("changed addition should not be cleared"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("changed since shelf publication"),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read(&addition_path).required("read unchanged current addition"),
+            current
+        );
+        assert_eq!(
+            fs::read(store.pending_path()).required("read unchanged pending bytes"),
+            pending_before
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn shelved_cleanup_rolls_back_addition_when_pending_write_fails() {
+        let (store, root, repo_root, file, original, archive) =
+            shelved_binary_addition_fixture("shelf-addition-rollback");
+        let addition_path = repo_root.join(&file.workspace_path);
+        let pending_before =
+            fs::read(store.pending_path()).required("read pending before rollback");
+        let intermediate = b"intermediate bytes from failing writer".to_vec();
+        let result = store.revert_opened_files_with_options(
+            &repo_root,
+            &[],
+            Some("shelf"),
+            PendingRevertOptions {
+                all: true,
+                shelved_archive: Some(&archive),
+            },
+            "cleanup-failure",
+            |pending_path, _state| {
+                fs::write(&addition_path, &intermediate)
+                    .required("write intermediate addition bytes");
+                Err(SidecarError::Write {
+                    path: pending_path.to_path_buf(),
+                    source: Box::new(io::Error::other("injected pending write failure")),
+                })
+            },
+        );
+
+        assert!(matches!(
+            result,
+            Err(WorkspaceStoreError::Sidecar(SidecarError::Write { .. }))
+        ));
+        assert_eq!(
+            fs::read(&addition_path).required("read rolled back addition"),
+            original
+        );
+        assert_eq!(
+            fs::read(store.pending_path()).required("read rolled back pending bytes"),
+            pending_before
+        );
+        remove_test_workspace(root);
     }
 
     fn commit_index(repository: &Repository, message: &str) -> git2::Oid {

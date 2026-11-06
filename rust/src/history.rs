@@ -17,13 +17,23 @@ struct StreamsState {
     streams: BTreeMap<String, StreamState>,
     #[serde(default)]
     current: BTreeMap<String, String>,
+    #[serde(rename = "defaultBranch")]
+    default_branch: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct StreamState {
-    tip: Option<String>,
     #[serde(rename = "baseSha")]
     base_sha: Option<String>,
+    #[serde(rename = "attachedRef")]
+    attached_ref: Option<String>,
+    branch: Option<String>,
+    remote: Option<String>,
+    #[serde(rename = "remoteBranch")]
+    remote_branch: Option<String>,
+    #[serde(rename = "lastPushedTip")]
+    last_pushed_tip: Option<String>,
+    pr: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -50,7 +60,8 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError
     let commit_count = repository
         .count_commits(None)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
-    let limit = limit.unwrap_or(commit_count).min(commit_count);
+    // The public default is 25, qualified by a 26-commit reference fixture.
+    let limit = limit.unwrap_or(25).min(commit_count);
     let commits = repository
         .list_commits(None, limit)
         .map_err(|error| HistoryError::Failed(error.to_string()))?;
@@ -58,25 +69,24 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError
     let submitted = commits
         .into_iter()
         .map(|commit| {
-            let date = commit
-                .author
-                .timestamp_seconds
-                .checked_mul(1_000)
-                .and_then(chrono_like_iso)
-                .unwrap_or_default();
-            json!({
+            let date = crate::filelog::author_date(&commit.author).ok_or_else(|| {
+                HistoryError::Failed(format!("cannot format author date for {}", commit.oid))
+            })?;
+            // Submitted history uses Git's UTC "Z" spelling.
+            let date = date
+                .strip_suffix("+00:00")
+                .map(|utc| format!("{utc}Z"))
+                .unwrap_or(date);
+            Ok(json!({
                 "cl": commit.oid.to_string(),
                 "date": date,
                 "user": commit.author.name,
                 "description": commit.summary,
-            })
+            }))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, HistoryError>>()?;
 
-    let default_tip = repository
-        .head_commit()
-        .map_err(|error| HistoryError::Failed(error.to_string()))?;
-    let streams = stream_history(&repository, &read_streams_state(&repository)?, default_tip)?;
+    let streams = stream_history(&repository, &read_streams_state(&repository)?)?;
 
     Ok(json!({
         "streams": streams,
@@ -92,6 +102,7 @@ fn read_streams_state(repository: &GitRepository) -> Result<StreamsState, Histor
             return Ok(StreamsState {
                 streams: BTreeMap::from([(DEFAULT_STREAM.to_owned(), StreamState::default())]),
                 current: BTreeMap::new(),
+                default_branch: None,
             });
         }
         Err(error) => {
@@ -120,9 +131,32 @@ fn streams_path(repository: &GitRepository) -> Result<PathBuf, HistoryError> {
 fn stream_history(
     repository: &GitRepository,
     state: &StreamsState,
-    default_tip: Oid,
 ) -> Result<Vec<Value>, HistoryError> {
-    let worktree = current_worktree_name(repository);
+    let worktree = crate::workspace_init::worktree_name(repository)
+        .map_err(|error| HistoryError::Failed(error.to_string()))?;
+    let default = state.streams.get(DEFAULT_STREAM);
+    let attached = default
+        .and_then(|stream| stream.attached_ref.as_deref().or(stream.branch.as_deref()))
+        .or_else(|| {
+            repository
+                .info()
+                .head_name
+                .as_deref()
+                .and_then(|name| name.strip_prefix("refs/heads/"))
+        })
+        .map(|name| name.strip_prefix("refs/heads/").unwrap_or(name));
+    let default_branch = state
+        .default_branch
+        .as_deref()
+        .or(attached)
+        .unwrap_or("main");
+    let default_ref = attached.unwrap_or(default_branch);
+    let default_ref = if default_ref.starts_with("refs/") {
+        default_ref.to_owned()
+    } else {
+        format!("refs/heads/{default_ref}")
+    };
+    let default_tip = optional_reference(repository, &default_ref)?;
     let current = state
         .current
         .get(&worktree)
@@ -146,24 +180,56 @@ fn stream_history(
         .into_iter()
         .map(|name| {
             let tip = if name == DEFAULT_STREAM {
-                Some(default_tip)
+                default_tip
             } else {
-                stream_tip(repository, state, &name)?
+                optional_reference(repository, &format!("refs/sd/streams/{name}"))?
             };
+            let binding = state.streams.get(&name);
             let base = if name == DEFAULT_STREAM {
-                None
-            } else {
-                let stream = state.streams.get(&name);
-                match stream.and_then(|stream| stream.base_sha.as_deref()) {
-                    Some(base) => Some(parse_oid(&name, "baseSha", base)?),
-                    None => match tip {
-                        Some(tip) => Some(
-                            repository
-                                .merge_base(default_tip, tip)
-                                .map_err(|error| HistoryError::Failed(error.to_string()))?,
-                        ),
-                        None => None,
+                let bound = match default.filter(|stream| stream.remote_branch.is_some()) {
+                    Some(stream) => match tracking_tip(repository, stream)? {
+                        Some(tip) => Some(tip),
+                        None => {
+                            let fallback = stream
+                                .pr
+                                .as_ref()
+                                .and_then(|pr| pr.get("lastSeenRemoteTip"))
+                                .and_then(Value::as_str)
+                                .or(stream.last_pushed_tip.as_deref());
+                            fallback.map(|oid| parse_oid(&name, "remote tip", oid)).transpose()?
+                        }
                     },
+                    None => None,
+                };
+                match bound {
+                    Some(base) => Some(base),
+                    None => optional_reference(repository, &format!("{default_branch}@{{upstream}}"))?,
+                }
+            } else {
+                match binding.and_then(|stream| stream.base_sha.as_deref()) {
+                    Some(base) => Some(parse_oid(&name, "baseSha", base)?),
+                    None => {
+                        let remote_base = match binding {
+                            Some(stream) => tracking_tip(repository, stream)?,
+                            None => None,
+                        };
+                        let remote_base = match remote_base {
+                            Some(base) => Some(base),
+                            None => binding
+                                .and_then(|stream| stream.last_pushed_tip.as_deref())
+                                .map(|oid| parse_oid(&name, "lastPushedTip", oid))
+                                .transpose()?,
+                        };
+                        match (remote_base, default_tip, tip) {
+                            (Some(base), _, _) => Some(base),
+                            (None, Some(default_tip), Some(tip)) => Some(
+                                repository
+                                    .merge_base(default_tip, tip)
+                                    .map_err(|error| HistoryError::Failed(error.to_string()))?,
+                            ),
+                            _ => None,
+                        }
+                    }
                 }
             };
             let commits = match (base, tip) {
@@ -176,33 +242,53 @@ fn stream_history(
                 _ => Vec::new(),
             };
 
-            Ok(json!({
+            let mut value = json!({
                 "name": name,
                 "current": name == current,
                 "ahead": commits.len(),
                 "commits": commits,
-            }))
+            });
+            if name != DEFAULT_STREAM {
+                if let Some(stream) = binding.filter(|stream| stream.remote_branch.is_some()) {
+                    value["remote"] = json!(stream.remote.as_deref().unwrap_or("origin"));
+                    value["remoteBranch"] = json!(stream.remote_branch);
+                    if let Some(pr) = &stream.pr {
+                        let mut fields = serde_json::Map::new();
+                        for field in ["sourceRef", "targetRef", "lastSeenRemoteTip"] {
+                            if let Some(value) = pr.get(field) {
+                                fields.insert(field.to_owned(), value.clone());
+                            }
+                        }
+                        value["pr"] = Value::Object(fields);
+                    }
+                }
+            }
+            Ok(value)
         })
         .collect()
 }
 
-fn stream_tip(
-    repository: &GitRepository,
-    state: &StreamsState,
-    name: &str,
-) -> Result<Option<Oid>, HistoryError> {
-    if let Some(tip) = state
-        .streams
-        .get(name)
-        .and_then(|stream| stream.tip.as_deref())
-    {
-        return parse_oid(name, "tip", tip).map(Some);
-    }
-
-    match repository.resolve_reference(&format!("refs/sd/streams/{name}")) {
-        Ok(reference) => Ok(reference.target),
+fn optional_reference(repository: &GitRepository, name: &str) -> Result<Option<Oid>, HistoryError> {
+    match repository.resolve_commitish(name) {
+        Ok(oid) => Ok(Some(oid)),
         Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => Ok(None),
         Err(error) => Err(HistoryError::Failed(error.to_string())),
+    }
+}
+
+fn tracking_tip(
+    repository: &GitRepository,
+    stream: &StreamState,
+) -> Result<Option<Oid>, HistoryError> {
+    match stream.remote_branch.as_deref() {
+        Some(branch) => optional_reference(
+            repository,
+            &format!(
+                "refs/remotes/{}/{branch}",
+                stream.remote.as_deref().unwrap_or("origin")
+            ),
+        ),
+        None => Ok(None),
     }
 }
 
@@ -215,59 +301,15 @@ fn parse_oid(name: &str, field: &str, value: &str) -> Result<Oid, HistoryError> 
     })
 }
 
-fn current_worktree_name(repository: &GitRepository) -> String {
-    if repository.info().git_dir == repository.info().common_git_dir {
-        return "main".to_owned();
-    }
-    repository
-        .info()
-        .git_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("main")
-        .to_owned()
-}
-
 fn parse_args(args: &[String]) -> Result<Option<usize>, HistoryError> {
     match args {
         [] => Ok(None),
-        [flag, value] if flag == "-m" => value.parse::<usize>().map(Some).map_err(|_| {
-            HistoryError::Invalid(format!(
-                "history count '{value}' must be a non-negative integer"
-            ))
-        }),
+        [flag, value] if flag == "-m" && value.is_empty() => Ok(None),
+        [flag, value] if flag == "-m" => crate::filelog::parse_maximum(value)
+            .map(Some)
+            .map_err(|error| HistoryError::Invalid(error.to_string())),
         _ => Err(HistoryError::Invalid(
             "usage: history [-m <count>]".to_owned(),
         )),
     }
-}
-
-fn chrono_like_iso(millis: i64) -> Option<String> {
-    let seconds = millis.div_euclid(1_000);
-    let milliseconds = millis.rem_euclid(1_000);
-    let days = seconds.div_euclid(86_400);
-    let day_seconds = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days)?;
-    let hour = day_seconds / 3_600;
-    let minute = day_seconds % 3_600 / 60;
-    let second = day_seconds % 60;
-    Some(format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{milliseconds:03}Z"
-    ))
-}
-
-fn civil_from_days(days: i64) -> Option<(i64, i64, i64)> {
-    let days = days.checked_add(719_468)?;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    let year = year + if month <= 2 { 1 } else { 0 };
-    Some((year, month, day))
 }

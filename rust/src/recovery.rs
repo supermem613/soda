@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::git_engine::GitRepository;
+use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::journal::{JournalRecord, JournalStatus};
 use crate::sidecar::{self, WorkspaceState, STATE_VERSION};
 use crate::workspace::default_pending_state;
@@ -70,6 +70,7 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
     let (repository, paths, worktree, _) = workspace_context(repo_root)?;
     let worktree_names = list_worktree_names(&paths)?;
 
+    let sidequests = read_sidequests(repo_root)?;
     let shelves = read_shelves(&paths)?;
     let carry_journals = worktree_names
         .iter()
@@ -79,7 +80,8 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
     let stale_checkouts = read_stale_checkouts(&paths, &worktree_names)?;
     let lock_compromises = read_lock_compromises(&paths)?;
     let unsubmits = read_unsubmits(&paths, &worktree_names)?;
-    let count = shelves.len()
+    let count = sidequests.len()
+        + shelves.len()
         + carry_journals.len()
         + stale_checkouts.len()
         + lock_compromises.len()
@@ -88,7 +90,7 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
     let _ = repository;
     let _ = worktree;
     Ok(json!({
-        "sidequests": [],
+        "sidequests": sidequests,
         "shelves": shelves,
         "carryJournals": carry_journals,
         "staleCheckouts": stale_checkouts,
@@ -96,6 +98,70 @@ fn scan(repo_root: &Path) -> Result<Value, RecoveryError> {
         "unsubmits": unsubmits,
         "count": count,
     }))
+}
+
+fn read_sidequests(repo_root: &Path) -> Result<Vec<Value>, RecoveryError> {
+    let home = crate::config::platform_home_dir()
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+    let registry = crate::sidequest_registry::read_global_sidequests(&home)
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+    let identity = crate::workspace_init::try_repo_identity(repo_root)
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+    let Some(identity) = identity else {
+        return Ok(Vec::new());
+    };
+    let identity = identity.into_inner();
+    registry
+        .sidequests
+        .values()
+        .filter(|entry| {
+            entry
+                .repo_identity
+                .as_deref()
+                .is_some_and(|stored| crate::workspace_init::same_repo_identity(stored, &identity))
+        })
+        .map(|entry| {
+            let stream_tip =
+                match GitRepository::discover(&entry.repo_root).and_then(|repository| {
+                    repository.resolve_reference_oid(&format!("refs/sd/streams/{}", entry.stream))
+                }) {
+                    Ok(tip) => Some(tip.to_string()),
+                    Err(
+                        GitRepositoryError::Discover(error) | GitRepositoryError::Reference(error),
+                    ) if error.code == "NotFound" => None,
+                    Err(error) => {
+                        return Err(RecoveryError::Failed(format!(
+                            "soda: could not inspect sidequest {} stream: {error}",
+                            entry.name
+                        )))
+                    }
+                };
+            let worktree_exists = Path::new(&entry.path)
+                .try_exists()
+                .map_err(|error| failed_read(Path::new(&entry.path), error))?;
+            let issue = if stream_tip.is_none() {
+                Some("missing-stream-ref")
+            } else if worktree_exists {
+                None
+            } else {
+                Some("missing-worktree")
+            };
+            let mut row = json!({
+                "kind": "sidequest",
+                "name": entry.name,
+                "state": entry.state,
+                "path": entry.path,
+                "stream": entry.stream,
+                "streamTip": stream_tip,
+                "worktreeExists": worktree_exists,
+                "issue": issue,
+            });
+            if let Some(merged_commit) = &entry.merged_commit {
+                row["mergedCommit"] = json!(merged_commit);
+            }
+            Ok(row)
+        })
+        .collect()
 }
 
 fn workspace_context(
@@ -348,6 +414,25 @@ fn continue_record(
 fn export_state(repo_root: &Path, output: &Path) -> Result<Value, RecoveryError> {
     let (repository, paths, worktree, worktree_root) = workspace_context(repo_root)?;
     let workspace_root = paths.root().to_path_buf();
+    let main_repo_root = workspace_root.parent().ok_or_else(|| {
+        RecoveryError::Failed("soda: workspace directory has no parent".to_owned())
+    })?;
+    let main_repo_root =
+        std::path::absolute(main_repo_root).map_err(|error| failed_read(main_repo_root, error))?;
+    let home = crate::config::platform_home_dir()
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+    let mut sidequests = crate::sidequest_registry::read_global_sidequests(&home)
+        .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+    let mut scoped = BTreeMap::new();
+    for (name, entry) in sidequests.sidequests {
+        let root = std::path::absolute(&entry.repo_root)
+            .map_err(|error| failed_read(Path::new(&entry.repo_root), error))?;
+        if root == main_repo_root {
+            scoped.insert(name, entry);
+        }
+    }
+    sidequests.sidequests = scoped;
+    let sidequest_count = sidequests.sidequests.len();
     let workspace_entries = workspace_files(&workspace_root)?;
     let worktree_entries = pending_worktree_files(&paths, &worktree, &worktree_root)?;
     let info = repository.info();
@@ -355,15 +440,14 @@ fn export_state(repo_root: &Path, output: &Path) -> Result<Value, RecoveryError>
         "kind": "soda-state-export",
         "version": 1,
         "exportedAt": export_timestamp(),
-        "repoRoot": paths.root().parent().unwrap_or(paths.root()).to_string_lossy(),
+        "repoRoot": main_repo_root,
         "worktree": worktree,
         "head": info.head,
         "ref": info.head_name,
         "workspaceFiles": workspace_entries.len(),
         "worktreeFiles": worktree_entries.len(),
-        "sidequests": 0,
+        "sidequests": sidequest_count,
     });
-    let sidequests = json!({ "version": 2, "sidequests": {} });
 
     let mut entries = Vec::with_capacity(2 + workspace_entries.len() + worktree_entries.len());
     entries.push((
@@ -389,7 +473,7 @@ fn export_state(repo_root: &Path, output: &Path) -> Result<Value, RecoveryError>
     Ok(json!({
         "file": output,
         "workspaceFiles": workspace_entries_count(output, &entries, "workspace/"),
-        "sidequests": 0,
+        "sidequests": sidequest_count,
     }))
 }
 
@@ -547,11 +631,36 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
             worktree_files += 1;
         }
     }
+    let sidequest_count = if let Some(data) = entries.get("sidequests.json") {
+        let text = std::str::from_utf8(data).map_err(|error| {
+            RecoveryError::Failed(format!("soda: invalid sidequests.json: {error}"))
+        })?;
+        let mut imported = crate::sidequest_registry::parse_registry(input, text)
+            .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+        let count = imported.sidequests.len();
+        if count > 0 {
+            let main_repo_root = paths.root().parent().ok_or_else(|| {
+                RecoveryError::Failed("soda: workspace directory has no parent".to_owned())
+            })?;
+            for entry in imported.sidequests.values_mut() {
+                entry.repo_root = main_repo_root.to_string_lossy().into_owned();
+            }
+            let home = crate::config::platform_home_dir()
+                .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+            crate::sidequest_registry::mutate_global_sidequests(&home, |registry| {
+                registry.sidequests.extend(imported.sidequests);
+            })
+            .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+        }
+        count
+    } else {
+        0
+    };
     let _ = worktree;
     Ok(json!({
         "workspaceFiles": workspace_files,
         "worktreeFiles": worktree_files,
-        "sidequests": 0,
+        "sidequests": sidequest_count,
     }))
 }
 

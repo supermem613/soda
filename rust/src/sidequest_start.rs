@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::git_engine::GitRepository;
+use crate::path_policy::resolve_repo_worktree_path;
 use crate::sidequest_registry::{
     mutate_global_sidequests, read_global_sidequests, sidequests_root, SidequestEntry,
 };
@@ -67,6 +68,9 @@ pub fn run(
     let timestamp = timestamp_now()?;
     let repository = GitRepository::discover(repo_root)
         .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
+    let repo_root = repository.info().worktree.as_deref().ok_or_else(|| {
+        SidequestStartError::Repository("sidequest start requires a worktree".to_owned())
+    })?;
     let origin_worktree = worktree_name(&repository)?;
     let origin_stream = read_origin_stream(repo_root, &origin_worktree)?;
 
@@ -84,15 +88,46 @@ pub fn run(
     }
     validate_sparse_paths(repo_root, &options.sparse_paths)?;
 
-    let worktree_path = sidequests_root(home_dir).join(name);
-    if fs::symlink_metadata(&worktree_path).is_ok() {
-        return Err(SidequestStartError::Invalid(format!(
-            "sidequest path already exists: {}",
-            worktree_path.display()
-        )));
+    let chosen_root = options
+        .root
+        .as_deref()
+        .filter(|root| !root.is_empty())
+        .map(|root| resolve_repo_worktree_path(repo_root, Path::new(root)))
+        .unwrap_or_else(|| sidequests_root(home_dir));
+    match fs::metadata(&chosen_root) {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(SidequestStartError::Invalid(format!(
+                "sidequest root is not a directory: {}",
+                chosen_root.display()
+            )))
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(SidequestStartError::Io {
+                path: chosen_root.clone(),
+                detail: error.to_string(),
+            })
+        }
     }
-    fs::create_dir_all(sidequests_root(home_dir)).map_err(|error| SidequestStartError::Io {
-        path: sidequests_root(home_dir),
+    let worktree_path = chosen_root.join(name);
+    match fs::symlink_metadata(&worktree_path) {
+        Ok(_) => {
+            return Err(SidequestStartError::Invalid(format!(
+                "sidequest path already exists: {}",
+                worktree_path.display()
+            )))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(SidequestStartError::Io {
+                path: worktree_path.clone(),
+                detail: error.to_string(),
+            })
+        }
+    }
+    fs::create_dir_all(&chosen_root).map_err(|error| SidequestStartError::Io {
+        path: chosen_root,
         detail: error.to_string(),
     })?;
 
@@ -222,34 +257,43 @@ pub fn run(
         metadata,
     };
     let result_stream = entry.stream.clone();
-    let result_state = entry.state.clone();
+    let result_origin_stream = entry.origin_stream.clone();
     mutate_global_sidequests(home_dir, |registry| {
         registry.sidequests.insert(name.to_owned(), entry);
     })
     .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
 
     // Setup runs only after the registry write. A skipped or failed bootstrap
-    // must not delete the worktree or the registry entry. Package-manager
-    // install is not available because product code cannot launch a child process.
-    let (setup_status, setup_reason) = setup_outcome(&worktree_path, options.setup_mode.as_deref());
-    let _ = mutate_global_sidequests(home_dir, |registry| {
+    // must not delete the worktree or the registry entry.
+    let setup = crate::sidequest_process::run_setup(
+        &worktree_path,
+        options.setup_mode.as_deref(),
+        &options.sparse_paths,
+    );
+    let setup_status = setup.status().to_owned();
+    let setup_reason = setup.reason().to_owned();
+    mutate_global_sidequests(home_dir, |registry| {
         if let Some(entry) = registry.sidequests.get_mut(name) {
             entry.setup = Some(setup_status.clone());
             let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
             metadata.insert("setup.reason".to_owned(), setup_reason.clone());
         }
-    });
+    })
+    .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
 
-    Ok(json!([{
+    let mut response = json!({
         "name": name,
         "path": worktree_path.to_string_lossy(),
         "stream": result_stream,
-        "state": result_state,
-        "baseSha": base_sha,
+        "originStream": result_origin_stream,
         "owner": options.owner,
-        "setup": setup_status,
-        "setupReason": setup_reason,
-    }]))
+        "base": base_sha,
+        "status": "started",
+    });
+    if let Value::Object(fields) = &mut response {
+        fields.extend(setup.response_fields());
+    }
+    Ok(Value::Array(vec![response]))
 }
 
 struct StartOptions {
@@ -259,6 +303,7 @@ struct StartOptions {
     from_stream: Option<String>,
     setup_mode: Option<String>,
     owner: Option<String>,
+    root: Option<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
@@ -273,6 +318,7 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
     let mut from_stream = None;
     let mut setup_mode = None;
     let mut owner = None;
+    let mut root = None;
     let mut index = 2;
     while index < args.len() {
         let option = &args[index];
@@ -311,6 +357,9 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
                     ));
                 }
             }
+            "-r" => {
+                root = Some(value.to_owned());
+            }
             "-s" => {
                 if setup_mode.replace(value.to_owned()).is_some() {
                     return Err(SidequestStartError::Invalid(
@@ -345,29 +394,8 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
         from_stream,
         setup_mode,
         owner,
+        root,
     })
-}
-
-fn setup_outcome(worktree_path: &Path, mode: Option<&str>) -> (String, String) {
-    match mode {
-        Some("off") => ("skipped".to_owned(), "sidequest.setup is off".to_owned()),
-        Some("install") if !worktree_path.join("package.json").is_file() => (
-            "failed".to_owned(),
-            "sidequest.setup=install but no supported Node project was detected".to_owned(),
-        ),
-        Some("install") => (
-            "failed".to_owned(),
-            "dependency bootstrap is not available without a child process".to_owned(),
-        ),
-        _ if !worktree_path.join("package.json").is_file() => (
-            "skipped".to_owned(),
-            "no supported Node project detected".to_owned(),
-        ),
-        _ => (
-            "skipped".to_owned(),
-            "dependency bootstrap is not available without a child process".to_owned(),
-        ),
-    }
 }
 
 fn configure_sparse_worktree(
@@ -662,6 +690,133 @@ mod tests {
         }
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct StartSnapshot {
+        head: Vec<u8>,
+        refs: BTreeMap<String, Option<String>>,
+        index: Option<Vec<u8>>,
+        worktree: BTreeMap<PathBuf, Vec<u8>>,
+        streams: Option<Vec<u8>>,
+        registry: Option<Vec<u8>>,
+    }
+
+    fn optional_bytes(path: &Path) -> Option<Vec<u8>> {
+        match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("read snapshot path {}: {error}", path.display()),
+        }
+    }
+
+    fn collect_worktree_bytes(
+        root: &Path,
+        current: &Path,
+        files: &mut BTreeMap<PathBuf, Vec<u8>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for entry in fs::read_dir(current)? {
+            let entry = entry?;
+            let path = entry.path();
+            let relative = path.strip_prefix(root)?;
+            if relative.components().next()
+                == Some(std::path::Component::Normal(std::ffi::OsStr::new(".git")))
+            {
+                continue;
+            }
+            let file_type = fs::symlink_metadata(&path)?.file_type();
+            if file_type.is_dir() {
+                collect_worktree_bytes(root, &path, files)?;
+            } else if file_type.is_file() {
+                files.insert(relative.to_path_buf(), fs::read(&path)?);
+            } else if file_type.is_symlink() {
+                files.insert(
+                    relative.to_path_buf(),
+                    fs::read_link(&path)?
+                        .to_str()
+                        .ok_or("fixture symlink target is not UTF-8")?
+                        .as_bytes()
+                        .to_vec(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn start_snapshot(fixture: &Fixture) -> Result<StartSnapshot, Box<dyn std::error::Error>> {
+        let repository = Repository::open(&fixture.repo)?;
+        let mut refs = BTreeMap::new();
+        for reference in repository.references()? {
+            let reference = reference?;
+            if let Ok(name) = reference.name() {
+                refs.insert(
+                    name.to_owned(),
+                    reference.target().map(|target| target.to_string()),
+                );
+            }
+        }
+        let mut worktree = BTreeMap::new();
+        collect_worktree_bytes(&fixture.repo, &fixture.repo, &mut worktree)?;
+        let head = fs::read(repository.path().join("HEAD"))?;
+        Ok(StartSnapshot {
+            head,
+            refs,
+            index: optional_bytes(&repository.path().join("index")),
+            worktree,
+            streams: optional_bytes(&fixture.repo.join(".sd").join("streams.json")),
+            registry: optional_bytes(&fixture.home.join(".sd").join("sidequests.json")),
+        })
+    }
+
+    fn assert_started_at_root(
+        fixture: &Fixture,
+        name: &str,
+        result: &Value,
+        expected_root: &Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let expected_path = expected_root.join(name);
+        assert_eq!(
+            PathBuf::from(
+                result[0]["path"]
+                    .as_str()
+                    .ok_or("start response path is not a string")?
+            ),
+            expected_path
+        );
+        let keys = result[0]
+            .as_object()
+            .ok_or("start response record is not an object")?
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            keys,
+            [
+                "base",
+                "bootstrapReason",
+                "bootstrapStatus",
+                "name",
+                "originStream",
+                "owner",
+                "path",
+                "status",
+                "stream",
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(result[0]["originStream"], DEFAULT_STREAM);
+        assert_eq!(result[0]["base"], fixture.head);
+        assert_eq!(result[0]["status"], "started");
+        assert_eq!(result[0]["owner"], Value::Null);
+        assert!(expected_path.is_dir());
+        let registry = read_global_sidequests(&fixture.home)?;
+        let entry = &registry.sidequests[name];
+        assert_eq!(PathBuf::from(&entry.path), expected_path);
+        assert_eq!(entry.origin_stream, DEFAULT_STREAM);
+        assert_eq!(entry.base_sha, fixture.head);
+        assert_eq!(entry.state, "active");
+        Ok(())
+    }
+
     fn args(name: &str) -> Vec<String> {
         vec!["start".to_owned(), name.to_owned()]
     }
@@ -688,6 +843,166 @@ mod tests {
     }
 
     #[test]
+    fn start_explicit_root_preserves_default_and_relative_semantics(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let absolute_fixture = Fixture::new("absolute-root");
+        let absolute_root = absolute_fixture
+            .repo
+            .parent()
+            .ok_or("absolute fixture repository has no parent")?
+            .join("external-sidequests");
+        let mut absolute_args = args("absolute");
+        absolute_args.extend([
+            "-r".to_owned(),
+            absolute_root.to_string_lossy().into_owned(),
+        ]);
+        let absolute_result = run(
+            &absolute_args,
+            &absolute_fixture.repo,
+            &absolute_fixture.home,
+        )?;
+        assert_started_at_root(
+            &absolute_fixture,
+            "absolute",
+            &absolute_result,
+            &absolute_root,
+        )?;
+        assert_eq!(
+            GitRepository::discover(&absolute_fixture.repo)?.info().head,
+            Some(absolute_fixture.head.clone())
+        );
+
+        let relative_fixture = Fixture::new("relative-root");
+        let relative_path = Path::new("..").join("owned-root");
+        let relative_value = relative_path
+            .to_str()
+            .ok_or("relative root path is not UTF-8")?;
+        let relative_root =
+            resolve_repo_worktree_path(&relative_fixture.repo, Path::new(relative_value));
+        let mut relative_args = args("relative");
+        relative_args.extend(["-r".to_owned(), relative_value.to_owned()]);
+        let relative_result = run(
+            &relative_args,
+            &relative_fixture.repo,
+            &relative_fixture.home,
+        )?;
+        assert_started_at_root(
+            &relative_fixture,
+            "relative",
+            &relative_result,
+            &relative_root,
+        )?;
+        assert_eq!(
+            GitRepository::discover(&relative_fixture.repo)?.info().head,
+            Some(relative_fixture.head.clone())
+        );
+
+        let default_fixture = Fixture::new("default-root");
+        let default_root = sidequests_root(&default_fixture.home);
+        let omitted_result = run(
+            &args("omitted-root"),
+            &default_fixture.repo,
+            &default_fixture.home,
+        )?;
+        assert_started_at_root(
+            &default_fixture,
+            "omitted-root",
+            &omitted_result,
+            &default_root,
+        )?;
+
+        let mut empty_args = args("empty-root");
+        empty_args.extend(["-r".to_owned(), String::new()]);
+        let empty_result = run(&empty_args, &default_fixture.repo, &default_fixture.home)?;
+        assert_started_at_root(&default_fixture, "empty-root", &empty_result, &default_root)?;
+
+        let first_root = default_fixture
+            .repo
+            .parent()
+            .ok_or("default fixture repository has no parent")?
+            .join("ignored-root");
+        let last_root = default_fixture
+            .repo
+            .parent()
+            .ok_or("default fixture repository has no parent")?
+            .join("last-root");
+        let mut duplicate_args = args("duplicate-root");
+        duplicate_args.extend([
+            "-r".to_owned(),
+            first_root.to_string_lossy().into_owned(),
+            "-r".to_owned(),
+            last_root.to_string_lossy().into_owned(),
+        ]);
+        let duplicate_result = run(
+            &duplicate_args,
+            &default_fixture.repo,
+            &default_fixture.home,
+        )?;
+        assert_started_at_root(
+            &default_fixture,
+            "duplicate-root",
+            &duplicate_result,
+            &last_root,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn start_root_refusal_preserves_origin_and_registry() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let file_fixture = Fixture::new("file-root-refusal");
+        let file_root = file_fixture
+            .repo
+            .parent()
+            .ok_or("file-root fixture repository has no parent")?
+            .join("not-a-directory");
+        let file_bytes = b"preserve root file\n";
+        fs::write(&file_root, file_bytes)?;
+        let before_file = start_snapshot(&file_fixture)?;
+        let mut file_args = args("file-root-child");
+        file_args.extend(["-r".to_owned(), file_root.to_string_lossy().into_owned()]);
+        let file_error = run(&file_args, &file_fixture.repo, &file_fixture.home)
+            .expect_err("refuse regular-file root");
+        assert!(matches!(file_error, SidequestStartError::Invalid(_)));
+        assert!(file_error
+            .to_string()
+            .contains("sidequest root is not a directory"));
+        assert_eq!(start_snapshot(&file_fixture)?, before_file);
+        assert_eq!(fs::read(&file_root)?, file_bytes);
+
+        let occupied_fixture = Fixture::new("occupied-root-refusal");
+        let occupied_root = occupied_fixture
+            .repo
+            .parent()
+            .ok_or("occupied-root fixture repository has no parent")?
+            .join("occupied-root");
+        let occupied_child = occupied_root.join("occupied-child");
+        fs::create_dir_all(&occupied_child)?;
+        let marker = occupied_child.join("marker");
+        let marker_bytes = b"preserve occupied child\n";
+        fs::write(&marker, marker_bytes)?;
+        let before_occupied = start_snapshot(&occupied_fixture)?;
+        let mut occupied_args = args("occupied-child");
+        occupied_args.extend([
+            "-r".to_owned(),
+            occupied_root.to_string_lossy().into_owned(),
+        ]);
+        let occupied_error = run(
+            &occupied_args,
+            &occupied_fixture.repo,
+            &occupied_fixture.home,
+        )
+        .expect_err("refuse occupied child path");
+        assert!(matches!(occupied_error, SidequestStartError::Invalid(_)));
+        assert!(occupied_error
+            .to_string()
+            .contains("sidequest path already exists"));
+        assert_eq!(start_snapshot(&occupied_fixture)?, before_occupied);
+        assert_eq!(fs::read(&marker)?, marker_bytes);
+        Ok(())
+    }
+
+    #[test]
     fn start_creates_detached_worktree_registry_entry_and_preserves_head() {
         let fixture = Fixture::new("success");
         let before = GitRepository::discover(&fixture.repo)
@@ -705,8 +1020,8 @@ mod tests {
         assert_eq!(before, after);
         assert_eq!(result[0]["name"], "alpha");
         assert_eq!(result[0]["stream"], "alpha");
-        assert_eq!(result[0]["state"], "active");
-        assert_eq!(result[0]["baseSha"], fixture.head);
+        assert_eq!(result[0]["status"], "started");
+        assert_eq!(result[0]["base"], fixture.head);
         assert!(fixture
             .home
             .join(".sd")
@@ -889,7 +1204,7 @@ mod tests {
 
         assert_eq!(before, after);
         assert_eq!(result[0]["stream"], "review");
-        assert_eq!(result[0]["state"], "published");
+        assert_eq!(result[0]["status"], "started");
         let registry = read_global_sidequests(&fixture.home).expect("registry");
         let entry = &registry.sidequests["published"];
         assert_eq!(entry.stream, "review");
@@ -909,7 +1224,7 @@ mod tests {
 
         let result = run(&start_args, &fixture.repo, &fixture.home).expect("start");
 
-        assert_eq!(result[0]["setup"], "failed");
+        assert_eq!(result[0]["bootstrapStatus"], "failed");
         let entry = &read_global_sidequests(&fixture.home)
             .expect("registry")
             .sidequests["setup"];

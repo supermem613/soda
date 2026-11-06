@@ -92,6 +92,70 @@ Git hooks. Restoration retains the configured managed path. Guard hooks report
 an error before the guarded operation; lifecycle hooks report the error in the
 hook result.
 
+An existing managed installation with missing original provenance cannot generally be safely repaired by recapturing the current `core.hooksPath`, which may name a managed dispatcher rather than the original user policy. `sd hooks status` and normal installation refuse this state except for the narrow legacy reuse case below. `sd doctor` reports it without changing hooks or Git config, and identifies the affected worktrees.
+
+An exact, enabled legacy guard set with no prior-hook pointer can be reused without inventing provenance. Reuse may be local or from a verified owner in the same Git worktree set, and does not change `core.hooksPath`. Original default user hooks remain in the common Git directory. This healthy reuse is not repair and does not prove historical provenance. Compatibility accepts only the three required regular guards and an optional regular `.lock`. A linked worktree's local guard directory may be absent, empty, contain only its lease sentinel, or contain the complete healthy set. Unknown entries, damaged or partial guards, disabled markers, redirected paths, prior-hook pointers, invalid metadata, and unknown or foreign owners block this compatibility path. Inherited protection can be healthy and protected while `isManaged` is false.
+
+When strict provenance recovery is required, restore the intact original provenance if it is available. Otherwise, explicitly select a new user-hook baseline with the doctor recovery below. Do not disable hooks, edit restoration tokens, guess the original directory, or delete `.sd`.
+
+## Explicit fresh-baseline recovery
+
+For missing or invalid provenance, or a cycle between managed prior-hook paths:
+
+```text
+sd doctor
+sd doctor fix -p "<existing-user-hook-directory>" -o "<new-external-backup.zip>"
+```
+
+Both options require `fix` and must be used together. This invocation repairs
+hooks only. Plain `sd doctor fix` retains its normal conservative health repairs.
+The selected directory is a new baseline, not a claim about the original policy.
+The new authenticated record uses scope `doctor-fresh-baseline-recovery`.
+Restoring original provenance and authenticated `sd hooks rebind` remain separate.
+
+Doctor discovers the shared Git workspace and all linked worktrees before repair.
+Recovery acquires the affected shared pending-state and managed-hook leases in
+stable order. It refuses a busy lease, an inaccessible worktree, unsafe files,
+a managed dispatcher or copied managed guards as the baseline, and a backup
+inside any affected repository, Git metadata, or the selected user-hook directory.
+The backup parent must exist. An existing output file is never overwritten.
+Developer-disabled hooks require the normal explicit enable operation first.
+Enabled worktree-specific hook overrides or configuration includes are refused
+before backup or hook mutation. Recovery preserves that separate policy rather
+than reporting shared hooks as protection for a worktree that overrides them.
+
+The external ZIP includes `manifest.json`, the shared workspace, local hook
+metadata and pointers, pending payloads, uncommitted source files, selected user
+hooks, Git config and index files, HEADs, refs, stream bindings, named changelists,
+deleted-file state, file permissions, and SHA256 hashes. Payloads are streamed.
+Doctor flushes the archive, reads back the full manifest and all payload hashes,
+then rechecks the source and worktree inventory before it changes hooks or config.
+Missing declared pending payloads cause refusal rather than an incomplete backup.
+The inventory covers all discovered worktrees, including those not yet adopted
+by Soda. Only affected roots receive hook repairs. On Unix, doctor also
+flushes the backup parent directory before mutation.
+
+Repair recreates the three managed guards and points each repaired provenance
+record at the selected user policy. It preserves pending work, source files,
+user-hook contents, index state, HEADs, refs, and bindings. It verifies the repaired
+guards, prior-hook resolution, and preserved inventory. It does not run user
+hooks, commit, push, install Soda, or release anything.
+
+The normal JSON `data` array contains a `git-interlock` fix record with
+`action: "repaired"`, `baseline`, `backup`, `worktrees[].repoRoot`,
+`protected: true`, and `verified: true` only after these checks pass.
+Failure returns exit 1 with an issue record and the retained backup path if one
+was created. Inspect its `detail` and affected roots before retrying. A retry
+must use a new external output file. A failure after hook writes can leave a
+partial repair; it does not discard the backup or undo pending work.
+
+Shared Git config selects one managed dispatcher at a time. After this recovery,
+another affected worktree can report `healthy` and `protected` while
+`isManaged` is false: doctor authenticates matching fresh baselines, pointers,
+enabled guards, and shared-workspace ownership. Normal context adoption retains
+the selected user policy and cannot capture that repaired dispatcher as user
+hooks. Ordinary native and legacy provenance retains its original semantics.
+
 ## Explicit recovery after a checkout copy
 
 Normal commands reject provenance bound to another repository, even when its
@@ -120,7 +184,7 @@ inspect the explicit error and retained backup before any further recovery.
 
 ## Doctor and unprotected state
 
-`sd doctor` checks the live Git config against the managed hooks and the repo workspace.
+`sd doctor` checks the live Git config, managed provenance, and prior-hook graph across the shared workspace without changing them.
 
 - A stolen `core.hooksPath` (`user-owned-hooks-path`) is contention. Doctor names auto-reconcile on the next sd command. Hint text: soda restores core.hooksPath on the next sd command.
 - Missing or stale managed hook files still use `sd doctor fix`.

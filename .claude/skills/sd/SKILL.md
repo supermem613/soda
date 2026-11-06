@@ -6,6 +6,8 @@ description: |
 
 # sd — drive version control through soda, not git
 
+Resolve `<skill-base>` from this skill's reported base directory. All paths that use it are relative to that installed copy, not the repository working directory.
+
 In a soda-managed repo the day-to-day version-control loop runs through **`sd`**. It wraps
 git, adds changelists (a multi-level git stage), a divergence-unioning
 `sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
@@ -21,14 +23,6 @@ missing managed hook files. `sd uninit` is the clean public off-ramp: it restore
 the prior hooks path when the live generation still matches, otherwise retains
 the current path, and removes the repo `.sd/` workspace so the checkout returns
 to plain Git.
-
-If copied hook provenance names another repository, normal commands reject it.
-Use `sd hooks rebind -o <external-backup-file>` only after checking the recorded
-repository and prior hooks. It requires authenticated native or legacy metadata,
-healthy enabled current managed hooks, and a consistent prior pointer. It saves
-exact original bytes to a new file outside both repositories and Git metadata
-before rebinding. It preserves hook protection and the configured prior-hook
-location. Do not disable hooks or edit restoration tokens to get past admission.
 
 The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
 `sd init`, `sd clone`, and `sd connect` (or `sd doctor fix`), which all route
@@ -47,7 +41,7 @@ A skill that runs in many repos cannot assume soda. Outside an adopted repo only
 `sd status` works; every other verb exits 1. Instead of probing by hand, run:
 
 ```
-soda-vcs-mode [--cwd <path>]
+node "<skill-base>\scripts\vcs-mode.mjs" [--cwd <path>]
 ```
 
 It prints JSON with `mode` (`soda` or `git`), the repo facts from `sd status`
@@ -66,10 +60,9 @@ Soda has no staging step: changed files are already opened into a changelist, so
 `git credential fill` is authentication, not version control, and has no `sd`
 equivalent; skills keep it as git in both modes.
 
-Install the Rust-native resolver from the Soda workspace with
-`cargo install --path xtask --locked --bin soda-vcs-mode`. Run its tests with
-`cargo test --package xtask`. Use `--sd <native-sd>` to select an explicit
-native binary instead of the workspace release or debug binary.
+`scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
+through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
+directory.
 
 ## Review control plane (`sd review`)
 
@@ -124,7 +117,7 @@ Navigate the live UI (no hang):
    The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
    for UI apply in the agent turn.
 
-When the user says **drain**, invoke skill `sd-review-drain` (`.claude/skills/sd-review-drain` and `.github/skills/sd-review-drain`). That skill is the short trigger. Do not require a long pasted prompt.
+When the user says **drain**, invoke skill `sd-review-drain` (the sibling installed `sd-review-drain` skill). That skill is the short trigger. Do not require a long pasted prompt.
 
 Thread drain (pull loop):
 
@@ -191,6 +184,11 @@ submit that slice first. Otherwise move every file in the verified slice into a
 named changelist with `sd assign -c <cl> ...`, or pack it with `sd pack <cl> -o
 <file>.dpk` when it needs to be portable. New investigation or repair work then
 starts in a separate changelist.
+
+Before sealing verification scope, inspect named-changelist diffs and shared-file
+hunk owners. Move default-owned shared-file hunks into their actual slices
+without changing file bytes. Never assign a whole shared file when that would
+absorb another slice.
 
 This is mandatory after a phase-level verification, before a swarm replan, and
 before trying a speculative fix that might need to be abandoned. Do not keep
@@ -311,9 +309,9 @@ For sidequest discovery and review, use the built-in sidequest workflow:
 - Finish runs from the origin worktree or from inside the sidequest; batch a whole repo with
   `sd sidequest finish -a` or `sd sidequest finish -o <id>` (co-based entries are
   auto-refreshed; a conflicting refresh yields a `needs-refresh` receipt and the batch continues).
-- Run `cargo xtask ci` manually before a native sidequest fold. The native core cannot
-  launch configured finish-check processes and blocks a required process. `--force`
-  records a bypass, not a passing check. See [Sidequest finish workflow](references/sidequest/finish.md).
+- Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
+  the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
+  records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).
 - When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
   created for that sidequest. Never claim a sidequest is finished from an in-flight
   Atrium operation, a submitted sidequest commit, or a clean `sd status` alone. First inspect
@@ -338,6 +336,20 @@ commits.
 | Unpack / apply a snapshot | `sd apply -f <step.dpk>` |
 | Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
 | Back up / ship a step to another machine | copy the `.dpk`, then `sd apply` it there |
+
+Reverting a pending addition keeps its file bytes and cancels its recorded ownership.
+Automatic discovery remains enabled, so retained files can appear again as
+additions in `default`. The `sd status` and `sd opened` lists reflect actual
+current changes, not stale saved records. In a rewind, `sd revert -a` leaves a
+file added after the target pack on disk, and `sd apply -f` only writes paths
+from the pack. To explicitly delete a retained untracked file, preview with
+`sd clean -n`, then run `sd clean`; it writes a recovery archive before removing
+untracked files.
+
+`sd shelf save` writes a shelf archive before it clears selected work, including
+added files. This differs from `sd revert`, which keeps additions on disk.
+If selected files no longer match the archive, cleanup stops and preserves the
+archive and current work.
 
 ## Stacked changes — one changelist per step
 

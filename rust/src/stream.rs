@@ -564,22 +564,14 @@ pub fn record_published(
     entry.remote_branch = Some(branch.to_owned());
     entry.extra.insert("lastPushedTip".to_owned(), json!(tip));
 
-    let source_ref = if name == DEFAULT_STREAM {
-        context
-            .repository
-            .info()
-            .head_name
-            .clone()
-            .unwrap_or_else(|| format!("refs/heads/{branch}"))
-    } else {
-        format!("{STREAM_REF_PREFIX}{name}")
-    };
+    let source_ref = review_ref(branch);
     let existing_pr = entry
         .extra
         .get("pr")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let has_existing_target = existing_pr.get("targetRef").is_some_and(Value::is_string);
     let target_ref = explicit_target
         .map(review_ref)
         .or_else(|| {
@@ -598,16 +590,19 @@ pub fn record_published(
         pr.insert("sourceRef".to_owned(), json!(source_ref));
         if let Some(target_ref) = target_ref {
             pr.insert("targetRef".to_owned(), json!(target_ref));
-            pr.insert(
-                "targetSource".to_owned(),
-                json!(if explicit_target.is_some() {
-                    "explicit"
-                } else {
-                    "repo-default"
-                }),
-            );
+            if explicit_target.is_some() {
+                pr.insert("targetSource".to_owned(), json!("explicit"));
+            } else if !has_existing_target {
+                pr.insert("targetSource".to_owned(), json!("repo-default"));
+            }
         }
         pr.insert("lastSeenRemoteTip".to_owned(), json!(tip));
+        let now = crate::review_sessions::current_timestamp()
+            .map_err(|error| StreamError::Failed(error.to_string()))?;
+        if pr.get("boundAt").is_none_or(Value::is_null) {
+            pr.insert("boundAt".to_owned(), json!(now));
+        }
+        pr.insert("updatedAt".to_owned(), json!(now));
         entry.extra.insert("pr".to_owned(), Value::Object(pr));
     }
     write_state(&loaded)

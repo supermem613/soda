@@ -89,7 +89,7 @@ impl Fixture {
         )
         .expect("start public native sidequest with bootstrap disabled");
         assert_eq!(started[0]["stream"], NAME);
-        assert_eq!(started[0]["setup"], "skipped");
+        assert_eq!(started[0]["bootstrapStatus"], "skipped");
         let child = PathBuf::from(started[0]["path"].as_str().expect("created child path"));
         // The recorded incident passes its guard hook before submit refuses.
         // Keep that premise separate from linked-worktree hook admission.

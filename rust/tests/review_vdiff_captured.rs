@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 use soda_rs::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
 use uuid::Uuid;
 
+const RETIREMENT_ERROR: &str = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
+const OUTPUT_SENTINEL: &[u8] = b"existing static output sentinel";
+
 fn captured_diff() -> Value {
     // Windows process arguments are limited to 32,767 UTF-16 code units. This
     // record proves the capture body is not transported on the command line.
@@ -231,54 +234,53 @@ fn default_vdiff_requires_a_workspace_before_opening_a_browser() {
 }
 
 #[test]
-fn vdiff_dpk_writes_static_html_without_a_repository() {
-    let root = std::env::temp_dir().join(format!("soda-vdiff-dpk-html-{}", Uuid::new_v4()));
+fn vdiff_static_export_dpk_is_retired() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-dpk-retired-{}", Uuid::new_v4()));
     let output = root.join("review.html");
-    {
-        fs::create_dir_all(&root).expect("create offline DPK fixture");
-        let archive = DpkManifest::new(
-            "soda",
-            "review",
-            "client",
-            1_757_000_000,
-            vec!["offline review".to_owned()],
-            vec![DpkRecord::new(
-                1,
-                DpkAction::Edit,
-                DpkFileType::Text,
-                "//depot/tracked.txt",
-                1,
-                "tracked.txt",
-                Some(b"before\n".to_vec()),
-                Some(b"after\n".to_vec()),
-                None,
-            )],
-        );
-        dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
+    fs::create_dir_all(&root).expect("create offline DPK fixture");
+    let archive = DpkManifest::new(
+        "soda",
+        "review",
+        "client",
+        1_757_000_000,
+        vec!["offline review".to_owned()],
+        vec![DpkRecord::new(
+            1,
+            DpkAction::Edit,
+            DpkFileType::Text,
+            "//depot/tracked.txt",
+            1,
+            "tracked.txt",
+            Some(b"before\n".to_vec()),
+            Some(b"after\n".to_vec()),
+            None,
+        )],
+    );
+    dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
+    fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
 
-        let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "review.dpk", "-o", "review.html"])
-            .current_dir(&root)
-            .output()
-            .expect("write offline DPK HTML");
-        assert!(
-            run.status.success(),
-            "offline DPK HTML failed: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let html = fs::read_to_string(&output).expect("read offline DPK HTML");
-        assert!(html.starts_with("<!doctype html>"));
-        assert!(html.contains("tracked.txt"));
-        assert!(html.contains("+after"));
-    };
-    fs::remove_dir_all(root).expect("remove offline DPK fixture");
+    let run = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "review.dpk", "-o", "review.html"])
+        .current_dir(&root)
+        .output()
+        .expect("run DPK static-export refusal");
+    let preserved_output = fs::read(&output).ok();
+    fs::remove_dir_all(&root).expect("remove offline DPK fixture");
+
+    assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+    assert_eq!(run.status.code(), Some(1));
+    let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
+    assert_eq!(envelope["command"], "vdiff");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"], RETIREMENT_ERROR);
 }
 
 #[test]
-fn vdiff_captured_file_writes_self_contained_review_html() {
-    let id = Uuid::new_v4();
-    let input = std::env::temp_dir().join(format!("soda-vdiff-{id}.json"));
-    let output = std::env::temp_dir().join(format!("soda-vdiff-{id}.html"));
+fn vdiff_static_export_captured_file_is_retired() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-captured-retired-{}", Uuid::new_v4()));
+    let input = root.join("diff.json");
+    let output = root.join("review.html");
+    fs::create_dir_all(&root).expect("create captured file fixture");
     {
         fs::write(
             &input,
@@ -323,52 +325,38 @@ fn vdiff_captured_file_writes_self_contained_review_html() {
             .to_string(),
         )
         .expect("write captured diff");
+        fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
         let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args([
-                "vdiff",
-                "-p",
-                input.to_str().expect("UTF-8 input path"),
-                "-o",
-                output.to_str().expect("UTF-8 output path"),
-            ])
+            .args(["vdiff", "-p", "diff.json", "-o", "review.html"])
+            .current_dir(&root)
             .output()
-            .expect("run offline visual review");
-        assert!(
-            run.status.success(),
-            "visual review failed: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let html = fs::read_to_string(&output).expect("read HTML artifact");
-        assert!(html.starts_with("<!doctype html>"));
-        assert!(html.contains("first.txt"));
-        assert!(html.contains("second.txt"));
-        assert!(html.contains(r#""diff":"@@ -1,0 +1,1 @@\n+second""#));
-        assert!(html.contains("conflict.txt"));
-        assert!(html.contains("\"currentName\":\"main\""));
-        assert!(html.contains("\"other\":\"theirs\\n\""));
-        assert!(html.contains("Content-Security-Policy"));
-    };
-    fs::remove_file(&input).expect("remove captured fixture");
-    if output.exists() {
-        fs::remove_file(&output).expect("remove HTML artifact");
+            .expect("run captured-file static-export refusal");
+        let preserved_output = fs::read(&output).ok();
+        fs::remove_dir_all(&root).expect("remove captured file fixture");
+
+        assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+        assert_eq!(run.status.code(), Some(1));
+        let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
+        assert_eq!(envelope["command"], "vdiff");
+        assert_eq!(envelope["ok"], false);
+        assert_eq!(envelope["error"], RETIREMENT_ERROR);
     }
 }
 
 #[test]
-fn vdiff_captured_stdin_writes_empty_review_html() {
-    let output = std::env::temp_dir().join(format!("soda-vdiff-{}.html", Uuid::new_v4()));
+fn vdiff_static_export_captured_stdin_is_retired() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-stdin-retired-{}", Uuid::new_v4()));
+    let output = root.join("review.html");
+    fs::create_dir_all(&root).expect("create captured stdin fixture");
+    fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
     {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args([
-                "vdiff",
-                "-i",
-                "-o",
-                output.to_str().expect("UTF-8 output path"),
-            ])
+            .args(["vdiff", "-i", "-o", "review.html"])
+            .current_dir(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("start stdin visual review");
+            .expect("start captured-stdin static-export refusal");
         child
             .stdin
             .take()
@@ -381,22 +369,98 @@ fn vdiff_captured_stdin_writes_empty_review_html() {
             .expect("write captured diff");
         let run = child
             .wait_with_output()
-            .expect("finish stdin visual review");
-        assert!(
-            run.status.success(),
-            "stdin visual review failed: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let envelope: serde_json::Value =
-            serde_json::from_slice(&run.stdout).expect("parse success envelope");
+            .expect("finish captured-stdin static-export refusal");
+        let preserved_output = fs::read(&output).ok();
+        fs::remove_dir_all(&root).expect("remove captured stdin fixture");
+
+        assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+        assert_eq!(run.status.code(), Some(1));
+        let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
         assert_eq!(envelope["command"], "vdiff");
-        assert_eq!(envelope["data"][0]["recordCount"], 1);
-        let html = fs::read_to_string(&output).expect("read empty HTML artifact");
-        assert!(html.contains("No changed files"));
+        assert_eq!(envelope["ok"], false);
+        assert_eq!(envelope["error"], RETIREMENT_ERROR);
     };
-    if output.exists() {
-        fs::remove_file(&output).expect("remove HTML artifact");
+}
+
+#[test]
+fn vdiff_static_export_refusal_precedes_stdin() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-refusal-stdin-{}", Uuid::new_v4()));
+    let output = root.join("review.html");
+    fs::create_dir_all(&root).expect("create early-refusal fixture");
+    fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "-i", "-o", "review.html"])
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start early-refusal probe");
+    let child_stdin = child.stdin.take();
+
+    // Public CLI startup probe on this checkout: 46 ms; allow a five-second watchdog.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut status_while_stdin_open = None;
+    let mut poll_error = None;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                status_while_stdin_open = Some(status);
+                break;
+            }
+            Ok(None) => std::thread::yield_now(),
+            Err(error) => {
+                poll_error = Some(error.to_string());
+                break;
+            }
+        }
     }
+    let timed_out = status_while_stdin_open.is_none() && poll_error.is_none();
+    let stdin_was_open_at_completion = status_while_stdin_open.is_some() && child_stdin.is_some();
+
+    let teardown = if timed_out || poll_error.is_some() {
+        let kill = child.kill();
+        let wait = child.wait();
+        drop(child_stdin);
+        Some((kill, wait))
+    } else {
+        drop(child_stdin);
+        None
+    };
+    let run_result = child.wait_with_output();
+    let preserved_output = fs::read(&output).ok();
+    let cleanup_result = fs::remove_dir_all(&root);
+
+    assert!(
+        cleanup_result.is_ok(),
+        "remove early-refusal fixture: {cleanup_result:?}"
+    );
+    if let Some((kill, wait)) = teardown {
+        assert!(kill.is_ok(), "kill early-refusal child: {kill:?}");
+        assert!(wait.is_ok(), "wait for early-refusal child: {wait:?}");
+    }
+    assert!(
+        poll_error.is_none(),
+        "poll early-refusal child: {}",
+        poll_error.unwrap_or_default()
+    );
+    assert!(
+        !timed_out,
+        "G11_RETIREMENT_EARLY_REFUSAL: child did not refuse static export while stdin remained open"
+    );
+
+    assert!(
+        stdin_was_open_at_completion,
+        "stdin must remain open when refusal completes"
+    );
+    assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+    let run = run_result.expect("collect early-refusal output");
+    assert_eq!(run.status.code(), Some(1));
+    let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
+    assert_eq!(envelope["command"], "vdiff");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"], RETIREMENT_ERROR);
 }
 
 #[test]

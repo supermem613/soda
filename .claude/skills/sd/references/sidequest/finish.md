@@ -67,11 +67,11 @@ touches the origin. It is tri-state:
 | --- | --- |
 | unset / `off` | No gate (default). |
 | `auto` | Run the detected package-manager test script; skip loudly if there is no real test script. |
-| any other value | Configure an explicit command, split on whitespace (for example `cargo xtask ci`). |
+| any other value | Run it as an explicit command, split on whitespace (for example `npm run ci`). |
 
 ```text
 sd config set sidequest.finishCheck auto
-sd config set sidequest.finishCheck "cargo xtask ci"
+sd config set sidequest.finishCheck "npm run ci"
 sd config unset sidequest.finishCheck
 ```
 
@@ -89,12 +89,22 @@ sd config unset sidequest.finishCheck
   complete only after the finish command returns a successful terminal result
   and `sd sidequest list` confirms the sidequest is no longer `active`.
 
-### Native check boundary
+### Performance gate (opt-in)
 
-The Rust core cannot launch finish-check processes. A required process blocks
-finish with an error. Run `cargo xtask ci` manually and record its result before
-the fold. An explicit `-f` bypass is audited and does not prove that a check
-passed. The historical TypeScript performance runner is not shipped here.
+```text
+sd config set sidequest.finishCheck "npm run perf-gate"
+```
+
+This gate compares the sidequest candidate to its origin tip on the
+same machine in one execution window. It provisions and cleans a temporary
+baseline worktree, builds each side once, interleaves measurements, uses one
+warmup and three timed runs per side at concurrency 8, compares the
+minimum elapsed time, and blocks when the candidate is slower than 1.05x
+baseline. Finish gives this check a 30-minute timeout instead of the normal
+10-minute check timeout. No timing baseline is stored. CLI-only overrides are
+`--base <ref>`, `--tolerance <ratio>`, `--warmups <count>`, `--runs <count>`,
+and `--concurrency <count>`. Normal sidequest finish flows auto-resolve the
+origin tip for the baseline.
 
 ## Standard path
 
