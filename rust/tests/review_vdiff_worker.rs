@@ -372,31 +372,72 @@ fn source_selector_dpk_is_offline_and_read_only() {
         );
         dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
 
-        let launch = launch_no_window(&root, &["review.dpk"]);
-        let (url, query) = launch_url(&launch);
-        let (status, _, body) = request(url, "GET", &format!("/data?{query}"));
-        assert_eq!(status, 200, "DPK source data: {body}");
-        let data: Value = serde_json::from_str(&body).expect("DPK source data");
-        assert!(data["data"].as_array().unwrap().iter().any(|record| {
-            record["kind"] == "meta"
+        if cfg!(windows) {
+            // Captured DPK is the native read-only viewer, not a viewerless
+            // browser worker. Its source and immutable archive remain covered.
+            let before = fs::read(root.join("review.dpk")).expect("original archive");
+            let output = Command::new(env!("CARGO_BIN_EXE_sd"))
+                .args(["vdiff", "review.dpk", "-w"])
+                .current_dir(&root)
+                .output()
+                .expect("native viewerless DPK refusal");
+            assert_eq!(output.status.code(), Some(1));
+            let rejected: Value =
+                serde_json::from_slice(&output.stdout).expect("structured refusal");
+            assert_eq!(rejected["ok"], false);
+            assert_eq!(
+                rejected["error"],
+                "soda: captured native vdiff does not support viewerless -w."
+            );
+            let source = soda_rs::review_captured::resolve_offline_review_source(
+                "vdiff",
+                Some("review.dpk"),
+                &soda_rs::review_source::ReviewSourceOptions::default(),
+                None,
+                &root,
+            )
+            .expect("native offline DPK source")
+            .expect("resolved source");
+            assert!(source.records.iter().any(|record| record["kind"] == "meta"
                 && record["sourceKind"] == "dpk"
                 && record["sourceId"] == "review.dpk"
-                && record["readOnly"] == true
-        }));
-        assert_eq!(data["watching"], false);
-        let (status, _, body) = request(url, "GET", &format!("/threads?{query}"));
-        assert_eq!(status, 409, "offline DPK threads: {body}");
-        assert!(body.contains("initialized Soda workspace"));
-
-        let action = serde_json::json!({
-            "action": "assign",
-            "cl": "must-not-apply",
-            "files": ["tracked.txt"]
-        });
-        let (status, response) = post_action(url, &format!("/action?{query}"), &action);
-        assert_ne!(status, 200, "DPK source mutated: {response}");
-        assert!(response.contains("read-only"), "DPK authority: {response}");
-        shutdown_worker(url, query);
+                && record["readOnly"] == true));
+            let file = source
+                .records
+                .iter()
+                .find(|record| record["kind"] == "file")
+                .expect("captured file");
+            assert_eq!(file["oldContent"], "before\n");
+            assert_eq!(file["newContent"], "after\n");
+            assert_eq!(
+                fs::read(root.join("review.dpk")).expect("unchanged archive"),
+                before
+            );
+            assert!(
+                !root.join(".sd").exists(),
+                "offline source must not invent a workspace/session"
+            );
+            fs::remove_dir_all(&root).expect("remove native offline DPK fixture");
+            return;
+        }
+        let before = fs::read(root.join("review.dpk")).expect("original archive");
+        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
+            .args(["vdiff", "review.dpk", "-w"])
+            .current_dir(&root)
+            .output()
+            .expect("unsupported native DPK refusal");
+        assert_eq!(output.status.code(), Some(1));
+        let rejected: Value = serde_json::from_slice(&output.stdout).expect("structured refusal");
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(rejected["error"], "soda: captured native vdiff is unsupported on this platform until a native port is available. Windows is required.");
+        assert_eq!(
+            fs::read(root.join("review.dpk")).expect("retained archive"),
+            before
+        );
+        assert!(
+            !root.join(".sd").exists(),
+            "unsupported viewer cannot invent a workspace/session"
+        );
     };
     remove_dir_after_worker_shutdown(&root);
 }

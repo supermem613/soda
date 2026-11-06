@@ -86,7 +86,12 @@ pub fn resolve_offline_review_source(
     }
 
     let dpk_path = resolve_filesystem_artifact_path(working_dir, Path::new(target));
-    let rendered = dpk_diff::render(&dpk_path, working_dir).map_err(ReviewCapturedError::Dpk)?;
+    let rendered = if cfg!(windows) && command_name == "vdiff" {
+        dpk_diff::render_with_full_text(&dpk_path, working_dir)
+    } else {
+        dpk_diff::render(&dpk_path, working_dir)
+    }
+    .map_err(ReviewCapturedError::Dpk)?;
     let mut records = match rendered {
         Value::Array(records) => records,
         _ => {

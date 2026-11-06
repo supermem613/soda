@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use crate::conflicts::read_carried_conflicts;
 use crate::diff::chunk_record;
 use crate::dpk_diff;
-use crate::git_engine::{rel_repo_path, GitDiffEntry, GitRepository};
+use crate::git_engine::{rel_repo_path, GitDiffEntry, GitRepository, GitRepositoryError};
 use crate::resolution_cache::decode_base64;
 use crate::review_conflict_chunks::{chunks_of, ConflictChunk};
 use crate::review_records::VdiffRecord;
@@ -116,6 +116,20 @@ pub fn create_vdiff_providers(options: ReviewProviderOptions) -> ReviewProviders
 }
 
 impl ReviewProviders {
+    pub fn repo_root(&self) -> &Path {
+        &self.options.repo_root
+    }
+
+    pub fn workspace_dir(&self) -> &Path {
+        &self.options.workspace_dir
+    }
+
+    pub fn git_dirs(&self) -> Result<(PathBuf, PathBuf), ReviewProviderError> {
+        let repository = self.repository()?;
+        let info = repository.info();
+        Ok((info.git_dir.clone(), info.common_git_dir.clone()))
+    }
+
     pub fn get_bundle(&self) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
         let mut records = if self.source_is_dpk() {
             self.dpk_records()?
@@ -251,9 +265,13 @@ impl ReviewProviders {
             return Ok(None);
         }
         let repository = self.repository()?;
-        let commits = repository
-            .list_commits(None, self.options.history_depth)
-            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        let commits = match repository.list_commits(None, self.options.history_depth) {
+            Ok(commits) => commits,
+            Err(GitRepositoryError::Reference(details)) if details.code == "UnbornHead" => {
+                return Ok(Some(Vec::new()));
+            }
+            Err(error) => return Err(ReviewProviderError::Failed(error.to_string())),
+        };
         Ok(Some(
             commits
                 .into_iter()
@@ -265,6 +283,91 @@ impl ReviewProviders {
                 })
                 .collect(),
         ))
+    }
+
+    pub fn native_blame(
+        &self,
+        path: &str,
+        changelist: &str,
+        history_oid: Option<&str>,
+        old: bool,
+        content: &str,
+    ) -> Result<Vec<BlameRecord>, ReviewProviderError> {
+        if self.source_is_dpk() {
+            return Err(ReviewProviderError::Invalid(
+                "soda: offline DPK has no repository attribution.".to_owned(),
+            ));
+        }
+        if content.is_empty() {
+            return Ok(Vec::new());
+        }
+        let repository = self.repository()?;
+        let failure = |error: GitRepositoryError| ReviewProviderError::Failed(error.to_string());
+        let mut revision = match history_oid {
+            Some(oid) => Some(repository.resolve_commitish(oid).map_err(failure)?),
+            None => self.blame_revision(&repository, changelist)?,
+        };
+        if self.options.active_diff_options.stream.is_some() {
+            let stream = self.stream_name()?;
+            let tip = if stream == "default" {
+                repository.head_commit().map_err(failure)?
+            } else {
+                repository
+                    .resolve_commitish(&stream)
+                    .or_else(|_| repository.resolve_commitish(&format!("refs/sd/streams/{stream}")))
+                    .or_else(|_| repository.resolve_commitish(&format!("refs/heads/{stream}")))
+                    .map_err(failure)?
+            };
+            revision = if old {
+                self.stream_base(&repository, &stream, tip)?
+            } else {
+                Some(tip)
+            };
+        } else if old {
+            if let Some(commit) = revision {
+                revision = repository
+                    .commit_parents(commit)
+                    .map_err(failure)?
+                    .first()
+                    .copied();
+                if revision.is_none() {
+                    return Err(ReviewProviderError::Invalid(
+                        "soda: root commit has no old-side attribution.".to_owned(),
+                    ));
+                }
+            }
+        }
+        let path = self.repository_relative(path)?;
+        if old && revision.is_none() && self.options.active_diff_options.stream.is_none() {
+            let head = repository.head_commit().map_err(failure)?;
+            let base = repository
+                .lookup_blob_at(head, Path::new(&path))
+                .map_err(failure)?
+                .map(|oid| repository.read_blob(oid).map_err(failure))
+                .transpose()?;
+            if base.as_deref() != Some(content.as_bytes()) {
+                return Err(ReviewProviderError::Invalid(
+                    "soda: opened base attribution is unavailable because its committed provenance does not match HEAD.".to_owned(),
+                ));
+            }
+            revision = Some(head);
+        }
+        repository
+            .blame_buffer(Path::new(&path), revision, content.as_bytes())
+            .map_err(failure)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| BlameRecord {
+                        line: entry.line,
+                        sha: entry.commit.to_string(),
+                        author: entry.author.name,
+                        email: entry.author.email,
+                        date: iso_date(entry.author.timestamp_seconds),
+                        summary: entry.summary,
+                    })
+                    .collect()
+            })
     }
 
     pub fn get_source(&self, id: &str) -> Result<Option<Vec<VdiffRecord>>, ReviewProviderError> {
@@ -291,6 +394,42 @@ impl ReviewProviders {
             .source_records(None, false)
             .and_then(|records| options.decorate_records(records))
             .map(Some)
+    }
+
+    pub fn native_history_records(
+        &self,
+        oid: &str,
+        requested_path: Option<&str>,
+        manifest_only: bool,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        if !self.options.ellipsis_alias {
+            return Err(ReviewProviderError::Invalid(
+                "soda: native history source requires a history working set.".to_owned(),
+            ));
+        }
+        let sources = self.get_sources()?.unwrap_or_default();
+        if !sources.iter().any(|source| source.id == oid) {
+            return Err(ReviewProviderError::Invalid(format!(
+                "soda: native vdiff has no advertised history source '{oid}'."
+            )));
+        }
+        self.native_history_load(oid, requested_path, manifest_only)
+    }
+
+    pub fn native_history_load(
+        &self,
+        oid: &str,
+        requested_path: Option<&str>,
+        manifest_only: bool,
+    ) -> Result<Vec<VdiffRecord>, ReviewProviderError> {
+        let commit = Oid::from_str(oid).map_err(|error| {
+            ReviewProviderError::Invalid(format!(
+                "soda: native vdiff history source '{oid}' is not a full oid: {error}"
+            ))
+        })?;
+        let repository = self.repository()?;
+        let records = self.commit_records(&repository, commit, requested_path, manifest_only)?;
+        self.decorate_records(records)
     }
 
     fn source_records(

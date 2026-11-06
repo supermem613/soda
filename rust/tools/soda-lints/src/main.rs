@@ -40,7 +40,6 @@ struct LintVisitor {
     allow_configured_credential_helper: bool,
     allow_browser_launch: bool,
     allow_platform_environment: bool,
-    external_environment_keys: &'static [&'static str],
     in_input_type: bool,
     in_borrowed_type: bool,
 }
@@ -202,7 +201,6 @@ impl<'ast> Visit<'ast> for LintVisitor {
                 ));
             }
             if !self.allow_platform_environment
-                && !is_external_environment_read(node, self.external_environment_keys)
                 && is_environment_function_path(
                     &path.path,
                     &self.environment_module_aliases,
@@ -462,9 +460,6 @@ fn is_environment_function_path(
     let Some(name) = segments.last() else {
         return false;
     };
-    if segments.len() == 1 && function_aliases.contains(name) {
-        return true;
-    }
     let is_forbidden_function = matches!(
         name.as_str(),
         "var" | "var_os" | "vars" | "vars_os" | "set_var" | "remove_var"
@@ -472,35 +467,14 @@ fn is_environment_function_path(
     if !is_forbidden_function {
         return false;
     }
-    (segments.len() == 2 && module_aliases.contains(&segments[0]))
+    (segments.len() == 1 && function_aliases.contains(name))
+        || (segments.len() == 2 && module_aliases.contains(&segments[0]))
         || (segments.len() == 3 && segments[0] == "std" && segments[1] == "env")
-}
-
-fn is_external_environment_read(call: &syn::ExprCall, keys: &[&str]) -> bool {
-    let syn::Expr::Path(function) = call.func.as_ref() else {
-        return false;
-    };
-    let segments = &function.path.segments;
-    if segments.len() != 3
-        || segments[0].ident != "std"
-        || segments[1].ident != "env"
-        || (segments[2].ident != "var" && segments[2].ident != "var_os")
-        || call.args.len() != 1
-    {
-        return false;
-    }
-    matches!(
-        call.args.first(),
-        Some(syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(key),
-            ..
-        })) if keys.contains(&key.value().as_str())
-    )
 }
 
 #[cfg(test)]
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
-    lint_source_with_policy(source, false, false, false, false, &[])
+    lint_source_with_policy(source, false, false, false, false)
 }
 
 fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
@@ -508,34 +482,38 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
     let review_worker_process_path = Path::new("rust")
         .join("src")
         .join("review_worker_process.rs");
-    let owned_process_path = Path::new("rust").join("src").join("owned_process.rs");
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
     let config_path = Path::new("rust").join("src").join("config.rs");
-    let external_environment_keys: &'static [&'static str] =
-        if path.ends_with(Path::new("rust").join("src").join("sidequest_fold.rs")) {
-            &["EMAIL"]
-        } else if path.ends_with(Path::new("rust").join("src").join("ssh_transport.rs")) {
-            &[
-                "GIT_SSH",
-                "GIT_SSH_COMMAND",
-                "GIT_CONFIG_GLOBAL",
-                "GIT_CONFIG_SYSTEM",
-                "GIT_CONFIG_NOSYSTEM",
-            ]
-        } else {
-            &[]
-        };
     let allow_browser_launch = path.ends_with(&review_worker_process_path);
-    lint_source_with_policy(
+    let mut diagnostics = lint_source_with_policy(
         source,
-        path.ends_with(update_process_path)
-            || path.ends_with(review_worker_process_path)
-            || path.ends_with(owned_process_path),
+        path.ends_with(update_process_path) || path.ends_with(review_worker_process_path),
         path.ends_with(git_engine_path),
         allow_browser_launch,
         path.ends_with(config_path),
-        external_environment_keys,
-    )
+    )?;
+    let window_path = Path::new("rust")
+        .join("windows-ui")
+        .join("src")
+        .join("window.rs");
+    if path.ends_with(window_path) {
+        let lines: Vec<_> = source.lines().collect();
+        diagnostics.retain_mut(|finding| {
+            if finding.rule != "no-unsafe-code" {
+                return true;
+            }
+            let explanation = finding.line.checked_sub(2).and_then(|index| lines.get(index))
+                .and_then(|line| line.trim().strip_prefix("// SAFETY: "))
+                .filter(|explanation| !explanation.trim().is_empty());
+            if explanation.is_some() {
+                return false;
+            }
+            finding.rule = "ffi-safety-explanation";
+            finding.message = "audited window FFI requires a preceding SAFETY explanation and safety-ledger review";
+            true
+        });
+    }
+    Ok(diagnostics)
 }
 
 fn lint_source_with_policy(
@@ -544,7 +522,6 @@ fn lint_source_with_policy(
     allow_configured_credential_helper: bool,
     allow_browser_launch: bool,
     allow_platform_environment: bool,
-    external_environment_keys: &'static [&'static str],
 ) -> Result<Vec<Diagnostic>, String> {
     let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
     let mut visitor = LintVisitor {
@@ -552,7 +529,6 @@ fn lint_source_with_policy(
         allow_configured_credential_helper,
         allow_browser_launch,
         allow_platform_environment,
-        external_environment_keys,
         ..LintVisitor::default()
     };
     visitor.visit_file(&syntax);
@@ -829,7 +805,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::{
         baseline_key, collect_rust_sources, compare_baseline, lint_source, lint_source_at_path,
-        parse_baseline, render_baseline, Diagnostic, Finding,
+        parse_baseline, render_baseline, Finding,
     };
     use std::fs;
     use std::path::Path;
@@ -935,6 +911,36 @@ mod tests {
         ))
         .expect("good fixture parses");
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn audited_window_ffi_requires_local_safety_explanation() {
+        let path = Path::new("rust/windows-ui/src/window.rs");
+        let explained = lint_source_at_path(
+            path,
+            "fn call() {\n// SAFETY: The live window and buffers belong to this thread.\nunsafe { native_call(); }\n}",
+        ).expect("audited source parses");
+        assert_eq!(explained, Vec::new());
+    }
+
+    #[test]
+    fn unsafe_remains_rejected_in_other_native_modules() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/lib.rs"),
+            "fn call() { unsafe { native_call(); } }",
+        )
+        .expect("native source parses");
+        assert_eq!(diagnostics[0].rule, "no-unsafe-code");
+    }
+
+    #[test]
+    fn window_ffi_without_explanation_is_a_safety_finding() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            "fn call() { unsafe { native_call(); } }",
+        )
+        .expect("window source parses");
+        assert_eq!(diagnostics[0].rule, "ffi-safety-explanation");
     }
 
     #[test]
@@ -1077,60 +1083,6 @@ mod tests {
     }
 
     #[test]
-    fn dedicated_owned_process_source_passes_the_process_exception() {
-        let diagnostics = lint_source_at_path(
-            Path::new("rust/src/owned_process.rs"),
-            r#"
-            use std::process::Command;
-            fn launch(program: &std::ffi::OsStr) -> std::io::Result<()> {
-                let mut command = Command::new(program);
-                command.spawn()?.wait()?;
-                Ok(())
-            }
-            "#,
-        )
-        .expect("owned process source parses");
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    }
-
-    #[test]
-    fn owned_process_source_allows_a_configured_command() {
-        let diagnostics = lint_source_at_path(
-            Path::new("rust/src/owned_process.rs"),
-            r#"
-            use std::process::Command;
-            fn launch(program: &std::ffi::OsStr, key: &std::ffi::OsStr, value: &std::ffi::OsStr) -> std::io::Result<()> {
-                let mut command = Command::new(program);
-                command.env(key, value);
-                command.spawn()?.wait()?;
-                Ok(())
-            }
-            "#,
-        )
-        .expect("configured owned command source parses");
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    }
-
-    #[test]
-    fn literal_child_command_is_rejected_in_owned_process_boundary() {
-        let diagnostics = lint_source_at_path(
-            Path::new("rust/src/owned_process.rs"),
-            r#"
-            use std::process::Command;
-            fn launch() {
-                let _ = Command::new("git").status();
-            }
-            "#,
-        )
-        .expect("owned process source parses");
-        assert!(diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.rule == "no-process-spawn"
-                && diagnostic.message
-                    == "use only the executable resolved by the approved process boundary"));
-    }
-
-    #[test]
     fn literal_child_command_is_rejected_in_review_worker_boundary() {
         let diagnostics = lint_source_at_path(
             Path::new("rust/src/review_worker_process.rs"),
@@ -1165,142 +1117,6 @@ mod tests {
         ))
         .expect("good fixture parses");
         assert!(diagnostics.is_empty());
-    }
-
-    #[test]
-    fn external_environment_contract_literal_reads_are_accepted() {
-        for (owner, keys) in [
-            ("sidequest_fold.rs", &["EMAIL"][..]),
-            (
-                "ssh_transport.rs",
-                &[
-                    "GIT_SSH",
-                    "GIT_SSH_COMMAND",
-                    "GIT_CONFIG_GLOBAL",
-                    "GIT_CONFIG_SYSTEM",
-                    "GIT_CONFIG_NOSYSTEM",
-                ][..],
-            ),
-        ] {
-            for key in keys {
-                for function in ["var", "var_os"] {
-                    let source =
-                        format!("fn read() {{ let _ = std::env::{function}(\"{key}\"); }}");
-                    let path = Path::new("rust").join("src").join(owner);
-                    assert_eq!(
-                        lint_source_at_path(&path, &source).expect("contract source parses"),
-                        Vec::<Diagnostic>::new(),
-                        "{owner}: {function}({key})"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn external_environment_contract_invalid_uses_emit_diagnostics() {
-        for (owner, source) in [
-            (
-                "sidequest_fold.rs",
-                r#"fn read() { std::env::var("GIT_SSH"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"fn read() { std::env::var("EMAIL"); }"#,
-            ),
-            ("other.rs", r#"fn read() { std::env::var("EMAIL"); }"#),
-            ("other.rs", r#"fn read() { std::env::var_os("GIT_SSH"); }"#),
-            (
-                "sidequest_fold.rs",
-                r#"fn read() { std::env::var("EMAIL_BACKUP"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"fn read() { std::env::var("GIT_CONFIG_COUNT"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"fn read() { std::env::var_os("GIT_SSH_VARIANT"); }"#,
-            ),
-            (
-                "sidequest_fold.rs",
-                r#"fn read() { std::env::var("SODA_EMAIL"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"fn read() { std::env::var("SODA_SSH"); }"#,
-            ),
-            (
-                "sidequest_fold.rs",
-                r#"fn read(key: &str) { std::env::var(key); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"fn read(key: &str) { std::env::var_os(key); }"#,
-            ),
-            (
-                "sidequest_fold.rs",
-                r#"fn read() { std::env::set_var("EMAIL", "x"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"fn read() { std::env::remove_var("GIT_SSH"); }"#,
-            ),
-            ("sidequest_fold.rs", "fn read() { std::env::vars(); }"),
-            ("ssh_transport.rs", "fn read() { std::env::vars_os(); }"),
-            (
-                "sidequest_fold.rs",
-                r#"use std::env as config; fn read() { config::var("EMAIL"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"use std::env::var_os; fn read() { var_os("GIT_SSH"); }"#,
-            ),
-            (
-                "sidequest_fold.rs",
-                r#"use std::env::set_var as var; fn read() { var("EMAIL", "x"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"use std::env::remove_var as var_os; fn read() { var_os("GIT_SSH"); }"#,
-            ),
-            (
-                "sidequest_fold.rs",
-                r#"use std::env::var as read_env; fn read() { read_env("EMAIL"); }"#,
-            ),
-            (
-                "ssh_transport.rs",
-                r#"use std::env::set_var as write_env; fn read() { write_env("GIT_SSH", "x"); }"#,
-            ),
-        ] {
-            let path = Path::new("rust").join("src").join(owner);
-            let diagnostics =
-                lint_source_at_path(&path, source).expect("invalid use source parses");
-            assert_eq!(
-                diagnostics
-                    .iter()
-                    .map(|diagnostic| diagnostic.rule)
-                    .collect::<Vec<_>>(),
-                ["no-environment-config"],
-                "{owner}: {source}"
-            );
-            assert_eq!(diagnostics[0].line, 1);
-            assert_eq!(
-                diagnostics[0].message,
-                "read configuration through explicit inputs instead of process environment variables"
-            );
-        }
-    }
-
-    #[test]
-    fn platform_environment_owner_policy_is_preserved() {
-        let path = Path::new("rust").join("src").join("config.rs");
-        let diagnostics = lint_source_at_path(
-            &path,
-            r#"fn read() { std::env::var_os("HOME"); std::env::var_os("USERPROFILE"); }"#,
-        )
-        .expect("platform source parses");
-        assert_eq!(diagnostics, Vec::<Diagnostic>::new());
     }
 
     #[test]

@@ -2684,14 +2684,18 @@ fn config_failure(error: ConfigError) -> ConfigCommandError {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    #[path = "../../repo_defaults_contract_tests.rs"]
-    pub(crate) mod repo_defaults_contract_tests;
-    #[path = "../../repo_defaults_crud_contract_tests.rs"]
-    pub(crate) mod repo_defaults_crud_contract_tests;
-    #[path = "../../repo_defaults_json_parse_contract_tests.rs"]
-    pub(crate) mod repo_defaults_json_parse_contract_tests;
-    #[path = "../../repo_defaults_json_parse_overwritten_member_contract_tests.rs"]
-    pub(crate) mod repo_defaults_json_parse_overwritten_member_contract_tests;
+    pub(crate) mod repo_defaults_contract_tests {
+        include!("repo_defaults_contract_tests.rs");
+    }
+    pub(crate) mod repo_defaults_crud_contract_tests {
+        include!("repo_defaults_crud_contract_tests.rs");
+    }
+    pub(crate) mod repo_defaults_json_parse_contract_tests {
+        include!("repo_defaults_json_parse_contract_tests.rs");
+    }
+    pub(crate) mod repo_defaults_json_parse_overwritten_member_contract_tests {
+        include!("repo_defaults_json_parse_overwritten_member_contract_tests.rs");
+    }
 
     use super::{
         profile_config_path, run_with_paths, workspace_config_path, ConfigCommandError,

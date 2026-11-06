@@ -1,0 +1,532 @@
+//! Source-preserving presentation. Coordinates in this module are DIPs.
+
+use std::ops::Range;
+
+use soda_ui_contract::{RowKind, SourceLine, TextFile};
+
+// Reference src/vdiff/html.ts: CONTEXT_RADIUS and .change-overview geometry.
+pub(crate) const CONTEXT_RADIUS: usize = 10;
+pub(crate) const OVERVIEW_WIDTH: f32 = 8.0;
+pub(crate) const OVERVIEW_RIGHT: f32 = 5.0;
+pub(crate) const OVERVIEW_TOP: f32 = 12.0;
+pub(crate) const OVERVIEW_BOTTOM: f32 = 10.0;
+pub(crate) const OVERVIEW_MIN_MARK: f32 = 3.0;
+pub(crate) const EDGE_WIDTH: f32 = 3.0;
+pub(crate) const GUTTER_WIDTH: f32 = 46.0;
+pub(crate) const SPLIT_GUTTER_WIDTH: f32 = 44.0;
+pub(crate) const TEXT_PADDING: f32 = 10.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VisualRow {
+    Source {
+        old: Option<(usize, SourceLine)>,
+        new: Option<(usize, SourceLine)>,
+    },
+    Fold(Range<usize>),
+}
+
+pub(crate) fn rows(
+    file: &TextFile,
+    all: bool,
+    expanded: &[Range<usize>],
+    split: bool,
+) -> Vec<VisualRow> {
+    let show_all = all || file.rows.iter().all(|row| row.kind == RowKind::Context);
+    let mut shown = vec![show_all; file.rows.len()];
+    for (index, row) in file.rows.iter().enumerate() {
+        if row.kind != RowKind::Context {
+            let end = (index + CONTEXT_RADIUS + 1).min(shown.len());
+            shown[index.saturating_sub(CONTEXT_RADIUS)..end].fill(true);
+        }
+    }
+    for range in expanded {
+        let end = range.end.min(shown.len());
+        shown[range.start.min(end)..end].fill(true);
+    }
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < file.rows.len() {
+        if !shown[index] {
+            let start = index;
+            while index < shown.len() && !shown[index] {
+                index += 1;
+            }
+            result.push(VisualRow::Fold(start..index));
+            continue;
+        }
+        let row = &file.rows[index];
+        if split && row.kind != RowKind::Context {
+            let start = index;
+            while index < file.rows.len() && file.rows[index].kind != RowKind::Context {
+                index += 1;
+            }
+            let old: Vec<_> = (start..index)
+                .filter_map(|i| {
+                    (file.rows[i].kind == RowKind::Delete)
+                        .then_some(file.rows[i].old.map(|line| (i, line)))
+                        .flatten()
+                })
+                .collect();
+            let new: Vec<_> = (start..index)
+                .filter_map(|i| {
+                    (file.rows[i].kind == RowKind::Insert)
+                        .then_some(file.rows[i].new.map(|line| (i, line)))
+                        .flatten()
+                })
+                .collect();
+            for pair in 0..old.len().max(new.len()) {
+                result.push(VisualRow::Source {
+                    old: old.get(pair).copied(),
+                    new: new.get(pair).copied(),
+                });
+            }
+        } else {
+            result.push(VisualRow::Source {
+                old: row
+                    .old
+                    .filter(|_| row.kind != RowKind::Insert)
+                    .map(|span| (index, span)),
+                new: row
+                    .new
+                    .filter(|_| row.kind != RowKind::Delete)
+                    .map(|span| (index, span)),
+            });
+            index += 1;
+        }
+    }
+    result
+}
+
+pub(crate) fn fold_label(file: &TextFile, range: &Range<usize>) -> String {
+    let numbers = |new: bool| {
+        let mut lines = file.rows[range.clone()]
+            .iter()
+            .filter_map(|row| if new { row.new } else { row.old })
+            .map(|line| line.number);
+        lines
+            .next()
+            .map(|first| {
+                let last = lines.next_back().unwrap_or(first);
+                format!("{first}-{last}")
+            })
+            .unwrap_or_else(|| "-".into())
+    };
+    format!(
+        "{} unchanged lines (old {}, new {}) - click or Enter to expand",
+        range.len(),
+        numbers(false),
+        numbers(true)
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SyntaxKind {
+    Keyword,
+    String,
+    Number,
+    Comment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Token {
+    pub range: Range<usize>,
+    pub kind: SyntaxKind,
+}
+
+pub(crate) fn tokens(path: &str, text: &str) -> Vec<Token> {
+    let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let hash_comment = matches!(
+        extension.as_str(),
+        "py" | "rb" | "sh" | "toml" | "yaml" | "yml"
+    );
+    if !matches!(
+        extension.as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "go"
+            | "cs"
+            | "c"
+            | "cpp"
+            | "h"
+            | "java"
+            | "css"
+            | "html"
+            | "json"
+    ) && !hash_comment
+    {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut index = 0;
+    while let Some(ch) = text[index..].chars().next() {
+        let tail = &text[index..];
+        let start = index;
+        let kind;
+        if tail.starts_with("//") || hash_comment && ch == '#' {
+            index += tail.find('\n').unwrap_or(tail.len());
+            kind = SyntaxKind::Comment;
+        } else if tail.starts_with("/*") {
+            index += 2;
+            let mut depth = 1;
+            while let Some(next) = text[index..].chars().next().filter(|_| depth > 0) {
+                if extension == "rs" && text[index..].starts_with("/*") {
+                    depth += 1;
+                    index += 2;
+                } else if text[index..].starts_with("*/") {
+                    depth -= 1;
+                    index += 2;
+                } else {
+                    index += next.len_utf8();
+                }
+            }
+            kind = SyntaxKind::Comment;
+        } else if ch == '"' || ch == '`' || ch == '\'' && extension != "rs" {
+            index += ch.len_utf8();
+            let mut escaped = false;
+            while let Some(next) = text[index..].chars().next() {
+                index += next.len_utf8();
+                if !escaped && next == ch {
+                    break;
+                }
+                escaped = !escaped && next == '\\';
+            }
+            kind = SyntaxKind::String;
+        } else if ch.is_ascii_digit() {
+            index += ch.len_utf8();
+            while let Some(next) = text[index..].chars().next() {
+                if !next.is_ascii_alphanumeric() && !matches!(next, '.' | '_') {
+                    break;
+                }
+                index += next.len_utf8();
+            }
+            kind = SyntaxKind::Number;
+        } else if ch.is_alphabetic() || ch == '_' {
+            index += ch.len_utf8();
+            while let Some(next) = text[index..].chars().next() {
+                if !next.is_alphanumeric() && next != '_' {
+                    break;
+                }
+                index += next.len_utf8();
+            }
+            if !matches!(
+                &text[start..index],
+                "const"
+                    | "let"
+                    | "var"
+                    | "function"
+                    | "return"
+                    | "export"
+                    | "import"
+                    | "default"
+                    | "class"
+                    | "interface"
+                    | "type"
+                    | "if"
+                    | "else"
+                    | "for"
+                    | "while"
+                    | "do"
+                    | "switch"
+                    | "case"
+                    | "break"
+                    | "continue"
+                    | "new"
+                    | "this"
+                    | "super"
+                    | "null"
+                    | "undefined"
+                    | "true"
+                    | "false"
+                    | "void"
+                    | "async"
+                    | "await"
+                    | "extends"
+                    | "implements"
+                    | "from"
+                    | "of"
+                    | "in"
+                    | "instanceof"
+                    | "typeof"
+                    | "delete"
+                    | "throw"
+                    | "try"
+                    | "catch"
+                    | "finally"
+                    | "fn"
+                    | "pub"
+                    | "use"
+                    | "mod"
+                    | "struct"
+                    | "enum"
+                    | "impl"
+                    | "trait"
+                    | "match"
+                    | "self"
+                    | "Self"
+                    | "mut"
+                    | "ref"
+                    | "move"
+                    | "where"
+                    | "as"
+                    | "unsafe"
+                    | "dyn"
+                    | "def"
+                    | "elif"
+                    | "lambda"
+                    | "None"
+                    | "True"
+                    | "False"
+                    | "func"
+                    | "package"
+            ) {
+                continue;
+            }
+            kind = SyntaxKind::Keyword;
+        } else {
+            index += ch.len_utf8();
+            continue;
+        }
+        result.push(Token {
+            range: start..index,
+            kind,
+        });
+    }
+    result
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChangeBand {
+    pub file: usize,
+    pub row: usize,
+    pub top: f32,
+    pub bottom: f32,
+    pub kind: RowKind,
+}
+
+#[derive(Default)]
+pub(crate) struct Overview {
+    pub left: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub document_height: f32,
+    pub bands: Vec<ChangeBand>,
+}
+
+impl Overview {
+    pub fn marker(&self, band: &ChangeBand) -> Range<f32> {
+        let scale = (self.bottom - self.top).max(0.0) / self.document_height.max(1.0);
+        let start = self.top + band.top * scale;
+        start..(start + ((band.bottom - band.top) * scale).max(OVERVIEW_MIN_MARK)).min(self.bottom)
+    }
+
+    pub fn target(&self, x: f32, y: f32) -> Option<ChangeBand> {
+        if x < self.left || x > self.left + OVERVIEW_WIDTH || y < self.top || y > self.bottom {
+            return None;
+        }
+        self.bands
+            .iter()
+            .min_by(|a, b| {
+                let distance = |band: &ChangeBand| {
+                    let marker = self.marker(band);
+                    (marker.start - y).max(0.0).max(y - marker.end)
+                };
+                distance(a).total_cmp(&distance(b))
+            })
+            .copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soda_ui_contract::{DisplayRow, TextSnapshot, Utf8Offset};
+
+    fn snapshot(text: &str) -> (TextSnapshot, Vec<SourceLine>) {
+        let mut offset = 0;
+        let lines = text
+            .split_inclusive('\n')
+            .enumerate()
+            .map(|(index, line)| {
+                let start = offset;
+                offset += line.len();
+                SourceLine {
+                    number: index + 1,
+                    start: Utf8Offset(start),
+                    end: Utf8Offset(offset),
+                }
+            })
+            .collect();
+        (TextSnapshot::new(text.into()), lines)
+    }
+
+    #[test]
+    fn split_pairs_replacements_with_their_original_source_rows() {
+        let (old, left) = snapshot("head\nold one\nold two\ntail\n");
+        let (new, right) = snapshot("head\nnew one\nnew two\nnew three\ntail\n");
+        let file = TextFile {
+            path: "paired.rs".into(),
+            notice: None,
+            old,
+            new,
+            rows: vec![
+                DisplayRow {
+                    kind: RowKind::Context,
+                    old: Some(left[0]),
+                    new: Some(right[0]),
+                },
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(left[1]),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(left[2]),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(right[1]),
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(right[2]),
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(right[3]),
+                },
+                DisplayRow {
+                    kind: RowKind::Context,
+                    old: Some(left[3]),
+                    new: Some(right[4]),
+                },
+            ],
+        };
+        assert_eq!(
+            rows(&file, true, &[], true),
+            vec![
+                VisualRow::Source {
+                    old: Some((0, left[0])),
+                    new: Some((0, right[0]))
+                },
+                VisualRow::Source {
+                    old: Some((1, left[1])),
+                    new: Some((3, right[1]))
+                },
+                VisualRow::Source {
+                    old: Some((2, left[2])),
+                    new: Some((4, right[2]))
+                },
+                VisualRow::Source {
+                    old: None,
+                    new: Some((5, right[3]))
+                },
+                VisualRow::Source {
+                    old: Some((6, left[3])),
+                    new: Some((6, right[4]))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn expanding_a_fold_reveals_exact_original_unicode_and_tabs() {
+        let original: String = (1..=80)
+            .map(|line| format!("\t世界 e\u{301}😀 {line}\r\n"))
+            .collect();
+        let (source, spans) = snapshot(&original);
+        let file = TextFile {
+            path: "context.rs".into(),
+            notice: None,
+            old: source.clone(),
+            new: source,
+            rows: spans
+                .iter()
+                .enumerate()
+                .map(|(index, span)| DisplayRow {
+                    kind: if index == 39 {
+                        RowKind::Insert
+                    } else {
+                        RowKind::Context
+                    },
+                    old: Some(*span),
+                    new: Some(*span),
+                })
+                .collect(),
+        };
+        let compact = rows(&file, false, &[], false);
+        assert_eq!(compact.first(), Some(&VisualRow::Fold(0..29)));
+        let expanded = rows(&file, false, std::slice::from_ref(&(0..29)), false);
+        let revealed: String = expanded
+            .iter()
+            .filter_map(|row| match row {
+                VisualRow::Source {
+                    new: Some((_, span)),
+                    ..
+                } if span.number <= 29 => Some(&file.new.text()[span.start.0..span.end.0]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            revealed,
+            original.split_inclusive('\n').take(29).collect::<String>()
+        );
+        assert_eq!(file.new.text(), original);
+    }
+
+    #[test]
+    fn lexical_categories_follow_source_boundaries_not_diff_colours() {
+        let source = "pub fn greet() { \"世界\\t\"; 42; /* const\nlet */ } // return\n";
+        let actual: Vec<_> = tokens("greet.rs", source)
+            .into_iter()
+            .map(|token| (source[token.range].to_owned(), token.kind))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("pub".into(), SyntaxKind::Keyword),
+                ("fn".into(), SyntaxKind::Keyword),
+                ("\"世界\\t\"".into(), SyntaxKind::String),
+                ("42".into(), SyntaxKind::Number),
+                ("/* const\nlet */".into(), SyntaxKind::Comment),
+                ("// return".into(), SyntaxKind::Comment),
+            ]
+        );
+    }
+
+    #[test]
+    fn overview_track_selects_actual_change_bands_with_unequal_row_heights() {
+        let overview = Overview {
+            left: 600.0,
+            top: 12.0,
+            bottom: 190.0,
+            document_height: 1000.0,
+            bands: vec![
+                ChangeBand {
+                    file: 0,
+                    row: 7,
+                    top: 200.0,
+                    bottom: 220.0,
+                    kind: RowKind::Delete,
+                },
+                ChangeBand {
+                    file: 0,
+                    row: 91,
+                    top: 900.0,
+                    bottom: 960.0,
+                    kind: RowKind::Insert,
+                },
+            ],
+        };
+        assert!((overview.marker(&overview.bands[0]).start - 47.6).abs() <= 47.6 * f32::EPSILON);
+        assert_eq!(overview.target(604.0, 60.0).unwrap().row, 7);
+        assert_eq!(overview.target(604.0, 185.0).unwrap().row, 91);
+        assert_eq!(overview.target(604.0, 185.0).unwrap().top, 900.0);
+    }
+}

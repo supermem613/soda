@@ -41,10 +41,14 @@ pub mod review_captured;
 pub mod review_captured_input;
 pub mod review_command;
 pub mod review_conflict_chunks;
+pub mod review_display;
 pub mod review_file_navigation;
 pub mod review_html;
+mod review_hunks;
 pub mod review_live_watch;
 pub mod review_mcp;
+pub mod review_native_control;
+pub mod review_native_session;
 pub mod review_navigation;
 pub mod review_providers;
 pub mod review_records;
@@ -5458,8 +5462,9 @@ fn escape_json(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[path = "../config_error_envelope_contract_tests.rs"]
-    mod config_error_envelope_contract_tests;
+    mod config_error_envelope_contract_tests {
+        include!("config_error_envelope_contract_tests.rs");
+    }
 
     use super::{
         attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,

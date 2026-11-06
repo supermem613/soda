@@ -8,8 +8,9 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::review_sessions::{
-    current_timestamp, list_review_sessions, read_review_session, read_review_session_structure,
-    repo_workspace_dir, ReviewSessionError, ReviewSessionSnapshot, ReviewSessionStatus,
+    classify_native_ownership, current_timestamp, list_review_sessions, read_review_session,
+    read_review_session_structure, repo_workspace_dir, NativeOwnership, ReviewSessionError,
+    ReviewSessionSnapshot, ReviewSessionStatus,
 };
 use crate::task_journal::threads::{
     abandon_review_task, claim_review_task, list_review_tasks, normalize_review_task_anchor,
@@ -22,7 +23,7 @@ const USAGE: &str =
     "usage: review [list|show|inbox|note|navigate|claim|release|reply|resolve|abandon]";
 const SUBCOMMAND_HINT: &str =
     "Use: sd review list | show | inbox | note | navigate | claim | release | reply | resolve | abandon | mcp";
-const REVIEW_NAVIGATION_TIMEOUT: Duration = Duration::from_millis(750);
+pub(crate) const REVIEW_NAVIGATION_TIMEOUT: Duration = Duration::from_millis(750);
 
 #[derive(Debug)]
 pub enum ReviewCommandError {
@@ -42,6 +43,8 @@ struct ReviewOptions {
     actor: Option<String>,
     line: Option<String>,
     hunk: Option<String>,
+    source_id: Option<String>,
+    generation: Option<String>,
 }
 
 struct ParsedReviewArgs {
@@ -77,6 +80,8 @@ fn parse_args(args: &[String]) -> Result<ParsedReviewArgs, ReviewCommandError> {
             "-a" | "--actor" => options.actor = Some(option_value(args, &mut index, "-a")?),
             "-l" | "--line" => options.line = Some(option_value(args, &mut index, "-l")?),
             "-k" | "--hunk" => options.hunk = Some(option_value(args, &mut index, "-k")?),
+            "-i" => options.source_id = Some(option_value(args, &mut index, "-i")?),
+            "-g" => options.generation = Some(option_value(args, &mut index, "-g")?),
             "-h" | "--help" => return Err(ReviewCommandError::Invalid(USAGE.to_owned())),
             _ => {
                 return Err(ReviewCommandError::Invalid(format!(
@@ -126,6 +131,25 @@ fn execute(parsed: ParsedReviewArgs, workspace_dir: &Path) -> Result<Value, Revi
                 workspace_dir,
                 options.session.as_deref().or(target.as_deref()),
             )?;
+            if let Some(file) = options.file.as_deref() {
+                let session = require_session(workspace_dir, &session_id)?;
+                if session.runtime.as_ref().is_some_and(|runtime| {
+                    runtime.kind == crate::review_sessions::ReviewRuntimeKind::NativeViewer
+                }) {
+                    let mut query = url::form_urlencoded::Serializer::new(String::new());
+                    query
+                        .append_pair("projection", "hunks")
+                        .append_pair("file", file);
+                    if let Some(source) = options.source_id.as_deref() {
+                        query.append_pair("sourceId", source);
+                    }
+                    return native_control_request(
+                        &session,
+                        &format!("/file?{}", query.finish()),
+                        None,
+                    );
+                }
+            }
             run_show(
                 workspace_dir,
                 &session_id,
@@ -274,6 +298,26 @@ fn run_inbox(
     }))
 }
 
+fn native_control_request(
+    session: &ReviewSessionSnapshot,
+    path: &str,
+    payload: Option<&Value>,
+) -> Result<Value, ReviewCommandError> {
+    let runtime = session
+        .runtime
+        .as_ref()
+        .filter(|runtime| {
+            session.alive && runtime.kind == crate::review_sessions::ReviewRuntimeKind::NativeViewer
+        })
+        .ok_or_else(|| {
+            ReviewCommandError::Failed("native review control is not live".to_owned())
+        })?;
+    let url = runtime.url.as_deref().ok_or_else(|| {
+        ReviewCommandError::Failed("native review control is not ready".to_owned())
+    })?;
+    crate::review_native_control::request(url, path, payload).map_err(ReviewCommandError::Failed)
+}
+
 fn run_note(
     workspace_dir: &Path,
     target: Option<&str>,
@@ -285,7 +329,30 @@ fn run_note(
     )?;
     let (session_id, thread_id) =
         resolve_note_target(workspace_dir, options.session.as_deref(), target)?;
-    require_session(workspace_dir, &session_id)?;
+    let session = require_session(workspace_dir, &session_id)?;
+    if options.generation.is_some()
+        || options.source_id.is_some()
+        || options
+            .hunk
+            .as_deref()
+            .is_some_and(|hunk| hunk.starts_with("sdh1:"))
+    {
+        let line = options
+            .line
+            .as_deref()
+            .map(str::parse::<u64>)
+            .transpose()
+            .map_err(|error| ReviewCommandError::Invalid(error.to_string()))?;
+        return native_control_request(
+            &session,
+            "/note",
+            Some(&json!({
+                "file": options.file, "sourceId": options.source_id,
+                "generation": options.generation, "hunkId": options.hunk, "line": line,
+                "body": body, "thread": thread_id, "actor": options.actor,
+            })),
+        );
+    }
     let anchor = anchor_value(
         options.file.as_deref(),
         options.line.as_deref(),
@@ -424,6 +491,24 @@ fn run_navigate(
         .ok_or_else(|| {
             ReviewCommandError::Invalid("review navigate requires -f <file>.".to_owned())
         })?;
+    if options.generation.is_some()
+        || options.source_id.is_some()
+        || options
+            .hunk
+            .as_deref()
+            .is_some_and(|hunk| hunk.starts_with("sdh1:"))
+    {
+        let command_id = format!("nav-{}", Uuid::new_v4().simple());
+        return native_control_request(
+            &session,
+            "/navigate",
+            Some(&json!({
+                "file": file, "sourceId": options.source_id, "generation": options.generation,
+                "hunkId": options.hunk, "line": target["line"],
+                "commandId": command_id, "actor": options.actor,
+            })),
+        );
+    }
     let runtime = session.runtime.as_ref();
     let capability = runtime.is_some_and(|runtime| {
         runtime
@@ -454,18 +539,69 @@ fn run_navigate(
             false,
         ));
     }
-    if let Some(structure) =
-        read_review_session_structure(workspace_dir, session_id).map_err(session_failure)?
-    {
-        if !structure.files.is_empty()
-            && !structure
+    let structure =
+        read_review_session_structure(workspace_dir, session_id).map_err(session_failure)?;
+    let ownership = classify_native_ownership(
+        session.runtime.as_ref().map(|runtime| &runtime.kind),
+        structure.as_ref(),
+    );
+    let mut origin = None;
+    match ownership {
+        NativeOwnership::Invalid(reason) => {
+            return Err(ReviewCommandError::Failed(reason));
+        }
+        NativeOwnership::Complete => {
+            let structure = structure.as_ref().expect("complete native ownership");
+            let entry = structure
                 .files
                 .iter()
-                .any(|entry| entry.path == target_file)
-        {
-            return Err(ReviewCommandError::Invalid(format!(
-                "file not in review structure: {target_file}"
-            )));
+                .find(|entry| entry.path == target_file)
+                .ok_or_else(|| {
+                    ReviewCommandError::Failed(format!(
+                        "soda: native vdiff has no open file '{target_file}'."
+                    ))
+                })?;
+            origin = Some(json!({
+                "fileIdentity": {
+                    "path": entry.path,
+                    "cl": entry.cl,
+                },
+                "sourceIdentity": structure.source_identity.clone(),
+                "bindingRevision": structure.binding_revision,
+                "inventoryRevision": structure.inventory_revision,
+            }));
+        }
+        NativeOwnership::Absent => {
+            if let Some(structure) = structure.as_ref() {
+                if !structure.files.is_empty() {
+                    let entry = structure
+                        .files
+                        .iter()
+                        .find(|entry| entry.path == target_file)
+                        .ok_or_else(|| {
+                            ReviewCommandError::Invalid(format!(
+                                "file not in review structure: {target_file}"
+                            ))
+                        })?;
+                    let mut origin_value = json!({
+                        "fileIdentity": {
+                            "path": entry.path,
+                            "cl": entry.cl,
+                        },
+                        "sourceIdentity": structure
+                            .source_identity
+                            .clone()
+                            .unwrap_or_else(|| json!({ "kind": "workingSet" })),
+                    });
+                    if let Some(binding_revision) = structure.binding_revision {
+                        origin_value["bindingRevision"] = json!(binding_revision);
+                    }
+                    if let Some(inventory_revision) = structure.inventory_revision {
+                        origin_value["inventoryRevision"] = json!(inventory_revision);
+                    }
+                    origin = Some(origin_value);
+                }
+            }
         }
     }
 
@@ -473,7 +609,7 @@ fn run_navigate(
     let command_id = format!("nav-{}", Uuid::new_v4().simple());
     let actor = options.actor.unwrap_or_else(|| "agent".to_owned());
     let command_path = session.dir.join("runtime").join("command.json");
-    let command = json!({
+    let mut command = json!({
         "schemaVersion": 1,
         "type": "navigate",
         "id": command_id,
@@ -482,6 +618,9 @@ fn run_navigate(
         "target": target,
         "actor": actor,
     });
+    if let Some(origin) = origin {
+        command["origin"] = origin;
+    }
     write_navigation_command(&command_path, &command)?;
     append_navigation_event(
         &session.dir,
@@ -1006,6 +1145,9 @@ mod tests {
                         additions: Some(1.0),
                         deletions: Some(0.0),
                     }],
+                    source_identity: None,
+                    binding_revision: None,
+                    inventory_revision: None,
                 },
             )
             .expect("fixture structure");

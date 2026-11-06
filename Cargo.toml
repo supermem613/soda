@@ -1,8 +1,4 @@
 [workspace]
-members = ["rust", "rust/tools/soda-lints", "xtask"]
-exclude = ["rust/vendor/git2"]
+members = ["rust", "rust/tools/soda-lints", "rust/ui-contract", "rust/windows-ui", "rust/windows-ui/tests/support", "xtask"]
 default-members = ["rust"]
 resolver = "2"
-
-[patch.crates-io]
-git2 = { path = "rust/vendor/git2" }
