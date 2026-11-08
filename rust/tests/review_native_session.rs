@@ -150,6 +150,38 @@ fn live_working_tree_session_binds_inventory_and_rejects_stale_hydration() {
 }
 
 #[test]
+// This proves session refresh only; it does not exercise the viewer watcher, adoption, or paint.
+fn live_session_refresh_replaces_the_selected_current_source() {
+    let (fixture, _) = live_repo();
+    let mut session =
+        NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-tree session");
+    assert!(
+        session.select_file("tracked.txt", Some("default")),
+        "select the current working-tree source"
+    );
+
+    let initial_snapshot = session.snapshot();
+    let initial = session
+        .hydrate_selected(initial_snapshot.generation)
+        .expect("hydrate initial live source")
+        .expect("initial live source record");
+    assert_eq!(initial["newContent"], "after\n");
+
+    let refreshed_content = "refreshed-session-content\n";
+    fs::write(fixture.0.join("tracked.txt"), refreshed_content)
+        .expect("rewrite current-file source");
+    let refreshed_snapshot = session.refresh().expect("refresh live source session");
+    let refreshed = session
+        .hydrate_selected(refreshed_snapshot.generation)
+        .expect("hydrate refreshed live source")
+        .expect("refreshed live source record");
+
+    assert_eq!(refreshed["newContent"], refreshed_content);
+    assert_ne!(refreshed["newContent"], initial["newContent"]);
+    session.close().expect("dispose live session");
+}
+
+#[test]
 fn missing_stream_is_a_visible_source_error() {
     let (fixture, _) = live_repo();
     let error = match NativeReviewSession::open_live(

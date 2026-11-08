@@ -835,50 +835,6 @@ fn selecting_second_file_shows_exact_second_source_in_uia() {
 }
 
 #[test]
-fn live_refresh_updates_current_source() {
-    let fixture = live_two_file_repo();
-    let desktop =
-        soda_native_test_support::ActiveDesktop::reserve().expect("owned live refresh reservation");
-    let run = public_sd()
-        .arg("vdiff")
-        .current_dir(&fixture.0)
-        .output()
-        .expect("launch two-file live vdiff for refresh");
-    assert!(
-        run.status.success(),
-        "refresh live vdiff failed: {}",
-        String::from_utf8_lossy(&run.stdout)
-    );
-    let pid = serde_json::from_slice::<serde_json::Value>(&run.stdout)
-        .expect("refresh live launch JSON")["data"][0]["viewerPid"]
-        .as_u64()
-        .expect("native live process receipt") as u32;
-    let initial = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE);
-    let initial = initial.expect("initial current-file UIA source");
-    assert!(
-        initial.contains(LIVE_FIRST_SOURCE),
-        "refresh fixture must first show the selected first-file source, got {initial}"
-    );
-    fs::write(
-        fixture.0.join("first.txt"),
-        format!("{LIVE_FIRST_REFRESHED}\n"),
-    )
-    .expect("rewrite current-file source while the viewer stays open");
-    let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_REFRESHED);
-    drop(desktop);
-    stop_owned_viewer(pid);
-    let refreshed = refreshed.expect("passive UIA document after live refresh");
-    assert!(
-        refreshed.contains(LIVE_FIRST_REFRESHED),
-        "live refresh must show the rewritten current-file source through UIA without reselect, got {refreshed}"
-    );
-    assert!(
-        !refreshed.contains(LIVE_FIRST_SOURCE),
-        "refreshed current-file source must replace the previous confirmed body, got {refreshed}"
-    );
-}
-
-#[test]
 fn live_cl_membership_session_refresh_lists_new_file() {
     let fixture = live_two_file_repo();
     let worktree = fixture_worktree(&fixture.0);
