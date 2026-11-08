@@ -15476,6 +15476,7 @@ mod tests {
             );
         }
         state.files.borrow_mut()[1].rows[69].kind = RowKind::Insert;
+        state.replace_presentation()?;
         for width in [640, 360] {
             // SAFETY: Resize only the fixture's owned child pane.
             unsafe { MoveWindow(state.pane, 0, 0, width, 200, false)? };
@@ -15505,6 +15506,15 @@ mod tests {
                     unsafe { GetClientRect(state.pane, &mut rect)? };
                     let x = rect.right - (9.0 * dpi as f32 / 96.0).round() as i32;
                     let y = rect.bottom - (20.0 * dpi as f32 / 96.0).round() as i32;
+                    let target = state.overview.borrow().target(
+                        x as f32 * 96.0 / dpi as f32,
+                        y as f32 * 96.0 / dpi as f32,
+                    );
+                    assert_eq!(
+                        target.map(|target| target.row),
+                        Some(69),
+                        "overview point must resolve the measured change at width {width}, DPI {dpi}, split {split}"
+                    );
                     state.pointer(WM_LBUTTONDOWN, WPARAM(0), LPARAM((x | y << 16) as isize))?;
                     assert_eq!(state.scroll_y.get(), expected,
                         "overview input must follow actual change geometry at width {width}, DPI {dpi}, split {split}");
