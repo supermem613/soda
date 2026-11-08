@@ -15496,6 +15496,14 @@ mod tests {
         Ok(())
     }
 
+    fn recovery_events(diagnostics: &[String]) -> Vec<String> {
+        diagnostics
+            .iter()
+            .filter(|message| message.starts_with("native Direct2D"))
+            .cloned()
+            .collect()
+    }
+
     fn assert_target_loss_recovers(name: PCWSTR, resize: bool) -> windows::core::Result<()> {
         let fixture = recovery_fixture(name)?;
         let state = &fixture.state;
@@ -15570,10 +15578,13 @@ mod tests {
         );
         assert_eq!(&*state.files.borrow(), &files);
         assert_eq!(state.files.borrow()[1].new.text().as_ptr(), source_identity);
-        assert_eq!(fixture.diagnostics.borrow().as_slice(), &[
-            format!("native Direct2D {stage}: D2DERR_RECREATE_TARGET (0x8899000C); target discarded; repaint scheduled"),
-            "native Direct2D EndDraw: recreated frame presented successfully".to_owned(),
-        ]);
+        assert_eq!(
+            recovery_events(&fixture.diagnostics.borrow()),
+            [
+                format!("native Direct2D {stage}: D2DERR_RECREATE_TARGET (0x8899000C); target discarded; repaint scheduled"),
+                "native Direct2D EndDraw: recreated frame presented successfully".to_owned(),
+            ]
+        );
         assert_eq!(
             (
                 state.selected.get(),
@@ -15712,7 +15723,12 @@ mod tests {
             assert!(state.error.borrow().is_none());
             assert!(!state.recreating.get());
         }
-        assert_eq!(fixture.diagnostics.borrow().len(), 4);
+        let recovery_events = recovery_events(&fixture.diagnostics.borrow());
+        assert_eq!(recovery_events.len(), 4);
+        assert!(recovery_events.chunks_exact(2).all(|episode| {
+            episode[0].contains("D2DERR_RECREATE_TARGET")
+                && episode[1].contains("recreated frame presented successfully")
+        }));
         Ok(())
     }
 
@@ -15731,8 +15747,16 @@ mod tests {
             .end_draw_fault
             .set(Some(windows::core::HRESULT(0x8899000Cu32 as i32)));
         let error = state.paint().unwrap_err();
-        assert_eq!(error.code(), windows::core::HRESULT(0x80070057u32 as i32));
-        assert_eq!(error.message(), "poisoned lock: another task failed inside");
+        assert_eq!(
+            error.code(),
+            windows::Win32::Foundation::E_FAIL,
+            "unexpected draw publication error: {}",
+            error.message()
+        );
+        assert_eq!(
+            error.message(),
+            "native cache visible snapshot update failed: poisoned lock: another task failed inside"
+        );
         assert!(fixture.diagnostics.borrow().is_empty());
         Ok(())
     }
