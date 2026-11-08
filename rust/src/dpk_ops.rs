@@ -436,6 +436,16 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     let timestamp = timestamp_now()?;
     let context = workspace_context(repo_root, &timestamp)?;
     if !options.dry_run {
+        let staged_paths = context
+            .repository
+            .staged_index_paths()
+            .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+        if !staged_paths.is_empty() {
+            context
+                .repository
+                .unstage_index_paths(&staged_paths)
+                .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
+        }
         crate::reconcile_auto_discovered_files_with_lock(&context, &timestamp)
             .map_err(store_failed)?;
     }

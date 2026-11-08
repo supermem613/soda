@@ -1,5 +1,6 @@
 pub mod annotate;
 pub mod checkout_form;
+pub mod checkout_filter;
 pub mod chunks;
 mod command_contract;
 pub mod config;
@@ -10,6 +11,7 @@ pub mod doctor;
 pub mod dpk;
 pub mod dpk_diff;
 pub mod dpk_ops;
+pub mod dpk_sidequest;
 pub mod dpk_transform;
 pub mod filelog;
 pub mod files;
@@ -26,8 +28,10 @@ pub mod labels;
 pub mod lifecycle;
 pub mod locks;
 pub mod merge;
+pub mod owned_process;
 pub mod path_policy;
 pub mod print;
+pub mod progress;
 pub mod reconcile;
 pub mod recovery;
 pub mod remote_sync;
@@ -44,12 +48,12 @@ pub mod review_conflict_chunks;
 pub mod review_display;
 pub mod review_file_navigation;
 pub mod review_html;
-mod review_hunks;
+pub mod review_hunks;
 pub mod review_live_watch;
 pub mod review_mcp;
+pub mod review_navigation;
 pub mod review_native_control;
 pub mod review_native_session;
-pub mod review_navigation;
 pub mod review_providers;
 pub mod review_records;
 pub mod review_sessions;
@@ -66,6 +70,7 @@ pub mod shelf_restore;
 pub mod sidecar;
 pub mod sidequest_fold;
 pub mod sidequest_lifecycle;
+pub mod sidequest_process;
 pub mod sidequest_query;
 pub mod sidequest_registry;
 pub mod sidequest_start;
@@ -948,6 +953,10 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     output
 }
 
+pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
+    progress::terminal("sd", || render(args)).map_err(|error| error.to_string())
+}
+
 fn unknown_command_output(command: &str, started_at: Instant) -> CliOutput {
     let suggestion = suggest_similar_command(command);
     CliOutput {
@@ -1419,6 +1428,15 @@ enum CliCommandError {
     Invalid(String),
     Failed(String),
     FailedWithHint { error: String, hint: &'static str },
+}
+
+impl CliCommandError {
+    fn message(&self) -> String {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => message.clone(),
+            Self::FailedWithHint { error, hint } => format!("{error} {hint}"),
+        }
+    }
 }
 
 struct RuntimeJournalCapture {
@@ -2453,6 +2471,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             context.store.undo_lock_path(),
             context.store.undo_snapshot_root(),
             UndoOperation {
+                extra: BTreeMap::new(),
                 event_id,
                 command: "revert".to_owned(),
                 argv: args.to_vec(),
@@ -2473,10 +2492,10 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         .into_iter()
         .map(|target| {
             json!({
-                "path": state_relative_path(repo_root, &target.file.workspace_path),
+                "path": state_relative_path(repo_root, &target.target.file.workspace_path),
                 "action": "reverted",
-                "cl": target.changelist,
-                "was": target.file.action,
+                "cl": target.target.changelist,
+                "was": target.target.file.action,
             })
         })
         .collect::<Vec<_>>();
@@ -3028,6 +3047,26 @@ fn reconcile_auto_discovered_submit_files(
     Ok(())
 }
 
+pub(crate) fn reconcile_auto_discovered_files(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
+    timestamp: &str,
+) -> Result<(), CliCommandError> {
+    reconcile_auto_discovered_submit_files(context, state, timestamp)
+}
+
+pub(crate) fn reconcile_auto_discovered_files_with_lock(
+    context: &WorkspaceContext,
+    timestamp: &str,
+) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
+    context
+        .store
+        .with_pending_lock(timestamp, |state| {
+            reconcile_auto_discovered_submit_files(context, state, timestamp)
+                .map_err(|error| crate::workspace_store::WorkspaceStoreError::Reconcile(error.message()))
+        })
+}
+
 fn run_submit(
     args: &[String],
     repo_root: &Path,
@@ -3139,7 +3178,7 @@ fn run_submit(
                         "{} - has staged changes in the git index.",
                         opened.file.depot_path
                     ),
-                    hint: "Run 'sd doctor fix' to back up the Git index and unstage its changes without changing worktree files. Soda submits changelists, not Git staging.",
+                    hint: "Inspect staged content before changing the index; sd doctor fix preserves staged changes. Soda submits changelists, not Git staging.",
                 });
             }
             let submitted_depot_paths = targets
@@ -3625,6 +3664,7 @@ fn run_submit(
                 context.store.undo_lock_path(),
                 context.store.undo_snapshot_root(),
                 UndoOperation {
+                    extra: BTreeMap::new(),
                     event_id: event_id.clone(),
                     command: "submit".to_owned(),
                     argv: args.to_vec(),
@@ -5127,6 +5167,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
                     source_cl: source_cl.clone(),
                     name: source_cl.clone(),
                     timestamp: timestamp.clone(),
+                    extra: BTreeMap::new(),
                 },
             )
             .map_err(|error| error.to_string())?;
@@ -5462,9 +5503,8 @@ fn escape_json(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    mod config_error_envelope_contract_tests {
-        include!("config_error_envelope_contract_tests.rs");
-    }
+    #[path = "../config_error_envelope_contract_tests.rs"]
+    mod config_error_envelope_contract_tests;
 
     use super::{
         attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,
@@ -10215,7 +10255,7 @@ mod tests {
         );
         assert_eq!(
             json_output(&output)["hint"],
-            "Run 'sd doctor fix' to back up the Git index and unstage its changes without changing worktree files. Soda submits changelists, not Git staging."
+            "Inspect staged content before changing the index; sd doctor fix preserves staged changes. Soda submits changelists, not Git staging."
         );
         assert_eq!(
             fs::read(context.store.pending_path()).required("read pending after staged refusal"),
@@ -10887,9 +10927,11 @@ mod tests {
         write_history(
             context.store.undo_history_path(),
             &UndoHistory {
+            extra: BTreeMap::new(),
                 version: UNDO_VERSION,
                 undo: Vec::new(),
                 redo: vec![UndoOperation {
+                extra: BTreeMap::new(),
                     event_id: "redo-event".to_owned(),
                     command: "edit".to_owned(),
                     argv: vec!["src/added.txt".to_owned()],
@@ -11202,6 +11244,7 @@ mod tests {
         let journal_path = crate::undo::history_restore_journal_path(&history_path);
         let history_before = UndoHistory::default();
         let operation = UndoOperation {
+                extra: BTreeMap::new(),
             event_id: "event-startup-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11222,6 +11265,7 @@ mod tests {
             stash: None,
         };
         let history_after = UndoHistory {
+            extra: BTreeMap::new(),
             version: UNDO_VERSION,
             undo: Vec::new(),
             redo: vec![operation],
@@ -11264,6 +11308,7 @@ mod tests {
         let history_path = context.store.undo_history_path();
         let journal_path = crate::undo::history_restore_journal_path(&history_path);
         let operation = UndoOperation {
+                extra: BTreeMap::new(),
             event_id: "event-prepared-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11284,12 +11329,14 @@ mod tests {
             stash: None,
         };
         let history_before = UndoHistory {
+            extra: BTreeMap::new(),
             version: UNDO_VERSION,
             undo: vec![operation.clone()],
             redo: Vec::new(),
             stashes: None,
         };
         let history_after = UndoHistory {
+            extra: BTreeMap::new(),
             version: UNDO_VERSION,
             undo: Vec::new(),
             redo: vec![operation],
@@ -11337,6 +11384,7 @@ mod tests {
         let history_path = context.store.undo_history_path();
         let journal_path = crate::undo::redo_retention_journal_path(&history_path);
         let operation = UndoOperation {
+                extra: BTreeMap::new(),
             event_id: "event-redo-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11357,12 +11405,14 @@ mod tests {
             stash: None,
         };
         let history_before = UndoHistory {
+            extra: BTreeMap::new(),
             version: UNDO_VERSION,
             undo: Vec::new(),
             redo: vec![operation],
             stashes: None,
         };
         let history_after = UndoHistory {
+            extra: BTreeMap::new(),
             version: UNDO_VERSION,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -12960,8 +13010,10 @@ mod tests {
         });
 
         let history = UndoHistory {
+            extra: BTreeMap::new(),
             version: UNDO_VERSION,
             undo: vec![UndoOperation {
+                extra: BTreeMap::new(),
                 event_id: ok_event.to_owned(),
                 command: "revert".to_owned(),
                 argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -12982,6 +13034,7 @@ mod tests {
                 stash: None,
             }],
             redo: vec![UndoOperation {
+                extra: BTreeMap::new(),
                 event_id: error_event.to_owned(),
                 command: "submit".to_owned(),
                 argv: vec!["submit".to_owned()],

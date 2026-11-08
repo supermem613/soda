@@ -406,7 +406,7 @@ fn staged_index_diagnostics_preserve_snapshots_during_inspection() {
                     })
                     .expect("doctor must report each staged path");
                 assert_eq!(record["issueKind"], state);
-                assert_eq!(record["action"], "run `sd doctor fix` to back up the index and unstage this path without changing worktree files");
+                assert_eq!(record["action"], "inspect staged content before changing the index; sd doctor fix preserves staged changes");
             }
         } else {
             let diagnostics = result["data"]["diagnostics"]
@@ -429,6 +429,17 @@ fn staged_index_diagnostics_preserve_snapshots_during_inspection() {
             );
         }
     }
+    let fixed = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        fixed["data"]
+            .as_array()
+            .expect("doctor fix records")
+            .iter()
+            .any(|record| record["name"] == "git-index-staged"
+                && record["issueKind"] == "staged"
+                && record["ok"] == false),
+        "doctor fix must report preserved staging: {fixed}"
+    );
     assert_eq!(
         fs::read(&index_path).expect("read preserved index"),
         index_before
@@ -485,8 +496,8 @@ fn staged_index_diagnostics_report_deletion_typechange_and_conflicts() {
         let index_path = repository.path().join("index");
         let before = fs::read(&index_path).expect("save staged state index");
         let before_head = head(&fixture.main);
-        {
-            let result = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+        for args in [&["doctor"][..], &["doctor", "fix"][..]] {
+            let result = envelope(&fixture.run_sd(&fixture.main, args));
             let record = result["data"]
                 .as_array()
                 .expect("doctor records")
@@ -512,39 +523,6 @@ fn staged_index_diagnostics_report_deletion_typechange_and_conflicts() {
                     .is_some_and(|text| text.contains(TRACKED) && text.contains(state))),
             "status must identify {state}: {status}"
         );
-        let worktree_before = fs::read(fixture.main.join(TRACKED)).ok();
-        let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
-        let record = fixed["data"]
-            .as_array()
-            .expect("repair records")
-            .iter()
-            .find(|record| {
-                record["name"] == "git-index-staged"
-                    && record["path"] == json!(fixture.main.join(TRACKED))
-            })
-            .expect("special state repair");
-        assert_eq!(record["fixStatus"], "unstaged");
-        assert_eq!(record["issueKind"], state);
-        assert_eq!(
-            fs::read(record["backupPath"].as_str().expect("backup path")).expect("index backup"),
-            before
-        );
-        let repaired = Repository::open(&fixture.main).expect("repaired special state");
-        assert_eq!(
-            repaired
-                .index()
-                .expect("index")
-                .write_tree()
-                .expect("index tree"),
-            repaired
-                .head()
-                .expect("HEAD")
-                .peel_to_tree()
-                .expect("HEAD tree")
-                .id()
-        );
-        assert_eq!(fs::read(fixture.main.join(TRACKED)).ok(), worktree_before);
-        assert_eq!(head(&fixture.main), before_head);
     }
 }
 
@@ -564,14 +542,10 @@ fn doctor_fix_reattaches_default_head_without_changing_local_work() {
         .add_path(Path::new("real-edit.txt"))
         .expect("stage local change");
     index.write().expect("persist staged change");
-    let head_blob = repository
-        .head()
-        .expect("HEAD")
-        .peel_to_tree()
-        .expect("HEAD tree")
-        .get_path(Path::new("real-edit.txt"))
-        .expect("HEAD entry")
-        .id();
+    let staged_blob = index
+        .get_path(Path::new("real-edit.txt"), 0)
+        .expect("staged entry")
+        .id;
     fs::write(fixture.main.join("real-edit.txt"), "local work\n").expect("write unstaged change");
     fs::write(fixture.main.join("untracked.txt"), "untracked work\n")
         .expect("write untracked file");
@@ -591,8 +565,8 @@ fn doctor_fix_reattaches_default_head_without_changing_local_work() {
     let repaired = envelope(&output);
     assert_eq!(
         output.status.code(),
-        Some(0),
-        "staging and detached HEAD are repaired"
+        Some(1),
+        "preserved staging remains an issue"
     );
     assert!(
         repaired["data"]
@@ -601,9 +575,8 @@ fn doctor_fix_reattaches_default_head_without_changing_local_work() {
             .iter()
             .any(|record| record["name"] == "git-index-staged"
                 && record["issueKind"] == "staged-and-worktree"
-                && record["ok"] == true
-                && record["fixStatus"] == "unstaged"),
-        "doctor must report the unstaged snapshot: {repaired}"
+                && record["ok"] == false),
+        "doctor must report the retained staged snapshot: {repaired}"
     );
 
     assert!(
@@ -636,14 +609,13 @@ fn doctor_fix_reattaches_default_head_without_changing_local_work() {
         "untracked work\n"
     );
     assert_eq!(
-        Repository::open(&fixture.main)
-            .expect("reopen repaired index")
+        repository
             .index()
             .expect("repaired index")
             .get_path(Path::new("real-edit.txt"), 0)
-            .expect("restored HEAD entry")
+            .expect("preserved staged entry")
             .id,
-        head_blob
+        staged_blob
     );
 }
 

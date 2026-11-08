@@ -2054,54 +2054,6 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         if issues.is_empty() {
             return Check::ok("git-index", "git index is readable");
         }
-        if fix {
-            let paths = issues
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>();
-            let backup = match context.repository.unstage_index_paths(&paths) {
-                Ok(backup) => backup,
-                Err(error) => return error_check("git-index-staged", error),
-            };
-            let remaining = match crate::git_engine::GitRepository::discover(repo_root)
-                .and_then(|repository| repository.staged_index_issues())
-            {
-                Ok(remaining) => remaining,
-                Err(error) => {
-                    return error_check(
-                        "git-index-staged",
-                        format!("{error}; original index backup: {}", backup.display()),
-                    )
-                }
-            };
-            if !remaining.is_empty() {
-                return error_check(
-                    "git-index-staged",
-                    format!(
-                        "staged index paths remain after repair; original index backup: {}",
-                        backup.display()
-                    ),
-                );
-            }
-            return Check {
-                name: "git-index-staged",
-                ok: true,
-                detail: format!("unstaged {} path(s) without changing worktree files", issues.len()),
-                hint: None,
-                records: issues.into_iter().map(|(path, issue)| {
-                    let mut record = fixed_record(
-                        "git-index-staged",
-                        Some(issue),
-                        "unstaged index content without changing worktree files; original index saved in backupPath",
-                        "unstaged",
-                        Some(&repo_root.join(&path)),
-                        "unstaged",
-                    );
-                    record["backupPath"] = Value::String(backup.to_string_lossy().into_owned());
-                    record
-                }).collect(),
-            };
-        }
         return Check {
             name: "git-index-staged",
             ok: false,
@@ -2116,7 +2068,7 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
                         false,
                         Some(issue),
                         &crate::git_engine::staged_index_detail(&path, issue),
-                        "run `sd doctor fix` to back up the index and unstage this path without changing worktree files",
+                        "inspect staged content before changing the index; sd doctor fix preserves staged changes",
                         Some(&repo_root.join(&path)),
                     )
                 })
