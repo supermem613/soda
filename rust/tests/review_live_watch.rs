@@ -4,80 +4,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use soda_rs::review_live_watch::{
-    classify_native_live_watch_path, watch_review_path, NativeLiveWatchContext,
-    NativeLiveWatchKind, ReviewLiveMode, ReviewLiveSession, ReviewLiveSnapshot, ReviewLiveState,
+    watch_review_path, ReviewLiveMode, ReviewLiveSession, ReviewLiveSnapshot, ReviewLiveState,
     ReviewWatchDebouncer, ReviewWatchEvent, ReviewWatchReceiveError, REVIEW_WATCH_DEBOUNCE,
 };
 use soda_rs::review_navigation::{
     acknowledge_review_navigation, ReviewNavigationAckStatus, ReviewNavigationTarget,
 };
 use uuid::Uuid;
-
-#[test]
-fn native_note_journal_keeps_source_navigation_ready() {
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            if let Err(error) = fs::remove_dir_all(&self.0) {
-                eprintln!(
-                    "owned watch fixture cleanup failed: {}: {error}",
-                    self.0.display()
-                );
-            }
-        }
-    }
-    let repo = temporary_directory();
-    let _cleanup = Cleanup(repo.clone());
-    let git = repo.join(".git");
-    let worktree = repo.join(".sd").join("worktrees").join("main");
-    fs::create_dir_all(git.join("logs").join("refs")).expect("Git log metadata");
-    fs::create_dir_all(&worktree).expect("worktree metadata directory");
-    let context = NativeLiveWatchContext {
-        repo_root: &repo,
-        git_dir: Some(&git),
-        common_git_dir: None,
-        command_path: None,
-    };
-    for path in [
-        repo.join(".sd").join("journal"),
-        repo.join(".sd").join("journal").join("0000000001.ndjson"),
-    ] {
-        assert_eq!(
-            classify_native_live_watch_path(&path, &context),
-            NativeLiveWatchKind::Ignore
-        );
-    }
-    assert_eq!(
-        classify_native_live_watch_path(
-            &repo
-                .join(".sd")
-                .join("worktrees")
-                .join("main")
-                .join("pending.json"),
-            &context,
-        ),
-        NativeLiveWatchKind::Refresh
-    );
-    assert_eq!(
-        vec![
-            classify_native_live_watch_path(&git.join("logs").join("refs"), &context),
-            classify_native_live_watch_path(&worktree, &context),
-            classify_native_live_watch_path(&git.join("HEAD"), &context),
-            classify_native_live_watch_path(&git.join("refs").join("heads").join("main"), &context),
-        ],
-        vec![
-            NativeLiveWatchKind::Ignore,
-            NativeLiveWatchKind::Ignore,
-            NativeLiveWatchKind::Refresh,
-            NativeLiveWatchKind::Refresh
-        ],
-    );
-    fs::remove_dir_all(&worktree).expect("remove owned metadata container");
-    assert_eq!(
-        classify_native_live_watch_path(&worktree, &context),
-        NativeLiveWatchKind::Refresh
-    );
-}
 
 fn temporary_directory() -> PathBuf {
     let path = std::env::temp_dir().join(format!("soda-review-live-watch-{}", Uuid::new_v4()));
@@ -106,76 +39,6 @@ fn seed_navigation_command(session_dir: &Path, command_id: &str) {
         .expect("navigation command should serialize"),
     )
     .expect("navigation command should be written");
-}
-
-#[test]
-fn worktree_file_named_command_json_is_source_refresh() {
-    let repo = PathBuf::from(r"C:\soda-native-live-classify");
-    let git = repo.join(".git");
-    let context = NativeLiveWatchContext {
-        repo_root: &repo,
-        git_dir: Some(&git),
-        common_git_dir: Some(&git),
-        command_path: None,
-    };
-    assert_eq!(
-        classify_native_live_watch_path(&repo.join("command.json"), &context),
-        NativeLiveWatchKind::Refresh,
-        "a worktree source named command.json is SourceRefresh, not session Navigate"
-    );
-}
-
-#[test]
-fn other_review_session_command_json_is_ignored() {
-    let repo = PathBuf::from(r"C:\soda-native-live-classify");
-    let git = repo.join(".git");
-    let context = NativeLiveWatchContext {
-        repo_root: &repo,
-        git_dir: Some(&git),
-        common_git_dir: Some(&git),
-        command_path: None,
-    };
-    let other = repo
-        .join(".sd")
-        .join("review")
-        .join("sessions")
-        .join("other")
-        .join("runtime")
-        .join("command.json");
-    assert_eq!(
-        classify_native_live_watch_path(&other, &context),
-        NativeLiveWatchKind::Ignore,
-        "another session runtime command.json is review-journal Ignore, not Navigate"
-    );
-}
-
-#[test]
-fn this_session_runtime_command_json_is_navigate() {
-    let repo = PathBuf::from(r"C:\soda-native-live-classify");
-    let git = repo.join(".git");
-    let command = repo
-        .join(".sd")
-        .join("review")
-        .join("sessions")
-        .join("this")
-        .join("runtime")
-        .join("command.json");
-    let context = NativeLiveWatchContext {
-        repo_root: &repo,
-        git_dir: Some(&git),
-        common_git_dir: Some(&git),
-        command_path: Some(&command),
-    };
-    assert_eq!(
-        classify_native_live_watch_path(&command, &context),
-        NativeLiveWatchKind::Navigate,
-        "this session runtime/command.json is the Navigate identity"
-    );
-    assert_eq!(
-        classify_native_live_watch_path(&repo.join("command.json"), &context),
-        NativeLiveWatchKind::Refresh,
-        "worktree command.json stays SourceRefresh when the session command path is set"
-    );
 }
 
 #[test]
@@ -333,48 +196,6 @@ fn filesystem_watch_delivers_file_change_after_debounce_and_close_is_idempotent(
         handle.close().expect("second close should be idempotent");
     };
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-}
-
-#[test]
-fn continuous_ready_watch_poll_drains_raw_file_events_after_the_existing_quiet_window() {
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let directory = temporary_directory();
-    let _cleanup = Cleanup(directory.clone());
-    let file = directory.join("review.txt");
-    fs::write(&file, "before").expect("watch fixture should be written");
-    let mut handle = watch_review_path(&directory).expect("review path should be watched");
-    fs::write(&file, "after").expect("watched file should be changed");
-
-    let deadline = Instant::now() + REVIEW_WATCH_DEBOUNCE + Duration::from_secs(5);
-    let mut delivered = false;
-    while Instant::now() < deadline {
-        match handle.poll_ready() {
-            Ok(Some(event)) if event.paths.iter().any(|path| path == &file) => {
-                delivered = true;
-                break;
-            }
-            Ok(Some(_)) | Ok(None) => std::hint::spin_loop(),
-            Err(ReviewWatchReceiveError::Timeout) => {
-                panic!("nonblocking watch poll must not report a timeout")
-            }
-            Err(ReviewWatchReceiveError::Notify(error)) => {
-                panic!("filesystem watcher should not fail: {error}")
-            }
-            Err(ReviewWatchReceiveError::Closed) => {
-                panic!("filesystem watcher should remain open")
-            }
-        }
-    }
-    assert!(
-        delivered,
-        "ready watch polling should drain and deliver the debounced raw file event"
-    );
-    handle.close().expect("watch handle should close");
 }
 
 #[test]

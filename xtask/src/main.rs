@@ -89,8 +89,6 @@ fn ci_commands() -> Vec<Vec<&'static str>> {
             "--baseline",
             "rust/soda-lints-baseline.tsv",
             "rust/src",
-            "rust/ui-contract/src",
-            "rust/windows-ui/src",
         ],
     ]
 }
@@ -114,14 +112,6 @@ fn ci(root: &Path) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn ci_covers_native_ui_semantic_roots() {
-        assert_eq!(
-            &super::ci_commands()[3][8..],
-            ["rust/src", "rust/ui-contract/src", "rust/windows-ui/src"]
-        );
-    }
-
-    #[test]
     fn ci_covers_workspace_and_native_semantic_baseline() {
         let commands = super::ci_commands();
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
@@ -138,8 +128,6 @@ mod tests {
                 "--baseline",
                 "rust/soda-lints-baseline.tsv",
                 "rust/src",
-                "rust/ui-contract/src",
-                "rust/windows-ui/src",
             ]
         );
     }

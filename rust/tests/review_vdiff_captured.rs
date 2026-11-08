@@ -1,18 +1,16 @@
 use std::fs;
-#[cfg(windows)]
-use std::io::Read;
-use std::io::Write;
-#[cfg(windows)]
+use std::io::{Read, Write};
 use std::net::TcpStream;
-#[cfg(windows)]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use soda_rs::dpk::{self, DpkAction, DpkFileType, DpkManifest, DpkRecord};
 use uuid::Uuid;
+
+const RETIREMENT_ERROR: &str = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
+const OUTPUT_SENTINEL: &[u8] = b"existing static output sentinel";
 
 fn captured_diff() -> Value {
     // Windows process arguments are limited to 32,767 UTF-16 code units. This
@@ -41,7 +39,6 @@ fn captured_diff() -> Value {
     })
 }
 
-#[cfg(windows)]
 fn request(url: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, String, String) {
     let authority = url
         .strip_prefix("http://")
@@ -82,7 +79,6 @@ fn request(url: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, S
     (status, headers.to_owned(), body)
 }
 
-#[cfg(windows)]
 fn decode_chunked_body(body: &str) -> String {
     let mut remaining = body.as_bytes();
     let mut decoded = Vec::new();
@@ -107,7 +103,6 @@ fn decode_chunked_body(body: &str) -> String {
     String::from_utf8(decoded).expect("UTF-8 captured VDiff response")
 }
 
-#[cfg(windows)]
 fn launch_details(launch: &Value) -> (&str, &str, PathBuf) {
     let details = &launch["data"][0];
     let url = details["url"].as_str().expect("captured worker URL");
@@ -116,7 +111,19 @@ fn launch_details(launch: &Value) -> (&str, &str, PathBuf) {
     (url, query, log_path)
 }
 
-#[cfg(windows)]
+fn capture_directory_for_log(log_path: &Path) -> PathBuf {
+    let launch_id = log_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("worker-"))
+        .and_then(|name| name.strip_suffix(".log"))
+        .expect("worker launch id");
+    log_path
+        .parent()
+        .expect("worker diagnostics directory")
+        .join(format!("capture-{launch_id}"))
+}
+
 fn assert_worker_stops(url: &str, root: &Path) {
     let authority = url
         .strip_prefix("http://")
@@ -139,6 +146,74 @@ fn assert_worker_stops(url: &str, root: &Path) {
     }
 }
 
+fn assert_captured_worker_contract(launch: &Value, root: &Path) {
+    let details = &launch["data"][0];
+    assert_eq!(details["window"], "skipped");
+    assert!(details["sessionId"].is_null());
+    assert!(
+        !root.join(".sd").exists(),
+        "captured review must not initialize a Soda workspace"
+    );
+    let (url, query, log_path) = launch_details(launch);
+    assert!(
+        !capture_directory_for_log(&log_path).exists(),
+        "worker must remove the capture artifact before readiness"
+    );
+
+    let (status, _, body) = request(url, "GET", &format!("/?{query}"), None);
+    assert_eq!(status, 200, "captured review page: {body}");
+    assert!(body.contains("Content-Security-Policy"));
+    assert!(body.contains("tracked.txt"));
+
+    let (status, _, body) = request(url, "GET", &format!("/data?{query}"), None);
+    assert_eq!(status, 200, "captured review data: {body}");
+    let data: Value = serde_json::from_str(&body).expect("captured review data JSON");
+    assert_eq!(data["watching"], false);
+    assert!(data["data"]
+        .as_array()
+        .expect("captured records")
+        .iter()
+        .any(|record| record["path"] == "tracked.txt"));
+
+    for (method, route, expected) in [
+        ("GET", format!("/file?{query}&path=tracked.txt"), 400),
+        (
+            "GET",
+            format!("/blame?{query}&path=tracked.txt&side=target"),
+            400,
+        ),
+        ("GET", format!("/source?{query}&id=abc123"), 404),
+        ("GET", format!("/threads?{query}"), 409),
+        ("POST", format!("/note?{query}"), 409),
+        ("POST", format!("/navigate?{query}"), 409),
+    ] {
+        let (status, _, body) = request(url, method, &route, None);
+        assert_eq!(status, expected, "{method} {route}: {body}");
+        assert!(
+            body.contains("unavailable")
+                || body.contains("initialized Soda workspace")
+                || body.contains("not found"),
+            "{method} {route} must explain the read-only offline boundary: {body}"
+        );
+    }
+
+    let action = json!({
+        "action": "assign",
+        "cl": "must-not-apply",
+        "files": ["tracked.txt"]
+    });
+    let (status, _, body) = request(url, "POST", &format!("/action?{query}"), Some(&action));
+    assert_eq!(status, 409, "captured action: {body}");
+    assert!(
+        body.contains("read-only"),
+        "captured action boundary: {body}"
+    );
+
+    let (status, _, body) = request(url, "POST", &format!("/shutdown?{query}"), None);
+    assert_eq!(status, 200, "captured shutdown: {body}");
+    assert_worker_stops(url, root);
+}
+
 #[test]
 fn default_vdiff_requires_a_workspace_before_opening_a_browser() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-default-{}", Uuid::new_v4()));
@@ -159,15 +234,15 @@ fn default_vdiff_requires_a_workspace_before_opening_a_browser() {
 }
 
 #[test]
-#[cfg(windows)]
-fn vdiff_dpk_uses_the_native_viewerless_contract() {
-    let root = std::env::temp_dir().join(format!("soda-native-dpk-{}", Uuid::new_v4()));
-    fs::create_dir(&root).expect("create offline DPK fixture");
+fn vdiff_static_export_dpk_is_retired() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-dpk-retired-{}", Uuid::new_v4()));
+    let output = root.join("review.html");
+    fs::create_dir_all(&root).expect("create offline DPK fixture");
     let archive = DpkManifest::new(
         "soda",
         "review",
         "client",
-        1,
+        1_757_000_000,
         vec!["offline review".to_owned()],
         vec![DpkRecord::new(
             1,
@@ -176,167 +251,36 @@ fn vdiff_dpk_uses_the_native_viewerless_contract() {
             "//depot/tracked.txt",
             1,
             "tracked.txt",
-            Some(b"before\r\n".to_vec()),
-            Some(b"after\r\n".to_vec()),
+            Some(b"before\n".to_vec()),
+            Some(b"after\n".to_vec()),
             None,
         )],
     );
-    dpk::write_archive(&root.join("review.DPK"), &archive).expect("write native DPK fixture");
+    dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
+    fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
+
     let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .args(["vdiff", "review.DPK", "-w"])
+        .args(["vdiff", "review.dpk", "-o", "review.html"])
         .current_dir(&root)
         .output()
-        .expect("run public DPK route");
-    let receipt: Value = serde_json::from_slice(&run.stdout).expect("DPK route JSON");
-    if !cfg!(windows) {
-        assert_eq!(run.status.code(), Some(1));
-        assert_eq!(receipt["ok"], false);
-        assert_eq!(
-            receipt["error"],
-            soda_rs::review_vdiff::native_requires_windows("captured")
-        );
-        assert!(
-            receipt["error"]
-                .as_str()
-                .is_some_and(|error| error.contains("Windows")),
-            "public captured error must name Windows, got {}",
-            receipt["error"]
-        );
-        assert!(
-            !root.join(".sd").exists(),
-            "unsupported viewer must not create a session"
-        );
-        fs::remove_dir_all(&root).expect("remove unsupported native DPK fixture");
-        return;
-    }
-    if let Some(url) = receipt["data"][0]["url"].as_str() {
-        let (_, query, _) = launch_details(&receipt);
-        request(url, "POST", &format!("/shutdown?{query}"), None);
-        assert_worker_stops(url, &root);
-    } else {
-        #[cfg(windows)]
-        let _desktop = soda_native_test_support::ActiveDesktop::reserve()
-            .expect("public DPK activation and owned termination reservation");
-        let visible = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "review.DPK"])
-            .current_dir(&root)
-            .output()
-            .expect("open public native DPK");
-        let launched: Value =
-            serde_json::from_slice(&visible.stdout).expect("native DPK launch JSON");
-        let pid = sysinfo::Pid::from_u32(
-            launched["data"][0]["viewerPid"]
-                .as_u64()
-                .expect("native DPK process receipt") as u32,
-        );
-        let mut processes = sysinfo::System::new();
-        processes.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-        let viewer = processes
-            .process(pid)
-            .expect("owned native DPK viewer is live");
-        assert!(
-            viewer.kill(),
-            "stop only the receipt's owned native DPK viewer"
-        );
-        viewer
-            .wait()
-            .expect("owned native DPK viewer exits after termination");
-        drop(processes);
-        // Exit was observed in <0.8s, but Windows can retain the empty current directory briefly.
-        // Reuse this suite's five-second exit bound and wait for the actual removal condition.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match fs::remove_dir_all(&root) {
-                Ok(()) => break,
-                Err(error) if error.raw_os_error() == Some(32) && Instant::now() < deadline => {
-                    std::thread::yield_now();
-                }
-                Err(error) => panic!(
-                    "native DPK fixture {} remains in use: {error}",
-                    root.display()
-                ),
-            }
-        }
-        assert_eq!(
-            (
-                visible.status.code(),
-                launched["data"][0]["window"].as_str()
-            ),
-            (Some(0), Some("native")),
-            "positional DPK opens the same native viewer outside a repository"
-        );
-    }
-    assert_eq!(
-        (run.status.code(), receipt["error"].as_str()),
-        (
-            Some(1),
-            Some("soda: captured native vdiff does not support viewerless -w.")
-        ),
-        "positional DPK must enter the same native captured route as file/stdin input"
-    );
+        .expect("run DPK static-export refusal");
+    let preserved_output = fs::read(&output).ok();
+    fs::remove_dir_all(&root).expect("remove offline DPK fixture");
+
+    assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+    assert_eq!(run.status.code(), Some(1));
+    let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
+    assert_eq!(envelope["command"], "vdiff");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"], RETIREMENT_ERROR);
 }
 
 #[test]
-fn vdiff_dpk_refuses_export_without_mutating_the_archive() {
-    let root = std::env::temp_dir().join(format!("soda-vdiff-dpk-html-{}", Uuid::new_v4()));
+fn vdiff_static_export_captured_file_is_retired() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-captured-retired-{}", Uuid::new_v4()));
+    let input = root.join("diff.json");
     let output = root.join("review.html");
-    {
-        fs::create_dir_all(&root).expect("create offline DPK fixture");
-        let archive = DpkManifest::new(
-            "soda",
-            "review",
-            "client",
-            1_757_000_000,
-            vec!["offline review".to_owned()],
-            vec![DpkRecord::new(
-                1,
-                DpkAction::Edit,
-                DpkFileType::Text,
-                "//depot/tracked.txt",
-                1,
-                "tracked.txt",
-                Some(b"before\n".to_vec()),
-                Some(b"after\n".to_vec()),
-                None,
-            )],
-        );
-        dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
-        let original = fs::read(root.join("review.dpk")).expect("original DPK bytes");
-
-        let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "review.dpk", "-o", "review.html"])
-            .current_dir(&root)
-            .output()
-            .expect("write offline DPK HTML");
-        assert!(
-            !run.status.success(),
-            "removed offline DPK export unexpectedly succeeded: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let envelope: Value = serde_json::from_slice(&run.stdout).expect("export refusal JSON");
-        assert_eq!(envelope["ok"], false);
-        assert_eq!(envelope["command"], "vdiff");
-        assert!(envelope["error"]
-            .as_str()
-            .expect("export refusal")
-            .contains("export"));
-        assert!(
-            !output.exists(),
-            "removed export must not create an artifact"
-        );
-        assert_eq!(
-            fs::read(root.join("review.dpk")).expect("retained DPK"),
-            original
-        );
-    };
-    fs::remove_dir_all(root).expect("remove offline DPK fixture");
-}
-
-#[test]
-fn vdiff_captured_file_refuses_export_without_mutating_the_capture() {
-    let id = Uuid::new_v4();
-    let input = std::env::temp_dir().join(format!("soda-vdiff-{id}.json"));
-    let output = std::env::temp_dir().join(format!("soda-vdiff-{id}.html"));
+    fs::create_dir_all(&root).expect("create captured file fixture");
     {
         fs::write(
             &input,
@@ -381,56 +325,38 @@ fn vdiff_captured_file_refuses_export_without_mutating_the_capture() {
             .to_string(),
         )
         .expect("write captured diff");
-        let original = fs::read(&input).expect("original captured bytes");
+        fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
         let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args([
-                "vdiff",
-                "-p",
-                input.to_str().expect("UTF-8 input path"),
-                "-o",
-                output.to_str().expect("UTF-8 output path"),
-            ])
+            .args(["vdiff", "-p", "diff.json", "-o", "review.html"])
+            .current_dir(&root)
             .output()
-            .expect("run offline visual review");
-        assert!(
-            !run.status.success(),
-            "removed captured export unexpectedly succeeded: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let envelope: Value = serde_json::from_slice(&run.stdout).expect("export refusal JSON");
-        assert_eq!(envelope["ok"], false);
+            .expect("run captured-file static-export refusal");
+        let preserved_output = fs::read(&output).ok();
+        fs::remove_dir_all(&root).expect("remove captured file fixture");
+
+        assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+        assert_eq!(run.status.code(), Some(1));
+        let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
         assert_eq!(envelope["command"], "vdiff");
-        assert!(envelope["error"]
-            .as_str()
-            .expect("export refusal")
-            .contains("export"));
-        assert!(
-            !output.exists(),
-            "removed export must not create an artifact"
-        );
-        assert_eq!(fs::read(&input).expect("retained capture"), original);
-    };
-    fs::remove_file(&input).expect("remove captured fixture");
-    if output.exists() {
-        fs::remove_file(&output).expect("remove HTML artifact");
+        assert_eq!(envelope["ok"], false);
+        assert_eq!(envelope["error"], RETIREMENT_ERROR);
     }
 }
 
 #[test]
-fn vdiff_captured_stdin_refuses_export_without_creating_an_artifact() {
-    let output = std::env::temp_dir().join(format!("soda-vdiff-{}.html", Uuid::new_v4()));
+fn vdiff_static_export_captured_stdin_is_retired() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-stdin-retired-{}", Uuid::new_v4()));
+    let output = root.join("review.html");
+    fs::create_dir_all(&root).expect("create captured stdin fixture");
+    fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
     {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args([
-                "vdiff",
-                "-i",
-                "-o",
-                output.to_str().expect("UTF-8 output path"),
-            ])
+            .args(["vdiff", "-i", "-o", "review.html"])
+            .current_dir(&root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("start stdin visual review");
+            .expect("start captured-stdin static-export refusal");
         child
             .stdin
             .take()
@@ -443,32 +369,102 @@ fn vdiff_captured_stdin_refuses_export_without_creating_an_artifact() {
             .expect("write captured diff");
         let run = child
             .wait_with_output()
-            .expect("finish stdin visual review");
-        assert!(
-            !run.status.success(),
-            "removed stdin export unexpectedly succeeded: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let envelope: serde_json::Value =
-            serde_json::from_slice(&run.stdout).expect("parse export refusal");
+            .expect("finish captured-stdin static-export refusal");
+        let preserved_output = fs::read(&output).ok();
+        fs::remove_dir_all(&root).expect("remove captured stdin fixture");
+
+        assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+        assert_eq!(run.status.code(), Some(1));
+        let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
         assert_eq!(envelope["command"], "vdiff");
         assert_eq!(envelope["ok"], false);
-        assert!(envelope["error"]
-            .as_str()
-            .expect("export refusal")
-            .contains("export"));
-        assert!(
-            !output.exists(),
-            "removed export must not create an artifact"
-        );
+        assert_eq!(envelope["error"], RETIREMENT_ERROR);
     };
-    if output.exists() {
-        fs::remove_file(&output).expect("remove HTML artifact");
-    }
 }
 
 #[test]
-fn vdiff_captured_file_obeys_platform_window_contract() {
+fn vdiff_static_export_refusal_precedes_stdin() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-refusal-stdin-{}", Uuid::new_v4()));
+    let output = root.join("review.html");
+    fs::create_dir_all(&root).expect("create early-refusal fixture");
+    fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "-i", "-o", "review.html"])
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start early-refusal probe");
+    let child_stdin = child.stdin.take();
+
+    // Public CLI startup probe on this checkout: 46 ms; allow a five-second watchdog.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut status_while_stdin_open = None;
+    let mut poll_error = None;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                status_while_stdin_open = Some(status);
+                break;
+            }
+            Ok(None) => std::thread::yield_now(),
+            Err(error) => {
+                poll_error = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let timed_out = status_while_stdin_open.is_none() && poll_error.is_none();
+    let stdin_was_open_at_completion = status_while_stdin_open.is_some() && child_stdin.is_some();
+
+    let teardown = if timed_out || poll_error.is_some() {
+        let kill = child.kill();
+        let wait = child.wait();
+        drop(child_stdin);
+        Some((kill, wait))
+    } else {
+        drop(child_stdin);
+        None
+    };
+    let run_result = child.wait_with_output();
+    let preserved_output = fs::read(&output).ok();
+    let cleanup_result = fs::remove_dir_all(&root);
+
+    assert!(
+        cleanup_result.is_ok(),
+        "remove early-refusal fixture: {cleanup_result:?}"
+    );
+    if let Some((kill, wait)) = teardown {
+        assert!(kill.is_ok(), "kill early-refusal child: {kill:?}");
+        assert!(wait.is_ok(), "wait for early-refusal child: {wait:?}");
+    }
+    assert!(
+        poll_error.is_none(),
+        "poll early-refusal child: {}",
+        poll_error.unwrap_or_default()
+    );
+    assert!(
+        !timed_out,
+        "G11_RETIREMENT_EARLY_REFUSAL: child did not refuse static export while stdin remained open"
+    );
+
+    assert!(
+        stdin_was_open_at_completion,
+        "stdin must remain open when refusal completes"
+    );
+    assert_eq!(preserved_output.as_deref(), Some(OUTPUT_SENTINEL));
+    let run = run_result.expect("collect early-refusal output");
+    assert_eq!(run.status.code(), Some(1));
+    let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse refusal envelope");
+    assert_eq!(envelope["command"], "vdiff");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"], RETIREMENT_ERROR);
+}
+
+#[test]
+fn vdiff_captured_file_serves_read_only_live_review_without_a_repository() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-live-file-{}", Uuid::new_v4()));
     {
         fs::create_dir_all(&root).expect("create captured file fixture");
@@ -479,21 +475,13 @@ fn vdiff_captured_file_obeys_platform_window_contract() {
             .current_dir(&root)
             .output()
             .expect("launch captured file VDiff");
-        assert_eq!(run.status.code(), Some(1));
-        let error: Value = serde_json::from_slice(&run.stdout).expect("native rejection JSON");
-        assert_eq!(error["ok"], false);
-        assert_eq!(
-            error["error"],
-            if cfg!(windows) {
-                "soda: captured native vdiff does not support viewerless -w."
-            } else {
-                "soda: captured native vdiff is unsupported on this platform until a native port is available. Windows is required."
-            }
-        );
         assert!(
-            !root.join(".sd").exists(),
-            "refusal must not create a worker session"
+            run.status.success(),
+            "captured file VDiff failed: {}",
+            String::from_utf8_lossy(&run.stdout)
         );
+        let launch: Value = serde_json::from_slice(&run.stdout).expect("captured file launch JSON");
+        assert_captured_worker_contract(&launch, &root);
     };
     if root.exists() {
         fs::remove_dir_all(root).expect("remove captured file fixture");
@@ -501,7 +489,7 @@ fn vdiff_captured_file_obeys_platform_window_contract() {
 }
 
 #[test]
-fn vdiff_captured_stdin_obeys_platform_window_contract() {
+fn vdiff_captured_stdin_serves_read_only_live_review_without_a_repository() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-live-stdin-{}", Uuid::new_v4()));
     {
         fs::create_dir_all(&root).expect("create captured stdin fixture");
@@ -521,21 +509,14 @@ fn vdiff_captured_stdin_obeys_platform_window_contract() {
         let run = child
             .wait_with_output()
             .expect("finish captured stdin launch");
-        assert_eq!(run.status.code(), Some(1));
-        let error: Value = serde_json::from_slice(&run.stdout).expect("native rejection JSON");
-        assert_eq!(error["ok"], false);
-        assert_eq!(
-            error["error"],
-            if cfg!(windows) {
-                "soda: captured native vdiff does not support viewerless -w."
-            } else {
-                "soda: captured native vdiff is unsupported on this platform until a native port is available. Windows is required."
-            }
-        );
         assert!(
-            !root.join(".sd").exists(),
-            "refusal must not create a worker session"
+            run.status.success(),
+            "captured stdin VDiff failed: {}",
+            String::from_utf8_lossy(&run.stdout)
         );
+        let launch: Value =
+            serde_json::from_slice(&run.stdout).expect("captured stdin launch JSON");
+        assert_captured_worker_contract(&launch, &root);
     };
     if root.exists() {
         fs::remove_dir_all(root).expect("remove captured stdin fixture");

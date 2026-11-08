@@ -1981,18 +1981,6 @@
             "type": "string",
             "value": "<hunkId>",
             "summary": "note/navigate: hunk id (requires -f)."
-          },
-          {
-            "name": "-i",
-            "type": "string",
-            "value": "<sourceId>",
-            "summary": "show/note/navigate: exact advertised native source. Default is workingSet."
-          },
-          {
-            "name": "-g",
-            "type": "string",
-            "value": "<generation>",
-            "summary": "note/navigate: exact focused-file snapshot generation. Required for canonical sdh1 hunks."
           }
         ]
       },

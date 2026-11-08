@@ -2934,9 +2934,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum HttpsAuthBehavior {
         Accept,
-        #[cfg(windows)]
         Reject,
-        #[cfg(windows)]
         Redirect,
         RejectUpdate,
     }
@@ -3166,13 +3164,9 @@ mod tests {
             }
         }
 
-        if let Some(challenge) = challenge.filter(|_| match auth_behavior {
-            HttpsAuthBehavior::Accept => !authenticated,
-            #[cfg(windows)]
-            HttpsAuthBehavior::Reject => true,
-            #[cfg(windows)]
-            HttpsAuthBehavior::Redirect => !authenticated,
-        }) {
+        if let Some(challenge) = challenge
+            .filter(|_| !authenticated || matches!(auth_behavior, HttpsAuthBehavior::Reject))
+        {
             write!(
                 stream,
                 "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -3187,7 +3181,6 @@ mod tests {
             return Ok(());
         }
 
-        #[cfg(windows)]
         if authenticated && matches!(auth_behavior, HttpsAuthBehavior::Redirect) {
             let port = stream.sock.local_addr()?.port();
             write!(
@@ -3687,11 +3680,6 @@ mod tests {
     #[test]
     fn native_https_reports_certificate_rejection(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let expected_error = if cfg!(windows) {
-            "user cancelled certificate check"
-        } else {
-            "test HTTPS certificate pin mismatch"
-        };
         for push in [false, true] {
             authenticated_https_transfer_case(
                 push,
@@ -3699,7 +3687,7 @@ mod tests {
                 HttpsAuthBehavior::Accept,
                 true,
                 false,
-                Some(expected_error),
+                Some("user cancelled certificate check"),
             )?;
         }
         Ok(())

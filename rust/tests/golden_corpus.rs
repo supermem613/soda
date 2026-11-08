@@ -35,8 +35,3 @@ fn matching_golden_catalog_matches_preserved_outputs() {
 fn golden_catalog_and_extra_dirs_remain_classified() {
     golden::assert_catalog_inventory();
 }
-
-#[test]
-fn native_viewer_refuses_the_intentionally_removed_export() {
-    golden::assert_removed_vdiff_export();
-}
