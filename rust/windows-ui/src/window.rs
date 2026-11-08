@@ -5636,8 +5636,26 @@ impl State {
                     .find(|file| file.index == self.selected.get())
                     .is_some_and(|file| file.projected.file.notice.is_none())
         }) {
-            if let Some(navigation) = paint.navigation.get(self.selected.get()) {
-                return Ok(navigation.destinations(self.selected_change.get(), self.scroll_y.get()));
+            let file_index = if self.all_files.get() {
+                let offset = self.scroll_y.get() as f32 * 96.0 / self.dpi_y.get() as f32;
+                paint
+                    .files
+                    .iter()
+                    .find(|file| file.top <= offset && offset < file.bottom)
+                    .or_else(|| paint.files.first())
+                    .map(|file| file.index)
+            } else {
+                Some(self.selected.get())
+            };
+            if let Some(file_index) = file_index {
+                if let Some(navigation) = paint.navigation.get(file_index) {
+                    let selected_change = if file_index == self.selected.get() {
+                        self.selected_change.get()
+                    } else {
+                        None
+                    };
+                    return Ok(navigation.destinations(selected_change, self.scroll_y.get()));
+                }
             }
         }
         if self.all_files.get() {
