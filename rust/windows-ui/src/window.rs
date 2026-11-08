@@ -3393,7 +3393,20 @@ impl State {
         self.restore_tree_viewport()
     }
 
-    fn follow_visible_file(&self) -> windows::core::Result<()> {
+    fn follow_visible_file(&self, user_scroll: bool) -> windows::core::Result<()> {
+        if self.review.open.get() && self.review.owner.borrow().is_some() {
+            return Ok(());
+        }
+        if !user_scroll && self.live.is_none() {
+            if let (Some(active), Some(selected)) = (
+                self.live_active.borrow().as_ref().cloned(),
+                self.document_identity(self.selected.get()),
+            ) {
+                if active == selected {
+                    return Ok(());
+                }
+            }
+        }
         if !self.all_files.get()
             || self.applying_adopt.get()
             || self.measured_paint.borrow().as_ref().is_none_or(|paint| {
@@ -13989,6 +14002,32 @@ mod tests {
     }
 
     #[test]
+    fn cached_scroll_user_input_follows_each_visible_file() -> windows::core::Result<()> {
+        let fixture = cached_scroll_hidden_fixture(w!("SodaHiddenCacheUserScrollOwnership"))?;
+        let state = &fixture.state;
+        state.files.borrow_mut()[0].path = "first.rs".into();
+        state.files.borrow_mut()[1].path = "second.rs".into();
+        state.set_file_scope(true)?;
+        state.draw_rows()?;
+        assert_eq!(state.selected.get(), 0);
+
+        let second_file_top = state.sections.borrow()[1].top;
+        state.set_scroll(second_file_top.ceil() as i32)?;
+
+        assert_eq!(
+            state.selected.get(),
+            1,
+            "user scroll must follow the newly visible file: scroll={} requested={} max={} second_top={} active={:?}",
+            state.scroll_y.get(),
+            second_file_top.ceil() as i32,
+            state.max_scroll(),
+            state.sections.borrow()[1].top,
+            state.live_active.borrow(),
+        );
+        Ok(())
+    }
+
+    #[test]
     fn cached_scroll_remeasures_content_geometry_theme_and_recovery_epochs(
     ) -> windows::core::Result<()> {
         let fixture = cached_scroll_hidden_fixture(w!("SodaHiddenCacheInvalidations"))?;
@@ -14577,12 +14616,13 @@ mod tests {
     #[test]
     fn continuous_held_review_keeps_its_scroll_owner_and_refuses_new_file_context(
     ) -> Result<(), String> {
-        let (runtime, _requests) = continuous_source_runtime(0);
+        let (runtime, requests) = continuous_source_runtime(0);
         with_source_renderer(Some(runtime), |state| {
             state.set_file_scope(true)?;
-            state.draw_rows()?;
+            continuous_confirm_test_bodies(state, &requests)?;
             let owner = state.action_owner().ok_or_else(unavailable)?;
             state.review.owner.replace(Some(owner.clone()));
+            state.review.open.set(true);
             // SAFETY: The owned edit control copies the fixture draft during synchronous dispatch.
             unsafe {
                 SetWindowTextW(state.review.input, w!("owned draft for src/demo.rs"))?;
