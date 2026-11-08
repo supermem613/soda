@@ -14288,6 +14288,125 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn renderer_paints_text_pixels_to_the_native_pane() -> windows::core::Result<()> {
+        let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
+        let state = &fixture.state;
+        state.draw_rows()?;
+        let text_pixels = unsafe {
+            use windows::Win32::Graphics::Gdi::{
+                BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
+                ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+                SRCCOPY,
+            };
+            let screen = GetDC(None);
+            if screen.0.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let mut rect = RECT::default();
+            if let Err(error) = GetWindowRect(state.pane, &mut rect) {
+                if ReleaseDC(None, screen) == 0 {
+                    return Err(windows::core::Error::from_thread());
+                }
+                return Err(error);
+            }
+            let memory = CreateCompatibleDC(Some(screen));
+            if memory.0.is_null() {
+                if ReleaseDC(None, screen) == 0 {
+                    return Err(windows::core::Error::from_thread());
+                }
+                return Err(windows::core::Error::from_thread());
+            }
+            let cleanup = |bitmap: Option<windows::Win32::Graphics::Gdi::HBITMAP>,
+                           previous: Option<windows::Win32::Graphics::Gdi::HGDIOBJ>|
+             -> windows::core::Result<()> {
+                let restore_failed = previous
+                    .is_some_and(|previous| SelectObject(memory, previous).0.is_null());
+                let delete_bitmap = bitmap
+                    .map(|bitmap| DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0)).ok())
+                    .transpose();
+                let delete_memory = DeleteDC(memory).ok();
+                let release_screen = ReleaseDC(None, screen);
+                if restore_failed {
+                    return Err(windows::core::Error::from_thread());
+                }
+                delete_bitmap?;
+                delete_memory?;
+                if release_screen == 0 {
+                    return Err(windows::core::Error::from_thread());
+                }
+                Ok(())
+            };
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 600,
+                    biHeight: -200,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut pixels = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(
+                Some(screen),
+                &info,
+                DIB_RGB_COLORS,
+                &mut pixels,
+                None,
+                0,
+            ) {
+                Ok(bitmap) => bitmap,
+                Err(error) => {
+                    cleanup(None, None)?;
+                    return Err(error);
+                }
+            };
+            if pixels.is_null() {
+                cleanup(Some(bitmap), None)?;
+                return Err(windows::core::Error::from_thread());
+            }
+            let previous = SelectObject(memory, windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0));
+            if previous.0.is_null() {
+                cleanup(Some(bitmap), None)?;
+                return Err(windows::core::Error::from_thread());
+            }
+            let capture = BitBlt(
+                memory,
+                0,
+                0,
+                600,
+                200,
+                Some(screen),
+                rect.left,
+                rect.top,
+                SRCCOPY,
+            );
+            let counts = if capture.is_ok() {
+                // SAFETY: CreateDIBSection owns this 600x200x32 buffer until bitmap deletion.
+                let pixels = std::slice::from_raw_parts(pixels.cast::<u32>(), 600 * 200);
+                let mut counts = std::collections::HashMap::new();
+                for pixel in pixels {
+                    *counts.entry(*pixel).or_insert(0usize) += 1;
+                }
+                let background = counts.values().copied().max().unwrap_or_default();
+                pixels.len() - background
+            } else {
+                0
+            };
+            cleanup(Some(bitmap), Some(previous))?;
+            capture?;
+            counts
+        };
+        assert!(
+            text_pixels > 0,
+            "Direct2D text output must differ from the pane's dominant background color"
+        );
+        Ok(())
+    }
+
     fn with_renderer(
         check: impl FnOnce(&State) -> windows::core::Result<()>,
     ) -> Result<(), String> {
