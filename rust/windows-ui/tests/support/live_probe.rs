@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{Result, HRESULT, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, WAIT_TIMEOUT, WPARAM,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, RECT, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
@@ -16,11 +16,11 @@ use windows::Win32::UI::Controls::{
     NMTREEVIEWW, TVIF_PARAM, TVITEMW, TVM_GETCOUNT, TVN_SELCHANGEDW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindowTextW,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetWindowTextW,
     GetWindowThreadProcessId, PostMessageW, SendMessageW,
     SetWindowTextW, BM_CLICK, CBN_SELCHANGE, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT,
     CB_GETLBTEXTLEN, CB_SETCURSEL, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_NOTIFY,
-    WM_NULL,
+    GetWindowRect, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL,
 };
 
 #[repr(C)]
@@ -33,6 +33,14 @@ struct NativeCopyData {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn IsWindowEnabled(hwnd: HWND) -> windows::core::BOOL;
+    fn SetCursorPos(x: i32, y: i32) -> windows::core::BOOL;
+    fn mouse_event(
+        dw_flags: u32,
+        dx: u32,
+        dy: u32,
+        dw_data: u32,
+        dw_extra_info: usize,
+    );
 }
 
 struct Found {
@@ -297,6 +305,55 @@ fn document_text(pane: HWND) -> Result<String> {
 
 fn visible_text(pane: HWND) -> Result<String> {
     native_pane_text(pane, 2)
+}
+
+pub fn click_pane_text_for_pid(pid: u32) -> Result<()> {
+    let found = locate(pid)?;
+    let mut client = RECT::default();
+    unsafe {
+        GetClientRect(found.pane, &mut client)?;
+        let point = LPARAM(
+            (((client.right / 3) as u16 as u32)
+                | (((client.bottom / 3) as u16 as u32) << 16)) as isize,
+        );
+        SendMessageW(
+            found.pane,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(0)),
+            Some(point),
+        );
+        SendMessageW(
+            found.pane,
+            WM_LBUTTONUP,
+            Some(WPARAM(0)),
+            Some(point),
+        );
+        SendMessageW(found.frame, WM_NULL, None, None);
+        SendMessageW(found.pane, WM_NULL, None, None);
+    }
+    Ok(())
+}
+
+pub fn real_click_pane_text_for_pid(pid: u32) -> Result<()> {
+    let found = locate(pid)?;
+    let mut pane = RECT::default();
+    unsafe {
+        GetWindowRect(found.pane, &mut pane)?;
+        for y_part in [1, 2, 3] {
+            for x_part in [1, 2, 3] {
+                let x = pane.left + ((pane.right - pane.left) * x_part) / 4;
+                let y = pane.top + ((pane.bottom - pane.top) * y_part) / 4;
+                if !SetCursorPos(x, y).as_bool() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                mouse_event(0x0002, 0, 0, 0, 0);
+                mouse_event(0x0004, 0, 0, 0, 0);
+                SendMessageW(found.frame, WM_NULL, None, None);
+                SendMessageW(found.pane, WM_NULL, None, None);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Held process handle so GetExitCodeProcess still works after the viewer exits.

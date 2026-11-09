@@ -6,7 +6,8 @@ mod live_probe;
 mod resource;
 
 pub use live_probe::{
-    close_review_frame, current_history_source_label_for_pid, document_text_for_pid,
+    click_pane_text_for_pid, close_review_frame, current_history_source_label_for_pid,
+    document_text_for_pid, real_click_pane_text_for_pid,
     frame_title_for_pid, history_combo_labels_for_pid, invoke_review_button_for_pid,
     launched_viewer_identity, review_action_input_for_pid, review_action_status_for_pid,
     review_button_enabled_for_pid, review_context_for_pid, review_merge_preview_for_pid,

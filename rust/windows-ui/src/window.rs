@@ -8286,12 +8286,10 @@ impl State {
         let x = (lparam.0 as u16 as i16) as f32;
         let y = ((lparam.0 >> 16) as u16 as i16) as f32;
         let source_ready = |file: Option<usize>| {
-            !self.all_files.get()
-                || self
-                    .layouts
-                    .borrow()
-                    .iter()
-                    .any(|run| run.selectable && file.is_none_or(|file| run.file == file))
+            self.layouts
+                .borrow()
+                .iter()
+                .any(|run| run.selectable && file.is_none_or(|file| run.file == file))
         };
         if message == WM_LBUTTONDOWN {
             // SAFETY: This STA flushes only its owned pane before using presented hit geometry.
@@ -15647,6 +15645,33 @@ mod tests {
                     );
                 }
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn continuous_click_in_unmeasured_main_area_is_not_fatal() -> Result<(), String> {
+        with_renderer(|state| {
+            state.files.borrow_mut().clear();
+            state.layouts.replace(Rc::default());
+            state.sections.borrow_mut().clear();
+            state.fold_bounds.borrow_mut().clear();
+            state.overview.replace(Overview::default());
+            {
+                let mut visible = state.visible.lock().unwrap();
+                visible.text.clear();
+                visible.range = None;
+                visible.rows.clear();
+                visible.selection = None;
+                visible.bodies.clear();
+                visible.lines.clear();
+            }
+            let point = LPARAM(((100u32) | (100u32 << 16)) as isize);
+            let result = state.pointer(WM_LBUTTONDOWN, WPARAM(0), point);
+            assert!(
+                result.is_ok(),
+                "main-pane click outside published source geometry must be a no-op: {result:?}"
+            );
             Ok(())
         })
     }

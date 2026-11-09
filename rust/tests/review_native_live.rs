@@ -835,6 +835,44 @@ fn selecting_second_file_shows_exact_second_source_in_native() {
 }
 
 #[test]
+fn live_source_pane_click_keeps_viewer_running() {
+    let fixture = live_repo();
+    let desktop =
+        soda_native_test_support::ActiveDesktop::reserve().expect("owned live pane click reservation");
+    let run = public_sd()
+        .arg("vdiff")
+        .current_dir(&fixture.0)
+        .output()
+        .expect("launch live vdiff for pane click");
+    assert!(
+        run.status.success(),
+        "live vdiff failed before pane click: {}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&run.stdout).expect("live pane click launch JSON");
+    let pid = receipt["data"][0]["viewerPid"]
+        .as_u64()
+        .expect("native live process receipt") as u32;
+    soda_native_test_support::real_click_pane_text_for_pid(pid)
+        .expect("send native source pane click");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        assert!(
+            viewer_running(pid),
+            "native live viewer exited after a source pane click"
+        );
+        thread::yield_now();
+    }
+    assert!(
+        viewer_running(pid),
+        "native live viewer exited during the source pane stability window"
+    );
+    drop(desktop);
+    stop_owned_viewer(pid);
+}
+
+#[test]
 fn live_cl_membership_session_refresh_lists_new_file() {
     let fixture = live_two_file_repo();
     let worktree = fixture_worktree(&fixture.0);
