@@ -208,7 +208,12 @@ fn added_documentation_projects_every_available_utf8_source_span() {
     assert_eq!(display.new.text(), source);
     assert_eq!(display.rows.len(), source.split_inclusive('\n').count());
     let mut offset = 0;
-    for (index, (row, text)) in display.rows.iter().zip(source.split_inclusive('\n')).enumerate() {
+    for (index, (row, text)) in display
+        .rows
+        .iter()
+        .zip(source.split_inclusive('\n'))
+        .enumerate()
+    {
         assert_eq!(
             *row,
             DisplayRow {
@@ -248,19 +253,40 @@ fn explicit_source_takes_precedence_over_an_absent_action_side() {
 #[test]
 fn unavailable_populated_binary_and_nontext_sides_keep_strict_errors() {
     for (record, side) in [
-        (json!({"action":"edit", "type":"text", "oldContent":null, "newContent":"new"}), "old"),
-        (json!({"action":"add", "type":"text", "oldContent":null, "newContent":null}), "new"),
-        (json!({"action":"delete", "type":"text", "oldContent":null, "newContent":null}), "old"),
-        (json!({"action":"add", "type":"binary", "oldContent":null, "newContent":"new"}), "old"),
-        (json!({"action":"add", "type":"text", "binary":true, "oldContent":null, "newContent":"new"}), "old"),
-        (json!({"action":"add", "type":"text", "oldContent":null, "orig":{"kind":"inline","encoding":"base64","content":"AA=="}, "newContent":"new"}), "old"),
+        (
+            json!({"action":"edit", "type":"text", "oldContent":null, "newContent":"new"}),
+            "old",
+        ),
+        (
+            json!({"action":"add", "type":"text", "oldContent":null, "newContent":null}),
+            "new",
+        ),
+        (
+            json!({"action":"delete", "type":"text", "oldContent":null, "newContent":null}),
+            "old",
+        ),
+        (
+            json!({"action":"add", "type":"binary", "oldContent":null, "newContent":"new"}),
+            "old",
+        ),
+        (
+            json!({"action":"add", "type":"text", "binary":true, "oldContent":null, "newContent":"new"}),
+            "old",
+        ),
+        (
+            json!({"action":"add", "type":"text", "oldContent":null, "orig":{"kind":"inline","encoding":"base64","content":"AA=="}, "newContent":"new"}),
+            "old",
+        ),
     ] {
         let mut record = record;
         record["kind"] = "file".into();
         record["path"] = "required.txt".into();
         assert_eq!(
             project_text_file(&record),
-            Err(DisplayError::MissingText { path: "required.txt".to_owned(), side })
+            Err(DisplayError::MissingText {
+                path: "required.txt".to_owned(),
+                side
+            })
         );
     }
 }

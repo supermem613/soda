@@ -4239,9 +4239,12 @@ fn native_visual_shell_modes_filter_and_selection_are_real() -> Result<()> {
         return Ok(());
     }
     let _desktop = ActiveDesktop::reserve()?;
-    let old = (1..=80).map(|line| format!("original source {line}\n")).collect::<String>();
+    let old = (1..=80)
+        .map(|line| format!("original source {line}\n"))
+        .collect::<String>();
     let new = old.replace("original source 40\n", "changed source 40\n");
-    let fixture = std::env::temp_dir().join(format!("native-shell-modes-{}.json", std::process::id()));
+    let fixture =
+        std::env::temp_dir().join(format!("native-shell-modes-{}.json", std::process::id()));
     std::fs::write(&fixture, json!({"ok":true,"command":"diff","data":[
         {"kind":"file","path":"src/alpha.rs","cl":"shell","oldContent":old,"newContent":new},
         {"kind":"file","path":"tests/beta.rs","cl":"navigation","oldContent":"old beta\n","newContent":"selected beta\n"}
@@ -4256,17 +4259,33 @@ fn native_visual_shell_modes_filter_and_selection_are_real() -> Result<()> {
         use windows::Win32::UI::Controls::TB_ISBUTTONCHECKED;
         use windows::Win32::UI::WindowsAndMessaging::*;
         let hwnd = HWND(handle as *mut _);
-        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let frame = automation.ElementFromHandle(hwnd)?;
         let by_name = |name: &str| -> Result<IUIAutomationElement> {
-            frame.FindFirst(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))?)
+            frame.FindFirst(
+                TreeScope_Descendants,
+                &automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))?,
+            )
         };
         let document = || -> Result<String> {
-            let pane = frame.FindFirst(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("SodaNativeDiffPane"))?)?;
-            Ok(pane.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange()?.GetText(-1)?.to_string())
+            let pane = frame.FindFirst(
+                TreeScope_Descendants,
+                &automation.CreatePropertyCondition(
+                    UIA_ClassNamePropertyId,
+                    &VARIANT::from("SodaNativeDiffPane"),
+                )?,
+            )?;
+            Ok(pane
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?
+                .DocumentRange()?
+                .GetText(-1)?
+                .to_string())
         };
         let invoke = |name: &str| -> Result<()> {
-            by_name(name)?.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()
+            by_name(name)?
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
+                .Invoke()
         };
         let compact = pattern.DocumentRange()?.GetText(-1)?.to_string();
         assert!(compact.contains("changed source 40"));
@@ -4274,28 +4293,58 @@ fn native_visual_shell_modes_filter_and_selection_are_real() -> Result<()> {
         let full = document()?;
         assert!(full.contains("original source 1\n"));
         assert!(full.contains("original source 80"));
-        assert!(full.len() > compact.len(), "All must expose real additional source, not just repaint a segment");
+        assert!(
+            full.len() > compact.len(),
+            "All must expose real additional source, not just repaint a segment"
+        );
         let toolbar = FindWindowExW(Some(hwnd), None, w!("ToolbarWindow32"), None)?;
-        assert_eq!(SendMessageW(toolbar, TB_ISBUTTONCHECKED, Some(WPARAM(63)), None).0, 1);
-        let pane = frame.FindFirst(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("SodaNativeDiffPane"))?)?;
+        assert_eq!(
+            SendMessageW(toolbar, TB_ISBUTTONCHECKED, Some(WPARAM(63)), None).0,
+            1
+        );
+        let pane = frame.FindFirst(
+            TreeScope_Descendants,
+            &automation.CreatePropertyCondition(
+                UIA_ClassNamePropertyId,
+                &VARIANT::from("SodaNativeDiffPane"),
+            )?,
+        )?;
         let scroll = pane.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)?;
         scroll.SetScrollPercent(UIA_ScrollPatternNoScroll, 100.0)?;
         let position = scroll.CurrentVerticalScrollPercent()?;
-        let retained_range = pane.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange()?;
+        let retained_range = pane
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?
+            .DocumentRange()?;
         invoke("Switch to light theme")?;
-        assert_eq!(retained_range.GetText(-1)?.to_string(), full, "theme keeps the current source provider and text");
-        assert_eq!(scroll.CurrentVerticalScrollPercent()?, position, "theme keeps the measured viewport");
+        assert_eq!(
+            retained_range.GetText(-1)?.to_string(),
+            full,
+            "theme keeps the current source provider and text"
+        );
+        assert_eq!(
+            scroll.CurrentVerticalScrollPercent()?,
+            position,
+            "theme keeps the measured viewport"
+        );
         invoke("Switch to dark theme")?;
         assert_eq!(scroll.CurrentVerticalScrollPercent()?, position);
         invoke("Changes")?;
         assert_eq!(document()?, compact);
-        assert_eq!(SendMessageW(toolbar, TB_ISBUTTONCHECKED, Some(WPARAM(62)), None).0, 1);
+        assert_eq!(
+            SendMessageW(toolbar, TB_ISBUTTONCHECKED, Some(WPARAM(62)), None).0,
+            1
+        );
         invoke("Split")?;
         let split = document()?;
         assert!(split.len() > compact.len());
         invoke("Unified")?;
         assert_eq!(document()?, compact);
-        PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_KEYMENU as usize), LPARAM('n' as isize))?;
+        PostMessageW(
+            Some(hwnd),
+            WM_SYSCOMMAND,
+            WPARAM(SC_KEYMENU as usize),
+            LPARAM('n' as isize),
+        )?;
         let mut viewer_pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut viewer_pid));
         let menu_item = until(|| {
@@ -4305,40 +4354,72 @@ fn native_visual_shell_modes_filter_and_selection_are_real() -> Result<()> {
                 GetWindowThreadProcessId(popup, Some(&mut pid));
                 if pid == viewer_pid {
                     let menu = automation.ElementFromHandle(popup).ok()?;
-                    let condition = automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("Next file")).ok()?;
+                    let condition = automation
+                        .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("Next file"))
+                        .ok()?;
                     return menu.FindFirst(TreeScope_Descendants, &condition).ok();
                 }
                 after = Some(popup);
             }
             None
-        }).expect("receipt-owned Navigate popup exposes its native menu items to UIA");
-        menu_item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?.Invoke()?;
-        assert!(document()?.contains("selected beta"), "actual accessible menu activation changes the source");
+        })
+        .expect("receipt-owned Navigate popup exposes its native menu items to UIA");
+        menu_item
+            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?
+            .Invoke()?;
+        assert!(
+            document()?.contains("selected beta"),
+            "actual accessible menu activation changes the source"
+        );
         invoke("Previous file")?;
         assert_eq!(document()?, compact);
         let search = GetDlgItem(Some(hwnd), 60)?;
         for character in "beta".encode_utf16() {
-            SendMessageW(search, WM_CHAR, Some(WPARAM(character as usize)), Some(LPARAM(1)));
+            SendMessageW(
+                search,
+                WM_CHAR,
+                Some(WPARAM(character as usize)),
+                Some(LPARAM(1)),
+            );
         }
         let tree = FindWindowExW(Some(hwnd), None, w!("SysTreeView32"), None)?;
-        assert_eq!(SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETCOUNT, None, None).0, 3, "real search input filters the hierarchy");
+        assert_eq!(
+            SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETCOUNT, None, None).0,
+            3,
+            "real search input filters the hierarchy"
+        );
         let beta = by_name("beta.rs")?;
-        beta.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?.Select()?;
+        beta.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?
+            .Select()?;
         let selected = document()?;
         assert!(selected.contains("selected beta"));
         invoke("Split")?;
         let selected_split = document()?;
         invoke("Switch to light theme")?;
         assert_eq!(document()?, selected_split);
-        assert_eq!(SendMessageW(toolbar, TB_ISBUTTONCHECKED, Some(WPARAM(65)), None).0, 1);
-        assert_eq!(SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETCOUNT, None, None).0, 3);
+        assert_eq!(
+            SendMessageW(toolbar, TB_ISBUTTONCHECKED, Some(WPARAM(65)), None).0,
+            1
+        );
+        assert_eq!(
+            SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETCOUNT, None, None).0,
+            3
+        );
         invoke("Switch to dark theme")?;
         for _ in "beta".chars() {
             SendMessageW(search, WM_CHAR, Some(WPARAM(8)), Some(LPARAM(1)));
         }
-        assert_eq!(SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETCOUNT, None, None).0, 6, "clearing input restores the actual inventory");
+        assert_eq!(
+            SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETCOUNT, None, None).0,
+            6,
+            "clearing input restores the actual inventory"
+        );
         invoke("Unified")?;
-        assert_eq!(document()?, selected, "clearing search retains the real selected source");
+        assert_eq!(
+            document()?,
+            selected,
+            "clearing search retains the real selected source"
+        );
         Ok((compact.len(), full.len(), split.len(), selected))
     });
     unsafe {
@@ -4355,7 +4436,8 @@ fn native_visual_shell_duplicate_paths_select_their_own_content() -> Result<()> 
         return Ok(());
     }
     let _desktop = ActiveDesktop::reserve()?;
-    let fixture = std::env::temp_dir().join(format!("native-shell-identity-{}.json", std::process::id()));
+    let fixture =
+        std::env::temp_dir().join(format!("native-shell-identity-{}.json", std::process::id()));
     std::fs::write(&fixture, json!({"ok":true,"command":"diff","data":[
         {"kind":"file","path":"src/shared.rs","cl":"first","oldContent":"old first\n","newContent":"first body\n"},
         {"kind":"file","path":"src/shared.rs","cl":"second","oldContent":"old second\n","newContent":"second body\n"}
@@ -4367,15 +4449,40 @@ fn native_visual_shell_duplicate_paths_select_their_own_content() -> Result<()> 
     let observation = query_pattern(found.pane, move |pattern| unsafe {
         use windows::Win32::System::Variant::VARIANT;
         use windows::Win32::UI::Accessibility::*;
-        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let frame = automation.ElementFromHandle(HWND(handle as *mut _))?;
-        assert!(pattern.DocumentRange()?.GetText(-1)?.to_string().contains("first body"));
-        let group = frame.FindFirst(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("second"))?)?;
-        let leaf = group.FindFirst(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("shared.rs"))?)?;
-        leaf.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?.Select()?;
-        let pane = frame.FindFirst(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("SodaNativeDiffPane"))?)?;
-        let selected = pane.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange()?.GetText(-1)?.to_string();
-        assert!(selected.contains("second body"), "the second changelist leaf must present its own source, got {selected:?}");
+        assert!(pattern
+            .DocumentRange()?
+            .GetText(-1)?
+            .to_string()
+            .contains("first body"));
+        let group = frame.FindFirst(
+            TreeScope_Descendants,
+            &automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("second"))?,
+        )?;
+        let leaf = group.FindFirst(
+            TreeScope_Descendants,
+            &automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("shared.rs"))?,
+        )?;
+        leaf.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?
+            .Select()?;
+        let pane = frame.FindFirst(
+            TreeScope_Descendants,
+            &automation.CreatePropertyCondition(
+                UIA_ClassNamePropertyId,
+                &VARIANT::from("SodaNativeDiffPane"),
+            )?,
+        )?;
+        let selected = pane
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?
+            .DocumentRange()?
+            .GetText(-1)?
+            .to_string();
+        assert!(
+            selected.contains("second body"),
+            "the second changelist leaf must present its own source, got {selected:?}"
+        );
         Ok(selected)
     });
     unsafe {

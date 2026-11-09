@@ -1,6 +1,6 @@
 pub mod annotate;
-pub mod checkout_form;
 pub mod checkout_filter;
+pub mod checkout_form;
 pub mod chunks;
 mod command_contract;
 pub mod config;
@@ -51,9 +51,9 @@ pub mod review_html;
 pub mod review_hunks;
 pub mod review_live_watch;
 pub mod review_mcp;
-pub mod review_navigation;
 pub mod review_native_control;
 pub mod review_native_session;
+pub mod review_navigation;
 pub mod review_providers;
 pub mod review_records;
 pub mod review_sessions;
@@ -3059,12 +3059,11 @@ pub(crate) fn reconcile_auto_discovered_files_with_lock(
     context: &WorkspaceContext,
     timestamp: &str,
 ) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
-    context
-        .store
-        .with_pending_lock(timestamp, |state| {
-            reconcile_auto_discovered_submit_files(context, state, timestamp)
-                .map_err(|error| crate::workspace_store::WorkspaceStoreError::Reconcile(error.message()))
+    context.store.with_pending_lock(timestamp, |state| {
+        reconcile_auto_discovered_submit_files(context, state, timestamp).map_err(|error| {
+            crate::workspace_store::WorkspaceStoreError::Reconcile(error.message())
         })
+    })
 }
 
 fn run_submit(
@@ -10927,11 +10926,11 @@ mod tests {
         write_history(
             context.store.undo_history_path(),
             &UndoHistory {
-            extra: BTreeMap::new(),
+                extra: BTreeMap::new(),
                 version: UNDO_VERSION,
                 undo: Vec::new(),
                 redo: vec![UndoOperation {
-                extra: BTreeMap::new(),
+                    extra: BTreeMap::new(),
                     event_id: "redo-event".to_owned(),
                     command: "edit".to_owned(),
                     argv: vec!["src/added.txt".to_owned()],
@@ -11244,7 +11243,7 @@ mod tests {
         let journal_path = crate::undo::history_restore_journal_path(&history_path);
         let history_before = UndoHistory::default();
         let operation = UndoOperation {
-                extra: BTreeMap::new(),
+            extra: BTreeMap::new(),
             event_id: "event-startup-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11308,7 +11307,7 @@ mod tests {
         let history_path = context.store.undo_history_path();
         let journal_path = crate::undo::history_restore_journal_path(&history_path);
         let operation = UndoOperation {
-                extra: BTreeMap::new(),
+            extra: BTreeMap::new(),
             event_id: "event-prepared-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11384,7 +11383,7 @@ mod tests {
         let history_path = context.store.undo_history_path();
         let journal_path = crate::undo::redo_retention_journal_path(&history_path);
         let operation = UndoOperation {
-                extra: BTreeMap::new(),
+            extra: BTreeMap::new(),
             event_id: "event-redo-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
