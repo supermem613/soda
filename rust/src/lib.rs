@@ -2358,6 +2358,8 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
+    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     if !all && changelist.is_none() && paths.len() == 1 {
         let candidate = &paths[0];
         let state = context
