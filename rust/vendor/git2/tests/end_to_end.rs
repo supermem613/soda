@@ -243,6 +243,7 @@ fn branch_name_on_init() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires Windows symlink privileges")]
 fn repo_status() {
     let td = TempDir::new().unwrap();
     let path = td.path();
