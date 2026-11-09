@@ -2360,57 +2360,63 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     let timestamp = timestamp_now()?;
     if !all && changelist.is_none() && paths.len() == 1 {
         let candidate = &paths[0];
-        let state = context
+        let mut state = context
             .store
             .read(timestamp.clone())
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-        let opened = find_opened_file(&state, candidate).is_some();
+        let mut opened = find_opened_file(&state, candidate).is_some();
         if state.changelists.contains_key(candidate) {
             return Err(CliCommandError::Failed(format!(
                 "cannot revert pending changelist '{candidate}' as a submitted change"
             )));
         }
-        match context.repository.resolve_commitish(candidate) {
-            Ok(commit) => {
-                if opened {
-                    return Err(CliCommandError::Invalid(format!(
-                        "target '{candidate}' is ambiguous: it is both an opened file and a submitted change"
-                    )));
-                }
-                let metadata = read_repo_meta(&context.repo_root)
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                    .ok_or_else(|| {
-                        CliCommandError::Failed(
-                            "repository metadata is missing; initialize the workspace first"
-                                .to_owned(),
+        if !opened && fs::metadata(repo_root.join(candidate)).is_ok() {
+            reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            state = context
+                .store
+                .read(timestamp.clone())
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            opened = find_opened_file(&state, candidate).is_some();
+        }
+        if !opened {
+            match context.repository.resolve_commitish(candidate) {
+                Ok(commit) => {
+                    let metadata = read_repo_meta(&context.repo_root)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliCommandError::Failed(
+                                "repository metadata is missing; initialize the workspace first"
+                                    .to_owned(),
+                            )
+                        })?;
+                    let result = context
+                        .store
+                        .revert_submitted_change(
+                            &context.repo_root,
+                            &context.repository,
+                            &metadata.clone_prefix,
+                            commit,
+                            force,
+                            &timestamp,
                         )
-                    })?;
-                let result = context
-                    .store
-                    .revert_submitted_change(
-                        &context.repo_root,
-                        &context.repository,
-                        &metadata.clone_prefix,
-                        commit,
-                        force,
-                        &timestamp,
-                    )
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-                return Ok(json!([{
-                    "cl": result.changelist,
-                    "revertOf": result.target,
-                    "paths": result.paths,
-                }]));
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    return Ok(json!([{
+                        "cl": result.changelist,
+                        "revertOf": result.target,
+                        "paths": result.paths,
+                    }]));
+                }
+                Err(error) if looks_like_revision(candidate) => {
+                    return Err(CliCommandError::Failed(error.to_string()));
+                }
+                Err(_) if force => {
+                    return Err(CliCommandError::Invalid(
+                        "-f is only valid when reverting one submitted change".to_owned(),
+                    ));
+                }
+                Err(_) => {}
             }
-            Err(error) if looks_like_revision(candidate) => {
-                return Err(CliCommandError::Failed(error.to_string()));
-            }
-            Err(_) if force => {
-                return Err(CliCommandError::Invalid(
-                    "-f is only valid when reverting one submitted change".to_owned(),
-                ));
-            }
-            Err(_) => {}
         }
     }
     reconcile_auto_discovered_files_with_lock(&context, &timestamp)
