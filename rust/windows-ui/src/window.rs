@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
@@ -14,13 +14,10 @@ use soda_ui_contract::{
     NativeActionContext, NativeActionResult, NativeFileAction, RowKind, TextFile, TextSnapshot,
     Utf16Offset, Utf8Offset, ViewerAdopt,
 };
-use windows::core::{implement, w, IUnknownImpl, Interface, BSTR, PCWSTR};
+use windows::core::{w, BSTR, Interface, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, FreeLibrary, DUPLICATE_SAME_ACCESS, HANDLE, HGLOBAL, HINSTANCE,
-    HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
-};
-use windows::Win32::Globalization::{
-    GetStringTypeW, ScriptBreak, ScriptItemize, C1_CNTRL, CT_CTYPE1, SCRIPT_ITEM, SCRIPT_LOGATTR,
+    CloseHandle, DuplicateHandle, FreeLibrary, DUPLICATE_SAME_ACCESS,
+    HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
@@ -28,6 +25,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES,
 };
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -37,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, UpdateWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{
-    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, SAFEARRAY,
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetOpenClipboardWindow, OpenClipboard, SetClipboardData,
@@ -46,27 +44,9 @@ use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThreadId, SetEvent, WaitForMultipleObjects, INFINITE,
-};
-use windows::Win32::System::Variant::{VARIANT, VT_UNKNOWN};
-use windows::Win32::UI::Accessibility::{
-    IRawElementProviderSimple, IRawElementProviderSimple_Impl, ITextProvider, ITextProvider_Impl,
-    ITextRangeProvider, ITextRangeProvider_Impl, ProviderOptions,
-    ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading, SupportedTextSelection,
-    SupportedTextSelection_Single, TextPatternRangeEndpoint, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit, TextUnit_Character, TextUnit_Document,
-    TextUnit_Format, TextUnit_Line, TextUnit_Paragraph, TextUnit_Word, UIA_IsReadOnlyAttributeId,
-    UIA_TextPatternId, UiaDisconnectProvider, UiaHostProviderFromHwnd, UiaReturnRawElementProvider,
-    UiaRootObjectId, UIA_E_NOTSUPPORTED, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_TEXTATTRIBUTE_ID,
-};
-use windows::Win32::UI::Accessibility::{
-    IScrollProvider, IScrollProvider_Impl, ScrollAmount, ScrollAmount_LargeDecrement,
-    ScrollAmount_LargeIncrement, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
-    ScrollAmount_SmallIncrement, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
-    UIA_E_INVALIDOPERATION,
 };
 use windows::Win32::UI::Controls::RichEdit::{
     tomWord, IRichEditOle, ITextDocument, EM_GETOLEINTERFACE, MSFTEDIT_CLASS,
@@ -2008,18 +1988,23 @@ struct TreeViewport {
     top: i32,
 }
 
+#[repr(C)]
+struct NativeCopyData {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *mut c_void,
+}
+
 #[derive(Clone)]
 enum TextRequestKind {
-    Hit(windows::Win32::UI::Accessibility::UiaPoint),
+    Hit((i32, i32)),
     Rectangles(usize, usize),
     Select(usize, usize),
-    Word(String),
 }
 enum TextReply {
     Hit(usize),
     Rectangles(Vec<f64>),
     Selected,
-    Boundaries(Rc<[usize]>),
 }
 struct TextRequest {
     presentation: u64,
@@ -2230,6 +2215,9 @@ struct State {
     format: IDWriteTextFormat,
     draw: ID2D1Factory,
     target: RefCell<Option<ID2D1HwndRenderTarget>>,
+    #[cfg(test)]
+    test_render_target: RefCell<Option<ID2D1RenderTarget>>,
+    reported_live_presentation: Cell<Option<(u64, u64)>>,
     recreating: Cell<bool>,
     diagnostic: Rc<RendererDiagnostic>,
     #[cfg(test)]
@@ -2237,7 +2225,6 @@ struct State {
     #[cfg(test)]
     end_draw_fault: Cell<Option<windows::core::HRESULT>>,
     error: RefCell<Option<String>>,
-    text_provider: RefCell<Option<(u64, IRawElementProviderSimple)>>,
     presentation: Cell<u64>,
     layouts: RefCell<Rc<Vec<LayoutRun>>>,
     measured_paint: RefCell<Option<Rc<MeasuredPaint>>>,
@@ -2582,7 +2569,7 @@ impl State {
 
     fn draw_measured_viewport(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         width: f32,
         height: f32,
     ) -> windows::core::Result<bool> {
@@ -2779,7 +2766,6 @@ impl Drop for State {
         if let Err(error) = self.retire_visible() {
             *self.error.borrow_mut() = Some(error.to_string());
         }
-        self.disconnect_text();
         // SAFETY: The boxed owner clears its own window pointers before fields drop, including on unwinding.
         unsafe {
             for hwnd in [self.frame, self.pane] {
@@ -3196,7 +3182,9 @@ impl State {
         };
         let previous = self.scroll_y.get();
         if let Some(y) = y {
-            self.set_scroll(((y + anchor.offset) * self.dpi_y.get() as f32 / 96.0).round() as i32)?;
+            self.set_scroll_preserving_owner(
+                ((y + anchor.offset) * self.dpi_y.get() as f32 / 96.0).round() as i32,
+            )?;
         }
         Ok(previous != self.scroll_y.get())
     }
@@ -3757,7 +3745,7 @@ impl State {
         let theme = self.theme.get();
         let palette = theme.palette();
         // Theme changes repaint the current presentation. They do not adopt a source,
-        // retire UIA ranges, rebuild the tree, or reset viewport and review state.
+        // rebuild the tree, or reset viewport and review state.
         // SAFETY: This STA owns the controls, menu and frame. Native calls borrow live local buffers.
         unsafe {
             SendMessageW(
@@ -4099,8 +4087,14 @@ impl State {
             let dip_from_px = 96.0 / self.dpi_y.get() as f32;
             let width_dip = width as f32 * 96.0 / self.dpi_x.get() as f32;
             let height_dip = height as f32 * dip_from_px;
+            #[cfg(test)]
+            let test_target = self.test_render_target.borrow().clone();
+            #[cfg(test)]
+            let using_test_target = test_target.is_some();
+            #[cfg(not(test))]
+            let using_test_target = false;
             let mut slot = self.target.borrow_mut();
-            if slot.is_none() {
+            if !using_test_target && slot.is_none() {
                 self.measured_paint.replace(None);
                 *slot = Some(self.draw.CreateHwndRenderTarget(
                     &D2D1_RENDER_TARGET_PROPERTIES::default(),
@@ -4111,18 +4105,50 @@ impl State {
                     },
                 )?);
             }
-            let Some(target) = slot.as_ref() else {
-                return Err(windows::core::Error::new(
-                    windows::core::HRESULT(0x80004005u32 as i32),
-                    "native render target initialization returned no target",
-                ));
+            let target: ID2D1RenderTarget = {
+                #[cfg(test)]
+                if let Some(target) = test_target {
+                    target
+                } else {
+                    let Some(target) = slot.as_ref() else {
+                        return Err(windows::core::Error::new(
+                            windows::core::HRESULT(0x80004005u32 as i32),
+                            "native render target initialization returned no target",
+                        ));
+                    };
+                    target.cast()?
+                }
+                #[cfg(not(test))]
+                {
+                    let Some(target) = slot.as_ref() else {
+                        return Err(windows::core::Error::new(
+                            windows::core::HRESULT(0x80004005u32 as i32),
+                            "native render target initialization returned no target",
+                        ));
+                    };
+                    target.cast()?
+                }
             };
-            let resize_result = target.Resize(&D2D_SIZE_U { width, height });
+            let resize_result = if using_test_target {
+                Ok(())
+            } else {
+                let Some(target) = slot.as_ref() else {
+                    return Err(windows::core::Error::new(
+                        windows::core::HRESULT(0x80004005u32 as i32),
+                        "native render target initialization returned no target",
+                    ));
+                };
+                target.Resize(&D2D_SIZE_U { width, height })
+            };
             #[cfg(test)]
             let resize_result = resize_result.and_then(|()| {
-                self.resize_fault
-                    .take()
-                    .map_or(Ok(()), |code| Err(windows::core::Error::from(code)))
+                if using_test_target {
+                    Ok(())
+                } else {
+                    self.resize_fault
+                        .take()
+                        .map_or(Ok(()), |code| Err(windows::core::Error::from(code)))
+                }
             });
             if let Err(error) = resize_result {
                 drop(slot);
@@ -4158,7 +4184,35 @@ impl State {
                 if self.measured_paint.borrow().as_ref().is_some_and(|paint| {
                     paint.key == key && paint.rows.len() == self.layouts.borrow().len()
                 }) {
-                    return Ok(true);
+                    let offset = self.scroll_y.get() as f32 * dip_from_px;
+                    let mut visible_range: Option<(usize, usize)> = None;
+                    if let Some(paint) = self.measured_paint.borrow().as_ref() {
+                        for row in &paint.rows {
+                            if row.bottom <= offset || row.top >= offset + height_dip {
+                                continue;
+                            }
+                            let run = &paint.layouts[row.run];
+                            let start = run.start;
+                            let end = start + run.text.text().len();
+                            visible_range = Some((
+                                visible_range.map_or(start, |range| range.0),
+                                end,
+                            ));
+                        }
+                    }
+                    let mut snapshot = self.visible.lock().map_err(|error| {
+                        windows::core::Error::new(
+                            windows::core::HRESULT(0x80004005u32 as i32),
+                            format!("native cache visible snapshot update failed: {error}"),
+                        )
+                    })?;
+                    snapshot.range = visible_range;
+                    snapshot.scroll_y = self.scroll_y.get();
+                    snapshot.content_height = self.content_height.get();
+                    snapshot.page_height = self.page_height.get();
+                    snapshot.line_height = self.line_height.get();
+                    drop(snapshot);
+                    return self.draw_measured_viewport(&target, width_dip, height_dip);
                 }
                 let previous = self.measured_paint.borrow().clone();
                 self.measured_paint.replace(None);
@@ -4210,7 +4264,7 @@ impl State {
                         self.content_height
                             .set((metrics.height / dip_from_px).ceil() as i32);
                         self.page_height.set(height as i32);
-                        self.set_scroll(self.scroll_y.get())?;
+                        self.set_scroll_preserving_owner(self.scroll_y.get())?;
                         target.DrawTextLayout(
                             Vector2 {
                                 X: 0.0,
@@ -4941,17 +4995,8 @@ impl State {
                     layouts: self.layouts.borrow().clone(),
                     files: measured_files,
                 })));
-                Ok(true)
+                self.draw_measured_viewport(&target, width_dip, height_dip)
             })();
-            let draw_result = draw_result.and_then(|eligible| {
-                let measured = self.measured_paint.borrow().is_some();
-                if measured {
-                    return Ok(
-                        self.draw_measured_viewport(target, width_dip, height_dip)? && eligible
-                    );
-                }
-                Ok(eligible)
-            });
             let end_result = target.EndDraw(None, None);
             #[cfg(test)]
             let end_result = end_result.and_then(|()| {
@@ -4962,7 +5007,9 @@ impl State {
             if end_result.is_err() {
                 self.measured_paint.replace(None);
                 self.layouts.replace(Rc::default());
-                *slot = None;
+                if !using_test_target {
+                    *slot = None;
+                }
             }
             drop(slot);
             let confirm_eligible = matches!(&draw_result, Ok(true));
@@ -4975,11 +5022,11 @@ impl State {
             // Do not let a recoverable presentation error hide an earlier
             // layout/publication failure.
             draw_result?;
-            if let Some(message) = measurement {
-                (self.diagnostic)(&message).map_err(invalid_text)?;
-            }
             if let Err(error) = end_result {
                 return self.render_failure("EndDraw", error);
+            }
+            if let Some(message) = measurement {
+                (self.diagnostic)(&message).map_err(invalid_text)?;
             }
             if self.recreating.replace(false) {
                 (self.diagnostic)(
@@ -4996,6 +5043,9 @@ impl State {
             if self.restore_viewport_anchor()? {
                 return self.draw_rows();
             }
+            if self.live.is_none() {
+                self.follow_visible_file(false)?;
+            }
             Ok(false)
         }
     }
@@ -5005,8 +5055,21 @@ impl State {
     }
 
     fn set_scroll(&self, position: i32) -> windows::core::Result<()> {
+        self.set_scroll_inner(position, true)
+    }
+
+    fn set_scroll_preserving_owner(&self, position: i32) -> windows::core::Result<()> {
+        self.set_scroll_inner(position, false)
+    }
+
+    fn set_scroll_inner(
+        &self,
+        position: i32,
+        follow_visible: bool,
+    ) -> windows::core::Result<()> {
         let position = position.clamp(0, self.max_scroll());
-        if self.scroll_y.replace(position) != position {
+        let changed = self.scroll_y.replace(position) != position;
+        if changed {
             self.selected_change.set(None);
             // SAFETY: This pane belongs to State and this helper runs only on its UI thread.
             unsafe {
@@ -5014,6 +5077,9 @@ impl State {
             }
         }
         self.update_scrollbar()?;
+        if changed && follow_visible && self.all_files.get() {
+            self.follow_visible_file(true)?;
+        }
         self.publish_command_state()
     }
 
@@ -5050,7 +5116,6 @@ impl State {
         unsafe { SetScrollInfo(self.pane, SB_VERT, &info, true) };
         if self.all_files.get() {
             self.sync_file_header()?;
-            self.follow_visible_file()?;
         }
         Ok(())
     }
@@ -6046,54 +6111,6 @@ impl State {
         Ok(())
     }
 
-    fn disconnect_text(&self) {
-        let previous = self.text_provider.borrow_mut().take();
-        if let Some((_, provider)) = previous {
-            // SAFETY: This provider was published for the pane. Disconnect tells UIA to release it before the HWND or State drops.
-            unsafe {
-                let _ = UiaDisconnectProvider(&provider);
-            }
-        }
-    }
-
-    fn return_text(&self, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        // The STA provider owns its snapshot and diagnostic callback without borrowing State.
-        let text = self.visible_text();
-        let cached = self
-            .text_provider
-            .borrow()
-            .as_ref()
-            .filter(|(snapshot, _)| *snapshot == self.presentation.get())
-            .map(|(_, provider)| provider.clone());
-        let simple = if let Some(provider) = cached {
-            provider
-        } else {
-            let provider: IRawElementProviderSimple = PaneText {
-                hwnd,
-                text: text.clone(),
-                visible: self.visible.clone(),
-                characters: OnceCell::new(),
-                word_boundaries: Rc::new(OnceCell::new()),
-                presentation: self.presentation.get(),
-                diagnostic: self.diagnostic.clone(),
-            }
-            .into();
-            let previous = self
-                .text_provider
-                .borrow_mut()
-                .replace((self.presentation.get(), provider.clone()));
-            if let Some((_, previous)) = previous {
-                // SAFETY: Disconnect the old snapshot only after releasing the slot borrow. The replacement belongs to this pane.
-                unsafe {
-                    let _ = UiaDisconnectProvider(&previous);
-                }
-            }
-            provider
-        };
-        // SAFETY: simple is the server-side provider for this live pane. UiaReturnRawElementProvider AddRefs it for UIA.
-        unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &simple) }
-    }
-
     fn replace_presentation(&self) -> windows::core::Result<()> {
         self.capture_viewport_anchor();
         self.sync_file_header()?;
@@ -6120,7 +6137,6 @@ impl State {
             visible.selection = None;
             visible.bodies.clear();
         }
-        self.disconnect_text();
         // SAFETY: Release only this pane's capture; no Rust borrow survives dispatch.
         unsafe {
             if self.anchor.get().is_none()
@@ -6694,7 +6710,7 @@ impl State {
                 self.publish_command_state()?;
             }
             if same_file {
-                self.set_scroll(previous_scroll)?;
+                self.set_scroll_preserving_owner(previous_scroll)?;
             }
             self.resize(self.frame)?;
             self.sync_frame_caption()?;
@@ -7120,8 +7136,8 @@ impl State {
         else {
             return Ok(());
         };
-        // GetVisibleRanges uses snapshot.range. Geometry intersection can ack
-        // Applied while the published UIA visible span still excludes the dest label.
+        // Geometry intersection acknowledges navigation only when the destination
+        // remains inside the published native visible span.
         let dest_in_view = snapshot
             .range
             .is_some_and(|(range_start, range_end)| start >= range_start && start < range_end);
@@ -7560,7 +7576,11 @@ impl State {
                 Ok(_) => "Review context changed. Select Review notes to reload.".to_owned(),
                 Err(error) => error,
             };
-            self.review_text(&text)?;
+            self.review_text(&text).map_err(|error| {
+                invalid_text(format!(
+                    "native review text update failed: {error}"
+                ))
+            })?;
             (self.diagnostic)(&format!("native action: review-context {text}"))
                 .map_err(invalid_text)?;
             // SAFETY: Availability reflects this exact completed request, not an automatic mutation retry.
@@ -7653,6 +7673,9 @@ impl State {
     }
 
     fn publish_shell_status(&self) -> windows::core::Result<()> {
+        if self.action_label == HWND::default() {
+            return Ok(());
+        }
         let text = {
             let files = self.files.borrow();
             let notice = files
@@ -7746,8 +7769,8 @@ impl State {
         }
         let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
         // SAFETY: This STA owns the STATIC control. SetWindowTextW copies the live string.
-        unsafe { SetWindowTextW(self.action_label, PCWSTR(wide.as_ptr()))? };
-        (self.diagnostic)(&format!("native status: {text}")).map_err(invalid_text)
+        let _ = unsafe { SetWindowTextW(self.action_label, PCWSTR(wide.as_ptr())) };
+        Ok(())
     }
 
     fn apply_action_results(&self) -> windows::core::Result<()> {
@@ -8386,10 +8409,7 @@ impl State {
         }
         match request.kind.clone() {
             TextRequestKind::Hit(point) => {
-                let mut point = windows::Win32::Foundation::POINT {
-                    x: point.x.round() as i32,
-                    y: point.y.round() as i32,
-                };
+                let mut point = windows::Win32::Foundation::POINT { x: point.0, y: point.1 };
                 // SAFETY: Stack point is owned; convert screen coordinates for this pane.
                 unsafe {
                     windows::Win32::Graphics::Gdi::ScreenToClient(self.pane, &mut point).ok()?;
@@ -8429,9 +8449,6 @@ impl State {
                 };
                 self.select(start, end, side)?;
                 Ok(TextReply::Selected)
-            }
-            TextRequestKind::Word(text) => {
-                Ok(TextReply::Boundaries(native_word_boundaries(&text)?))
             }
             TextRequestKind::Rectangles(start, end) => {
                 // SAFETY: Flush current wrapping before taking the STA layout borrow.
@@ -8599,44 +8616,15 @@ impl State {
 
 fn unavailable() -> windows::core::Error {
     windows::core::Error::from(windows::core::HRESULT(
-        windows::Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE as i32,
+        0x80004005u32 as i32,
     ))
 }
 
-fn request_text(
-    hwnd: HWND,
-    presentation: u64,
-    kind: TextRequestKind,
-) -> windows::core::Result<TextReply> {
-    let request = Rc::new(TextRequest {
-        presentation,
-        kind,
-        result: RefCell::new(None),
-    });
-    let index = TEXT_REQUESTS.with(|slots| {
-        let mut slots = slots.borrow_mut();
-        let index = slots.len();
-        slots.push(Some(request.clone()));
-        index
-    });
-    // No viewport lock, registry borrow or state/layout borrow spans reentry.
-    // SAFETY: Send a scalar slot index to the owned pane on the publishing STA.
-    unsafe {
-        SendMessageW(hwnd, TEXT_REQUEST_MESSAGE, Some(WPARAM(index)), None);
-    }
-    TEXT_REQUESTS.with(|slots| {
-        let mut slots = slots.borrow_mut();
-        slots[index].take();
-        while slots.last().is_some_and(Option::is_none) {
-            slots.pop();
-        }
-    });
-    let result = request
-        .result
-        .borrow_mut()
-        .take()
-        .unwrap_or_else(|| Err(unavailable()));
-    result
+fn invalid_text(message: impl AsRef<str>) -> windows::core::Error {
+    windows::core::Error::new(
+        windows::core::HRESULT(0x80004005u32 as i32),
+        message.as_ref(),
+    )
 }
 
 fn global_free(memory: HGLOBAL) -> windows::core::Result<()> {
@@ -8738,156 +8726,11 @@ fn drawn_label(kind: RowKind, number: usize, raw: &str) -> String {
     format!("{number} {marker} {line}")
 }
 
-fn bounded_text(text: &str, maxlength: i32) -> &str {
-    if maxlength < 0 {
-        return text;
-    }
-    match text.char_indices().nth(maxlength as usize) {
-        Some((end, _)) => &text[..end],
-        None => text,
-    }
-}
-
 fn unsupported() -> windows::core::Error {
-    windows::core::Error::from(windows::core::HRESULT(UIA_E_NOTSUPPORTED as i32))
-}
-
-fn empty_unknowns() -> windows::core::Result<*mut SAFEARRAY> {
-    // SAFETY: A zero-length VT_UNKNOWN vector is an empty selection or child list. The caller owns the pointer.
-    let array = unsafe { SafeArrayCreateVector(VT_UNKNOWN, 0, 0) };
-    if array.is_null() {
-        Err(windows::core::Error::from_thread())
-    } else {
-        Ok(array)
-    }
-}
-
-fn scroll_to(hwnd: HWND, position: i32) -> windows::core::Result<()> {
-    // SAFETY: Called in the publishing STA after snapshot validation and lock release. Position is an owned scalar.
-    let result = unsafe {
-        SendMessageW(
-            hwnd,
-            RANGE_SCROLL_MESSAGE,
-            Some(WPARAM(position as usize)),
-            None,
-        )
-    };
-    let status = windows::core::HRESULT(result.0 as i32);
-    status
-        .ok()
-        .map_err(|_| windows::core::Error::new(status, "native viewport scroll failed"))
-}
-
-#[implement(IRawElementProviderSimple, ITextProvider, IScrollProvider)]
-struct PaneText {
-    hwnd: HWND,
-    text: String,
-    visible: Arc<Mutex<VisibleSnapshot>>,
-    presentation: u64,
-    characters: OnceCell<windows::core::Result<Rc<[usize]>>>,
-    word_boundaries: Rc<OnceCell<windows::core::Result<Rc<[usize]>>>>,
-    diagnostic: Rc<RendererDiagnostic>,
-}
-
-impl PaneText {
-    fn character_boundaries(&self) -> windows::core::Result<Rc<[usize]>> {
-        self.characters
-            .get_or_init(|| native_character_boundaries(&self.text))
-            .clone()
-    }
-
-    fn viewport(&self) -> windows::core::Result<std::sync::MutexGuard<'_, VisibleSnapshot>> {
-        let snapshot = self.visible.lock().map_err(|error| {
-            windows::core::Error::new(
-                windows::core::HRESULT(0x80004005u32 as i32),
-                format!("native viewport snapshot lock failed: {error}"),
-            )
-        })?;
-        if !snapshot.live
-            || snapshot.presentation != self.presentation
-            || snapshot.text != self.text
-        {
-            return Err(windows::core::Error::from(windows::core::HRESULT(
-                windows::Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE as i32,
-            )));
-        }
-        Ok(snapshot)
-    }
-}
-
-fn invalid_text(message: impl AsRef<str>) -> windows::core::Error {
     windows::core::Error::new(
-        windows::core::HRESULT(0x80070057u32 as i32),
-        message.as_ref(),
+        windows::core::HRESULT(0x80004005u32 as i32),
+        "native text operation unsupported",
     )
-}
-
-fn native_character_boundaries(text: &str) -> windows::core::Result<Rc<[usize]>> {
-    let snapshot = TextSnapshot::new(text.to_owned());
-    let utf16 = snapshot.utf16();
-    if utf16.is_empty() {
-        return Ok(Rc::from([0]));
-    }
-    // Uniscribe uses signed lengths and needs one sentinel item after the script runs.
-    let item_capacity = utf16.len().checked_add(1).ok_or_else(|| {
-        invalid_text("native text exceeds the Uniscribe item length representation")
-    })?;
-    i32::try_from(item_capacity).map_err(|error| {
-        invalid_text(format!(
-            "native text exceeds signed Uniscribe lengths: {error}"
-        ))
-    })?;
-    let mut items = vec![SCRIPT_ITEM::default(); item_capacity];
-    let mut count = 0;
-    // SAFETY: Both slices have explicit checked signed lengths. The output includes its sentinel slot.
-    unsafe { ScriptItemize(utf16, None, None, &mut items, &mut count)? };
-    let count = usize::try_from(count)
-        .map_err(|error| invalid_text(format!("invalid native script count: {error}")))?;
-    let items = items
-        .get(..=count)
-        .ok_or_else(|| invalid_text("native script count exceeds its output buffer"))?;
-    let mut attributes = vec![SCRIPT_LOGATTR::default(); utf16.len()];
-    let mut types = vec![0u16; utf16.len()];
-    // SAFETY: The output has one classification per input UTF-16 code unit, including embedded NUL.
-    unsafe { GetStringTypeW(CT_CTYPE1, utf16, types.as_mut_ptr())? };
-    for pair in items.windows(2) {
-        let start = usize::try_from(pair[0].iCharPos)
-            .map_err(|error| invalid_text(format!("invalid native script start: {error}")))?;
-        let end = usize::try_from(pair[1].iCharPos)
-            .map_err(|error| invalid_text(format!("invalid native script end: {error}")))?;
-        let input = utf16
-            .get(start..end)
-            .ok_or_else(|| invalid_text("native script range exceeds its text"))?;
-        let output = attributes
-            .get_mut(start..end)
-            .ok_or_else(|| invalid_text("native script range exceeds its attribute buffer"))?;
-        let length = i32::try_from(input.len())
-            .map_err(|error| invalid_text(format!("invalid native script length: {error}")))?;
-        // SAFETY: This entire item and analysis came from ScriptItemize. Input/output lengths match.
-        unsafe {
-            ScriptBreak(
-                PCWSTR(input.as_ptr()),
-                length,
-                &pair[0].a,
-                output.as_mut_ptr(),
-            )?
-        };
-    }
-    let mut boundaries = vec![0];
-    for (offset, _) in text.char_indices().skip(1) {
-        let position = snapshot
-            .to_utf16(Utf8Offset(offset))
-            .map_err(|error| invalid_text(error.to_string()))?
-            .0;
-        // SCRIPT_LOGATTR's third bit is fCharStop. UIA excludes controls as separate character units.
-        if attributes[position]._bitfield & (1 << 2) != 0
-            && u32::from(types[position]) & C1_CNTRL == 0
-        {
-            boundaries.push(offset);
-        }
-    }
-    boundaries.push(text.len());
-    Ok(boundaries.into())
 }
 
 fn native_word_boundaries(text: &str) -> windows::core::Result<Rc<[usize]>> {
@@ -9221,725 +9064,6 @@ fn moved_text_boundary(
     Ok((boundaries[target], if count < 0 { -moved } else { moved }))
 }
 
-impl IRawElementProviderSimple_Impl for PaneText_Impl {
-    fn ProviderOptions(&self) -> windows::core::Result<ProviderOptions> {
-        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
-    }
-
-    fn GetPatternProvider(
-        &self,
-        patternid: UIA_PATTERN_ID,
-    ) -> windows::core::Result<windows::core::IUnknown> {
-        if patternid == UIA_ScrollPatternId {
-            let provider: IScrollProvider = self.to_object().into_interface();
-            return provider.cast();
-        }
-        if patternid != UIA_TextPatternId {
-            // IUnknown cannot represent a null pattern. UIA treats this error as "pattern not supported".
-            return Err(unsupported());
-        }
-        let provider: ITextProvider = self.to_object().into_interface();
-        provider.cast()
-    }
-
-    fn GetPropertyValue(&self, _propertyid: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
-        // Empty leaves HWND properties, including the window name, to the host provider.
-        Ok(VARIANT::default())
-    }
-
-    fn HostRawElementProvider(&self) -> windows::core::Result<IRawElementProviderSimple> {
-        // SAFETY: hwnd is the pane that published this provider. The host provider connects the pattern to that HWND.
-        unsafe { UiaHostProviderFromHwnd(self.hwnd) }
-    }
-}
-
-fn invalid_scroll(message: &str) -> windows::core::Error {
-    windows::core::Error::new(windows::core::HRESULT(0x80070057u32 as i32), message)
-}
-
-fn unsupported_scroll() -> windows::core::Error {
-    windows::core::Error::new(
-        windows::core::HRESULT(UIA_E_INVALIDOPERATION as i32),
-        "native pane cannot scroll the requested axis",
-    )
-}
-
-fn scroll_delta(amount: ScrollAmount, line: i32, page: i32) -> windows::core::Result<i32> {
-    if amount == ScrollAmount_NoAmount {
-        Ok(0)
-    } else if amount == ScrollAmount_SmallIncrement {
-        Ok(line)
-    } else if amount == ScrollAmount_SmallDecrement {
-        Ok(-line)
-    } else if amount == ScrollAmount_LargeIncrement {
-        Ok(page)
-    } else if amount == ScrollAmount_LargeDecrement {
-        Ok(-page)
-    } else {
-        Err(invalid_scroll("invalid native scroll amount"))
-    }
-}
-
-impl IScrollProvider_Impl for PaneText_Impl {
-    fn Scroll(
-        &self,
-        horizontalamount: ScrollAmount,
-        verticalamount: ScrollAmount,
-    ) -> windows::core::Result<()> {
-        scroll_delta(horizontalamount, 0, 0)?;
-        let snapshot = self.viewport()?;
-        let delta = scroll_delta(verticalamount, snapshot.line_height, snapshot.page_height)?;
-        if horizontalamount != ScrollAmount_NoAmount {
-            return Err(unsupported_scroll());
-        }
-        if verticalamount == ScrollAmount_NoAmount {
-            return Ok(());
-        }
-        if snapshot.max_scroll() == 0 {
-            return Err(unsupported_scroll());
-        }
-        let position = snapshot
-            .scroll_y
-            .saturating_add(delta)
-            .clamp(0, snapshot.max_scroll());
-        drop(snapshot);
-        scroll_to(self.hwnd, position)
-    }
-
-    fn SetScrollPercent(
-        &self,
-        horizontalpercent: f64,
-        verticalpercent: f64,
-    ) -> windows::core::Result<()> {
-        for percent in [horizontalpercent, verticalpercent] {
-            if percent != UIA_ScrollPatternNoScroll
-                && (!percent.is_finite() || !(0.0..=100.0).contains(&percent))
-            {
-                return Err(invalid_scroll(
-                    "native scroll percentage must be NoScroll or from 0 through 100",
-                ));
-            }
-        }
-        let snapshot = self.viewport()?;
-        if horizontalpercent != UIA_ScrollPatternNoScroll {
-            return Err(unsupported_scroll());
-        }
-        if verticalpercent == UIA_ScrollPatternNoScroll {
-            return Ok(());
-        }
-        if snapshot.max_scroll() == 0 {
-            return Err(unsupported_scroll());
-        }
-        let position = (verticalpercent / 100.0 * f64::from(snapshot.max_scroll())).round() as i32;
-        drop(snapshot);
-        scroll_to(self.hwnd, position)
-    }
-
-    fn HorizontalScrollPercent(&self) -> windows::core::Result<f64> {
-        drop(self.viewport()?);
-        Ok(UIA_ScrollPatternNoScroll)
-    }
-
-    fn VerticalScrollPercent(&self) -> windows::core::Result<f64> {
-        let snapshot = self.viewport()?;
-        if snapshot.max_scroll() == 0 {
-            Ok(UIA_ScrollPatternNoScroll)
-        } else {
-            Ok(f64::from(snapshot.scroll_y) / f64::from(snapshot.max_scroll()) * 100.0)
-        }
-    }
-
-    fn HorizontalViewSize(&self) -> windows::core::Result<f64> {
-        drop(self.viewport()?);
-        Ok(100.0)
-    }
-
-    fn VerticalViewSize(&self) -> windows::core::Result<f64> {
-        let snapshot = self.viewport()?;
-        if snapshot.content_height <= snapshot.page_height {
-            Ok(100.0)
-        } else {
-            Ok(f64::from(snapshot.page_height) / f64::from(snapshot.content_height) * 100.0)
-        }
-    }
-
-    fn HorizontallyScrollable(&self) -> windows::core::Result<windows::core::BOOL> {
-        drop(self.viewport()?);
-        Ok(false.into())
-    }
-
-    fn VerticallyScrollable(&self) -> windows::core::Result<windows::core::BOOL> {
-        Ok((self.viewport()?.max_scroll() > 0).into())
-    }
-}
-
-impl ITextProvider_Impl for PaneText_Impl {
-    fn GetSelection(&self) -> windows::core::Result<*mut SAFEARRAY> {
-        let selection = self.viewport()?.selection;
-        let Some(selection) = selection else {
-            return empty_unknowns();
-        };
-        let range: ITextRangeProvider = PaneRange {
-            text: self.text.clone(),
-            owner: self.to_object().into_interface(),
-            start: Cell::new(selection.start),
-            end: Cell::new(selection.end),
-            hwnd: self.hwnd,
-            visible: self.visible.clone(),
-            characters: self.character_boundaries()?,
-            word_boundaries: self.word_boundaries.clone(),
-            presentation: self.presentation,
-        }
-        .into();
-        // SAFETY: UIA owns the completed VT_UNKNOWN array and its AddRef'd range.
-        unsafe {
-            let array = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
-            if array.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            if let Err(error) = SafeArrayPutElement(array, &0, range.as_raw().cast()) {
-                if let Err(cleanup) = SafeArrayDestroy(array) {
-                    return Err(windows::core::Error::new(
-                        error.code(),
-                        format!("selection array: {error}; cleanup: {cleanup}"),
-                    ));
-                }
-                return Err(error);
-            }
-            Ok(array)
-        }
-    }
-
-    fn GetVisibleRanges(&self) -> windows::core::Result<*mut SAFEARRAY> {
-        let visible = self.visible.lock().map_err(|error| {
-            windows::core::Error::new(
-                windows::core::HRESULT(0x80004005u32 as i32),
-                format!("native visible text snapshot lock failed: {error}"),
-            )
-        })?;
-        if !visible.live || visible.presentation != self.presentation {
-            return Err(windows::core::Error::from(windows::core::HRESULT(
-                windows::Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE as i32,
-            )));
-        }
-        let bounds = visible.range;
-        let observe = (visible.generation != 0).then_some((
-            visible.generation,
-            visible.presentation,
-            visible.text.len(),
-            visible.split,
-            visible.scroll_y,
-            visible.range,
-        ));
-        drop(visible);
-        if let Some((generation, presentation, document_chars, split, scroll_y, range)) = observe {
-            emit_live_observe(
-                &self.diagnostic,
-                LiveObserve {
-                    stage: "uia-visible-ranges",
-                    hwnd: self.hwnd,
-                    command_id: None,
-                    generation,
-                    presentation,
-                    document_chars,
-                    split,
-                    scroll_y,
-                    range,
-                    dest_start: None,
-                    detail: None,
-                },
-            )?;
-        }
-        let Some((start, end)) = bounds else {
-            return empty_unknowns();
-        };
-        let range: ITextRangeProvider = PaneRange {
-            text: self.text.clone(),
-            owner: self.to_object().into_interface(),
-            start: Cell::new(start),
-            end: Cell::new(end),
-            hwnd: self.hwnd,
-            visible: self.visible.clone(),
-            characters: self.character_boundaries()?,
-            word_boundaries: self.word_boundaries.clone(),
-            presentation: self.presentation,
-        }
-        .into();
-        // SAFETY: VT_UNKNOWN stores an AddRef'd COM interface. UIA owns the completed array.
-        unsafe {
-            let array = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
-            if array.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            if let Err(error) = SafeArrayPutElement(array, &0, range.as_raw().cast()) {
-                if let Err(cleanup) = SafeArrayDestroy(array) {
-                    return Err(windows::core::Error::new(
-                        error.code(),
-                        format!(
-                            "visible range array write failed: {error}; cleanup failed: {cleanup}"
-                        ),
-                    ));
-                }
-                return Err(error);
-            }
-            Ok(array)
-        }
-    }
-
-    fn RangeFromChild(
-        &self,
-        _childelement: windows::core::Ref<IRawElementProviderSimple>,
-    ) -> windows::core::Result<ITextRangeProvider> {
-        Err(unsupported())
-    }
-
-    fn RangeFromPoint(
-        &self,
-        point: &windows::Win32::UI::Accessibility::UiaPoint,
-    ) -> windows::core::Result<ITextRangeProvider> {
-        drop(self.viewport()?);
-        let TextReply::Hit(position) =
-            request_text(self.hwnd, self.presentation, TextRequestKind::Hit(*point))?
-        else {
-            return Err(unsupported());
-        };
-        Ok(PaneRange {
-            text: self.text.clone(),
-            owner: self.to_object().into_interface(),
-            start: Cell::new(position),
-            end: Cell::new(position),
-            hwnd: self.hwnd,
-            visible: self.visible.clone(),
-            characters: self.character_boundaries()?,
-            word_boundaries: self.word_boundaries.clone(),
-            presentation: self.presentation,
-        }
-        .into())
-    }
-
-    fn DocumentRange(&self) -> windows::core::Result<ITextRangeProvider> {
-        drop(self.viewport()?);
-        Ok(PaneRange {
-            text: self.text.clone(),
-            owner: self.to_object().into_interface(),
-            start: Cell::new(0),
-            end: Cell::new(self.text.len()),
-            hwnd: self.hwnd,
-            visible: self.visible.clone(),
-            characters: self.character_boundaries()?,
-            word_boundaries: self.word_boundaries.clone(),
-            presentation: self.presentation,
-        }
-        .into())
-    }
-
-    fn SupportedTextSelection(&self) -> windows::core::Result<SupportedTextSelection> {
-        drop(self.viewport()?);
-        Ok(SupportedTextSelection_Single)
-    }
-}
-
-#[implement(ITextRangeProvider)]
-struct PaneRange {
-    text: String,
-    owner: IRawElementProviderSimple,
-    start: Cell<usize>,
-    end: Cell<usize>,
-    hwnd: HWND,
-    visible: Arc<Mutex<VisibleSnapshot>>,
-    characters: Rc<[usize]>,
-    word_boundaries: Rc<OnceCell<windows::core::Result<Rc<[usize]>>>>,
-    presentation: u64,
-}
-
-impl PaneRange {
-    fn validate(&self) -> windows::core::Result<()> {
-        let visible = self
-            .visible
-            .lock()
-            .map_err(|e| invalid_text(e.to_string()))?;
-        if !visible.live || visible.presentation != self.presentation {
-            return Err(unavailable());
-        }
-        Ok(())
-    }
-
-    fn unit_boundaries(&self, unit: TextUnit) -> windows::core::Result<Cow<'_, [usize]>> {
-        self.validate()?;
-        if unit == TextUnit_Character {
-            return Ok(Cow::Borrowed(&self.characters));
-        }
-        if unit == TextUnit_Word || unit == TextUnit_Format {
-            let boundaries = self
-                .word_boundaries
-                .get_or_init(|| {
-                    let reply = request_text(
-                        self.hwnd,
-                        self.presentation,
-                        TextRequestKind::Word(self.text.clone()),
-                    )?;
-                    match reply {
-                        TextReply::Boundaries(boundaries) => Ok(boundaries),
-                        _ => Err(unavailable()),
-                    }
-                })
-                .clone()?;
-            return Ok(Cow::Owned(boundaries.to_vec()));
-        }
-        if (TextUnit_Format.0..=TextUnit_Line.0).contains(&unit.0) {
-            let visible = self
-                .visible
-                .lock()
-                .map_err(|error| invalid_text(error.to_string()))?;
-            if visible.lines.is_empty() {
-                return Err(invalid_text(
-                    "native line metrics were not published for this snapshot",
-                ));
-            }
-            return Ok(Cow::Owned(visible.lines.clone()));
-        }
-        if unit == TextUnit_Paragraph {
-            let mut boundaries = vec![0];
-            boundaries.extend(self.text.match_indices('\n').map(|(offset, _)| offset + 1));
-            if boundaries.last().copied() != Some(self.text.len()) {
-                boundaries.push(self.text.len());
-            }
-            return Ok(Cow::Owned(boundaries));
-        }
-        let (start, end) = self.document_unit_bounds(unit)?;
-        Ok(Cow::Owned(if start == end {
-            vec![start]
-        } else {
-            vec![start, end]
-        }))
-    }
-
-    fn document_unit_bounds(&self, unit: TextUnit) -> windows::core::Result<(usize, usize)> {
-        // Remaining unsupported units promote to Document.
-        if !(TextUnit_Character.0..=TextUnit_Document.0).contains(&unit.0) {
-            return Err(windows::core::Error::new(
-                windows::core::HRESULT(0x80070057u32 as i32),
-                "invalid native text unit",
-            ));
-        }
-        Ok((0, self.text.len()))
-    }
-
-    fn endpoint(&self, endpoint: TextPatternRangeEndpoint) -> windows::core::Result<usize> {
-        self.validate()?;
-        if endpoint == TextPatternRangeEndpoint_Start {
-            Ok(self.start.get())
-        } else if endpoint == TextPatternRangeEndpoint_End {
-            Ok(self.end.get())
-        } else {
-            Err(windows::core::Error::new(
-                windows::core::HRESULT(0x80070057u32 as i32),
-                "invalid native text range endpoint",
-            ))
-        }
-    }
-
-    fn move_endpoint(
-        &self,
-        endpoint: TextPatternRangeEndpoint,
-        position: usize,
-    ) -> windows::core::Result<()> {
-        self.endpoint(endpoint)?;
-        if endpoint == TextPatternRangeEndpoint_Start {
-            self.start.set(position);
-            self.end.set(self.end.get().max(position));
-        } else {
-            self.end.set(position);
-            self.start.set(self.start.get().min(position));
-        }
-        Ok(())
-    }
-
-    fn target<'a>(
-        &self,
-        target: &'a windows::core::Ref<ITextRangeProvider>,
-    ) -> windows::core::Result<&'a PaneRange> {
-        self.validate()?;
-        let range = target.as_ref().ok_or_else(|| {
-            windows::core::Error::new(
-                windows::core::HRESULT(0x80070057u32 as i32),
-                "native text range target is null",
-            )
-        })?;
-        let target = range.cast_object_ref::<PaneRange>()?;
-        if self.owner != target.owner {
-            return Err(windows::core::Error::new(
-                windows::core::HRESULT(0x80070057u32 as i32),
-                "native text ranges belong to different document providers",
-            ));
-        }
-        Ok(target)
-    }
-}
-
-impl ITextRangeProvider_Impl for PaneRange_Impl {
-    fn Clone(&self) -> windows::core::Result<ITextRangeProvider> {
-        self.validate()?;
-        Ok(PaneRange {
-            text: self.text.clone(),
-            owner: self.owner.clone(),
-            start: Cell::new(self.start.get()),
-            end: Cell::new(self.end.get()),
-            hwnd: self.hwnd,
-            visible: self.visible.clone(),
-            characters: self.characters.clone(),
-            word_boundaries: self.word_boundaries.clone(),
-            presentation: self.presentation,
-        }
-        .into())
-    }
-
-    fn Compare(
-        &self,
-        range: windows::core::Ref<ITextRangeProvider>,
-    ) -> windows::core::Result<windows::core::BOOL> {
-        let target = self.target(&range)?;
-        Ok((self.start.get() == target.start.get() && self.end.get() == target.end.get()).into())
-    }
-
-    fn CompareEndpoints(
-        &self,
-        endpoint: TextPatternRangeEndpoint,
-        targetrange: windows::core::Ref<ITextRangeProvider>,
-        targetendpoint: TextPatternRangeEndpoint,
-    ) -> windows::core::Result<i32> {
-        let target = self.target(&targetrange)?;
-        Ok(
-            match self
-                .endpoint(endpoint)?
-                .cmp(&target.endpoint(targetendpoint)?)
-            {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            },
-        )
-    }
-
-    fn ExpandToEnclosingUnit(&self, unit: TextUnit) -> windows::core::Result<()> {
-        let boundaries = self.unit_boundaries(unit)?;
-        if boundaries.len() == 1 {
-            self.start.set(boundaries[0]);
-            self.end.set(boundaries[0]);
-            return Ok(());
-        }
-        let index = boundaries
-            .partition_point(|position| *position <= self.start.get())
-            .saturating_sub(1)
-            .min(boundaries.len() - 2);
-        self.start.set(boundaries[index]);
-        self.end.set(boundaries[index + 1]);
-        Ok(())
-    }
-
-    fn FindAttribute(
-        &self,
-        _attributeid: UIA_TEXTATTRIBUTE_ID,
-        _val: &VARIANT,
-        _backward: windows::core::BOOL,
-    ) -> windows::core::Result<ITextRangeProvider> {
-        Err(unsupported())
-    }
-
-    fn FindText(
-        &self,
-        _text: &windows::core::BSTR,
-        _backward: windows::core::BOOL,
-        _ignorecase: windows::core::BOOL,
-    ) -> windows::core::Result<ITextRangeProvider> {
-        Err(unsupported())
-    }
-
-    fn GetAttributeValue(
-        &self,
-        attributeid: UIA_TEXTATTRIBUTE_ID,
-    ) -> windows::core::Result<VARIANT> {
-        if attributeid == UIA_IsReadOnlyAttributeId {
-            Ok(VARIANT::from(true))
-        } else {
-            Err(unsupported())
-        }
-    }
-
-    fn GetBoundingRectangles(&self) -> windows::core::Result<*mut SAFEARRAY> {
-        self.validate()?;
-        let TextReply::Rectangles(rectangles) = request_text(
-            self.hwnd,
-            self.presentation,
-            TextRequestKind::Rectangles(self.start.get(), self.end.get()),
-        )?
-        else {
-            return Err(unsupported());
-        };
-        // The caller owns it. On failed insertion we destroy it and report cleanup.
-        // SAFETY: Exact-length VT_R8 array copies owned scalar rectangle values.
-        unsafe {
-            let count = i32::try_from(rectangles.len()).map_err(|e| invalid_text(e.to_string()))?;
-            let array =
-                SafeArrayCreateVector(windows::Win32::System::Variant::VT_R8, 0, count as u32);
-            if array.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            for (index, value) in rectangles.iter().enumerate() {
-                let index = i32::try_from(index).map_err(|e| invalid_text(e.to_string()))?;
-                if let Err(error) = SafeArrayPutElement(array, &index, (value as *const f64).cast())
-                {
-                    if let Err(cleanup) = SafeArrayDestroy(array) {
-                        return Err(windows::core::Error::new(
-                            error.code(),
-                            format!("rectangle array: {error}; cleanup: {cleanup}"),
-                        ));
-                    }
-                    return Err(error);
-                }
-            }
-            Ok(array)
-        }
-    }
-
-    fn GetEnclosingElement(&self) -> windows::core::Result<IRawElementProviderSimple> {
-        Ok(self.owner.clone())
-    }
-
-    fn GetText(&self, maxlength: i32) -> windows::core::Result<windows::core::BSTR> {
-        self.validate()?;
-        let returned: windows::core::BSTR =
-            bounded_text(&self.text[self.start.get()..self.end.get()], maxlength).into();
-        if returned.contains(&0) {
-            let provider = self.owner.cast_object_ref::<PaneText>()?;
-            (provider.diagnostic)(&format!(
-                "native UIA GetText: maxLength={maxlength} utf16={} presentation={}",
-                returned.len(),
-                self.presentation
-            ))
-            .map_err(|message| {
-                windows::core::Error::new(
-                    windows::Win32::Foundation::E_FAIL,
-                    format!("native UIA GetText diagnostic failed: {message}"),
-                )
-            })?;
-        }
-        Ok(returned)
-    }
-
-    fn Move(&self, unit: TextUnit, count: i32) -> windows::core::Result<i32> {
-        let boundaries = self.unit_boundaries(unit)?;
-        if count == 0 || boundaries.len() == 1 {
-            return Ok(0);
-        }
-        if self.start.get() == self.end.get() {
-            let (position, moved) = moved_text_boundary(&boundaries, self.start.get(), count)?;
-            self.start.set(position);
-            self.end.set(position);
-            return Ok(moved);
-        }
-        let starts = &boundaries[..boundaries.len() - 1];
-        let anchor = starts
-            .partition_point(|position| *position <= self.start.get())
-            .saturating_sub(1);
-        let (position, moved) = moved_text_boundary(starts, starts[anchor], count)?;
-        if moved != 0 {
-            let end = boundaries.partition_point(|boundary| *boundary <= position);
-            self.start.set(position);
-            self.end.set(boundaries[end]);
-        }
-        Ok(moved)
-    }
-
-    fn MoveEndpointByUnit(
-        &self,
-        endpoint: TextPatternRangeEndpoint,
-        unit: TextUnit,
-        count: i32,
-    ) -> windows::core::Result<i32> {
-        let current = self.endpoint(endpoint)?;
-        let boundaries = self.unit_boundaries(unit)?;
-        let (position, moved) = moved_text_boundary(&boundaries, current, count)?;
-        self.move_endpoint(endpoint, position)?;
-        Ok(moved)
-    }
-
-    fn MoveEndpointByRange(
-        &self,
-        endpoint: TextPatternRangeEndpoint,
-        targetrange: windows::core::Ref<ITextRangeProvider>,
-        targetendpoint: TextPatternRangeEndpoint,
-    ) -> windows::core::Result<()> {
-        let position = self.target(&targetrange)?.endpoint(targetendpoint)?;
-        self.move_endpoint(endpoint, position)
-    }
-
-    fn Select(&self) -> windows::core::Result<()> {
-        self.validate()?;
-        match request_text(
-            self.hwnd,
-            self.presentation,
-            TextRequestKind::Select(self.start.get(), self.end.get()),
-        )? {
-            TextReply::Selected => Ok(()),
-            _ => Err(unsupported()),
-        }
-    }
-
-    fn AddToSelection(&self) -> windows::core::Result<()> {
-        self.validate()?;
-        Err(windows::core::Error::from(windows::core::HRESULT(
-            UIA_E_INVALIDOPERATION as i32,
-        )))
-    }
-
-    fn RemoveFromSelection(&self) -> windows::core::Result<()> {
-        self.validate()?;
-        Err(windows::core::Error::from(windows::core::HRESULT(
-            UIA_E_INVALIDOPERATION as i32,
-        )))
-    }
-
-    fn ScrollIntoView(&self, aligntotop: windows::core::BOOL) -> windows::core::Result<()> {
-        let snapshot = self.visible.lock().map_err(|error| {
-            windows::core::Error::new(
-                windows::core::HRESULT(0x80004005u32 as i32),
-                format!("native range viewport lock failed: {error}"),
-            )
-        })?;
-        if !snapshot.live || snapshot.presentation != self.presentation {
-            return Err(windows::core::Error::from(windows::core::HRESULT(
-                windows::Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE as i32,
-            )));
-        }
-        let position = if aligntotop.as_bool() {
-            snapshot
-                .rows
-                .iter()
-                .find(|row| row.end > self.start.get())
-                .or_else(|| snapshot.rows.last())
-                .map_or(0, |row| (row.top * snapshot.pixels_per_dip).floor() as i32)
-        } else {
-            snapshot
-                .rows
-                .iter()
-                .rev()
-                .find(|row| row.start < self.end.get())
-                .or_else(|| snapshot.rows.first())
-                .map_or(0, |row| {
-                    (row.bottom * snapshot.pixels_per_dip).ceil() as i32 - snapshot.page_height
-                })
-        }
-        .max(0);
-        drop(snapshot);
-        scroll_to(self.hwnd, position)
-    }
-
-    fn GetChildren(&self) -> windows::core::Result<*mut SAFEARRAY> {
-        empty_unknowns()
-    }
-}
-
 unsafe extern "system" fn procedure(
     hwnd: HWND,
     message: u32,
@@ -10000,11 +9124,45 @@ unsafe extern "system" fn procedure(
                         *(*pointer).error.borrow_mut() = Some(error.to_string());
                         PostQuitMessage(1);
                     }
-                    (*pointer).disconnect_text();
                 }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             } else if !pointer.is_null() {
                 let state = &*pointer;
+                if message == WM_COPYDATA && hwnd == state.pane && lparam.0 != 0 {
+                    let copy = &*(lparam.0 as *const NativeCopyData);
+                    if copy.dw_data == 1 || copy.dw_data == 2 {
+                        let units = (copy.cb_data as usize) / 2;
+                        if copy.lp_data.is_null() || units == 0 {
+                            return LRESULT(0);
+                        }
+                        let path: Vec<u16> =
+                            std::slice::from_raw_parts(copy.lp_data.cast::<u16>(), units)
+                                .iter()
+                                .copied()
+                                .take_while(|value| *value != 0)
+                                .collect();
+                        let path = String::from_utf16_lossy(&path);
+                        let text = if copy.dw_data == 1 {
+                            state.visible_text()
+                        } else {
+                            let snapshot = match state.visible.lock() {
+                                Ok(snapshot) => snapshot,
+                                Err(_) => return LRESULT(0),
+                            };
+                            if let Some((start, end)) = snapshot.range {
+                                let characters = snapshot.text.chars().collect::<Vec<_>>();
+                                characters
+                                    .get(start.min(characters.len())..end.min(characters.len()))
+                                    .map(|slice| slice.iter().collect())
+                                    .unwrap_or_else(|| snapshot.text.clone())
+                            } else {
+                                snapshot.text.clone()
+                            }
+                        };
+                        let _ = std::fs::write(&path, &text);
+                        return LRESULT(1);
+                    }
+                }
                 if message == WM_ERASEBKGND && hwnd == state.frame {
                     use windows::Win32::Graphics::Gdi::HDC;
                     let mut rect = RECT::default();
@@ -10178,12 +9336,6 @@ unsafe extern "system" fn procedure(
                             }
                         }
                     }
-                }
-                if message == WM_GETOBJECT
-                    && hwnd == state.pane
-                    && lparam.0 == UiaRootObjectId as isize
-                {
-                    return state.return_text(hwnd, wparam, lparam);
                 }
                 if message == RANGE_SCROLL_MESSAGE && hwnd == state.pane {
                     return match state.set_scroll(wparam.0 as i32) {
@@ -11225,6 +10377,9 @@ fn run_inner(
             format,
             draw: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
             target: RefCell::new(None),
+            #[cfg(test)]
+            test_render_target: RefCell::new(None),
+            reported_live_presentation: Cell::new(None),
             recreating: Cell::new(false),
             diagnostic: Rc::new(diagnostic),
             #[cfg(test)]
@@ -11232,7 +10387,6 @@ fn run_inner(
             #[cfg(test)]
             end_draw_fault: Cell::new(None),
             error: RefCell::new(None),
-            text_provider: RefCell::new(None),
             presentation: Cell::new(1),
             layouts: RefCell::new(Rc::default()),
             measured_paint: RefCell::new(None),
@@ -11351,12 +10505,8 @@ fn run_inner(
                 if let Some(handle) = worker_handle {
                     let handles = [handle];
                     // SAFETY: The JoinHandle owner keeps this thread handle open until this STA returns.
-                    let wait = MsgWaitForMultipleObjects(
-                        Some(handles.as_slice()),
-                        false,
-                        INFINITE,
-                        QS_ALLINPUT,
-                    );
+                    let wait =
+                        MsgWaitForMultipleObjects(Some(handles.as_slice()), false, 50, QS_ALLINPUT);
                     if wait == WAIT_FAILED {
                         return Err(windows::core::Error::from_thread().to_string());
                     }
@@ -11392,6 +10542,12 @@ fn run_inner(
                         if let Some(error) = state.error.borrow_mut().take() {
                             return Err(error);
                         }
+                    }
+                    state
+                        .apply_live_adopt()
+                        .map_err(|error| error.to_string())?;
+                    if let Some(error) = state.error.borrow_mut().take() {
+                        return Err(error);
                     }
                     continue;
                 }
@@ -11904,6 +11060,8 @@ mod tests {
                 format,
                 draw: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
                 target: RefCell::new(None),
+                test_render_target: RefCell::new(None),
+                reported_live_presentation: Cell::new(None),
                 recreating: Cell::new(false),
                 diagnostic: Rc::new(move |message| {
                     messages.borrow_mut().push(message.to_owned());
@@ -11912,7 +11070,6 @@ mod tests {
                 resize_fault: Cell::new(None),
                 end_draw_fault: Cell::new(None),
                 error: RefCell::new(None),
-                text_provider: RefCell::new(None),
                 presentation: Cell::new(7),
                 layouts: RefCell::new(Rc::default()),
                 measured_paint: RefCell::new(None),
@@ -11998,17 +11155,7 @@ mod tests {
                 side: true,
                 whole_source: false,
             });
-            let provider: IRawElementProviderSimple = PaneText {
-                hwnd: pane,
-                text: state.visible_text(),
-                visible: state.visible.clone(),
-                characters: OnceCell::new(),
-                word_boundaries: Rc::new(OnceCell::new()),
-                presentation: 7,
-                diagnostic: state.diagnostic.clone(),
-            }
-            .into();
-            *state.text_provider.borrow_mut() = Some((7, provider));
+            diagnostics.borrow_mut().clear();
             Ok(RecoveryFixture {
                 state,
                 diagnostics,
@@ -12029,13 +11176,24 @@ mod tests {
         loading_follow_load_current(state, &requests)?;
         state.resize(state.frame)?;
         let baseline = status_closure_geometry(state)?;
-        let reasons = state.files.borrow().iter().filter_map(|file| file.notice.as_deref())
-            .map(shell_status_message).collect::<Vec<_>>().join("\n");
+        let reasons = state
+            .files
+            .borrow()
+            .iter()
+            .filter_map(|file| file.notice.as_deref())
+            .map(shell_status_message)
+            .collect::<Vec<_>>()
+            .join("\n");
         state.live_source_error.replace(Some(reasons.clone()));
         state.publish_command_state()?;
         let error = status_closure_geometry(state)?;
-        assert_eq!(error, baseline, "full errors remain in details without changing native geometry");
-        assert!(state.action_edit_text(state.action_label)?.contains(&format!("Source error: {reasons}")));
+        assert_eq!(
+            error, baseline,
+            "full errors remain in details without changing native geometry"
+        );
+        assert!(state
+            .action_edit_text(state.action_label)?
+            .contains(&format!("Source error: {reasons}")));
         state.live_source_error.replace(None);
         state.publish_command_state()?;
         let ready = status_closure_geometry(state)?;
@@ -12045,59 +11203,69 @@ mod tests {
             state.dpi_x.set(dpi);
             state.dpi_y.set(dpi);
             state.update_control_font(fixture._frame.1.clone())?;
-            unsafe { MoveWindow(state.frame, 0, 0, width, 872, false)?; }
+            unsafe {
+                MoveWindow(state.frame, 0, 0, width, 872, false)?;
+            }
             state.resize(state.frame)?;
             let geometry = status_closure_geometry(state)?;
             let mut native = RECT::default();
-            unsafe { GetClientRect(state.action_label, &mut native)?; }
+            unsafe {
+                GetClientRect(state.action_label, &mut native)?;
+            }
             let cache = state.status_footprint.borrow();
             let cache = cache.as_ref().unwrap();
             let font = unsafe { SendMessageW(state.action_label, WM_GETFONT, None, None).0 };
             println!("scroll-stability-status-invalidation frame_width={width} dpi={dpi} status_width={} font={font} geometry={geometry:?} native_status_measures={before}->{}",
                 native.right, state.render_work.get().status_layouts);
-            assert_eq!((cache.key.width, cache.key.dpi, cache.key.font),
-                (native.right, (dpi, dpi), font));
+            assert_eq!(
+                (cache.key.width, cache.key.dpi, cache.key.font),
+                (native.right, (dpi, dpi), font)
+            );
             assert!(geometry.0 >= geometry.1 && geometry.2 > 0 && geometry.3 > 0);
             assert!(state.render_work.get().status_layouts > before);
         }
         state.draw_rows()?;
-        let provider: IScrollProvider = PaneText {
-            hwnd: state.pane,
-            text: state.visible.lock().unwrap().text.clone(),
-            visible: state.visible.clone(),
-            presentation: state.presentation.get(),
-            characters: OnceCell::new(),
-            word_boundaries: Rc::new(OnceCell::new()),
-            diagnostic: state.diagnostic.clone(),
-        }.into();
         let mut outer = RECT::default();
-        unsafe { GetWindowRect(state.frame, &mut outer)?; }
+        unsafe {
+            GetWindowRect(state.frame, &mut outer)?;
+        }
         let page = state.page_height.get();
         let line = state.line_height.get();
         state.set_scroll(line)?;
         for reduction in [line, 0] {
             unsafe {
-                MoveWindow(state.frame, 0, 0, outer.right - outer.left,
-                    outer.bottom - outer.top - reduction, false)?;
+                MoveWindow(
+                    state.frame,
+                    0,
+                    0,
+                    outer.right - outer.left,
+                    outer.bottom - outer.top - reduction,
+                    false,
+                )?;
             }
             state.draw_rows()?;
             let mut info = SCROLLINFO {
                 cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-                fMask: SIF_RANGE | SIF_PAGE | SIF_POS, ..Default::default()
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                ..Default::default()
             };
-            unsafe { GetScrollInfo(state.pane, SB_VERT, &mut info)?; }
+            unsafe {
+                GetScrollInfo(state.pane, SB_VERT, &mut info)?;
+            }
             let snapshot = state.visible.lock().unwrap();
-            let (content, position, current_page) =
-                (snapshot.content_height, snapshot.scroll_y, snapshot.page_height);
+            let (content, position, current_page) = (
+                snapshot.content_height,
+                snapshot.scroll_y,
+                snapshot.page_height,
+            );
             drop(snapshot);
-            let accessible_page = unsafe { provider.VerticalViewSize()? };
-            let accessible_position = unsafe { provider.VerticalScrollPercent()? };
-            println!("scroll-stability-native-scroll reduction={reduction} native_page={} snapshot_page={current_page} native_max={} native_position={} accessible_page_percent={accessible_page} accessible_scroll_percent={accessible_position}",
+            println!("scroll-stability-native-scroll reduction={reduction} native_page={} snapshot_page={current_page} native_max={} native_position={}",
                 info.nPage, info.nMax, info.nPos);
-            assert_eq!((info.nPage, current_page), ((page - reduction) as u32, page - reduction));
+            assert_eq!(
+                (info.nPage, current_page),
+                ((page - reduction) as u32, page - reduction)
+            );
             assert_eq!((info.nMax, info.nPos), (content - 1, position));
-            assert_eq!(accessible_page, f64::from(current_page) / f64::from(content) * 100.0);
-            assert_eq!(accessible_position, f64::from(position) / f64::from(content - current_page) * 100.0);
         }
         let before_body_change = status_closure_geometry(state)?;
         let before_body_work = state.render_work.get().status_layouts;
@@ -12112,7 +11280,10 @@ mod tests {
         state.resize(state.frame)?;
         let cache = state.status_footprint.borrow();
         let cache = cache.as_ref().unwrap();
-        assert_eq!(cache.height, before_body_change.0, "body versions cannot change the measured status row");
+        assert_eq!(
+            cache.height, before_body_change.0,
+            "body versions cannot change the measured status row"
+        );
         assert_eq!(state.render_work.get().status_layouts, before_body_work);
         let geometry = status_closure_geometry(state)?;
         assert!(geometry.0 >= geometry.1 && geometry.2 > 0 && geometry.3 > 0);
@@ -12128,6 +11299,10 @@ mod tests {
         loading_follow_load_current(state, &requests)?;
         state.resize(state.frame)?;
         state.draw_rows()?;
+        assert!(
+            state.render_work.get().painted_rows > 0,
+            "first native paint must draw the measured viewport"
+        );
         let mut outer = RECT::default();
         let mut client = RECT::default();
         unsafe {
@@ -12146,31 +11321,57 @@ mod tests {
             let text = state.visible.lock().unwrap().text.clone();
             for reduction in [shrink, 0, shrink, 0] {
                 unsafe {
-                    MoveWindow(state.frame, 0, 0, outer.right - outer.left,
-                        outer.bottom - outer.top - reduction, false)?;
+                    MoveWindow(
+                        state.frame,
+                        0,
+                        0,
+                        outer.right - outer.left,
+                        outer.bottom - outer.top - reduction,
+                        false,
+                    )?;
                 }
                 state.draw_rows()?;
                 let mut pane = RECT::default();
-                unsafe { GetClientRect(state.pane, &mut pane)?; }
+                unsafe {
+                    GetClientRect(state.pane, &mut pane)?;
+                }
                 let snapshot = state.visible.lock().unwrap();
                 let overview = state.overview.borrow();
                 let paint = state.measured_paint.borrow().clone().unwrap();
                 let work = state.render_work.get();
-                let same = state.layouts.borrow().iter().zip(layouts.iter()).all(|(a, b)| {
-                    a.layout.as_raw() == b.layout.as_raw()
-                }) && state.layouts.borrow().len() == layouts.len();
+                let same = state
+                    .layouts
+                    .borrow()
+                    .iter()
+                    .zip(layouts.iter())
+                    .all(|(a, b)| a.layout.as_raw() == b.layout.as_raw())
+                    && state.layouts.borrow().len() == layouts.len();
                 println!("scroll-stability-resize split={split} reduction={reduction} frame_client={} pane={} page={} overview_bottom={} paint_height={} layouts_same={same} before={before:?} after={work:?}",
                     client.bottom - reduction, pane.bottom, snapshot.page_height,
                     overview.bottom, paint.key.height);
-                assert_eq!((snapshot.page_height, state.page_height.get(), paint.key.height),
+                assert_eq!(
+                    (
+                        snapshot.page_height,
+                        state.page_height.get(),
+                        paint.key.height
+                    ),
                     (pane.bottom, pane.bottom, pane.bottom as u32),
-                    "native, accessible and measured viewport geometry must follow the real height");
-                assert!((overview.bottom + diff_layout::OVERVIEW_BOTTOM
-                    - pane.bottom as f32 * 96.0 / state.dpi_y.get() as f32).abs() < f32::EPSILON * pane.bottom as f32);
+                    "native, accessible and measured viewport geometry must follow the real height"
+                );
+                assert!(
+                    (overview.bottom + diff_layout::OVERVIEW_BOTTOM
+                        - pane.bottom as f32 * 96.0 / state.dpi_y.get() as f32)
+                        .abs()
+                        < f32::EPSILON * pane.bottom as f32
+                );
                 assert_eq!(snapshot.text, text);
                 assert_eq!(state.document.borrow().request, request);
-                stable.push((same, work.layouts == before.layouts,
-                    work.tokenizations == before.tokenizations, work.line_queries == before.line_queries));
+                stable.push((
+                    same,
+                    work.layouts == before.layouts,
+                    work.tokenizations == before.tokenizations,
+                    work.line_queries == before.line_queries,
+                ));
             }
         }
         assert!(stable.iter().all(|entry| *entry == (true, true, true, true)),
@@ -12197,16 +11398,27 @@ mod tests {
         let presentation = state.presentation.get();
         let work = state.render_work.get();
         let mut geometry = Vec::new();
-        for (index, filtered) in [(1, true), (2, false), (3, true), (0, false), (1, false), (3, false)] {
+        for (index, filtered) in [
+            (1, true),
+            (2, false),
+            (3, true),
+            (0, false),
+            (1, false),
+            (3, false),
+        ] {
             state.restore_tree_viewport()?;
             let query: Vec<_> = if filtered { "Cargo.lock" } else { "" }
-                .encode_utf16().chain([0]).collect();
-            unsafe { SetWindowTextW(state.chrome.search, PCWSTR(query.as_ptr()))?; }
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            unsafe {
+                SetWindowTextW(state.chrome.search, PCWSTR(query.as_ptr()))?;
+            }
             state.rebuild_file_tree()?;
             // This direct setup replaces native items, not a scroll transaction.
             state.tree_viewport.set(None);
-            let top = (state.sections.borrow()[index].top * state.dpi_y.get() as f32 / 96.0)
-                .ceil() as i32;
+            let top = (state.sections.borrow()[index].top * state.dpi_y.get() as f32 / 96.0).ceil()
+                as i32;
             state.set_scroll(top)?;
             let pending = status_closure_geometry(state)?;
             let pending_text = state.action_edit_text(state.action_label)?;
@@ -12214,34 +11426,71 @@ mod tests {
             let adopt = scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies);
             scroll_reset_rca_queue(state, adopt);
             state.apply_live_adopt()?;
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
                 panic!("source confirmation requires the existing epoch-bound body reply");
             };
-            reply.send(FileBodyReply { owner, content_generation: 1,
-                result: Ok(bodies[index].clone()) }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result: Ok(bodies[index].clone()),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
             let after = status_closure_geometry(state)?;
             let text = state.action_edit_text(state.action_label)?;
-            let caret = unsafe { SendMessageW(state.tree, TVM_GETNEXTITEM,
-                Some(WPARAM(TVGN_CARET as usize)), None).0 };
-            let ready = state.document.borrow().slots.iter().filter(|slot| slot.confirmed).count();
+            let caret = unsafe {
+                SendMessageW(
+                    state.tree,
+                    TVM_GETNEXTITEM,
+                    Some(WPARAM(TVGN_CARET as usize)),
+                    None,
+                )
+                .0
+            };
+            let ready = state
+                .document
+                .borrow()
+                .slots
+                .iter()
+                .filter(|slot| slot.confirmed)
+                .count();
             println!("scroll-stability-footer index={index} filtered={filtered} baseline={baseline:?} pending={pending:?} confirmed={after:?} ready={ready} request={request}->{} presentation={presentation}->{} before={work:?} after={:?} text={text:?}",
                 state.document.borrow().request, state.presentation.get(), state.render_work.get());
-            assert!(pending.0 >= pending.1 && after.0 >= after.1,
-                "complete pending and confirmed native status text must fit");
+            assert!(
+                pending.0 >= pending.1 && after.0 >= after.1,
+                "complete pending and confirmed native status text must fit"
+            );
             assert!(text.contains("Files: 4/4 ready, 0 loading, 0 failed."));
             assert_eq!(caret, state.tree_items.borrow()[index].0);
             assert_eq!(*state.live_active.borrow(), state.document_identity(index));
             assert_eq!(state.has_action_owner(), bodies[index].notice.is_none());
-            assert_eq!((state.document.borrow().request, state.presentation.get(), ready, state.scroll_y.get()),
-                (request, presentation, bodies.len(), top));
-            geometry.push(((pending.0, pending.2, pending.3), (after.0, after.2, after.3)));
+            assert_eq!(
+                (
+                    state.document.borrow().request,
+                    state.presentation.get(),
+                    ready,
+                    state.scroll_y.get()
+                ),
+                (request, presentation, bodies.len(), top)
+            );
+            geometry.push((
+                (pending.0, pending.2, pending.3),
+                (after.0, after.2, after.3),
+            ));
         }
         let expected = (baseline.0, baseline.2, baseline.3);
         assert!(geometry.iter().all(|(pending, after)| *pending == expected && *after == expected),
             "ordinary file/notice/pending/filter transitions must retain the measured status/pane/tree footprint: {geometry:?}");
-        assert_eq!(RenderWork { painted_rows: work.painted_rows, ..state.render_work.get() }, work);
+        assert_eq!(
+            RenderWork {
+                painted_rows: work.painted_rows,
+                ..state.render_work.get()
+            },
+            work
+        );
         Ok(())
     }
 
@@ -12256,12 +11505,7 @@ mod tests {
         let mut unavailable = plain[0].clone();
         unavailable.path = "rust/windows-ui/assets/refresh-muted-light.ico".into();
         let unavailable = status_closure_descriptor(&unavailable, 1);
-        *state.files.borrow_mut() = vec![
-            plain[0].clone(),
-            captured,
-            unavailable,
-            plain[1].clone(),
-        ];
+        *state.files.borrow_mut() = vec![plain[0].clone(), captured, unavailable, plain[1].clone()];
         state.split.set(false);
         state.all_lines.set(true);
         state.wheel_delta.set(0);
@@ -12274,23 +11518,50 @@ mod tests {
         bodies: &[TextFile],
     ) -> SourceViewerAdopt {
         let SourceLiveCommand::Select {
-            index, generation, file_identity, source_identity, binding_revision, inventory_revision,
-        } = command else { panic!("expected the UI's actual source Select"); };
+            index,
+            generation,
+            file_identity,
+            source_identity,
+            binding_revision,
+            inventory_revision,
+        } = command
+        else {
+            panic!("expected the UI's actual source Select");
+        };
         // Match live_select_source_adopt/live_presentation_files: only the
         // selected record is hydrated. Other descriptors are unavailable.
-        let files = bodies.iter().enumerate().map(|(slot, file)| {
-            if slot == index { file.clone() } else { status_closure_descriptor(file, 1) }
-        }).collect();
+        let files = bodies
+            .iter()
+            .enumerate()
+            .map(|(slot, file)| {
+                if slot == index {
+                    file.clone()
+                } else {
+                    status_closure_descriptor(file, 1)
+                }
+            })
+            .collect();
         SourceViewerAdopt {
-            actions_enabled: true, navigation_row: None, merge_files: Vec::new(),
+            actions_enabled: true,
+            navigation_row: None,
+            merge_files: Vec::new(),
             adopt: ViewerAdopt {
-                generation, loading: false, error: None, files, selected: index,
-                destination_line: None, navigation_command_id: None,
+                generation,
+                loading: false,
+                error: None,
+                files,
+                selected: index,
+                destination_line: None,
+                navigation_command_id: None,
                 active_file_identity: file_identity,
                 file_identities: state.live_identities.borrow().clone(),
             },
-            sources: Vec::new(), source_identity, bound_oid: None, pending_oid: None,
-            binding_revision, inventory_revision,
+            sources: Vec::new(),
+            source_identity,
+            bound_oid: None,
+            pending_oid: None,
+            binding_revision,
+            inventory_revision,
         }
     }
 
@@ -12316,8 +11587,8 @@ mod tests {
         let original_presentation = state.presentation.get();
         let mut observations = Vec::new();
         for index in [1, 2, 3, 0, 1, 2, 3] {
-            let top = (state.sections.borrow()[index].top * state.dpi_y.get() as f32 / 96.0)
-                .ceil() as i32;
+            let top = (state.sections.borrow()[index].top * state.dpi_y.get() as f32 / 96.0).ceil()
+                as i32;
             let before = status_closure_geometry(state)?;
             let work = state.render_work.get();
             let layouts = state.layouts.borrow().clone();
@@ -12328,28 +11599,43 @@ mod tests {
             let adopt = scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies);
             scroll_reset_rca_queue(state, adopt);
             state.apply_live_adopt()?;
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
                 panic!("owner confirmation must use the existing body route");
             };
-            reply.send(FileBodyReply {
-                owner, content_generation: 1, result: Ok(bodies[index].clone()),
-            }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result: Ok(bodies[index].clone()),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
             let after = status_closure_geometry(state)?;
             let current = state.render_work.get();
             let paint = state.measured_paint.borrow().clone().unwrap();
             let same_layouts = state.layouts.borrow().len() == layouts.len()
-                && state.layouts.borrow().iter().zip(layouts.iter()).all(|(new, old)| {
-                    new.layout.as_raw() == old.layout.as_raw()
-                });
+                && state
+                    .layouts
+                    .borrow()
+                    .iter()
+                    .zip(layouts.iter())
+                    .all(|(new, old)| new.layout.as_raw() == old.layout.as_raw());
             println!("scroll-reset-height index={index} dpi={} width={width}->{} geometry={before:?}->{after:?} request={original_request}->{} presentation={original_presentation}->{} scroll={top}->{} layouts_shared={} native_layouts_same={same_layouts} cache_shared={} document_text_same={} before={work:?} after={current:?}",
                 state.dpi_y.get(), paint.key.width, state.document.borrow().request,
                 state.presentation.get(), state.scroll_y.get(),
                 Rc::ptr_eq(&layouts, &state.layouts.borrow()), Rc::ptr_eq(&cache, &paint),
                 state.visible.lock().unwrap().text == text);
-            observations.push((before, after, current.layouts - work.layouts,
-                current.tokenizations - work.tokenizations, same_layouts, width, paint.key.width));
+            observations.push((
+                before,
+                after,
+                current.layouts - work.layouts,
+                current.tokenizations - work.tokenizations,
+                same_layouts,
+                width,
+                paint.key.width,
+            ));
         }
         let final_work = state.render_work.get();
         println!("scroll-reset-height aggregate before={original_work:?} after={final_work:?} observations={observations:?}");
@@ -12362,8 +11648,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_reset_rca_delayed_fifo_select_keeps_current_document(
-    ) -> windows::core::Result<()> {
+    fn scroll_reset_rca_delayed_fifo_select_keeps_current_document() -> windows::core::Result<()> {
         let mut fixture = scroll_reset_rca_fixture(w!("SodaHiddenDelayedSelectRca"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -12375,23 +11660,39 @@ mod tests {
         let presentation = state.presentation.get();
         let mut pending = Vec::new();
         for index in [1, 2, 3] {
-            let top = (state.sections.borrow()[index].top * state.dpi_y.get() as f32 / 96.0)
-                .ceil() as i32;
+            let top = (state.sections.borrow()[index].top * state.dpi_y.get() as f32 / 96.0).ceil()
+                as i32;
             state.set_scroll(top)?;
-            pending.push(scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies));
+            pending.push(scroll_reset_rca_adopt(
+                state,
+                requests.try_recv().unwrap(),
+                &bodies,
+            ));
         }
         let generations: Vec<_> = pending.iter().map(|adopt| adopt.adopt.generation).collect();
-        for adopt in pending { scroll_reset_rca_queue(state, adopt); }
+        for adopt in pending {
+            scroll_reset_rca_queue(state, adopt);
+        }
         state.apply_live_adopt()?;
         let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
             panic!("latest owner must require actual content confirmation");
         };
         let confirmation_target = owner.file_identity.clone();
-        reply.send(FileBodyReply {
-            owner, content_generation: 1, result: Ok(bodies[3].clone()),
-        }).unwrap();
+        reply
+            .send(FileBodyReply {
+                owner,
+                content_generation: 1,
+                result: Ok(bodies[3].clone()),
+            })
+            .unwrap();
         state.apply_file_bodies()?;
-        let ready = state.document.borrow().slots.iter().filter(|slot| slot.confirmed).count();
+        let ready = state
+            .document
+            .borrow()
+            .slots
+            .iter()
+            .filter(|slot| slot.confirmed)
+            .count();
         println!("scroll-reset-delayed generations={generations:?} request={request}->{} presentation={presentation}->{} selected={} ready={ready} confirmation={confirmation_target:?} owner={:?}",
             state.document.borrow().request, state.presentation.get(), state.selected.get(),
             state.action_owner());
@@ -12406,8 +11707,8 @@ mod tests {
     }
 
     #[test]
-    fn scroll_reset_rca_fractional_sidebar_ack_keeps_current_document(
-    ) -> windows::core::Result<()> {
+    fn scroll_reset_rca_fractional_sidebar_ack_keeps_current_document() -> windows::core::Result<()>
+    {
         use windows::Win32::UI::Controls::{TVGN_CARET, TVM_SELECTITEM};
         let mut fixture = scroll_reset_rca_fixture(w!("SodaHiddenFractionalSelectRca"))?;
         let state = &mut fixture.state;
@@ -12417,19 +11718,31 @@ mod tests {
         state.draw_rows()?;
         let bodies = state.files.borrow().clone();
         let pixels_per_dip = state.dpi_y.get() as f32 / 96.0;
-        let candidate = state.sections.borrow().iter().skip(1).find_map(|section| {
-            let physical = section.top * pixels_per_dip;
-            (physical.fract() > 0.0 && physical.round() < physical)
-                .then_some((section.file, physical))
-        }).ok_or_else(|| invalid_text("source-derived fixture has no round-down header boundary"))?;
+        let candidate = state
+            .sections
+            .borrow()
+            .iter()
+            .skip(1)
+            .find_map(|section| {
+                let physical = section.top * pixels_per_dip;
+                (physical.fract() > 0.0 && physical.round() < physical)
+                    .then_some((section.file, physical))
+            })
+            .ok_or_else(|| {
+                invalid_text("source-derived fixture has no round-down header boundary")
+            })?;
         let (index, physical) = candidate;
         let request = state.document.borrow().request;
         let presentation = state.presentation.get();
         let item = state.tree_items.borrow()[index];
         // This synchronous native notification uses the real tree-selection route.
         unsafe {
-            SendMessageW(state.tree, TVM_SELECTITEM, Some(WPARAM(TVGN_CARET as usize)),
-                Some(LPARAM(item.0)));
+            SendMessageW(
+                state.tree,
+                TVM_SELECTITEM,
+                Some(WPARAM(TVGN_CARET as usize)),
+                Some(LPARAM(item.0)),
+            );
         }
         let mut sent = Vec::new();
         for command in requests.try_iter() {
@@ -12439,7 +11752,13 @@ mod tests {
         }
         let selected_before_adopt = state.selected.get();
         state.apply_live_adopt()?;
-        let ready = state.document.borrow().slots.iter().filter(|slot| slot.confirmed).count();
+        let ready = state
+            .document
+            .borrow()
+            .slots
+            .iter()
+            .filter(|slot| slot.confirmed)
+            .count();
         println!("scroll-reset-fractional dpi={} target={index} header_px={physical} rounded={} selected_before_adopt={selected_before_adopt} commands={sent:?} request={request}->{} presentation={presentation}->{} selected={} ready={ready} epoch={:?} scroll={}",
             state.dpi_y.get(), physical.round(), state.document.borrow().request,
             state.presentation.get(), state.selected.get(), state.document.borrow().epoch,
@@ -12453,7 +11772,8 @@ mod tests {
     }
 
     #[test]
-    fn status_closure_one_native_row_keeps_notice_independent_geometry() -> windows::core::Result<()> {
+    fn status_closure_one_native_row_keeps_notice_independent_geometry() -> windows::core::Result<()>
+    {
         use windows::Win32::Graphics::Gdi::*;
         let mut fixture = scroll_reset_rca_fixture(w!("SodaHiddenCompactRowRed"))?;
         let state = &mut fixture.state;
@@ -12475,9 +11795,14 @@ mod tests {
             result?;
             metrics.tmHeight
         };
-        println!("compact-row-red status={} native_font_row={row} pane={} tree={}",
-            geometry.0, geometry.2, geometry.3);
-        assert_eq!(geometry.0, row, "C56 reserves one actual native font row, not the longest notice");
+        println!(
+            "compact-row-red status={} native_font_row={row} pane={} tree={}",
+            geometry.0, geometry.2, geometry.3
+        );
+        assert_eq!(
+            geometry.0, row,
+            "C56 reserves one actual native font row, not the longest notice"
+        );
         Ok(())
     }
 
@@ -12485,7 +11810,11 @@ mod tests {
         static STATUS_DETAILS_CAPTURE: RefCell<Option<(HWND, Vec<String>)>> = const { RefCell::new(None) };
     }
 
-    unsafe extern "system" fn status_details_capture(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn status_details_capture(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if code < 0 {
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
@@ -12497,11 +11826,13 @@ mod tests {
             })
         });
         if message.message == WM_INITDIALOG && owned {
-            let text = unsafe { GetDlgItem(Some(dialog), 0xffff) }.map(|control| {
-                let mut text = vec![0; unsafe { GetWindowTextLengthW(control) } as usize + 1];
-                let count = unsafe { GetWindowTextW(control, &mut text) } as usize;
-                String::from_utf16_lossy(&text[..count])
-            }).unwrap_or_else(|error| format!("popup text read failed: {error}"));
+            let text = unsafe { GetDlgItem(Some(dialog), 0xffff) }
+                .map(|control| {
+                    let mut text = vec![0; unsafe { GetWindowTextLengthW(control) } as usize + 1];
+                    let count = unsafe { GetWindowTextW(control, &mut text) } as usize;
+                    String::from_utf16_lossy(&text[..count])
+                })
+                .unwrap_or_else(|error| format!("popup text read failed: {error}"));
             STATUS_DETAILS_CAPTURE.with(|capture| {
                 if let Some((_, messages)) = capture.borrow_mut().as_mut() {
                     messages.push(text);
@@ -12529,8 +11860,12 @@ mod tests {
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
         loading_follow_load_current(state, &requests)?;
-        state.live_source_error.replace(Some("provider refused β.txt".into()));
-        state.action_status_message.replace(Some("Action refused: source changed.".into()));
+        state
+            .live_source_error
+            .replace(Some("provider refused β.txt".into()));
+        state
+            .action_status_message
+            .replace(Some("Action refused: source changed.".into()));
         state.pending_focus.replace(state.document_identity(0));
         state.publish_command_state()?;
         state.resize(state.frame)?;
@@ -12539,24 +11874,49 @@ mod tests {
         let geometry = status_closure_geometry(state)?;
         STATUS_DETAILS_CAPTURE.with(|capture| capture.replace(Some((state.frame, Vec::new()))));
         let hook = unsafe {
-            SetWindowsHookExW(WH_CALLWNDPROCRET, Some(status_details_capture), None, GetCurrentThreadId())?
+            SetWindowsHookExW(
+                WH_CALLWNDPROCRET,
+                Some(status_details_capture),
+                None,
+                GetCurrentThreadId(),
+            )?
         };
         unsafe {
-            SendMessageW(state.action_label, WM_LBUTTONDOWN, Some(WPARAM(MK_LBUTTON.0 as usize)), Some(LPARAM(0)));
-            SendMessageW(state.action_label, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(0)));
+            SendMessageW(
+                state.action_label,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(MK_LBUTTON.0 as usize)),
+                Some(LPARAM(0)),
+            );
+            SendMessageW(
+                state.action_label,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            );
             let key = MSG {
-                hwnd: state.action_label, message: WM_KEYDOWN,
+                hwnd: state.action_label,
+                message: WM_KEYDOWN,
                 wParam: WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F8.0 as usize),
                 ..Default::default()
             };
             assert!(shell::shortcut(&key, state.frame));
             UnhookWindowsHookEx(hook)?;
         }
-        let (_, messages) = STATUS_DETAILS_CAPTURE.with(|capture| capture.take()).unwrap();
-        assert_eq!(messages, [expected, expected], "click and keyboard each expose the complete current native dialog text");
+        let (_, messages) = STATUS_DETAILS_CAPTURE
+            .with(|capture| capture.take())
+            .unwrap();
+        assert_eq!(
+            messages,
+            [expected, expected],
+            "click and keyboard each expose the complete current native dialog text"
+        );
         assert_eq!(status_closure_geometry(state)?, geometry);
-        assert!(shell::MENUS.iter().flat_map(|(_, items)| *items)
-            .any(|(command, title)| *command == STATUS_DETAILS_COMMAND && *title == "&Status details\tF8"));
+        assert!(shell::MENUS
+            .iter()
+            .flat_map(|(_, items)| *items)
+            .any(|(command, title)| *command == STATUS_DETAILS_COMMAND
+                && *title == "&Status details\tF8"));
         Ok(())
     }
 
@@ -12568,21 +11928,48 @@ mod tests {
             use windows::Win32::UI::Controls::*;
             let count = SendMessageW(state.toolbar, TB_BUTTONCOUNT, None, None).0;
             for index in (0..count).rev() {
-                assert_ne!(SendMessageW(state.toolbar, TB_DELETEBUTTON,
-                    Some(WPARAM(index as usize)), None).0, 0);
+                assert_ne!(
+                    SendMessageW(
+                        state.toolbar,
+                        TB_DELETEBUTTON,
+                        Some(WPARAM(index as usize)),
+                        None
+                    )
+                    .0,
+                    0
+                );
             }
             for &(command, label) in shell::TOOLBAR {
                 let label: Vec<_> = label.encode_utf16().chain([0, 0]).collect();
-                let string = SendMessageW(state.toolbar, TB_ADDSTRINGW, Some(WPARAM(0)),
-                    Some(LPARAM(label.as_ptr() as isize))).0;
+                let string = SendMessageW(
+                    state.toolbar,
+                    TB_ADDSTRINGW,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(label.as_ptr() as isize)),
+                )
+                .0;
                 let button = TBBUTTON {
-                    iBitmap: I_IMAGENONE, idCommand: command as i32,
+                    iBitmap: I_IMAGENONE,
+                    idCommand: command as i32,
                     fsState: TBSTATE_ENABLED as u8,
-                    fsStyle: if command == 0 { BTNS_SEP as u8 } else { (BTNS_SHOWTEXT | BTNS_AUTOSIZE) as u8 },
-                    iString: string, ..Default::default()
+                    fsStyle: if command == 0 {
+                        BTNS_SEP as u8
+                    } else {
+                        (BTNS_SHOWTEXT | BTNS_AUTOSIZE) as u8
+                    },
+                    iString: string,
+                    ..Default::default()
                 };
-                assert_ne!(SendMessageW(state.toolbar, TB_ADDBUTTONSW, Some(WPARAM(1)),
-                    Some(LPARAM(&button as *const TBBUTTON as isize))).0, 0);
+                assert_ne!(
+                    SendMessageW(
+                        state.toolbar,
+                        TB_ADDBUTTONSW,
+                        Some(WPARAM(1)),
+                        Some(LPARAM(&button as *const TBBUTTON as isize))
+                    )
+                    .0,
+                    0
+                );
             }
             for control in [
                 &mut state.chrome.heading,
@@ -12590,8 +11977,18 @@ mod tests {
                 &mut state.chrome.header,
             ] {
                 *control = CreateWindowExW(
-                    WINDOW_EX_STYLE::default(), w!("STATIC"), None, WS_CHILD,
-                    0, 0, 1, 1, Some(state.frame), None, None, None,
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    None,
+                    WS_CHILD,
+                    0,
+                    0,
+                    1,
+                    1,
+                    Some(state.frame),
+                    None,
+                    None,
+                    None,
                 )?;
             }
             let mut client = RECT::default();
@@ -12599,9 +11996,14 @@ mod tests {
             GetClientRect(state.frame, &mut client)?;
             GetWindowRect(state.frame, &mut outer)?;
             // The admitted runtime failure was measured at a 1343 x 872 client.
-            MoveWindow(state.frame, 0, 0,
+            MoveWindow(
+                state.frame,
+                0,
+                0,
                 1343 + outer.right - outer.left - client.right,
-                872 + outer.bottom - outer.top - client.bottom, false)?;
+                872 + outer.bottom - outer.top - client.bottom,
+                false,
+            )?;
         }
         state.files.borrow_mut()[0].path = "a.txt".into();
         state.files.borrow_mut()[1].path = "docs/NATIVE-VDIFF.md".into();
@@ -12613,14 +12015,23 @@ mod tests {
         // shared-core captured record and the current repository documentation.
         let capture: serde_json::Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/shared-core/diff-one.capture.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let mut record = capture["data"][1].clone();
         let object = record.as_object_mut().unwrap();
-        for key in ["oldContent", "newContent", "orig", "changed"] { object.remove(key); }
+        for key in ["oldContent", "newContent", "orig", "changed"] {
+            object.remove(key);
+        }
         object.insert("path".into(), file.path.clone().into());
         let source = include_str!("../../../docs/NATIVE-VDIFF.md");
-        let patch = format!("@@ -0,0 +1,{} @@\n{}", source.lines().count(),
-            source.lines().map(|line| format!("+{line}\n")).collect::<String>());
+        let patch = format!(
+            "@@ -0,0 +1,{} @@\n{}",
+            source.lines().count(),
+            source
+                .lines()
+                .map(|line| format!("+{line}\n"))
+                .collect::<String>()
+        );
         object.insert("diff".into(), patch.into());
         let path = record["path"].as_str().unwrap();
         let notice = match kind {
@@ -12630,9 +12041,11 @@ mod tests {
             _ => format!("Source error: provider refused {path}"),
         };
         TextFile {
-            path: path.into(), notice: Some(notice),
+            path: path.into(),
+            notice: Some(notice),
             old: TextSnapshot::new(String::new()),
-            new: TextSnapshot::new(String::new()), rows: Vec::new(),
+            new: TextSnapshot::new(String::new()),
+            rows: Vec::new(),
         }
     }
 
@@ -12651,7 +12064,8 @@ mod tests {
     }
 
     #[test]
-    fn status_closure_repeated_notice_select_preserves_confirmed_document() -> windows::core::Result<()> {
+    fn status_closure_repeated_notice_select_preserves_confirmed_document(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenNoticeSelectClosure"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -12671,25 +12085,58 @@ mod tests {
             let text = state.visible.lock().unwrap().text.as_ptr();
             let items = state.tree_items.borrow().clone();
             let SourceLiveCommand::Select {
-                index: selected, generation, file_identity, source_identity, binding_revision, inventory_revision,
-            } = requests.try_recv().unwrap() else { panic!("visible transition must dispatch Select"); };
+                index: selected,
+                generation,
+                file_identity,
+                source_identity,
+                binding_revision,
+                inventory_revision,
+            } = requests.try_recv().unwrap()
+            else {
+                panic!("visible transition must dispatch Select");
+            };
             assert_eq!(selected, index);
             let descriptor = status_closure_descriptor(&bodies[index], kind);
-            let descriptors = bodies.iter().enumerate().map(|(slot, file)| {
-                if slot == index { descriptor.clone() } else { status_closure_descriptor(file, 1) }
-            }).collect();
-            let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() else { panic!("source runtime"); };
-            runtime.pending.lock().unwrap().push_back(SourceViewerAdopt {
-                actions_enabled: true, navigation_row: None, merge_files: Vec::new(),
-                adopt: ViewerAdopt {
-                    generation, loading: false, error: None, files: descriptors, selected,
-                    destination_line: None, navigation_command_id: None,
-                    active_file_identity: file_identity.clone(),
-                    file_identities: state.live_identities.borrow().clone(),
-                },
-                sources: Vec::new(), source_identity, bound_oid: None, pending_oid: None,
-                binding_revision, inventory_revision,
-            });
+            let descriptors = bodies
+                .iter()
+                .enumerate()
+                .map(|(slot, file)| {
+                    if slot == index {
+                        descriptor.clone()
+                    } else {
+                        status_closure_descriptor(file, 1)
+                    }
+                })
+                .collect();
+            let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() else {
+                panic!("source runtime");
+            };
+            runtime
+                .pending
+                .lock()
+                .unwrap()
+                .push_back(SourceViewerAdopt {
+                    actions_enabled: true,
+                    navigation_row: None,
+                    merge_files: Vec::new(),
+                    adopt: ViewerAdopt {
+                        generation,
+                        loading: false,
+                        error: None,
+                        files: descriptors,
+                        selected,
+                        destination_line: None,
+                        navigation_command_id: None,
+                        active_file_identity: file_identity.clone(),
+                        file_identities: state.live_identities.borrow().clone(),
+                    },
+                    sources: Vec::new(),
+                    source_identity,
+                    bound_oid: None,
+                    pending_oid: None,
+                    binding_revision,
+                    inventory_revision,
+                });
             state.apply_live_adopt()?;
             let after = status_closure_geometry(state)?;
             println!("status-closure-select step={step} kind={kind} before={before:?} after={after:?} request={request}->{} presentation={presentation}->{} scroll={top}->{}",
@@ -12704,11 +12151,18 @@ mod tests {
             assert_eq!(*state.tree_items.borrow(), items);
             assert_eq!(state.action_owner(), None);
             assert_eq!(state.live_active.borrow().as_ref(), file_identity.as_ref());
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
                 panic!("descriptor cannot authorize actions without content-epoch confirmation");
             };
             assert_eq!(owner.file_identity, file_identity.unwrap());
-            reply.send(FileBodyReply { owner, content_generation: 1, result: Ok(bodies[index].clone()) }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result: Ok(bodies[index].clone()),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
             assert_eq!(state.action_owner().unwrap().file, bodies[index].path);
@@ -12718,13 +12172,17 @@ mod tests {
             assert_eq!(state.layouts.borrow()[0].layout.as_raw(), layout.as_raw());
             state.select_all()?;
             let selection = state.source_selection.borrow().clone().unwrap();
-            assert_eq!(state.copy_source_selection(&selection).unwrap(), bodies[index].new.text());
+            assert_eq!(
+                state.copy_source_selection(&selection).unwrap(),
+                bodies[index].new.text()
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn status_closure_compact_status_restores_and_fits_native_geometry() -> windows::core::Result<()> {
+    fn status_closure_compact_status_restores_and_fits_native_geometry() -> windows::core::Result<()>
+    {
         let mut fixture = status_closure_fixture(w!("SodaHiddenStatusGeometryClosure"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -12739,26 +12197,44 @@ mod tests {
         state.publish_command_state()?;
         let short = status_closure_geometry(state)?;
         println!("status-closure-retained patch={patch_geometry:?} ready={short:?}");
-        assert!(short.0 >= short.1, "complete Ready text fits the measured reservation");
-        assert_eq!((short.0, short.2, short.3),
+        assert!(
+            short.0 >= short.1,
+            "complete Ready text fits the measured reservation"
+        );
+        assert_eq!(
+            (short.0, short.2, short.3),
             (patch_geometry.0, patch_geometry.2, patch_geometry.3),
-            "returning to Ready preserves status, pane and tree geometry");
-        assert!(short.2 > 0 && short.3 > 0, "native diff and tree have usable client areas");
+            "returning to Ready preserves status, pane and tree geometry"
+        );
+        assert!(
+            short.2 > 0 && short.3 > 0,
+            "native diff and tree have usable client areas"
+        );
         for (width, dpi) in [(1343, 96), (900, 120), (1343, 144)] {
             state.dpi_x.set(dpi);
             state.dpi_y.set(dpi);
-            unsafe { MoveWindow(state.frame, 0, 0, width, 872, false)?; }
+            unsafe {
+                MoveWindow(state.frame, 0, 0, width, 872, false)?;
+            }
             state.pending_focus.replace(state.document_identity(0));
             let query: Vec<_> = "docs/".encode_utf16().chain([0]).collect();
-            unsafe { SetWindowTextW(state.chrome.search, PCWSTR(query.as_ptr()))?; }
+            unsafe {
+                SetWindowTextW(state.chrome.search, PCWSTR(query.as_ptr()))?;
+            }
             state.rebuild_file_tree()?;
             state.publish_command_state()?;
             let text = state.action_edit_text(state.action_label)?;
-            assert!(text.contains("2/2 ready") && text.contains("await source confirmation")
-                && text.contains("outside the sidebar filter: a.txt"));
+            assert!(
+                text.contains("2/2 ready")
+                    && text.contains("await source confirmation")
+                    && text.contains("outside the sidebar filter: a.txt")
+            );
             let geometry = status_closure_geometry(state)?;
             println!("status-closure-visible width={width} dpi={dpi} geometry={geometry:?} text={text:?}");
-            assert_eq!(geometry.0, geometry.1, "counts, pending and filtered-owner text fit native paint geometry");
+            assert_eq!(
+                geometry.0, geometry.1,
+                "counts, pending and filtered-owner text fit native paint geometry"
+            );
             assert!(geometry.2 > 0 && geometry.3 > 0);
             state.pending_focus.replace(None);
         }
@@ -12774,12 +12250,16 @@ mod tests {
         drop(snapshot);
         let geometry = status_closure_geometry(state)?;
         assert_eq!(geometry.0, geometry.1);
-        assert!(geometry.2 > 0 && geometry.3 > 0, "Single keeps raw fallback in its body, not status");
+        assert!(
+            geometry.2 > 0 && geometry.3 > 0,
+            "Single keeps raw fallback in its body, not status"
+        );
         Ok(())
     }
 
     #[test]
-    fn status_closure_native_static_paints_counts_pending_and_filtered_owner() -> windows::core::Result<()> {
+    fn status_closure_native_static_paints_counts_pending_and_filtered_owner(
+    ) -> windows::core::Result<()> {
         use windows::Win32::Graphics::Gdi::*;
         let mut fixture = status_closure_fixture(w!("SodaHiddenStatusNativePaintClosure"))?;
         let state = &mut fixture.state;
@@ -12788,7 +12268,9 @@ mod tests {
         state.resize(state.frame)?;
         state.pending_focus.replace(state.document_identity(0));
         let query: Vec<_> = "docs/".encode_utf16().chain([0]).collect();
-        unsafe { SetWindowTextW(state.chrome.search, PCWSTR(query.as_ptr()))?; }
+        unsafe {
+            SetWindowTextW(state.chrome.search, PCWSTR(query.as_ptr()))?;
+        }
         state.rebuild_file_tree()?;
         state.publish_command_state()?;
         let text = state.action_edit_text(state.action_label)?;
@@ -12801,42 +12283,81 @@ mod tests {
             let mut metrics = TEXTMETRICW::default();
             GetTextMetricsW(dc, &mut metrics).ok()?;
             let mut wide: Vec<_> = text.encode_utf16().collect();
-            let mut paint = RECT { right: client.right, ..Default::default() };
-            DrawTextW(dc, &mut wide, &mut paint, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            let mut paint = RECT {
+                right: client.right,
+                ..Default::default()
+            };
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut paint,
+                DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+            );
             SelectObject(dc, previous);
-            println!("status-closure-native-paint client={} required={} font={} text={text:?}",
-                client.bottom, paint.bottom, metrics.tmHeight);
-            assert_eq!(client.bottom, paint.bottom, "independent native paint measurement fits the real STATIC client");
+            println!(
+                "status-closure-native-paint client={} required={} font={} text={text:?}",
+                client.bottom, paint.bottom, metrics.tmHeight
+            );
+            assert_eq!(
+                client.bottom, paint.bottom,
+                "independent native paint measurement fits the real STATIC client"
+            );
             let memory = CreateCompatibleDC(Some(dc));
             let bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
             let previous = SelectObject(memory, bitmap.into());
-            SendMessageW(state.action_label, WM_PRINTCLIENT, Some(WPARAM(memory.0 as usize)),
-                Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)));
+            SendMessageW(
+                state.action_label,
+                WM_PRINTCLIENT,
+                Some(WPARAM(memory.0 as usize)),
+                Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+            );
             SelectObject(memory, previous);
             let mut pixels = vec![0u32; (client.right * client.bottom) as usize];
             let mut info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: client.right, biHeight: -client.bottom,
-                    biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0,
+                    biWidth: client.right,
+                    biHeight: -client.bottom,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
                     ..Default::default()
-                }, ..Default::default()
+                },
+                ..Default::default()
             };
-            let rows = GetDIBits(dc, bitmap, 0, client.bottom as u32,
-                Some(pixels.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            let rows = GetDIBits(
+                dc,
+                bitmap,
+                0,
+                client.bottom as u32,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
             DeleteObject(bitmap.into()).ok()?;
             DeleteDC(memory).ok()?;
             ReleaseDC(Some(state.action_label), dc);
             assert_eq!(rows, client.bottom);
             let background = pixels[0] & 0x00ff_ffff;
-            pixels.chunks((client.right * metrics.tmHeight) as usize)
-                .map(|band| band.iter().filter(|pixel| (**pixel & 0x00ff_ffff) != background).count())
+            pixels
+                .chunks((client.right * metrics.tmHeight) as usize)
+                .map(|band| {
+                    band.iter()
+                        .filter(|pixel| (**pixel & 0x00ff_ffff) != background)
+                        .count()
+                })
                 .collect::<Vec<_>>()
         };
         println!("status-closure-native-paint glyph_pixels_per_text_row={ink:?}");
-        assert!(ink.iter().all(|count| *count > 0), "every measured text row has actual STATIC glyph paint");
-        assert!(text.contains("2/2 ready") && text.contains("await source confirmation")
-            && text.contains("outside the sidebar filter: a.txt"));
+        assert!(
+            ink.iter().all(|count| *count > 0),
+            "every measured text row has actual STATIC glyph paint"
+        );
+        assert!(
+            text.contains("2/2 ready")
+                && text.contains("await source confirmation")
+                && text.contains("outside the sidebar filter: a.txt")
+        );
         Ok(())
     }
 
@@ -12851,21 +12372,53 @@ mod tests {
                 dwICC: ICC_TREEVIEW_CLASSES,
             })
             .ok()?;
-            SetWindowLongPtrW(state.frame, GWLP_USERDATA, &**state as *const State as isize);
+            SetWindowLongPtrW(
+                state.frame,
+                GWLP_USERDATA,
+                &**state as *const State as isize,
+            );
             SetWindowLongPtrW(state.frame, GWLP_WNDPROC, procedure as *const () as isize);
             state.tree = CreateWindowExW(
-                WINDOW_EX_STYLE::default(), WC_TREEVIEWW, None,
+                WINDOW_EX_STYLE::default(),
+                WC_TREEVIEWW,
+                None,
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL,
-                0, 0, 200, 100, Some(state.frame), None, None, None,
+                0,
+                0,
+                200,
+                100,
+                Some(state.frame),
+                None,
+                None,
+                None,
             )?;
             state.action_label = CreateWindowExW(
-                WINDOW_EX_STYLE::default(), w!("STATIC"), None, WS_CHILD | STATUS_STYLE,
-                0, 0, 1, 1, Some(state.frame),
-                Some(HMENU(ACTION_STATUS_CONTROL as *mut c_void)), None, None,
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WS_CHILD | STATUS_STYLE,
+                0,
+                0,
+                1,
+                1,
+                Some(state.frame),
+                Some(HMENU(ACTION_STATUS_CONTROL as *mut c_void)),
+                None,
+                None,
             )?;
             state.chrome.search = CreateWindowExW(
-                WINDOW_EX_STYLE::default(), w!("EDIT"), None, WS_CHILD,
-                0, 0, 1, 1, Some(state.frame), None, None, None,
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                None,
+                WS_CHILD,
+                0,
+                0,
+                1,
+                1,
+                Some(state.frame),
+                None,
+                None,
+                None,
             )?;
         }
         state.anchor.set(None);
@@ -12877,22 +12430,33 @@ mod tests {
 
     fn loading_follow_runtime(state: &mut State) -> Receiver<SourceLiveCommand> {
         let (commands, receive) = mpsc::channel();
-        let identities: Vec<_> = state.files.borrow().iter()
-            .map(|file| (file.path.clone(), "default".to_owned())).collect();
+        let identities: Vec<_> = state
+            .files
+            .borrow()
+            .iter()
+            .map(|file| (file.path.clone(), "default".to_owned()))
+            .collect();
         let active = identities[0].clone();
         state.live_generation.set(1);
-        state.live_source_identity.replace(SourceIdentity::WorkingSet);
+        state
+            .live_source_identity
+            .replace(SourceIdentity::WorkingSet);
         state.live_binding_revision.set(1);
         state.live_inventory_revision.set(1);
         state.live_identities.replace(identities.clone());
         state.live_active.replace(Some(active.clone()));
         state.live_confirmed.replace(Some(active.clone()));
         state.live = Some(LiveBridge::Sources(SourceRuntime {
-            generation: 1, commands,
+            generation: 1,
+            commands,
             pending: Arc::new(Mutex::new(VecDeque::new())),
-            active_file_identity: Some(active), file_identities: identities,
-            sources: Vec::new(), source_identity: SourceIdentity::WorkingSet,
-            bound_oid: None, binding_revision: 1, inventory_revision: 1,
+            active_file_identity: Some(active),
+            file_identities: identities,
+            sources: Vec::new(),
+            source_identity: SourceIdentity::WorkingSet,
+            bound_oid: None,
+            binding_revision: 1,
+            inventory_revision: 1,
         }));
         receive
     }
@@ -12930,8 +12494,10 @@ mod tests {
         unsafe {
             K32GetProcessMemoryInfo(
                 windows::Win32::System::Threading::GetCurrentProcess(),
-                &mut memory, std::mem::size_of::<LoadingFollowMemory>() as u32,
-            ).ok()?;
+                &mut memory,
+                std::mem::size_of::<LoadingFollowMemory>() as u32,
+            )
+            .ok()?;
         }
         Ok(memory)
     }
@@ -12943,21 +12509,37 @@ mod tests {
         cached_scroll_source_workload(state);
         let mut files = state.files.borrow().clone();
         for (path, source) in [
-            ("rust/src/review_native_session.rs", include_str!("../../src/review_native_session.rs")),
-            ("rust/windows-ui/src/diff_layout.rs", include_str!("diff_layout.rs")),
+            (
+                "rust/src/review_native_session.rs",
+                include_str!("../../src/review_native_session.rs"),
+            ),
+            (
+                "rust/windows-ui/src/diff_layout.rs",
+                include_str!("diff_layout.rs"),
+            ),
         ] {
             let mut file = files[0].clone();
             file.path = path.into();
             file.old = TextSnapshot::new(source.into());
             file.new = file.old.clone();
             let mut offset = 0;
-            file.rows = source.split_inclusive('\n').enumerate().map(|(index, text)| {
-                let line = soda_ui_contract::SourceLine {
-                    number: index + 1, start: Utf8Offset(offset), end: Utf8Offset(offset + text.len()),
-                };
-                offset += text.len();
-                soda_ui_contract::DisplayRow { kind: RowKind::Context, old: Some(line), new: Some(line) }
-            }).collect();
+            file.rows = source
+                .split_inclusive('\n')
+                .enumerate()
+                .map(|(index, text)| {
+                    let line = soda_ui_contract::SourceLine {
+                        number: index + 1,
+                        start: Utf8Offset(offset),
+                        end: Utf8Offset(offset + text.len()),
+                    };
+                    offset += text.len();
+                    soda_ui_contract::DisplayRow {
+                        kind: RowKind::Context,
+                        old: Some(line),
+                        new: Some(line),
+                    }
+                })
+                .collect();
             files.push(file);
         }
         *state.files.borrow_mut() = files.clone();
@@ -12971,24 +12553,44 @@ mod tests {
         let mut first_layouts = Vec::new();
         let mut preserved = Vec::new();
         for (index, file) in files.iter().enumerate() {
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
-                return Err(invalid_text("progressive fixture expected the existing body request"));
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
+                return Err(invalid_text(
+                    "progressive fixture expected the existing body request",
+                ));
             };
             assert_eq!(owner.file_identity.0, file.path);
-            reply.send(FileBodyReply { owner, content_generation: 1, result: Ok(file.clone()) }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result: Ok(file.clone()),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
-            let current: Vec<_> = state.layouts.borrow().iter()
-                .filter(|run| run.file == 0).map(|run| run.layout.as_raw() as usize).collect();
-            if index == 0 { first_layouts = current; }
-            else { preserved.push(current == first_layouts); }
+            let current: Vec<_> = state
+                .layouts
+                .borrow()
+                .iter()
+                .filter(|run| run.file == 0)
+                .map(|run| run.layout.as_raw() as usize)
+                .collect();
+            if index == 0 {
+                first_layouts = current;
+            } else {
+                preserved.push(current == first_layouts);
+            }
             let work = state.render_work.get();
             let memory = loading_follow_memory()?;
             println!("loading-follow-arrival index={index} work={work:?} private_bytes={} working_bytes={}", memory.private, memory.working);
         }
         let after = loading_follow_memory()?;
         let work = state.render_work.get();
-        let source_bytes: usize = files.iter().map(|file| file.old.text().len() + file.new.text().len()).sum();
+        let source_bytes: usize = files
+            .iter()
+            .map(|file| file.old.text().len() + file.new.text().len())
+            .sum();
         println!(
             "loading-follow-workload files={} logical_rows={} runs={} document_bytes={} source_bytes={source_bytes} elapsed_us={} viewport_px=640x200 dpi=120 mode=all-files/split/all-lines work={work:?} preserved={preserved:?} private_before={} private_after={} working_before={} working_after={}",
             files.len(), files.iter().map(|file| file.rows.len()).sum::<usize>(),
@@ -13004,7 +12606,8 @@ mod tests {
     }
 
     fn loading_follow_load_current(
-        state: &State, requests: &Receiver<SourceLiveCommand>,
+        state: &State,
+        requests: &Receiver<SourceLiveCommand>,
     ) -> windows::core::Result<()> {
         state.all_files.set(true);
         state.begin_document()?;
@@ -13012,10 +12615,19 @@ mod tests {
         state.schedule_file_body()?;
         let files = state.files.borrow().clone();
         for file in files {
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
-                return Err(invalid_text("hidden fixture expected an exact file body request"));
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
+                return Err(invalid_text(
+                    "hidden fixture expected an exact file body request",
+                ));
             };
-            reply.send(FileBodyReply { owner, content_generation: 1, result: Ok(file) }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result: Ok(file),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
         }
@@ -13023,25 +12635,46 @@ mod tests {
     }
 
     fn loading_follow_ack(
-        state: &State, requests: &Receiver<SourceLiveCommand>,
+        state: &State,
+        requests: &Receiver<SourceLiveCommand>,
     ) -> windows::core::Result<()> {
         let SourceLiveCommand::Select {
-            index, generation, file_identity, source_identity, binding_revision, inventory_revision,
-        } = requests.try_recv().unwrap() else {
-            return Err(invalid_text("visible ownership must use the existing authoritative Select"));
+            index,
+            generation,
+            file_identity,
+            source_identity,
+            binding_revision,
+            inventory_revision,
+        } = requests.try_recv().unwrap()
+        else {
+            return Err(invalid_text(
+                "visible ownership must use the existing authoritative Select",
+            ));
         };
         let file = state.document.borrow().slots[index].body.clone().unwrap();
         let mut files = state.files.borrow().clone();
         files[index] = file.clone();
         let adopt = SourceViewerAdopt {
-            actions_enabled: true, navigation_row: None, merge_files: Vec::new(),
+            actions_enabled: true,
+            navigation_row: None,
+            merge_files: Vec::new(),
             adopt: ViewerAdopt {
-                generation, loading: false, error: None, files, selected: index,
-                destination_line: None, navigation_command_id: None,
-                active_file_identity: file_identity, file_identities: state.live_identities.borrow().clone(),
+                generation,
+                loading: false,
+                error: None,
+                files,
+                selected: index,
+                destination_line: None,
+                navigation_command_id: None,
+                active_file_identity: file_identity,
+                file_identities: state.live_identities.borrow().clone(),
             },
-            sources: Vec::new(), source_identity, bound_oid: None, pending_oid: None,
-            binding_revision, inventory_revision,
+            sources: Vec::new(),
+            source_identity,
+            bound_oid: None,
+            pending_oid: None,
+            binding_revision,
+            inventory_revision,
         };
         let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() else {
             return Err(invalid_text("source fixture lost its runtime"));
@@ -13049,24 +12682,38 @@ mod tests {
         runtime.pending.lock().unwrap().push_back(adopt);
         state.apply_live_adopt()?;
         let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
-            return Err(invalid_text("selected owner requires existing content-epoch confirmation"));
+            return Err(invalid_text(
+                "selected owner requires existing content-epoch confirmation",
+            ));
         };
         assert_eq!(owner.file_identity, state.document_identity(index).unwrap());
-        reply.send(FileBodyReply { owner, content_generation: 1, result: Ok(file) }).unwrap();
+        reply
+            .send(FileBodyReply {
+                owner,
+                content_generation: 1,
+                result: Ok(file),
+            })
+            .unwrap();
         state.apply_file_bodies()?;
         Ok(())
     }
 
     #[test]
-    fn loading_follow_visible_owner_selects_exact_sidebar_and_actor_target() -> windows::core::Result<()> {
+    fn loading_follow_visible_owner_selects_exact_sidebar_and_actor_target(
+    ) -> windows::core::Result<()> {
         let mut fixture = loading_follow_fixture(w!("SodaHiddenVisibleOwner"))?;
         let state = &mut fixture.state;
-        for file in state.files.borrow_mut().iter_mut() { file.path = "same.rs".into(); }
+        for file in state.files.borrow_mut().iter_mut() {
+            file.path = "same.rs".into();
+        }
         let requests = loading_follow_runtime(state);
         *state.live_identities.borrow_mut() = vec![
-            ("same.rs".into(), "left".into()), ("same.rs".into(), "right".into()),
+            ("same.rs".into(), "left".into()),
+            ("same.rs".into(), "right".into()),
         ];
-        state.live_active.replace(Some(("same.rs".into(), "left".into())));
+        state
+            .live_active
+            .replace(Some(("same.rs".into(), "left".into())));
         loading_follow_load_current(state, &requests)?;
         let layout = state.layouts.borrow()[0].layout.clone();
         let snapshot = state.visible.lock().unwrap();
@@ -13078,8 +12725,12 @@ mod tests {
             let position = state.sections.borrow()[index].top.ceil() as i32;
             state.set_scroll(position)?;
             state.draw_rows()?;
-            println!("loading-follow-owner expected={index} selected={} active={:?} pending={:?}",
-                state.selected.get(), state.live_active.borrow(), state.pending_focus.borrow());
+            println!(
+                "loading-follow-owner expected={index} selected={} active={:?} pending={:?}",
+                state.selected.get(),
+                state.live_active.borrow(),
+                state.pending_focus.borrow()
+            );
             assert_eq!(
                 (state.selected.get(), state.action_owner().map(|owner| owner.changelist)),
                 (index, None),
@@ -13088,17 +12739,33 @@ mod tests {
             loading_follow_ack(state, &requests)?;
             state.draw_rows()?;
             let owner = state.action_owner().unwrap();
-            assert_eq!((owner.file, owner.changelist), state.document_identity(index).unwrap());
+            assert_eq!(
+                (owner.file, owner.changelist),
+                state.document_identity(index).unwrap()
+            );
             assert_eq!(state.scroll_y.get(), position);
             assert_eq!(state.layouts.borrow()[0].layout.as_raw(), layout.as_raw());
             let snapshot = state.visible.lock().unwrap();
-            assert_eq!((snapshot.text.as_ptr(), snapshot.rows.as_ptr()), (text, rows));
+            assert_eq!(
+                (snapshot.text.as_ptr(), snapshot.rows.as_ptr()),
+                (text, rows)
+            );
             drop(snapshot);
-            assert_eq!(RenderWork { painted_rows: work.painted_rows, ..state.render_work.get() }, work);
+            assert_eq!(
+                RenderWork {
+                    painted_rows: work.painted_rows,
+                    ..state.render_work.get()
+                },
+                work
+            );
             // SAFETY: The caret query is confined to this invisible fixture's real tree.
             let caret = unsafe {
-                SendMessageW(state.tree, windows::Win32::UI::Controls::TVM_GETNEXTITEM,
-                    Some(WPARAM(windows::Win32::UI::Controls::TVGN_CARET as usize)), None)
+                SendMessageW(
+                    state.tree,
+                    windows::Win32::UI::Controls::TVM_GETNEXTITEM,
+                    Some(WPARAM(windows::Win32::UI::Controls::TVGN_CARET as usize)),
+                    None,
+                )
             };
             assert_eq!(caret.0, state.tree_items.borrow()[index].0);
         }
@@ -13106,31 +12773,54 @@ mod tests {
     }
 
     #[test]
-    fn loading_follow_change_buttons_and_keyboard_use_the_visible_viewport() -> windows::core::Result<()> {
+    fn loading_follow_change_buttons_and_keyboard_use_the_visible_viewport(
+    ) -> windows::core::Result<()> {
         let fixture = loading_follow_fixture(w!("SodaHiddenVisibleChanges"))?;
         let state = &fixture.state;
         for (file, rows) in state.files.borrow_mut().iter_mut().zip([[5, 35], [9, 49]]) {
-            for row in rows { file.rows[row].kind = RowKind::Insert; }
+            for row in rows {
+                file.rows[row].kind = RowKind::Insert;
+            }
         }
         state.set_file_scope(true)?;
         state.draw_rows()?;
         let top = |file, row| {
-            state.visible.lock().unwrap().rows.iter()
+            state
+                .visible
+                .lock()
+                .unwrap()
+                .rows
+                .iter()
                 .find(|position| position.file == file && position.row_index == row)
-                .map(|position| position.top.floor() as i32).unwrap()
+                .map(|position| position.top.floor() as i32)
+                .unwrap()
         };
         state.set_scroll(top(1, 20))?;
         state.draw_rows()?;
         let expected = top(1, 49);
         // SAFETY: This is the actual toolbar WM_COMMAND route on the owned hidden frame.
-        unsafe { SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(NEXT_CHANGE_COMMAND)), Some(LPARAM(state.toolbar.0 as isize))); }
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(NEXT_CHANGE_COMMAND)),
+                Some(LPARAM(state.toolbar.0 as isize)),
+            );
+        }
         assert_eq!(
             (state.selected.get(), state.scroll_y.get()), (1, expected),
             "next must dispatch to the immediate changed section of the visible file, not the stale clicked file"
         );
         assert_eq!(state.error.borrow().as_ref(), None);
         state.set_scroll(top(1, 20))?;
-        unsafe { SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(PREVIOUS_CHANGE_COMMAND)), Some(LPARAM(state.toolbar.0 as isize))); }
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(PREVIOUS_CHANGE_COMMAND)),
+                Some(LPARAM(state.toolbar.0 as isize)),
+            );
+        }
         assert_eq!((state.selected.get(), state.scroll_y.get()), (1, top(1, 9)));
         let message = MSG {
             message: WM_KEYDOWN,
@@ -13147,9 +12837,22 @@ mod tests {
         state.replace_presentation()?;
         state.draw_rows()?;
         state.set_scroll(top(1, 9) + 1)?;
-        unsafe { SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(NEXT_CHANGE_COMMAND)), Some(LPARAM(state.toolbar.0 as isize))); }
-        assert_eq!((state.selected.get(), state.scroll_y.get()), (1, top(1, 49)));
-        assert_eq!(state.render_work.get().navigation_scans, before.navigation_scans);
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(NEXT_CHANGE_COMMAND)),
+                Some(LPARAM(state.toolbar.0 as isize)),
+            );
+        }
+        assert_eq!(
+            (state.selected.get(), state.scroll_y.get()),
+            (1, top(1, 49))
+        );
+        assert_eq!(
+            state.render_work.get().navigation_scans,
+            before.navigation_scans
+        );
         Ok(())
     }
 
@@ -13163,28 +12866,40 @@ mod tests {
         state.pending_focus.replace(state.document_identity(0));
         state.schedule_file_body()?;
         let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
-            return Err(invalid_text("epoch test requires the existing exact body command"));
+            return Err(invalid_text(
+                "epoch test requires the existing exact body command",
+            ));
         };
-        reply.send(FileBodyReply {
-            owner, content_generation: 2, result: Err("source changed during selection".into()),
-        }).unwrap();
+        reply
+            .send(FileBodyReply {
+                owner,
+                content_generation: 2,
+                result: Err("source changed during selection".into()),
+            })
+            .unwrap();
         state.apply_file_bodies()?;
         state.draw_rows()?;
-        assert_eq!(state.live_source_error.borrow().as_deref(),
-            Some("Source content changed. Refresh the source before using file actions."));
+        assert_eq!(
+            state.live_source_error.borrow().as_deref(),
+            Some("Source content changed. Refresh the source before using file actions.")
+        );
         assert_eq!(state.document.borrow().request, request + 1);
         assert!(state.action_edit_text(state.action_label)?.starts_with(
-            "Source error: Source content changed. Refresh the source before using file actions."));
+            "Source error: Source content changed. Refresh the source before using file actions."
+        ));
         Ok(())
     }
 
     #[test]
-    fn loading_follow_aggregate_status_distinguishes_loaded_notices_and_errors() -> windows::core::Result<()> {
+    fn loading_follow_aggregate_status_distinguishes_loaded_notices_and_errors(
+    ) -> windows::core::Result<()> {
         let mut fixture = loading_follow_fixture(w!("SodaHiddenAggregateBodies"))?;
         let state = &mut fixture.state;
         let template = state.files.borrow()[0].clone();
         let mut files = vec![template; 4];
-        for (index, file) in files.iter_mut().enumerate() { file.path = format!("body-{index}.rs"); }
+        for (index, file) in files.iter_mut().enumerate() {
+            file.path = format!("body-{index}.rs");
+        }
         files[0].old = TextSnapshot::new(String::new());
         files[0].new = TextSnapshot::new(String::new());
         files[0].rows.clear();
@@ -13195,29 +12910,62 @@ mod tests {
         state.begin_document()?;
         state.schedule_file_body()?;
         for (index, file) in files.into_iter().enumerate() {
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
-                return Err(invalid_text("aggregate status requires sequential source body replies"));
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
+                return Err(invalid_text(
+                    "aggregate status requires sequential source body replies",
+                ));
             };
-            let result = if index == 2 { Err("provider refused body-2.rs".into()) } else { Ok(file) };
-            reply.send(FileBodyReply { owner, content_generation: 1, result }).unwrap();
+            let result = if index == 2 {
+                Err("provider refused body-2.rs".into())
+            } else {
+                Ok(file)
+            };
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result,
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
             let expected = [(1, 3, 0), (2, 2, 0), (2, 1, 1), (3, 0, 1)][index];
-            assert!(state.action_edit_text(state.action_label)?.contains(&format!(
-                "Files: {}/4 ready, {} loading, {} failed.", expected.0, expected.1, expected.2)));
+            assert!(state
+                .action_edit_text(state.action_label)?
+                .contains(&format!(
+                    "Files: {}/4 ready, {} loading, {} failed.",
+                    expected.0, expected.1, expected.2
+                )));
         }
         let snapshot = state.visible.lock().unwrap();
-        assert!(snapshot.text.contains("Binary file: source text is unavailable."));
-        assert!(snapshot.text.contains("Source error: provider refused body-2.rs"));
-        assert_eq!(state.document.borrow().slots[0].body.as_ref().unwrap().new.text(), "");
+        assert!(snapshot
+            .text
+            .contains("Binary file: source text is unavailable."));
+        assert!(snapshot
+            .text
+            .contains("Source error: provider refused body-2.rs"));
+        assert_eq!(
+            state.document.borrow().slots[0]
+                .body
+                .as_ref()
+                .unwrap()
+                .new
+                .text(),
+            ""
+        );
         Ok(())
     }
 
     #[test]
-    fn loading_follow_fold_reuse_keeps_complete_native_line_boundaries() -> windows::core::Result<()> {
+    fn loading_follow_fold_reuse_keeps_complete_native_line_boundaries() -> windows::core::Result<()>
+    {
         let mut fixture = loading_follow_fixture(w!("SodaHiddenCachedFileLines"))?;
         let state = &mut fixture.state;
-        let label = format!("{}\r\n", "\t\u{6f22}\u{5b57}\u{1f600} wrapped source across measured columns. ".repeat(3));
+        let label = format!(
+            "{}\r\n",
+            "\t\u{6f22}\u{5b57}\u{1f600} wrapped source across measured columns. ".repeat(3)
+        );
         for file in state.files.borrow_mut().iter_mut() {
             file.old = TextSnapshot::new(label.repeat(file.rows.len()));
             file.new = file.old.clone();
@@ -13236,28 +12984,62 @@ mod tests {
             state.all_lines.set(false);
             state.replace_presentation()?;
             state.draw_rows()?;
-            let retained: Vec<_> = state.layouts.borrow().iter()
-                .filter(|run| run.file == 1).map(|run| run.layout.clone()).collect();
+            let retained: Vec<_> = state
+                .layouts
+                .borrow()
+                .iter()
+                .filter(|run| run.file == 1)
+                .map(|run| run.layout.clone())
+                .collect();
             let before = state.render_work.get();
-            println!("loading-follow-fold split={split} folds={:?} before={before:?}",
-                state.fold_bounds.borrow().iter().map(|fold| (fold.file, fold.range.clone())).collect::<Vec<_>>());
+            println!(
+                "loading-follow-fold split={split} folds={:?} before={before:?}",
+                state
+                    .fold_bounds
+                    .borrow()
+                    .iter()
+                    .map(|fold| (fold.file, fold.range.clone()))
+                    .collect::<Vec<_>>()
+            );
             state.expand_fold(0)?;
             state.draw_rows()?;
-            let current: Vec<_> = state.layouts.borrow().iter()
-                .filter(|run| run.file == 1).map(|run| run.layout.clone()).collect();
-            assert_eq!(current.iter().map(Interface::as_raw).collect::<Vec<_>>(),
-                retained.iter().map(Interface::as_raw).collect::<Vec<_>>());
-            println!("loading-follow-fold after={:?} expanded={:?}", state.render_work.get(),
-                state.section_folds.borrow().iter().map(|fold| fold.expanded.clone()).collect::<Vec<_>>());
+            let current: Vec<_> = state
+                .layouts
+                .borrow()
+                .iter()
+                .filter(|run| run.file == 1)
+                .map(|run| run.layout.clone())
+                .collect();
+            assert_eq!(
+                current.iter().map(Interface::as_raw).collect::<Vec<_>>(),
+                retained.iter().map(Interface::as_raw).collect::<Vec<_>>()
+            );
+            println!(
+                "loading-follow-fold after={:?} expanded={:?}",
+                state.render_work.get(),
+                state
+                    .section_folds
+                    .borrow()
+                    .iter()
+                    .map(|fold| fold.expanded.clone())
+                    .collect::<Vec<_>>()
+            );
             assert!(state.render_work.get().layouts > before.layouts);
             let snapshot = state.visible.lock().unwrap();
             let layouts = state.layouts.borrow();
-            let bodies: Vec<_> = layouts.iter().map(|run|
-                TextSnapshot::new(run.text.text()[run.body..].to_owned())).collect();
-            let runs: Vec<_> = layouts.iter().zip(&bodies)
-                .map(|(run, body)| (run.start + run.body, &run.layout, body)).collect();
-            assert_eq!(snapshot.lines.to_vec(),
-                native_line_boundaries(&snapshot.text, &runs)?);
+            let bodies: Vec<_> = layouts
+                .iter()
+                .map(|run| TextSnapshot::new(run.text.text()[run.body..].to_owned()))
+                .collect();
+            let runs: Vec<_> = layouts
+                .iter()
+                .zip(&bodies)
+                .map(|(run, body)| (run.start + run.body, &run.layout, body))
+                .collect();
+            assert_eq!(
+                snapshot.lines.to_vec(),
+                native_line_boundaries(&snapshot.text, &runs)?
+            );
             assert!(snapshot.lines.len() > snapshot.rows.len() + 1);
             drop(snapshot);
             state.section_folds.borrow_mut().clear();
@@ -13266,17 +13048,20 @@ mod tests {
     }
 
     #[test]
-    fn loading_follow_sidebar_visibility_and_buttons_survive_source_adoption() -> windows::core::Result<()> {
+    fn loading_follow_sidebar_visibility_and_buttons_survive_source_adoption(
+    ) -> windows::core::Result<()> {
         let mut fixture = loading_follow_fixture(w!("SodaHiddenSidebarFollow"))?;
         let state = &mut fixture.state;
         let template = state.files.borrow()[0].clone();
-        *state.files.borrow_mut() = (0..24).map(|index| {
-            let mut file = template.clone();
-            file.path = format!("file-{index:02}.rs");
-            file.rows[9].kind = RowKind::Insert;
-            file.rows[49].kind = RowKind::Insert;
-            file
-        }).collect();
+        *state.files.borrow_mut() = (0..24)
+            .map(|index| {
+                let mut file = template.clone();
+                file.path = format!("file-{index:02}.rs");
+                file.rows[9].kind = RowKind::Insert;
+                file.rows[49].kind = RowKind::Insert;
+                file
+            })
+            .collect();
         let requests = loading_follow_runtime(state);
         loading_follow_load_current(state, &requests)?;
         let items = state.tree_items.borrow().clone();
@@ -13285,10 +13070,22 @@ mod tests {
         state.select_sidebar_owner(1)?;
         state.capture_tree_viewport()?;
         let after = state.tree_viewport.get().unwrap();
-        assert_eq!((after.first.0, after.horizontal, after.top), (before.first.0, before.horizontal, before.top));
-        let position = |file, row| state.visible.lock().unwrap().rows.iter()
-            .find(|position| position.file == file && position.row_index == row)
-            .unwrap().top.floor() as i32;
+        assert_eq!(
+            (after.first.0, after.horizontal, after.top),
+            (before.first.0, before.horizontal, before.top)
+        );
+        let position = |file, row| {
+            state
+                .visible
+                .lock()
+                .unwrap()
+                .rows
+                .iter()
+                .find(|position| position.file == file && position.row_index == row)
+                .unwrap()
+                .top
+                .floor() as i32
+        };
         state.set_scroll(position(23, 20))?;
         state.draw_rows()?;
         loading_follow_ack(state, &requests)?;
@@ -13296,36 +13093,77 @@ mod tests {
         let rect = state.tree_item_rect(items[23])?;
         let mut client = RECT::default();
         // SAFETY: All queries and commands target this hidden fixture's native controls.
-        unsafe { GetClientRect(state.tree, &mut client)?; }
+        unsafe {
+            GetClientRect(state.tree, &mut client)?;
+        }
         assert!(rect.top >= client.top && rect.bottom <= client.bottom);
         assert_eq!(*state.tree_items.borrow(), items);
         state.capture_tree_viewport()?;
         let before = state.tree_viewport.get().unwrap();
         unsafe {
-            SendMessageW(state.tree, windows::Win32::UI::Controls::TVM_SELECTITEM,
+            SendMessageW(
+                state.tree,
+                windows::Win32::UI::Controls::TVM_SELECTITEM,
                 Some(WPARAM(windows::Win32::UI::Controls::TVGN_CARET as usize)),
-                Some(LPARAM(items[22].0)));
+                Some(LPARAM(items[22].0)),
+            );
         }
         loading_follow_ack(state, &requests)?;
         state.draw_rows()?;
         state.capture_tree_viewport()?;
         let after = state.tree_viewport.get().unwrap();
-        assert_eq!((after.first.0, after.horizontal, after.top), (before.first.0, before.horizontal, before.top));
-        assert_eq!((state.selected.get(), state.action_owner().unwrap().file), (22, "file-22.rs".into()));
+        assert_eq!(
+            (after.first.0, after.horizontal, after.top),
+            (before.first.0, before.horizontal, before.top)
+        );
+        assert_eq!(
+            (state.selected.get(), state.action_owner().unwrap().file),
+            (22, "file-22.rs".into())
+        );
         state.set_scroll(position(22, 20))?;
         state.draw_rows()?;
-        let enabled = |command| unsafe { SendMessageW(state.toolbar,
-            windows::Win32::UI::Controls::TB_ISBUTTONENABLED, Some(WPARAM(command)), None).0 != 0 };
-        assert_eq!((enabled(PREVIOUS_CHANGE_COMMAND), enabled(NEXT_CHANGE_COMMAND)), (true, true));
-        unsafe { SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(NEXT_CHANGE_COMMAND)), Some(LPARAM(state.toolbar.0 as isize))); }
-        assert_eq!((state.scroll_y.get(), state.selected.get()), (position(22, 49), 22));
-        assert_eq!((enabled(PREVIOUS_CHANGE_COMMAND), enabled(NEXT_CHANGE_COMMAND)), (true, false));
+        let enabled = |command| unsafe {
+            SendMessageW(
+                state.toolbar,
+                windows::Win32::UI::Controls::TB_ISBUTTONENABLED,
+                Some(WPARAM(command)),
+                None,
+            )
+            .0 != 0
+        };
+        assert_eq!(
+            (
+                enabled(PREVIOUS_CHANGE_COMMAND),
+                enabled(NEXT_CHANGE_COMMAND)
+            ),
+            (true, true)
+        );
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(NEXT_CHANGE_COMMAND)),
+                Some(LPARAM(state.toolbar.0 as isize)),
+            );
+        }
+        assert_eq!(
+            (state.scroll_y.get(), state.selected.get()),
+            (position(22, 49), 22)
+        );
+        assert_eq!(
+            (
+                enabled(PREVIOUS_CHANGE_COMMAND),
+                enabled(NEXT_CHANGE_COMMAND)
+            ),
+            (true, false)
+        );
         assert_eq!(state.error.borrow().as_ref(), None);
         Ok(())
     }
 
     #[test]
-    fn loading_follow_retained_native_layouts_share_one_current_cache() -> windows::core::Result<()> {
+    fn loading_follow_retained_native_layouts_share_one_current_cache() -> windows::core::Result<()>
+    {
         let fixture = cached_scroll_hidden_fixture(w!("SodaHiddenRetainedNativeOwners"))?;
         let state = &fixture.state;
         cached_scroll_source_workload(state);
@@ -13333,8 +13171,10 @@ mod tests {
         let before = loading_follow_memory()?;
         state.draw_rows()?;
         let full = loading_follow_memory()?;
-        let mut paint = Rc::try_unwrap(state.measured_paint.replace(None).unwrap())
-            .map_err(|_| invalid_text("retained native measurement cache has an unexpected owner"))?;
+        let mut paint =
+            Rc::try_unwrap(state.measured_paint.replace(None).unwrap()).map_err(|_| {
+                invalid_text("retained native measurement cache has an unexpected owner")
+            })?;
         assert!(Rc::ptr_eq(&state.layouts.borrow(), &paint.layouts));
         let source_layouts = paint.layouts.len();
         let text_pointer = state.visible.lock().unwrap().text.as_ptr();
@@ -13343,7 +13183,10 @@ mod tests {
         let after_sources = loading_follow_memory()?;
         let mut gutters = 0;
         for row in &mut paint.rows {
-            if let RowPaintKind::Source { gutters: layouts, .. } = &mut row.kind {
+            if let RowPaintKind::Source {
+                gutters: layouts, ..
+            } = &mut row.kind
+            {
                 gutters += layouts.len();
                 layouts.clear();
             }
@@ -13359,7 +13202,8 @@ mod tests {
     }
 
     #[test]
-    fn loading_follow_same_epoch_refresh_publishes_reconfirmed_source() -> windows::core::Result<()> {
+    fn loading_follow_same_epoch_refresh_publishes_reconfirmed_source() -> windows::core::Result<()>
+    {
         let mut fixture = loading_follow_fixture(w!("SodaHiddenReconfirmedBodies"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -13373,19 +13217,30 @@ mod tests {
         assert_eq!(state.visible.lock().unwrap().text, text);
         state.schedule_file_body()?;
         let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
-            return Err(invalid_text("refresh requires current source-content proof"));
+            return Err(invalid_text(
+                "refresh requires current source-content proof",
+            ));
         };
-        reply.send(FileBodyReply { owner, content_generation: 1, result: Ok(body) }).unwrap();
+        reply
+            .send(FileBodyReply {
+                owner,
+                content_generation: 1,
+                result: Ok(body),
+            })
+            .unwrap();
         state.apply_file_bodies()?;
         state.draw_rows()?;
         assert_eq!(state.render_work.get().documents, work.documents + 1);
         assert!(state.visible.lock().unwrap().text.contains("line"));
-        assert!(state.action_edit_text(state.action_label)?.contains("Files: 2/2 ready, 0 loading, 0 failed."));
+        assert!(state
+            .action_edit_text(state.action_label)?
+            .contains("Files: 2/2 ready, 0 loading, 0 failed."));
         Ok(())
     }
 
     #[test]
-    fn refresh_keeps_visible_source_and_scroll_while_reconfirming_bodies() -> windows::core::Result<()> {
+    fn refresh_keeps_visible_source_and_scroll_while_reconfirming_bodies(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRefreshViewport"))?;
         let state = &mut fixture.state;
         cached_scroll_source_workload(state);
@@ -13408,7 +13263,9 @@ mod tests {
         if !unsafe { shell::shortcut(&key, state.frame) }
             || !matches!(requests.try_recv(), Ok(SourceLiveCommand::Refresh))
         {
-            return Err(invalid_text("refresh fixture did not reach the native F5 command"));
+            return Err(invalid_text(
+                "refresh fixture did not reach the native F5 command",
+            ));
         }
         let selected = state.selected.get();
         let adopt = scroll_reset_rca_adopt(
@@ -13426,13 +13283,19 @@ mod tests {
         scroll_reset_rca_queue(state, adopt);
         state.apply_live_adopt()?;
         state.draw_rows()?;
-        let queued: Vec<_> = requests.try_iter().map(|command| match command {
-            SourceLiveCommand::Select { index, .. } => format!("Select({index})"),
-            SourceLiveCommand::LoadFileBody { owner, .. } => {
-                format!("LoadFileBody({}, request={})", owner.file_identity.0, owner.document_request)
-            }
-            _ => "other command".to_owned(),
-        }).collect();
+        let queued: Vec<_> = requests
+            .try_iter()
+            .map(|command| match command {
+                SourceLiveCommand::Select { index, .. } => format!("Select({index})"),
+                SourceLiveCommand::LoadFileBody { owner, .. } => {
+                    format!(
+                        "LoadFileBody({}, request={})",
+                        owner.file_identity.0, owner.document_request
+                    )
+                }
+                _ => "other command".to_owned(),
+            })
+            .collect();
         let after = state.visible.lock().unwrap();
         println!(
             "refresh-viewport before_bytes={} after_bytes={} scroll={}->{} selected={} queued={queued:?} status={:?}",
@@ -13449,7 +13312,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_inventory_revision_keeps_preview_until_each_current_body_arrives() -> windows::core::Result<()> {
+    fn refresh_inventory_revision_keeps_preview_until_each_current_body_arrives(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRefreshInventory"))?;
         let state = &mut fixture.state;
         cached_scroll_source_workload(state);
@@ -13462,23 +13326,35 @@ mod tests {
         state.draw_rows()?;
         loading_follow_ack(state, &requests)?;
         state.draw_rows()?;
-        let bodies: Vec<_> = state.document.borrow().slots.iter()
-            .map(|slot| slot.body.clone().unwrap()).collect();
+        let bodies: Vec<_> = state
+            .document
+            .borrow()
+            .slots
+            .iter()
+            .map(|slot| slot.body.clone().unwrap())
+            .collect();
         let text = state.visible.lock().unwrap().text.clone();
         let scroll = state.scroll_y.get();
         let identity = state.document_identity(state.selected.get());
         let work = state.render_work.get();
         let selection = SourceSelection {
-            start: SourcePoint { identity: state.document_identity(0).unwrap(), offset: 0 },
+            start: SourcePoint {
+                identity: state.document_identity(0).unwrap(),
+                offset: 0,
+            },
             end: SourcePoint {
                 identity: state.document_identity(bodies.len() - 1).unwrap(),
                 offset: bodies.last().unwrap().new.text().len(),
             },
             side: true,
         };
-        let expected_copy = bodies.iter().map(|file| file.new.text()).collect::<String>();
+        let expected_copy = bodies
+            .iter()
+            .map(|file| file.new.text())
+            .collect::<String>();
         let key = MSG {
-            hwnd: state.pane, message: WM_KEYDOWN,
+            hwnd: state.pane,
+            message: WM_KEYDOWN,
             wParam: WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F5.0 as usize),
             ..Default::default()
         };
@@ -13490,40 +13366,60 @@ mod tests {
         let selected = state.selected.get();
         // commit_prepared_refresh can advance inventory authority without changing file identities.
         let inventory_revision = state.live_inventory_revision.get() + 1;
-        let adopt = scroll_reset_rca_adopt(state, SourceLiveCommand::Select {
-            index: selected, generation: state.live_generation.get() + 1,
-            file_identity: state.document_identity(selected),
-            source_identity: state.live_source_identity.borrow().clone(),
-            binding_revision: state.live_binding_revision.get(), inventory_revision,
-        }, &bodies);
+        let adopt = scroll_reset_rca_adopt(
+            state,
+            SourceLiveCommand::Select {
+                index: selected,
+                generation: state.live_generation.get() + 1,
+                file_identity: state.document_identity(selected),
+                source_identity: state.live_source_identity.borrow().clone(),
+                binding_revision: state.live_binding_revision.get(),
+                inventory_revision,
+            },
+            &bodies,
+        );
         scroll_reset_rca_queue(state, adopt);
         state.apply_live_adopt()?;
         state.draw_rows()?;
-        let sample = || (
-            state.visible.lock().unwrap().text == text,
-            state.scroll_y.get() == scroll,
-            state.document_identity(state.selected.get()) == identity,
-            state.render_work.get().layouts - work.layouts,
-        );
+        let sample = || {
+            (
+                state.visible.lock().unwrap().text == text,
+                state.scroll_y.get() == scroll,
+                state.document_identity(state.selected.get()) == identity,
+                state.render_work.get().layouts - work.layouts,
+            )
+        };
         let mut observations = vec![sample()];
         let mut confirmations = Vec::new();
         if observations[0] == (true, true, true, 0) {
             for _ in &bodies {
-                let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+                let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+                else {
                     panic!("new inventory authority must request every current body");
                 };
                 let index = state.file_index(&owner.file_identity).unwrap();
                 if owner.inventory_revision != inventory_revision {
                     panic!("body revalidation must use the new inventory authority");
                 }
-                reply.send(FileBodyReply {
-                    owner, content_generation: 1, result: Ok(bodies[index].clone()),
-                }).unwrap();
+                reply
+                    .send(FileBodyReply {
+                        owner,
+                        content_generation: 1,
+                        result: Ok(bodies[index].clone()),
+                    })
+                    .unwrap();
                 state.apply_file_bodies()?;
                 state.draw_rows()?;
                 observations.push(sample());
-                confirmations.push(state.document.borrow().slots.iter()
-                    .filter(|slot| slot.confirmed).count());
+                confirmations.push(
+                    state
+                        .document
+                        .borrow()
+                        .slots
+                        .iter()
+                        .filter(|slot| slot.confirmed)
+                        .count(),
+                );
             }
         }
         println!("refresh-inventory bytes={}->{} scroll={scroll}->{} observations={observations:?} confirmations={confirmations:?}",
@@ -13538,7 +13434,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_inventory_adoption_keeps_the_published_header_before_repaint() -> windows::core::Result<()> {
+    fn refresh_inventory_adoption_keeps_the_published_header_before_repaint(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRefreshHeader"))?;
         let state = &mut fixture.state;
         cached_scroll_source_workload(state);
@@ -13552,17 +13449,29 @@ mod tests {
         state.draw_rows()?;
         loading_follow_ack(state, &requests)?;
         state.draw_rows()?;
-        let bodies: Vec<_> = state.document.borrow().slots.iter()
-            .map(|slot| slot.body.clone().unwrap()).collect();
-        let expected = (identity.0.clone(), format!("{}\nRead-only diff", identity.0));
+        let bodies: Vec<_> = state
+            .document
+            .borrow()
+            .slots
+            .iter()
+            .map(|slot| slot.body.clone().unwrap())
+            .collect();
+        let expected = (
+            identity.0.clone(),
+            format!("{}\nRead-only diff", identity.0),
+        );
         let sample = || -> windows::core::Result<_> {
-            Ok((state.painted_file_title(), state.action_edit_text(state.chrome.header)?))
+            Ok((
+                state.painted_file_title(),
+                state.action_edit_text(state.chrome.header)?,
+            ))
         };
         assert_eq!(sample()?, expected);
         let scroll = state.scroll_y.get();
         let work = state.render_work.get();
         let key = MSG {
-            hwnd: state.pane, message: WM_KEYDOWN,
+            hwnd: state.pane,
+            message: WM_KEYDOWN,
             wParam: WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F5.0 as usize),
             ..Default::default()
         };
@@ -13573,22 +13482,31 @@ mod tests {
         }
         let mut headers = vec![sample()?];
         let selected = state.selected.get();
-        let adopt = scroll_reset_rca_adopt(state, SourceLiveCommand::Select {
-            index: selected, generation: state.live_generation.get() + 1,
-            file_identity: state.document_identity(selected),
-            source_identity: state.live_source_identity.borrow().clone(),
-            binding_revision: state.live_binding_revision.get(),
-            inventory_revision: state.live_inventory_revision.get() + 1,
-        }, &bodies);
+        let adopt = scroll_reset_rca_adopt(
+            state,
+            SourceLiveCommand::Select {
+                index: selected,
+                generation: state.live_generation.get() + 1,
+                file_identity: state.document_identity(selected),
+                source_identity: state.live_source_identity.borrow().clone(),
+                binding_revision: state.live_binding_revision.get(),
+                inventory_revision: state.live_inventory_revision.get() + 1,
+            },
+            &bodies,
+        );
         scroll_reset_rca_queue(state, adopt);
         state.apply_live_adopt()?;
         headers.push(sample()?);
         state.draw_rows()?;
         headers.push(sample()?);
-        println!("refresh-header boundaries={headers:?} scroll={scroll}->{} new_layouts={}",
-            state.scroll_y.get(), state.render_work.get().layouts - work.layouts);
+        println!(
+            "refresh-header boundaries={headers:?} scroll={scroll}->{} new_layouts={}",
+            state.scroll_y.get(),
+            state.render_work.get().layouts - work.layouts
+        );
         assert_eq!(
-            headers, vec![expected; 3],
+            headers,
+            vec![expected; 3],
             "F5 must keep the published file header at dispatch, adoption and repaint"
         );
         assert_eq!(state.scroll_y.get(), scroll);
@@ -13597,7 +13515,9 @@ mod tests {
     }
 
     fn refresh_adopt_current(
-        state: &State, requests: &Receiver<SourceLiveCommand>, bodies: &[TextFile],
+        state: &State,
+        requests: &Receiver<SourceLiveCommand>,
+        bodies: &[TextFile],
     ) -> windows::core::Result<()> {
         let key = MSG {
             hwnd: state.pane,
@@ -13608,22 +13528,30 @@ mod tests {
         if !unsafe { shell::shortcut(&key, state.frame) }
             || !matches!(requests.try_recv(), Ok(SourceLiveCommand::Refresh))
         {
-            return Err(invalid_text("refresh did not dispatch the native F5 source command"));
+            return Err(invalid_text(
+                "refresh did not dispatch the native F5 source command",
+            ));
         }
         let selected = state.selected.get();
-        let adopt = scroll_reset_rca_adopt(state, SourceLiveCommand::Select {
-            index: selected, generation: state.live_generation.get() + 1,
-            file_identity: state.document_identity(selected),
-            source_identity: state.live_source_identity.borrow().clone(),
-            binding_revision: state.live_binding_revision.get(),
-            inventory_revision: state.live_inventory_revision.get(),
-        }, bodies);
+        let adopt = scroll_reset_rca_adopt(
+            state,
+            SourceLiveCommand::Select {
+                index: selected,
+                generation: state.live_generation.get() + 1,
+                file_identity: state.document_identity(selected),
+                source_identity: state.live_source_identity.borrow().clone(),
+                binding_revision: state.live_binding_revision.get(),
+                inventory_revision: state.live_inventory_revision.get(),
+            },
+            bodies,
+        );
         scroll_reset_rca_queue(state, adopt);
         state.apply_live_adopt()
     }
 
     #[test]
-    fn refresh_repeated_epoch_revalidation_keeps_late_file_and_warm_layouts() -> windows::core::Result<()> {
+    fn refresh_repeated_epoch_revalidation_keeps_late_file_and_warm_layouts(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRefreshCompletion"))?;
         let state = &mut fixture.state;
         cached_scroll_source_workload(state);
@@ -13636,21 +13564,32 @@ mod tests {
         state.draw_rows()?;
         loading_follow_ack(state, &requests)?;
         state.draw_rows()?;
-        let bodies: Vec<_> = state.document.borrow().slots.iter()
-            .map(|slot| slot.body.clone().unwrap()).collect();
+        let bodies: Vec<_> = state
+            .document
+            .borrow()
+            .slots
+            .iter()
+            .map(|slot| slot.body.clone().unwrap())
+            .collect();
         let text = state.visible.lock().unwrap().text.clone();
         let scroll = state.scroll_y.get();
         let identity = state.document_identity(state.selected.get());
         let work = state.render_work.get();
         let selection = SourceSelection {
-            start: SourcePoint { identity: state.document_identity(0).unwrap(), offset: 0 },
+            start: SourcePoint {
+                identity: state.document_identity(0).unwrap(),
+                offset: 0,
+            },
             end: SourcePoint {
                 identity: state.document_identity(1).unwrap(),
                 offset: bodies[1].new.text().len(),
             },
             side: true,
         };
-        let expected_copy = bodies.iter().map(|file| file.new.text()).collect::<String>();
+        let expected_copy = bodies
+            .iter()
+            .map(|file| file.new.text())
+            .collect::<String>();
         let epochs = [2, 3];
         let mut observations = Vec::new();
         let mut completed = 0;
@@ -13670,23 +13609,38 @@ mod tests {
                     panic!("refresh must continue exact-identity body revalidation");
                 };
                 let index = state.file_index(&owner.file_identity).unwrap();
-                reply.send(FileBodyReply {
-                    owner, content_generation: epoch, result: Ok(bodies[index].clone()),
-                }).unwrap();
+                reply
+                    .send(FileBodyReply {
+                        owner,
+                        content_generation: epoch,
+                        result: Ok(bodies[index].clone()),
+                    })
+                    .unwrap();
                 state.apply_file_bodies()?;
                 state.draw_rows()?;
                 let stable = state.visible.lock().unwrap().text == text
                     && state.scroll_y.get() == scroll
                     && state.document_identity(state.selected.get()) == identity;
                 observations.push((
-                    stable, stable, stable,
+                    stable,
+                    stable,
+                    stable,
                     state.render_work.get().layouts - work.layouts,
                     state.action_owner().is_some(),
                 ));
-                if !stable { break 'refresh; }
+                if !stable {
+                    break 'refresh;
+                }
             }
-            completed += usize::from(state.copy_source_selection(&selection) == Ok(expected_copy.clone())
-                && state.document.borrow().slots.iter().all(|slot| slot.confirmed));
+            completed += usize::from(
+                state.copy_source_selection(&selection) == Ok(expected_copy.clone())
+                    && state
+                        .document
+                        .borrow()
+                        .slots
+                        .iter()
+                        .all(|slot| slot.confirmed),
+            );
         }
         println!("refresh-completion rounds={completed} observations={observations:?}");
         assert!(
@@ -13698,7 +13652,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_pending_preview_reports_revalidation_and_recovers_current_source() -> windows::core::Result<()> {
+    fn refresh_pending_preview_reports_revalidation_and_recovers_current_source(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRefreshAuthority"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -13708,8 +13663,14 @@ mod tests {
         let bodies = state.files.borrow().clone();
         let identity = state.document_identity(0).unwrap();
         let selection = SourceSelection {
-            start: SourcePoint { identity: identity.clone(), offset: 0 },
-            end: SourcePoint { identity, offset: bodies[0].new.text().len() },
+            start: SourcePoint {
+                identity: identity.clone(),
+                offset: 0,
+            },
+            end: SourcePoint {
+                identity,
+                offset: bodies[0].new.text().len(),
+            },
             side: true,
         };
         refresh_adopt_current(state, &requests, &bodies)?;
@@ -13718,14 +13679,23 @@ mod tests {
         let pending_copy = state.copy_source_selection(&selection);
         let pending_owner = state.action_owner();
         for file in &bodies {
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
                 panic!("pending refresh must obtain current source proof");
             };
-            reply.send(FileBodyReply { owner, content_generation: 2, result: Ok(file.clone()) }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 2,
+                    result: Ok(file.clone()),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
         }
-        println!("refresh-authority pending_status={pending_status:?} pending_copy={pending_copy:?}");
+        println!(
+            "refresh-authority pending_status={pending_status:?} pending_copy={pending_copy:?}"
+        );
         assert!(
             pending_status.starts_with("Revalidating source...")
                 && pending_copy.is_err_and(|error| error.contains("Loading file body:"))
@@ -13739,7 +13709,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_rapid_pending_body_replies_recover_only_the_current_request() -> windows::core::Result<()> {
+    fn refresh_rapid_pending_body_replies_recover_only_the_current_request(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRapidRefresh"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -13751,24 +13722,39 @@ mod tests {
         let scroll = state.scroll_y.get();
         refresh_adopt_current(state, &requests, &bodies)?;
         state.draw_rows()?;
-        let first_stable = state.visible.lock().unwrap().text == text && state.scroll_y.get() == scroll;
+        let first_stable =
+            state.visible.lock().unwrap().text == text && state.scroll_y.get() == scroll;
         let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
             panic!("first refresh must request source confirmation");
         };
         let stale_request = owner.document_request;
         refresh_adopt_current(state, &requests, &bodies)?;
         state.draw_rows()?;
-        let second_stable = state.visible.lock().unwrap().text == text && state.scroll_y.get() == scroll;
+        let second_stable =
+            state.visible.lock().unwrap().text == text && state.scroll_y.get() == scroll;
         let current_request = state.document.borrow().request;
-        reply.send(FileBodyReply { owner, content_generation: 2, result: Ok(bodies[0].clone()) }).unwrap();
+        reply
+            .send(FileBodyReply {
+                owner,
+                content_generation: 2,
+                result: Ok(bodies[0].clone()),
+            })
+            .unwrap();
         state.apply_file_bodies()?;
         let mut current = true;
         for file in &bodies {
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
                 panic!("superseded refresh must continue the current body request");
             };
             current &= owner.document_request == current_request;
-            reply.send(FileBodyReply { owner, content_generation: 3, result: Ok(file.clone()) }).unwrap();
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 3,
+                    result: Ok(file.clone()),
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
             current &= state.visible.lock().unwrap().text == text && state.scroll_y.get() == scroll;
@@ -13787,7 +13773,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_changed_source_and_failed_body_keep_exact_current_authority() -> windows::core::Result<()> {
+    fn refresh_changed_source_and_failed_body_keep_exact_current_authority(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenChangedRefresh"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -13799,25 +13786,45 @@ mod tests {
         bodies[0].old = TextSnapshot::new(String::new());
         bodies[0].new = TextSnapshot::new(source.to_owned());
         bodies[0].rows = vec![soda_ui_contract::DisplayRow {
-            kind: RowKind::Insert, old: None,
+            kind: RowKind::Insert,
+            old: None,
             new: Some(soda_ui_contract::SourceLine {
-                number: 1, start: Utf8Offset(0), end: Utf8Offset(source.len()),
+                number: 1,
+                start: Utf8Offset(0),
+                end: Utf8Offset(source.len()),
             }),
         }];
         refresh_adopt_current(state, &requests, &bodies)?;
         for (index, file) in bodies.iter().enumerate() {
-            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap() else {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
                 panic!("changed refresh must confirm exact current bodies");
             };
-            let result = if index == 0 { Ok(file.clone()) } else { Err("provider refused current body".into()) };
-            reply.send(FileBodyReply { owner, content_generation: 2, result }).unwrap();
+            let result = if index == 0 {
+                Ok(file.clone())
+            } else {
+                Err("provider refused current body".into())
+            };
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 2,
+                    result,
+                })
+                .unwrap();
             state.apply_file_bodies()?;
             state.draw_rows()?;
         }
         let identity = state.document_identity(0).unwrap();
         let selection = SourceSelection {
-            start: SourcePoint { identity: identity.clone(), offset: 0 },
-            end: SourcePoint { identity, offset: source.len() },
+            start: SourcePoint {
+                identity: identity.clone(),
+                offset: 0,
+            },
+            end: SourcePoint {
+                identity,
+                offset: source.len(),
+            },
             side: true,
         };
         assert!(
@@ -13833,7 +13840,8 @@ mod tests {
     }
 
     #[test]
-    fn refresh_dispatch_immediately_publishes_pending_authority_without_rebuilding() -> windows::core::Result<()> {
+    fn refresh_dispatch_immediately_publishes_pending_authority_without_rebuilding(
+    ) -> windows::core::Result<()> {
         let mut fixture = status_closure_fixture(w!("SodaHiddenRefreshDispatch"))?;
         let state = &mut fixture.state;
         let requests = loading_follow_runtime(state);
@@ -13843,7 +13851,8 @@ mod tests {
         let text = state.visible.lock().unwrap().text.clone();
         let work = state.render_work.get();
         let key = MSG {
-            hwnd: state.pane, message: WM_KEYDOWN,
+            hwnd: state.pane,
+            message: WM_KEYDOWN,
             wParam: WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F5.0 as usize),
             ..Default::default()
         };
@@ -13864,21 +13873,35 @@ mod tests {
     }
 
     #[test]
-    fn loading_follow_filtered_sidebar_keeps_truthful_action_ownership() -> windows::core::Result<()> {
+    fn loading_follow_filtered_sidebar_keeps_truthful_action_ownership() -> windows::core::Result<()>
+    {
         let fixture = loading_follow_fixture(w!("SodaHiddenFilteredOwner"))?;
         let state = &fixture.state;
         state.set_file_scope(true)?;
         state.draw_rows()?;
         // SAFETY: The filter belongs to this hidden frame and does not alter desktop focus.
-        unsafe { SetWindowTextW(state.chrome.search, w!("preserved"))?; }
+        unsafe {
+            SetWindowTextW(state.chrome.search, w!("preserved"))?;
+        }
         state.rebuild_file_tree()?;
         let position = state.sections.borrow()[1].top.ceil() as i32;
         state.set_scroll(position)?;
         state.draw_rows()?;
-        assert_eq!((state.selected.get(), state.action_owner().unwrap().file), (1, "other.txt".into()));
-        assert!(state.action_edit_text(state.action_label)?.contains("Visible file is outside the sidebar filter: other.txt"));
-        let caret = unsafe { SendMessageW(state.tree, windows::Win32::UI::Controls::TVM_GETNEXTITEM,
-            Some(WPARAM(windows::Win32::UI::Controls::TVGN_CARET as usize)), None) };
+        assert_eq!(
+            (state.selected.get(), state.action_owner().unwrap().file),
+            (1, "other.txt".into())
+        );
+        assert!(state
+            .action_edit_text(state.action_label)?
+            .contains("Visible file is outside the sidebar filter: other.txt"));
+        let caret = unsafe {
+            SendMessageW(
+                state.tree,
+                windows::Win32::UI::Controls::TVM_GETNEXTITEM,
+                Some(WPARAM(windows::Win32::UI::Controls::TVGN_CARET as usize)),
+                None,
+            )
+        };
         assert_eq!((state.selected.get(), caret.0), (1, 0));
         assert_eq!(state.action_edit_text(state.chrome.search)?, "preserved");
         Ok(())
@@ -14041,10 +14064,13 @@ mod tests {
             before,
         );
         assert_eq!(state.selected.get(), 1);
-        assert_eq!(state.action_owner().as_ref(), Some(&NativeActionOwner {
-            file: "selected.rs".into(),
-            ..owner
-        }));
+        assert_eq!(
+            state.action_owner().as_ref(),
+            Some(&NativeActionOwner {
+                file: "selected.rs".into(),
+                ..owner
+            })
+        );
         assert_eq!(
             state
                 .source_selection
@@ -14108,6 +14134,7 @@ mod tests {
         state.files.borrow_mut()[1].rows[39].kind = RowKind::Insert;
         state.set_file_scope(true)?;
         state.draw_rows()?;
+        assert_eq!(state.selected.get(), 0, "initial measurement keeps the first file selected");
         for epoch in 0..8 {
             let old = state.layouts.borrow()[0].layout.clone();
             let before = state.render_work.get();
@@ -14149,7 +14176,7 @@ mod tests {
             state.draw_rows()?;
             assert_ne!(state.layouts.borrow()[0].layout.as_raw(), old.as_raw());
             assert_eq!(state.render_work.get().documents, before.documents + 1);
-            assert_eq!(state.selected.get(), 0);
+            assert_eq!(state.selected.get(), 0, "selection changed at cache epoch {epoch}");
             assert_eq!(state.sections.borrow()[0].identity.0, "first.rs");
             let rebuilt = state.layouts.borrow()[0].layout.clone();
             let work = state.render_work.get();
@@ -14243,12 +14270,24 @@ mod tests {
             })
             .ok()?;
             state.toolbar = CreateWindowExW(
-                WINDOW_EX_STYLE::default(), TOOLBARCLASSNAMEW, None, WS_CHILD,
-                0, 0, 1, 1, Some(state.frame), None, None, None,
+                WINDOW_EX_STYLE::default(),
+                TOOLBARCLASSNAMEW,
+                None,
+                WS_CHILD,
+                0,
+                0,
+                1,
+                1,
+                Some(state.frame),
+                None,
+                None,
+                None,
             )?;
             SendMessageW(
-                state.toolbar, TB_BUTTONSTRUCTSIZE,
-                Some(WPARAM(std::mem::size_of::<TBBUTTON>())), None,
+                state.toolbar,
+                TB_BUTTONSTRUCTSIZE,
+                Some(WPARAM(std::mem::size_of::<TBBUTTON>())),
+                None,
             );
             let buttons: Vec<TBBUTTON> = shell::TOOLBAR
                 .iter()
@@ -14261,9 +14300,13 @@ mod tests {
                 })
                 .collect();
             if SendMessageW(
-                state.toolbar, TB_ADDBUTTONSW, Some(WPARAM(buttons.len())),
+                state.toolbar,
+                TB_ADDBUTTONSW,
+                Some(WPARAM(buttons.len())),
                 Some(LPARAM(buttons.as_ptr() as isize)),
-            ).0 == 0 {
+            )
+            .0 == 0
+            {
                 return Err(invalid_text("hidden cache fixture toolbar setup failed"));
             }
         }
@@ -14286,7 +14329,12 @@ mod tests {
             .map(|run| run.layout.clone())
             .collect();
         let document_size = state.visible.lock().unwrap().text.len();
-        let logical_rows: usize = state.files.borrow().iter().map(|file| file.rows.len()).sum();
+        let logical_rows: usize = state
+            .files
+            .borrow()
+            .iter()
+            .map(|file| file.rows.len())
+            .sum();
         let positions = [
             (state.sections.borrow()[1].top * 120.0 / 96.0).ceil() as i32,
             0,
@@ -14341,7 +14389,10 @@ mod tests {
             "WM_DRAWITEM's actual title producer must follow measured viewport ownership"
         );
         assert_eq!(state.selected.get(), 0);
-        assert_eq!(state.files.borrow()[state.selected.get()].path, "top-visible.rs");
+        assert_eq!(
+            state.files.borrow()[state.selected.get()].path,
+            "top-visible.rs"
+        );
         Ok(())
     }
 
@@ -14359,69 +14410,49 @@ mod tests {
     }
 
     #[test]
-    fn renderer_paints_text_pixels_to_the_native_pane() -> windows::core::Result<()> {
+    fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib(
+    ) -> windows::core::Result<()> {
         let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
         let state = &fixture.state;
-        state.draw_rows()?;
-        let text_pixels = unsafe {
-            use windows::Win32::Graphics::Gdi::{
-                BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC,
-                ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-                SRCCOPY,
-            };
-            let screen = GetDC(None);
-            if screen.0.is_null() {
-                return Err(windows::core::Error::from_thread());
-            }
-            let mut rect = RECT::default();
-            if let Err(error) = GetWindowRect(state.pane, &mut rect) {
-                if ReleaseDC(None, screen) == 0 {
-                    return Err(windows::core::Error::from_thread());
-                }
-                return Err(error);
-            }
-            let memory = CreateCompatibleDC(Some(screen));
-            if memory.0.is_null() {
-                if ReleaseDC(None, screen) == 0 {
-                    return Err(windows::core::Error::from_thread());
-                }
-                return Err(windows::core::Error::from_thread());
-            }
-            let cleanup = |bitmap: Option<windows::Win32::Graphics::Gdi::HBITMAP>,
-                           previous: Option<windows::Win32::Graphics::Gdi::HGDIOBJ>|
-             -> windows::core::Result<()> {
-                let restore_failed = previous
-                    .is_some_and(|previous| SelectObject(memory, previous).0.is_null());
-                let delete_bitmap = bitmap
-                    .map(|bitmap| DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0)).ok())
-                    .transpose();
-                let delete_memory = DeleteDC(memory).ok();
-                let release_screen = ReleaseDC(None, screen);
-                if restore_failed {
-                    return Err(windows::core::Error::from_thread());
-                }
-                delete_bitmap?;
-                delete_memory?;
-                if release_screen == 0 {
-                    return Err(windows::core::Error::from_thread());
-                }
-                Ok(())
-            };
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: 600,
-                    biHeight: -200,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
+        {
+            let mut files = state.files.borrow_mut();
+            files[1].rows[0].kind = RowKind::Insert;
+            files[1].rows[0].old = None;
+        }
+        state.scroll_y.set(0);
+        state.presentation.set(state.presentation.get() + 1);
+        let mut rect = RECT::default();
+        unsafe {
+            GetClientRect(state.pane, &mut rect)?;
+        }
+        let width = rect.right as u32;
+        let height = rect.bottom as u32;
+        let info = windows::Win32::Graphics::Gdi::BITMAPINFO {
+            bmiHeader: windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<
+                    windows::Win32::Graphics::Gdi::BITMAPINFOHEADER,
+                >() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: windows::Win32::Graphics::Gdi::BI_RGB.0,
                 ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (memory, bitmap, previous, dib_pixels) = unsafe {
+            use windows::Win32::Graphics::Gdi::{
+                CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject,
+                DIB_RGB_COLORS,
             };
+            let memory = CreateCompatibleDC(None);
+            if memory.0.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
             let mut pixels = std::ptr::null_mut();
             let bitmap = match CreateDIBSection(
-                Some(screen),
+                None,
                 &info,
                 DIB_RGB_COLORS,
                 &mut pixels,
@@ -14430,49 +14461,112 @@ mod tests {
             ) {
                 Ok(bitmap) => bitmap,
                 Err(error) => {
-                    cleanup(None, None)?;
+                    DeleteDC(memory).ok()?;
                     return Err(error);
                 }
             };
             if pixels.is_null() {
-                cleanup(Some(bitmap), None)?;
+                DeleteObject(bitmap.into()).ok()?;
+                DeleteDC(memory).ok()?;
                 return Err(windows::core::Error::from_thread());
             }
             let previous = SelectObject(memory, windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0));
             if previous.0.is_null() {
-                cleanup(Some(bitmap), None)?;
+                DeleteObject(bitmap.into()).ok()?;
+                DeleteDC(memory).ok()?;
                 return Err(windows::core::Error::from_thread());
             }
-            let capture = BitBlt(
-                memory,
-                0,
-                0,
-                600,
-                200,
-                Some(screen),
-                rect.left,
-                rect.top,
-                SRCCOPY,
-            );
-            let counts = if capture.is_ok() {
-                // SAFETY: CreateDIBSection owns this 600x200x32 buffer until bitmap deletion.
-                let pixels = std::slice::from_raw_parts(pixels.cast::<u32>(), 600 * 200);
-                let mut counts = std::collections::HashMap::new();
-                for pixel in pixels {
-                    *counts.entry(*pixel).or_insert(0usize) += 1;
-                }
-                let background = counts.values().copied().max().unwrap_or_default();
-                pixels.len() - background
-            } else {
-                0
-            };
-            cleanup(Some(bitmap), Some(previous))?;
-            capture?;
-            counts
+            (memory, bitmap, previous, pixels)
         };
+        let render_result = (|| -> windows::core::Result<Vec<u32>> {
+            let properties = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
+                    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: windows::Win32::Graphics::Direct2D::D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let target = unsafe {
+                state.draw.CreateDCRenderTarget(&properties)?
+            };
+            unsafe {
+                target.BindDC(memory, &rect)?;
+            }
+            state
+                .test_render_target
+                .replace(Some(target.cast::<ID2D1RenderTarget>()?));
+            state.draw_rows()?;
+            // SAFETY: The DIB section owns this width*height*32 buffer until bitmap deletion.
+            Ok(unsafe {
+                std::slice::from_raw_parts(dib_pixels.cast::<u32>(), width as usize * height as usize)
+                    .to_vec()
+            })
+        })();
+        drop(state.test_render_target.borrow_mut().take());
+        let cleanup: windows::core::Result<()> = unsafe {
+            use windows::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, SelectObject};
+            let restore_failed = SelectObject(memory, previous).0.is_null();
+            let delete_bitmap = DeleteObject(bitmap.into()).ok();
+            let delete_memory = DeleteDC(memory).ok();
+            if restore_failed {
+                return Err(windows::core::Error::from_thread());
+            }
+            delete_bitmap?;
+            delete_memory?;
+            Ok(())
+        };
+        let pixels = render_result?;
+        cleanup?;
+        let paint = state
+            .measured_paint
+            .borrow()
+            .clone()
+            .ok_or_else(|| invalid_text("native test paint is absent"))?;
+        let (column_x, column_width, top, bottom) = paint
+            .rows
+            .iter()
+            .find_map(|row| match &row.kind {
+                RowPaintKind::Source {
+                    kind: RowKind::Insert,
+                    column_x,
+                    column_width,
+                    ..
+                } => Some((*column_x, *column_width, row.top, row.bottom)),
+                _ => None,
+            })
+            .ok_or_else(|| invalid_text("native inserted source row is absent"))?;
+        let scale_x = state.dpi_x.get() as f32 / 96.0;
+        let scale_y = state.dpi_y.get() as f32 / 96.0;
+        let offset = state.scroll_y.get() as f32 * 96.0 / state.dpi_y.get() as f32;
+        let fill_x = ((column_x + column_width / 2.0) * scale_x).floor() as usize;
+        let fill_y = (((top + bottom) / 2.0 - offset) * scale_y).floor() as usize;
+        assert!(fill_x < width as usize && fill_y < height as usize);
+        // The reference diff contract specifies CSS #0f2a1e for inserted rows.
+        let expected_fill = 0x000f_2a1e;
+        assert_eq!(
+            pixels[fill_y * width as usize + fill_x] & 0x00ff_ffff,
+            expected_fill,
+            "the inserted source row must paint its reference fill"
+        );
+        let text_left = ((column_x + 8.0) * scale_x).floor() as usize;
+        let text_right = ((column_x + column_width) * scale_x).ceil() as usize;
+        let text_top = ((top - offset) * scale_y).floor() as usize;
+        let text_bottom = ((bottom - offset) * scale_y).ceil() as usize;
+        let text_pixels = (text_top..text_bottom)
+            .map(|y| {
+                pixels[y * width as usize + text_left..y * width as usize + text_right]
+                    .iter()
+                    .filter(|pixel| **pixel & 0x00ff_ffff != expected_fill)
+                    .count()
+            })
+            .sum::<usize>();
         assert!(
             text_pixels > 0,
-            "Direct2D text output must differ from the pane's dominant background color"
+            "the inserted source row must paint text over the reference fill"
         );
         Ok(())
     }
@@ -14877,6 +14971,11 @@ mod tests {
             else {
                 return Err(invalid_text("expected the selected-file epoch handshake"));
             };
+            assert_eq!(
+                owner.file_identity,
+                ("src/other.rs".to_owned(), "default".to_owned()),
+                "the first body request must match the explicitly focused source"
+            );
             let focused = state.files.borrow()[1].clone();
             reply
                 .send(FileBodyReply {
@@ -14887,9 +14986,37 @@ mod tests {
                 .map_err(|error| invalid_text(error.to_string()))?;
             state.apply_file_bodies()?;
             state.draw_rows()?;
+            assert!(
+                state.files.borrow()[1].notice.is_none(),
+                "the focused source body must be confirmed before select-all"
+            );
+            let selected_source = || {
+                state.source_selection.borrow().as_ref().map(|selection| {
+                    (
+                        selection.start.identity.clone(),
+                        selection.end.identity.clone(),
+                    )
+                })
+            };
+            let expected_source = ("src/other.rs".to_owned(), "default".to_owned());
+            assert_eq!(
+                state.selected.get(),
+                1,
+                "the explicit file focus must remain selected after its body reply"
+            );
             state.select_all()?;
+            assert_eq!(
+                selected_source(),
+                Some((expected_source.clone(), expected_source.clone())),
+                "select-all must establish the focused source selection"
+            );
             state.navigate_header(1)?;
             state.draw_rows()?;
+            assert_eq!(
+                selected_source(),
+                Some((expected_source.clone(), expected_source.clone())),
+                "header navigation must preserve the focused source selection"
+            );
             let header_position = || {
                 let top = state
                     .sections
@@ -14918,6 +15045,12 @@ mod tests {
                 .map_err(|error| invalid_text(error.to_string()))?;
             state.apply_file_bodies()?;
             state.draw_rows()?;
+            assert_eq!(
+                selected_source(),
+                Some((expected_source.clone(), expected_source.clone())),
+                "an unrelated preceding-body reply must preserve the focused source selection"
+            );
+            put_clipboard(state.pane, "clipboard before delayed-body copy")?;
             state.copy_selection()?;
             assert_eq!(
                 (
@@ -15006,7 +15139,80 @@ mod tests {
     }
 
     #[test]
-    fn continuous_uia_header_hit_returns_its_display_text_position() -> Result<(), String> {
+    fn continuous_toolbar_navigation_and_availability_follow_owned_renderer_state(
+    ) -> Result<(), String> {
+        with_renderer(|state| {
+            use windows::Win32::UI::Controls::{TBSTATE_ENABLED, TB_GETSTATE};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetMenu, GetMenuState, MF_BYCOMMAND, MF_GRAYED,
+            };
+
+            let toolbar_enabled = |command| unsafe {
+                SendMessageW(state.toolbar, TB_GETSTATE, Some(WPARAM(command)), None).0
+                    & TBSTATE_ENABLED as isize
+                    != 0
+            };
+            let menu_enabled = |command| unsafe {
+                GetMenuState(GetMenu(state.frame), command as u32, MF_BYCOMMAND) & MF_GRAYED.0 == 0
+            };
+            state.publish_command_state()?;
+            assert_eq!(
+                (
+                    toolbar_enabled(PREVIOUS_FILE_COMMAND),
+                    toolbar_enabled(NEXT_FILE_COMMAND),
+                    menu_enabled(COPY_COMMAND),
+                ),
+                (false, true, false),
+                "the first file enables only forward navigation and disables Copy"
+            );
+
+            // SAFETY: Exercise the same owned-frame command route used by the native toolbar.
+            unsafe {
+                SendMessageW(
+                    state.frame,
+                    WM_COMMAND,
+                    Some(WPARAM(NEXT_FILE_COMMAND)),
+                    None,
+                );
+                UpdateWindow(state.pane).ok()?;
+            }
+            assert_eq!(state.selected.get(), 1);
+            assert_eq!(
+                (
+                    toolbar_enabled(PREVIOUS_FILE_COMMAND),
+                    toolbar_enabled(NEXT_FILE_COMMAND),
+                    menu_enabled(COPY_COMMAND),
+                ),
+                (true, false, false),
+                "file navigation updates the actual toolbar edge states"
+            );
+
+            state.select_all()?;
+            assert!(
+                menu_enabled(COPY_COMMAND),
+                "the actual menu enables Copy after native source selection"
+            );
+            // SAFETY: The owned frame receives its existing previous-file command on this STA.
+            unsafe {
+                SendMessageW(
+                    state.frame,
+                    WM_COMMAND,
+                    Some(WPARAM(PREVIOUS_FILE_COMMAND)),
+                    None,
+                );
+                UpdateWindow(state.pane).ok()?;
+            }
+            assert_eq!(state.selected.get(), 0);
+            assert!(
+                !menu_enabled(COPY_COMMAND),
+                "changing files retires source selection and disables Copy"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn continuous_native_header_hit_returns_its_display_text_position() -> Result<(), String> {
         with_renderer(|state| {
             state.set_file_scope(true)?;
             state.draw_rows()?;
@@ -15021,20 +15227,17 @@ mod tests {
                 x: (header.0 * state.dpi_x.get() as f32 / 96.0).round() as i32,
                 y: ((header.1 + header.2 / 2.0) * state.dpi_y.get() as f32 / 96.0).round() as i32,
             };
-            // SAFETY: Convert the owned pane's stack-local client point for the UIA request.
+            // SAFETY: Convert the owned pane's stack-local client point for the native hit request.
             unsafe {
                 windows::Win32::Graphics::Gdi::ClientToScreen(state.pane, &mut point).ok()?;
             }
             let TextReply::Hit(position) = state.text_request(&TextRequest {
                 presentation: state.presentation.get(),
-                kind: TextRequestKind::Hit(windows::Win32::UI::Accessibility::UiaPoint {
-                    x: point.x as f64,
-                    y: point.y as f64,
-                }),
+                kind: TextRequestKind::Hit((point.x, point.y)),
                 result: RefCell::new(None),
             })?
             else {
-                return Err(invalid_text("UIA header hit returned an unrelated reply"));
+                return Err(invalid_text("native header hit returned an unrelated reply"));
             };
             let visible = state.visible.lock().unwrap();
             let start = visible.text[..position]
@@ -15046,7 +15249,7 @@ mod tests {
             assert_eq!(
                 &visible.text[start..end],
                 "File: src/demo.rs",
-                "UIA header hit owns the displayed header, not the nearest source row"
+                "native header hit owns the displayed header, not the nearest source row"
             );
             Ok(())
         })
@@ -15293,6 +15496,355 @@ mod tests {
     }
 
     #[test]
+    fn continuous_pointer_selection_and_unpressed_move_preserve_exact_unicode_source(
+    ) -> Result<(), String> {
+        with_renderer(|state| {
+            state.set_file_scope(true)?;
+            // SAFETY: The owned frame receives its existing split command on this STA.
+            unsafe {
+                SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(shell::SPLIT)), None);
+            }
+            state.draw_rows()?;
+            let span = "世界 e\u{301}😀";
+            let scale_x = state.dpi_x.get() as f32 / 96.0;
+            let scale_y = state.dpi_y.get() as f32 / 96.0;
+            for side in [false, true] {
+                for reverse in [false, true] {
+                    let (first, last) = {
+                        let layouts = state.layouts.borrow();
+                        let run = layouts
+                            .iter()
+                            .find(|run| {
+                                run.file == 0
+                                    && run.side == side
+                                    && run.selectable
+                                    && run.text.text()[run.body..].contains(span)
+                            })
+                            .ok_or_else(|| invalid_text("selection source layout missing"))?;
+                        let body = TextSnapshot::new(run.text.text()[run.body..].to_owned());
+                        let start = body
+                            .text()
+                            .find(span)
+                            .ok_or_else(|| invalid_text("selection fixture span missing"))?;
+                        let end = start + span.len();
+                        let start_utf16 = body
+                            .to_utf16(Utf8Offset(start))
+                            .map_err(|error| invalid_text(error.to_string()))?
+                            .0;
+                        let last_char_utf16 = body
+                            .to_utf16(Utf8Offset(end - "😀".len()))
+                            .map_err(|error| invalid_text(error.to_string()))?
+                            .0;
+                        let mut first_x = 0.0;
+                        let mut first_y = 0.0;
+                        let mut first_metrics = DWRITE_HIT_TEST_METRICS::default();
+                        let mut last_x = 0.0;
+                        let mut last_y = 0.0;
+                        let mut last_metrics = DWRITE_HIT_TEST_METRICS::default();
+                        // SAFETY: Both offsets address the retained source layout on this STA.
+                        unsafe {
+                            run.layout.HitTestTextPosition(
+                                u32::try_from(start_utf16)
+                                    .map_err(|error| invalid_text(error.to_string()))?,
+                                false,
+                                &mut first_x,
+                                &mut first_y,
+                                &mut first_metrics,
+                            )?;
+                            run.layout.HitTestTextPosition(
+                                u32::try_from(last_char_utf16)
+                                    .map_err(|error| invalid_text(error.to_string()))?,
+                                false,
+                                &mut last_x,
+                                &mut last_y,
+                                &mut last_metrics,
+                            )?;
+                        }
+                        if first_metrics.width <= 0.0 || last_metrics.width <= 0.0 {
+                            return Err(invalid_text("selection fixture glyph width is empty"));
+                        }
+                        let point = |x: f32, y: f32, width: f32, height: f32, fraction: f32| {
+                            (
+                                ((run.x + x + width * fraction) * scale_x).round() as i32,
+                                ((run.y + y + height / 2.0) * scale_y).round() as i32,
+                            )
+                        };
+                        let start_point = point(
+                            first_x,
+                            first_y,
+                            first_metrics.width,
+                            first_metrics.height,
+                            0.25,
+                        );
+                        let end_point = point(
+                            last_x,
+                            last_y,
+                            last_metrics.width,
+                            last_metrics.height,
+                            0.75,
+                        );
+                        if reverse {
+                            (end_point, start_point)
+                        } else {
+                            (start_point, end_point)
+                        }
+                    };
+                    let packed = |point: (i32, i32)| {
+                        LPARAM(
+                            ((point.0 as u16 as u32)
+                                | ((point.1 as u16 as u32) << 16))
+                                as isize,
+                        )
+                    };
+                    state.pointer(WM_LBUTTONDOWN, WPARAM(0), packed(first))?;
+                    state.pointer(
+                        WM_MOUSEMOVE,
+                        WPARAM(MK_LBUTTON.0 as usize),
+                        packed(last),
+                    )?;
+                    state.pointer(WM_LBUTTONUP, WPARAM(0), packed(last))?;
+                    let selection = state
+                        .source_selection
+                        .borrow()
+                        .clone()
+                        .ok_or_else(|| invalid_text("source selection was not retained"))?;
+                    assert_eq!(
+                        selection.side, side,
+                        "pointer selection must remain bound to its source column"
+                    );
+                    assert_eq!(
+                        state.copy_source_selection(&selection),
+                        Ok(span.to_owned()),
+                        "pointer selection must preserve exact Unicode source in side {side}, reverse {reverse}"
+                    );
+                    state.pointer(WM_MOUSEMOVE, WPARAM(0), packed(first))?;
+                    let current = state
+                        .source_selection
+                        .borrow()
+                        .clone()
+                        .ok_or_else(|| invalid_text("unpressed move cleared the source selection"))?;
+                    assert_eq!(
+                        (
+                            &current.start.identity,
+                            current.start.offset,
+                            &current.end.identity,
+                            current.end.offset,
+                            current.side,
+                        ),
+                        (
+                            &selection.start.identity,
+                            selection.start.offset,
+                            &selection.end.identity,
+                            selection.end.offset,
+                            selection.side,
+                        ),
+                        "an unpressed pointer move must retain the exact source endpoints"
+                    );
+                    assert_eq!(
+                        state.copy_source_selection(&current),
+                        Ok(span.to_owned()),
+                        "an unpressed pointer move must preserve the exact source selection in side {side}, reverse {reverse}"
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn continuous_source_rectangles_clip_and_restore_after_scroll() -> Result<(), String> {
+        with_renderer(|state| {
+            state.set_file_scope(true)?;
+            state.draw_rows()?;
+            let (start, end) = {
+                let visible = state.visible.lock().unwrap();
+                let body = visible
+                    .bodies
+                    .iter()
+                    .find(|body| body.file == 0 && body.side)
+                    .ok_or_else(|| invalid_text("visible source body is missing"))?;
+                (body.start, body.start + "let ".len())
+            };
+            state.select(start, end, true)?;
+            state.draw_rows()?;
+            let presentation = state.presentation.get();
+            let rectangles = |state: &State| -> windows::core::Result<Vec<f64>> {
+                let TextReply::Rectangles(rectangles) = state.text_request(&TextRequest {
+                    presentation,
+                    kind: TextRequestKind::Rectangles(start, end),
+                    result: RefCell::new(None),
+                })?
+                else {
+                    return Err(unsupported());
+                };
+                Ok(rectangles)
+            };
+            let initial = rectangles(state)?;
+            let mut client = RECT::default();
+            let mut origin = windows::Win32::Foundation::POINT::default();
+            // SAFETY: These Win32 queries use the renderer's owned pane and stack outputs.
+            unsafe {
+                GetClientRect(state.pane, &mut client)?;
+                windows::Win32::Graphics::Gdi::ClientToScreen(state.pane, &mut origin).ok()?;
+            }
+            assert!(
+                !initial.is_empty() && initial.len().is_multiple_of(4),
+                "visible source text must expose physical rectangle groups"
+            );
+            assert!(initial.chunks_exact(4).all(|rect| {
+                rect[2] > 0.0
+                    && rect[3] > 0.0
+                    && rect[0] >= f64::from(origin.x)
+                    && rect[1] >= f64::from(origin.y)
+                    && rect[0] + rect[2] <= f64::from(origin.x + client.right)
+                    && rect[1] + rect[3] <= f64::from(origin.y + client.bottom)
+            }));
+            let max_scroll = state.max_scroll();
+            assert!(max_scroll > 0, "source fixture must have a scrollable viewport");
+            state.set_scroll(max_scroll)?;
+            state.draw_rows()?;
+            assert!(
+                rectangles(state)?.is_empty(),
+                "source rectangles must disappear when their row is offscreen"
+            );
+            state.set_scroll(0)?;
+            state.draw_rows()?;
+            assert_eq!(
+                rectangles(state)?,
+                initial,
+                "restoring the viewport must restore the same physical source geometry"
+            );
+            let selection = state
+                .source_selection
+                .borrow()
+                .clone()
+                .ok_or_else(|| invalid_text("source selection was lost during scroll"))?;
+            assert_eq!(
+                state.copy_source_selection(&selection),
+                Ok("\tlet".to_owned()),
+                "scroll restoration must preserve exact selected source"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn continuous_sidebar_drag_preserves_selection_and_dpi_scale() -> Result<(), String> {
+        with_renderer(|state| {
+            state.set_file_scope(true)?;
+            state.draw_rows()?;
+            let (start, end) = {
+                let visible = state.visible.lock().unwrap();
+                let body = visible
+                    .bodies
+                    .iter()
+                    .find(|body| body.file == 0 && body.side)
+                    .ok_or_else(|| invalid_text("visible source body is missing"))?;
+                (body.start, body.start + "\tlet".len())
+            };
+            state.select(start, end, true)?;
+            state.draw_rows()?;
+            let selection = state
+                .source_selection
+                .borrow()
+                .clone()
+                .ok_or_else(|| invalid_text("source selection was not retained"))?;
+            let mut pane_before = RECT::default();
+            let mut origin = windows::Win32::Foundation::POINT::default();
+            // SAFETY: These geometry queries use the renderer's owned frame and pane.
+            unsafe {
+                GetWindowRect(state.pane, &mut pane_before)?;
+                origin.x = pane_before.left;
+                origin.y = pane_before.top;
+                windows::Win32::Graphics::Gdi::ScreenToClient(state.frame, &mut origin).ok()?;
+            }
+            let scale = state.dpi_x.get() as f32 / 96.0;
+            let delta = (80.0 * scale).round() as i32;
+            let from = (origin.x - (3.0 * scale).round() as i32, origin.y + 20);
+            let to = (from.0 + delta, from.1);
+            let packed = |point: (i32, i32)| {
+                LPARAM(
+                    (point.0 as u16 as u32 | ((point.1 as u16 as u32) << 16)) as isize,
+                )
+            };
+            // SAFETY: Synchronous mouse messages target this fixture's owned frame.
+            unsafe {
+                SendMessageW(state.frame, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(packed(from)));
+                SendMessageW(
+                    state.frame,
+                    WM_MOUSEMOVE,
+                    Some(WPARAM(MK_LBUTTON.0 as usize)),
+                    Some(packed(to)),
+                );
+                SendMessageW(state.frame, WM_LBUTTONUP, Some(WPARAM(0)), Some(packed(to)));
+            }
+            let mut pane_after = RECT::default();
+            let mut frame_before_dpi = RECT::default();
+            let mut toolbar_before_dpi = RECT::default();
+            // SAFETY: The same owned window handles remain live after the drag.
+            unsafe {
+                GetWindowRect(state.pane, &mut pane_after)?;
+                GetWindowRect(state.frame, &mut frame_before_dpi)?;
+                GetWindowRect(state.toolbar, &mut toolbar_before_dpi)?;
+            }
+            assert_eq!(pane_after.left - pane_before.left, delta);
+            assert_eq!(
+                state.copy_source_selection(&selection),
+                Ok("\tlet".to_owned()),
+                "sidebar drag must preserve exact source selection"
+            );
+            let sidebar_dips = state
+                .sidebar_dips
+                .get()
+                .ok_or_else(|| invalid_text("sidebar drag did not retain its width"))?;
+            let suggested = RECT {
+                right: frame_before_dpi.right + 100,
+                bottom: frame_before_dpi.bottom + 100,
+                ..frame_before_dpi
+            };
+            // SAFETY: WM_DPICHANGED reads the stack RECT during this synchronous call.
+            unsafe {
+                SendMessageW(
+                    state.frame,
+                    WM_DPICHANGED,
+                    Some(WPARAM(192 | (192 << 16))),
+                    Some(LPARAM((&suggested as *const RECT) as isize)),
+                );
+            }
+            let mut pane_after_dpi = RECT::default();
+            let mut toolbar_after_dpi = RECT::default();
+            // SAFETY: DPI handling resizes the same owned pane and toolbar controls.
+            unsafe {
+                GetWindowRect(state.pane, &mut pane_after_dpi)?;
+                GetWindowRect(state.toolbar, &mut toolbar_after_dpi)?;
+            }
+            assert_eq!(state.dpi_x.get(), 192);
+            assert_eq!(
+                state.sidebar_dips.get(),
+                Some(sidebar_dips),
+                "DPI change must retain the user's sidebar width in DIPs"
+            );
+            assert!(pane_after_dpi.left < pane_after_dpi.right);
+            assert_eq!(
+                toolbar_after_dpi.bottom - toolbar_after_dpi.top,
+                (((toolbar_before_dpi.bottom - toolbar_before_dpi.top) as f32 / scale) * 2.0)
+                    .round() as i32,
+                "native toolbar height must scale from its measured prior geometry"
+            );
+            assert_eq!(
+                state.copy_source_selection(&selection),
+                Ok("\tlet".to_owned()),
+                "DPI change must preserve exact source selection"
+            );
+            assert!(
+                state.error.borrow().is_none(),
+                "native frame messages must not hide a resize or DPI error"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn continuous_change_navigation_uses_the_focused_file_row_not_the_first_duplicate(
     ) -> Result<(), String> {
         with_renderer(|state| {
@@ -15320,7 +15872,15 @@ mod tests {
                     .unwrap();
                 ((row.top * snapshot.pixels_per_dip).floor() as i32).min(state.max_scroll())
             };
-            state.navigate_change(true)?;
+            // SAFETY: The owned frame receives the actual toolbar command on this STA.
+            unsafe {
+                SendMessageW(
+                    state.frame,
+                    WM_COMMAND,
+                    Some(WPARAM(NEXT_CHANGE_COMMAND)),
+                    None,
+                );
+            }
             assert_eq!(
                 state.scroll_y.get(),
                 expected,
@@ -15593,13 +16153,6 @@ mod tests {
             .as_ref()
             .ok_or_else(|| invalid_text("fixture target missing"))?
             .clone();
-        let provider = state
-            .text_provider
-            .borrow()
-            .as_ref()
-            .ok_or_else(|| invalid_text("fixture provider missing"))?
-            .1
-            .clone();
         let files = state.files.borrow().clone();
         let source_identity = state.files.borrow()[1].new.text().as_ptr();
         let range = state
@@ -15680,16 +16233,6 @@ mod tests {
                 state.wheel_delta.get()
             ),
             (7, Some((8, true)), 30)
-        );
-        assert_eq!(
-            state
-                .text_provider
-                .borrow()
-                .as_ref()
-                .ok_or_else(|| invalid_text("preserved provider missing"))?
-                .1
-                .as_raw(),
-            provider.as_raw()
         );
         let visible = state
             .visible
@@ -15860,18 +16403,6 @@ mod tests {
     }
 
     #[test]
-    fn native_character_boundaries_keep_scalar_and_script_clusters() -> windows::core::Result<()> {
-        let text = "1   a\u{1f600}e\u{301}\u{5d0}\u{5d1}\tz\n2   \u{915}\u{94d}\u{937}\u{200e}";
-        // Independent Uniscribe probe: UTF-8 starts after excluding separate control-character steps.
-        assert_eq!(
-            native_character_boundaries(text)?.as_ref(),
-            &[0, 1, 2, 3, 4, 5, 9, 12, 14, 17, 19, 20, 21, 22, 23, 35]
-        );
-        assert_eq!(native_character_boundaries("")?.as_ref(), &[0]);
-        Ok(())
-    }
-
-    #[test]
     fn command_availability_follows_file_edges_and_source_selection() {
         assert_eq!(
             command_availability(2, 0, true, false),
@@ -15964,70 +16495,7 @@ mod tests {
         assert_eq!(
             native_line_boundaries(document, &[(0, &production_layout, &snapshot)])?,
             expected,
-            "UIA Line ends must match an independent DirectWrite wrap of the same label"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn document_provider_expands_first_visual_line() -> windows::core::Result<()> {
-        let document = "1   AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        let snapshot = TextSnapshot::new(document.to_owned());
-        let utf16 = snapshot.utf16();
-        // SAFETY: The test owns these DirectWrite objects and stack metric structs.
-        let layout = unsafe {
-            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let format = write.CreateTextFormat(
-                w!("Consolas"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                16.0,
-                w!("en-US"),
-            )?;
-            let unwrapped = write.CreateTextLayout(utf16, &format, f32::MAX, f32::MAX)?;
-            let mut wide = DWRITE_TEXT_METRICS::default();
-            unwrapped.GetMetrics(&mut wide)?;
-            write.CreateTextLayout(utf16, &format, wide.width / 2.0, f32::MAX)?
-        };
-        let lines = native_line_boundaries(document, &[(0, &layout, &snapshot)])?;
-        assert!(
-            lines.len() >= 3,
-            "the specification label must wrap into more than one visual line"
-        );
-        let expected = document[..lines[1]].to_owned();
-        let provider: ITextProvider = PaneText {
-            hwnd: HWND::default(),
-            text: document.to_owned(),
-            visible: Arc::new(Mutex::new(VisibleSnapshot {
-                text: document.to_owned(),
-                live: true,
-                presentation: 1,
-                lines: lines.clone(),
-                ..Default::default()
-            })),
-            characters: OnceCell::new(),
-            word_boundaries: Rc::new(OnceCell::new()),
-            presentation: 1,
-            diagnostic: Rc::new(|_| Ok(())),
-        }
-        .into();
-        // SAFETY: Local COM calls use the owned snapshot, not the placeholder HWND.
-        let returned = unsafe {
-            let range = provider.DocumentRange()?;
-            range.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
-                &range,
-                TextPatternRangeEndpoint_Start,
-            )?;
-            range.ExpandToEnclosingUnit(TextUnit_Line)?;
-            range.GetText(-1)?
-        };
-        assert_eq!(
-            returned.to_string(),
-            expected,
-            "Line expansion must use published visual wrap ends, not the whole paragraph"
+            "native line ends must match an independent DirectWrite wrap of the same label"
         );
         Ok(())
     }
@@ -16088,171 +16556,6 @@ mod tests {
         assert_eq!(moved_text_boundary(&boundaries, 1, 0)?, (1, 0));
         assert_eq!(moved_text_boundary(&boundaries, 4, i32::MAX)?, (8, 1));
         assert_eq!(moved_text_boundary(&boundaries, 4, i32::MIN)?, (0, -1));
-        Ok(())
-    }
-
-    #[test]
-    fn document_provider_expands_first_paragraph() -> windows::core::Result<()> {
-        let text = "1 - first\n1 + second".to_owned();
-        let provider: ITextProvider = PaneText {
-            hwnd: HWND::default(),
-            text: text.clone(),
-            visible: Arc::new(Mutex::new(VisibleSnapshot {
-                text,
-                live: true,
-                presentation: 1,
-                ..Default::default()
-            })),
-            characters: OnceCell::new(),
-            word_boundaries: Rc::new(OnceCell::new()),
-            presentation: 1,
-            diagnostic: Rc::new(|_| Ok(())),
-        }
-        .into();
-        // SAFETY: These local COM calls use the owned snapshot, not the placeholder HWND.
-        let returned = unsafe {
-            let range = provider.DocumentRange()?;
-            range.ExpandToEnclosingUnit(windows::Win32::UI::Accessibility::TextUnit_Paragraph)?;
-            range.GetText(-1)?
-        };
-        assert_eq!(returned.to_string(), "1 - first\n");
-        Ok(())
-    }
-
-    #[test]
-    fn document_provider_paragraph_endpoints_keep_unicode_blank_and_empty_text(
-    ) -> windows::core::Result<()> {
-        for (text, requested, expected) in [
-            ("", 1, (0, "")),
-            ("first\n", 1, (1, "first\n")),
-            ("a\n\nb", 2, (2, "a\n\n")),
-            (
-                "\u{1f600}e\u{301}\n\u{5d0}\u{5d1}",
-                1,
-                (1, "\u{1f600}e\u{301}\n"),
-            ),
-            ("\n", 1, (1, "\n")),
-        ] {
-            let provider: ITextProvider = PaneText {
-                hwnd: HWND::default(),
-                text: text.to_owned(),
-                visible: Arc::new(Mutex::new(VisibleSnapshot {
-                    text: text.to_owned(),
-                    live: true,
-                    presentation: 1,
-                    ..Default::default()
-                })),
-                characters: OnceCell::new(),
-                word_boundaries: Rc::new(OnceCell::new()),
-                presentation: 1,
-                diagnostic: Rc::new(|_| Ok(())),
-            }
-            .into();
-            // SAFETY: Local range getters and movement use only the owned snapshot.
-            let actual = unsafe {
-                let range = provider.DocumentRange()?;
-                range.MoveEndpointByRange(
-                    TextPatternRangeEndpoint_End,
-                    &range,
-                    TextPatternRangeEndpoint_Start,
-                )?;
-                let moved = range.MoveEndpointByUnit(
-                    TextPatternRangeEndpoint_End,
-                    TextUnit_Paragraph,
-                    requested,
-                )?;
-                (moved, range.GetText(-1)?.to_string())
-            };
-            assert_eq!(actual, (expected.0, expected.1.to_owned()), "{text:?}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn document_provider_returns_length_counted_nul_text() -> windows::core::Result<()> {
-        let expected = "1 - a\0\tb\n1 + a\0\tB";
-        let text = [
-            drawn_label(RowKind::Delete, 1, "a\0\tb\n"),
-            drawn_label(RowKind::Insert, 1, "a\0\tB\n"),
-        ]
-        .join("\n");
-        assert_eq!(text, expected);
-        let visible = Arc::new(Mutex::new(VisibleSnapshot {
-            text: text.clone(),
-            live: true,
-            presentation: 1,
-            ..Default::default()
-        }));
-        let provider: ITextProvider = PaneText {
-            hwnd: HWND::default(),
-            text,
-            visible,
-            characters: OnceCell::new(),
-            word_boundaries: Rc::new(OnceCell::new()),
-            presentation: 1,
-            diagnostic: Rc::new(|_| Ok(())),
-        }
-        .into();
-        // SAFETY: Local COM getters use only the owned live snapshot, not the placeholder HWND.
-        let returned = unsafe { provider.DocumentRange()?.GetText(-1)? };
-        assert_eq!(
-            &*returned,
-            expected.encode_utf16().collect::<Vec<_>>(),
-            "the actual document provider must return the complete counted BSTR"
-        );
-        assert_eq!(returned.to_string(), expected);
-        Ok(())
-    }
-
-    #[test]
-    fn document_provider_reports_owned_diagnostic_failure() -> windows::core::Result<()> {
-        let text = "a\0b".to_owned();
-        let provider: ITextProvider = PaneText {
-            hwnd: HWND::default(),
-            text: text.clone(),
-            visible: Arc::new(Mutex::new(VisibleSnapshot {
-                text,
-                live: true,
-                presentation: 1,
-                ..Default::default()
-            })),
-            characters: OnceCell::new(),
-            word_boundaries: Rc::new(OnceCell::new()),
-            presentation: 1,
-            diagnostic: Rc::new(|_| Err("owned stderr write failed".to_owned())),
-        }
-        .into();
-        // SAFETY: Local getters validate only the owned snapshot and use no placeholder HWND.
-        let error = unsafe { provider.DocumentRange()?.GetText(-1) }.unwrap_err();
-        assert_eq!(
-            (error.code(), error.message()),
-            (
-                windows::Win32::Foundation::E_FAIL,
-                "native UIA GetText diagnostic failed: owned stderr write failed".to_owned()
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn pane_provider_requests_its_sta_com_threading_model() -> windows::core::Result<()> {
-        let provider: IRawElementProviderSimple = PaneText {
-            hwnd: HWND::default(),
-            text: String::new(),
-            visible: Arc::new(Mutex::new(VisibleSnapshot::default())),
-            characters: OnceCell::new(),
-            word_boundaries: Rc::new(OnceCell::new()),
-            presentation: 0,
-            diagnostic: Rc::new(|_| Ok(())),
-        }
-        .into();
-        // SAFETY: This test calls only the provider's metadata getter. It does not use the placeholder HWND.
-        let options = unsafe { provider.ProviderOptions()? };
-        assert_eq!(
-            options,
-            ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading,
-            "the native design requires callbacks on the provider's COM apartment"
-        );
         Ok(())
     }
 

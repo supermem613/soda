@@ -38,7 +38,6 @@ struct LintVisitor {
     environment_function_aliases: HashSet<String>,
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
-    allow_browser_launch: bool,
     allow_platform_environment: bool,
     external_environment_keys: &'static [&'static str],
     in_input_type: bool,
@@ -72,13 +71,6 @@ impl<'ast> Visit<'ast> for LintVisitor {
             self.diagnostics.push(diagnostic(
                 "credential-helper-scope",
                 "keep configured Git credential helper use in the HTTPS auth provider",
-                node.span(),
-            ));
-        }
-        if !self.allow_browser_launch && use_tree_has_root(&node.tree, "opener") {
-            self.diagnostics.push(diagnostic(
-                "browser-launch-scope",
-                "keep configured browser launch in the review worker boundary",
                 node.span(),
             ));
         }
@@ -194,13 +186,6 @@ impl<'ast> Visit<'ast> for LintVisitor {
             ));
         }
         if let syn::Expr::Path(path) = node.func.as_ref() {
-            if !self.allow_browser_launch && is_browser_launcher_path(&path.path) {
-                self.diagnostics.push(diagnostic(
-                    "browser-launch-scope",
-                    "keep configured browser launch in the review worker boundary",
-                    node.span(),
-                ));
-            }
             if !self.allow_platform_environment
                 && !is_external_environment_read(node, self.external_environment_keys)
                 && is_environment_function_path(
@@ -295,16 +280,6 @@ fn use_tree_contains_name(tree: &syn::UseTree, name: &str) -> bool {
             .items
             .iter()
             .any(|item| use_tree_contains_name(item, name)),
-        syn::UseTree::Glob(_) => false,
-    }
-}
-
-fn use_tree_has_root(tree: &syn::UseTree, root: &str) -> bool {
-    match tree {
-        syn::UseTree::Path(path) => path.ident == root,
-        syn::UseTree::Name(name) => name.ident == root,
-        syn::UseTree::Rename(rename) => rename.ident == root,
-        syn::UseTree::Group(group) => group.items.iter().any(|item| use_tree_has_root(item, root)),
         syn::UseTree::Glob(_) => false,
     }
 }
@@ -414,15 +389,6 @@ fn is_process_api_path(path: &syn::Path, aliases: &HashSet<String>) -> bool {
             .any(|window| window[0] == "windows_spawn" && window[1] == "Command")
 }
 
-fn is_browser_launcher_path(path: &syn::Path) -> bool {
-    let mut segments = path.segments.iter();
-    matches!(
-        (segments.next(), segments.next(), segments.next()),
-        (Some(module), Some(function), None)
-            if module.ident == "opener" && function.ident == "open"
-    )
-}
-
 fn process_program_is_literal(call: &syn::ExprCall, aliases: &HashSet<String>) -> bool {
     let syn::Expr::Path(path) = call.func.as_ref() else {
         return false;
@@ -500,15 +466,13 @@ fn is_external_environment_read(call: &syn::ExprCall, keys: &[&str]) -> bool {
 
 #[cfg(test)]
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
-    lint_source_with_policy(source, false, false, false, false, &[])
+    lint_source_with_policy(source, false, false, false, &[])
 }
 
 fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
     let update_process_path = Path::new("rust").join("src").join("update_process.rs");
-    let review_worker_process_path = Path::new("rust")
-        .join("src")
-        .join("review_worker_process.rs");
     let owned_process_path = Path::new("rust").join("src").join("owned_process.rs");
+    let native_vdiff_worker_path = Path::new("rust").join("src").join("review_vdiff.rs");
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
     let config_path = Path::new("rust").join("src").join("config.rs");
     let external_environment_keys: &'static [&'static str] =
@@ -525,14 +489,12 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
         } else {
             &[]
         };
-    let allow_browser_launch = path.ends_with(&review_worker_process_path);
     lint_source_with_policy(
         source,
         path.ends_with(update_process_path)
-            || path.ends_with(review_worker_process_path)
-            || path.ends_with(owned_process_path),
+            || path.ends_with(owned_process_path)
+            || path.ends_with(native_vdiff_worker_path),
         path.ends_with(git_engine_path),
-        allow_browser_launch,
         path.ends_with(config_path),
         external_environment_keys,
     )
@@ -542,7 +504,6 @@ fn lint_source_with_policy(
     source: &str,
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
-    allow_browser_launch: bool,
     allow_platform_environment: bool,
     external_environment_keys: &'static [&'static str],
 ) -> Result<Vec<Diagnostic>, String> {
@@ -550,7 +511,6 @@ fn lint_source_with_policy(
     let mut visitor = LintVisitor {
         allow_process_spawn,
         allow_configured_credential_helper,
-        allow_browser_launch,
         allow_platform_environment,
         external_environment_keys,
         ..LintVisitor::default()
@@ -988,51 +948,6 @@ mod tests {
     }
 
     #[test]
-    fn configured_browser_launcher_is_rejected_outside_review_worker() {
-        let diagnostics = lint_source(
-            r#"
-            fn launch() {
-                let _ = opener::open("https://example.invalid");
-            }
-            "#,
-        )
-        .expect("browser launcher source parses");
-        assert!(diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.rule == "browser-launch-scope"));
-    }
-
-    #[test]
-    fn aliased_browser_launcher_is_rejected_outside_review_worker() {
-        let diagnostics = lint_source(
-            r#"
-            use opener::open as launch_browser;
-            fn launch() {
-                let _ = launch_browser("https://example.invalid");
-            }
-            "#,
-        )
-        .expect("aliased browser launcher source parses");
-        assert!(diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.rule == "browser-launch-scope"));
-    }
-
-    #[test]
-    fn configured_browser_launcher_is_allowed_in_review_worker() {
-        let diagnostics = lint_source_at_path(
-            Path::new("rust/src/review_worker_process.rs"),
-            r#"
-            fn launch() {
-                let _ = opener::open("https://example.invalid");
-            }
-            "#,
-        )
-        .expect("browser launcher source parses");
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    }
-
-    #[test]
     fn dedicated_update_process_source_passes_the_process_exception() {
         let diagnostics = lint_source_at_path(
             Path::new("rust/src/update_process.rs"),
@@ -1057,23 +972,6 @@ mod tests {
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-process-spawn"));
-    }
-
-    #[test]
-    fn dedicated_review_worker_process_source_passes_the_process_exception() {
-        let diagnostics = lint_source_at_path(
-            Path::new("rust/src/review_worker_process.rs"),
-            r#"
-            use std::process::Command;
-            fn launch() -> std::io::Result<()> {
-                let child = Command::new(std::env::current_exe()?).spawn()?;
-                drop(child);
-                Ok(())
-            }
-            "#,
-        )
-        .expect("review worker process source parses");
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]
@@ -1128,23 +1026,6 @@ mod tests {
             .any(|diagnostic| diagnostic.rule == "no-process-spawn"
                 && diagnostic.message
                     == "use only the executable resolved by the approved process boundary"));
-    }
-
-    #[test]
-    fn literal_child_command_is_rejected_in_review_worker_boundary() {
-        let diagnostics = lint_source_at_path(
-            Path::new("rust/src/review_worker_process.rs"),
-            r#"
-            use std::process::Command;
-            fn launch() {
-                let _ = Command::new("git").status();
-            }
-            "#,
-        )
-        .expect("review worker process source parses");
-        assert!(diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.rule == "no-process-spawn"));
     }
 
     #[test]
@@ -1320,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_spawn_command_is_rejected_outside_review_worker() {
+    fn windows_spawn_command_is_rejected_outside_native_worker_boundaries() {
         let diagnostics = lint_source(
             r#"
             use windows_spawn::Command;
@@ -1333,6 +1214,20 @@ mod tests {
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-process-spawn"));
+    }
+
+    #[test]
+    fn native_vdiff_worker_allows_resolved_executable_spawn() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/src/review_vdiff.rs"),
+            r#"
+            fn spawn(executable: &std::path::Path) {
+                let _ = std::process::Command::new(executable);
+            }
+            "#,
+        )
+        .expect("native vdiff worker source parses");
+        assert!(diagnostics.is_empty());
     }
 
     #[test]

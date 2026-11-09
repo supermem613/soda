@@ -805,7 +805,7 @@ fn public_live_vdiff_binds_session_and_exposes_agent_inventory() {
 }
 
 #[test]
-fn selecting_second_file_shows_exact_second_source_in_uia() {
+fn selecting_second_file_shows_exact_second_source_in_native() {
     let fixture = live_two_file_repo();
     let desktop =
         soda_native_test_support::ActiveDesktop::reserve().expect("owned live select reservation");
@@ -827,10 +827,10 @@ fn selecting_second_file_shows_exact_second_source_in_uia() {
     let text = soda_native_test_support::select_file_and_document_text(pid, "second.txt");
     drop(desktop);
     stop_owned_viewer(pid);
-    let text = text.expect("owned tree select and UIA document text");
+    let text = text.expect("owned tree select and native document text");
     assert!(
         text.contains(LIVE_SECOND_SOURCE),
-        "selecting second.txt must show exact second-file source through UIA, got {text}"
+        "selecting second.txt must show exact second-file source through native, got {text}"
     );
 }
 
@@ -917,7 +917,7 @@ fn live_cl_membership_refresh_shows_new_file_source() {
     let query = soda_native_test_support::OwnedProcessQuery::open(pid)
         .expect("open owned viewer query handle before membership write");
     let initial = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial current-file UIA source");
+        .expect("initial current-file native source");
     assert!(
         initial.contains(LIVE_FIRST_SOURCE),
         "CL fixture must first show the selected first-file source, got {initial}"
@@ -938,7 +938,7 @@ fn live_cl_membership_refresh_shows_new_file_source() {
     drop(desktop);
     assert!(
         text.contains(LIVE_THIRD_CL),
-        "CL membership refresh must show the newly opened file source through UIA, got {text}"
+        "CL membership refresh must show the newly opened file source through native, got {text}"
     );
 }
 
@@ -967,7 +967,7 @@ fn live_stream_ref_refresh_shows_updated_tip_source() {
     let _viewer = OwnedViewer(pid);
     let initial =
         soda_native_test_support::wait_document_contains(pid, "LIVE-STREAM-INITIAL-TIP-C4D8")
-            .expect("initial stream-tip UIA source");
+            .expect("initial stream-tip native source");
     assert!(
         initial.contains("LIVE-STREAM-INITIAL-TIP-C4D8"),
         "topic stream must first show the committed first-file body, got {initial}"
@@ -980,10 +980,10 @@ fn live_stream_ref_refresh_shows_updated_tip_source() {
         .expect("update topic stream ref");
     let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_STREAM_TIP);
     drop(desktop);
-    let refreshed = refreshed.expect("passive UIA document after stream-ref refresh");
+    let refreshed = refreshed.expect("passive native document after stream-ref refresh");
     assert!(
         refreshed.contains(LIVE_STREAM_TIP),
-        "stream ref refresh must show the updated tip source through UIA without changing worktree text, got {refreshed}"
+        "stream ref refresh must show the updated tip source through native without changing worktree text, got {refreshed}"
     );
     let worktree =
         fs::read_to_string(fixture.0.join("first.txt")).expect("read worktree first.txt");
@@ -994,7 +994,7 @@ fn live_stream_ref_refresh_shows_updated_tip_source() {
 }
 
 #[test]
-fn pending_navigate_shows_exact_second_source_in_uia() {
+fn pending_navigate_shows_exact_second_source_in_native() {
     let fixture = live_two_file_repo();
     let desktop =
         soda_native_test_support::ActiveDesktop::reserve().expect("owned live launch reservation");
@@ -1054,12 +1054,12 @@ fn pending_navigate_shows_exact_second_source_in_uia() {
     stop_owned_viewer(pid);
     assert_eq!(
         command["status"], "applied",
-        "worker must consume navigate before UIA proof, got {command}"
+        "worker must consume navigate before native proof, got {command}"
     );
-    let text = text.expect("passive UIA document after navigate");
+    let text = text.expect("passive native document after navigate");
     assert!(
         text.contains(LIVE_SECOND_SOURCE),
-        "pending navigate must show exact second-file source through UIA, got {text}"
+        "pending navigate must show exact second-file source through native, got {text}"
     );
 }
 
@@ -1141,7 +1141,7 @@ fn pending_navigate_shows_exact_destination_line_in_visible_range() {
     let visible = visible.expect("visible ranges after applied line navigate");
     assert!(
         visible.contains(LIVE_LINE_DEST),
-        "applied line navigate must place the destination in the visible UIA range, got {visible}; command {command}"
+        "applied line navigate must place the destination in the visible native range, got {visible}; command {command}"
     );
 }
 
@@ -1225,7 +1225,7 @@ fn pending_navigate_rejects_missing_destination_line_without_applied_ack() {
 }
 
 #[test]
-fn public_commit_source_shows_committed_text_in_uia() {
+fn public_commit_source_shows_committed_text_in_native() {
     let fixture = live_two_file_repo();
     let head = Repository::open(&fixture.0)
         .expect("open live fixture")
@@ -1254,10 +1254,10 @@ fn public_commit_source_shows_committed_text_in_uia() {
     let text = soda_native_test_support::wait_document_contains(pid, "before-first");
     drop(desktop);
     stop_owned_viewer(pid);
-    let text = text.expect("commit-source UIA document");
+    let text = text.expect("commit-source native document");
     assert!(
         text.contains("before-first"),
-        "commit source must show the committed first-file body through UIA, got {text}"
+        "commit source must show the committed first-file body through native, got {text}"
     );
 }
 
@@ -1301,7 +1301,7 @@ fn live_worktree_command_json_refresh_shows_new_source() {
         .as_u64()
         .expect("native live process receipt") as u32;
     let initial = soda_native_test_support::wait_document_contains(pid, LIVE_COMMAND_JSON_SOURCE);
-    let initial = initial.expect("initial command.json UIA source");
+    let initial = initial.expect("initial command.json native source");
     assert!(
         initial.contains(LIVE_COMMAND_JSON_SOURCE),
         "command.json fixture must first show the opened worktree source, got {initial}"
@@ -1315,7 +1315,7 @@ fn live_worktree_command_json_refresh_shows_new_source() {
         soda_native_test_support::wait_document_contains(pid, LIVE_COMMAND_JSON_REFRESHED);
     drop(desktop);
     stop_owned_viewer(pid);
-    let refreshed = refreshed.expect("passive UIA document after command.json refresh");
+    let refreshed = refreshed.expect("passive native document after command.json refresh");
     assert!(
         refreshed.contains(LIVE_COMMAND_JSON_REFRESHED),
         "worktree command.json must refresh as source text, not session Navigate, got {refreshed}"
@@ -1371,7 +1371,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let initial = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         initial.contains(LIVE_FIRST_SOURCE),
         "STA host must first show the actor hydrate, got {initial}"
@@ -1402,7 +1402,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for newer adopt");
     let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_REFRESHED)
-        .expect("UIA after newer adopt");
+        .expect("native after newer adopt");
     assert!(
         refreshed.contains(LIVE_FIRST_REFRESHED),
         "newer adopt must present rewritten source before the held older result, got {refreshed}"
@@ -1516,7 +1516,7 @@ fn live_sta_fatal_adopt_error_ends_owned_window() {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone();
             panic!(
-                "initial in-process UIA source: {error}; sta0={sta0:?}; close={close_result:?}; sta1={sta1:?}; diagnostics={events:?}"
+                "initial in-process native source: {error}; sta0={sta0:?}; close={close_result:?}; sta1={sta1:?}; diagnostics={events:?}"
             );
         }
     };
@@ -1607,7 +1607,7 @@ fn live_sta_source_notice_keeps_window_and_shows_error() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let shown = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
@@ -1624,7 +1624,7 @@ fn live_sta_source_notice_keeps_window_and_shows_error() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
     let noticed = soda_native_test_support::wait_document_contains(pid, LIVE_SOURCE_NOTICE)
-        .expect("UIA after source-notice adopt");
+        .expect("native after source-notice adopt");
     assert!(
         noticed.contains(LIVE_SOURCE_NOTICE),
         "source-notice adopt must render the explicit error, got {noticed}"
@@ -1687,7 +1687,7 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let shown = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
@@ -1704,7 +1704,7 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
     let noticed = soda_native_test_support::wait_document_contains(pid, LIVE_SOURCE_NOTICE)
-        .expect("UIA after source-notice adopt");
+        .expect("native after source-notice adopt");
     assert!(
         noticed.contains(LIVE_SOURCE_NOTICE),
         "UI-boundary notice adopt must render the explicit error, got {noticed}"
@@ -1849,7 +1849,7 @@ fn live_sta_source_notice_fails_pending_navigation() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let shown = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
@@ -1868,7 +1868,7 @@ fn live_sta_source_notice_fails_pending_navigation() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for notice navigation");
     let noticed = soda_native_test_support::wait_document_contains(pid, LIVE_SOURCE_NOTICE)
-        .expect("UIA after source-notice adopt");
+        .expect("native after source-notice adopt");
     assert!(
         noticed.contains(LIVE_SOURCE_NOTICE),
         "source-notice adopt must render the explicit error, got {noticed}"
@@ -1928,8 +1928,8 @@ fn panic_unapplied_destination(
     diagnostics: &Arc<Mutex<Vec<String>>>,
 ) -> ! {
     let sta0 = done_rx.try_recv();
-    let uia_visible = soda_native_test_support::visible_text_for_pid(pid);
-    let uia_source = soda_native_test_support::document_text_for_pid(pid);
+    let native_visible = soda_native_test_support::visible_text_for_pid(pid);
+    let native_source = soda_native_test_support::document_text_for_pid(pid);
     let current_command = fs::read_to_string(command_path);
     let close_result = live_frame.close();
     let sta1 = match &sta0 {
@@ -1946,7 +1946,7 @@ fn panic_unapplied_destination(
         .unwrap_or_else(|poison| poison.into_inner())
         .clone();
     panic!(
-        "{precondition}, got {waited}; current={current_command:?}; sta0={sta0:?}; uia_visible={uia_visible:?}; uia_source={uia_source:?}; close={close_result:?}; sta1={sta1:?}; diagnostics={events:?}"
+        "{precondition}, got {waited}; current={current_command:?}; sta0={sta0:?}; native_visible={native_visible:?}; native_source={native_source:?}; close={close_result:?}; sta1={sta1:?}; diagnostics={events:?}"
     );
 }
 
@@ -2015,7 +2015,7 @@ fn live_sta_generation_change_fails_stale_navigation_and_keeps_newer_source() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let initial = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         initial.contains(LIVE_FIRST_SOURCE),
         "STA host must first show the actor hydrate, got {initial}"
@@ -2049,7 +2049,7 @@ fn live_sta_generation_change_fails_stale_navigation_and_keeps_newer_source() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for generation-bound adopts");
     let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_REFRESHED)
-        .expect("UIA after newer adopt");
+        .expect("native after newer adopt");
     assert!(
         refreshed.contains(LIVE_FIRST_REFRESHED),
         "newer adopt must present rewritten source, got {refreshed}"
@@ -2117,7 +2117,7 @@ fn live_sta_ack_send_failure_ends_owned_window_without_applied_ack() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let shown = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
@@ -2269,7 +2269,7 @@ fn live_sta_loading_keeps_accepted_then_hydrate_applies_destination() {
         })
         .expect("spawn loading command forwarder");
     let shown = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
@@ -2289,7 +2289,7 @@ fn live_sta_loading_keeps_accepted_then_hydrate_applies_destination() {
         "held actor hydrate must contain second.txt fixture, got {record}"
     );
     let loading_text = soda_native_test_support::wait_document_contains(pid, &loading_notice)
-        .expect("UIA after window Loading presentation");
+        .expect("native after window Loading presentation");
     assert!(
         loading_text.contains(&loading_notice),
         "window select must show real Loading, got {loading_text}"
@@ -2309,7 +2309,7 @@ fn live_sta_loading_keeps_accepted_then_hydrate_applies_destination() {
     );
     release_tx.send(()).expect("release held actor hydrate");
     let hydrated = soda_native_test_support::wait_document_contains(pid, LIVE_SECOND_SOURCE)
-        .expect("UIA after released actor hydrate");
+        .expect("native after released actor hydrate");
     assert!(
         hydrated.contains(LIVE_SECOND_SOURCE),
         "released actor hydrate must show second.txt destination, got {hydrated}"
@@ -2395,7 +2395,7 @@ fn live_sta_stale_ack_keeps_newer_command_and_applies_destination() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let shown = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
-        .expect("initial in-process UIA source");
+        .expect("initial in-process native source");
     assert!(
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
@@ -2451,7 +2451,7 @@ fn live_sta_stale_ack_keeps_newer_command_and_applies_destination() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for newer destination");
     let second = soda_native_test_support::wait_document_contains(pid, LIVE_SECOND_SOURCE)
-        .expect("UIA after newer destination");
+        .expect("native after newer destination");
     assert!(
         second.contains(LIVE_SECOND_SOURCE),
         "newer destination must show second.txt, got {second}"
@@ -2541,7 +2541,7 @@ fn pending_navigate_shows_old_side_destination_line_in_visible_range() {
     let visible = visible.expect("visible ranges after applied old-side navigate");
     assert!(
         visible.contains(LIVE_OLD_LINE_DEST),
-        "applied old-side navigate must place the destination in the visible UIA range, got {visible}; command {command}"
+        "applied old-side navigate must place the destination in the visible native range, got {visible}; command {command}"
     );
 }
 
@@ -2973,7 +2973,7 @@ fn pending_navigate_shows_old_side_destination_in_split_view() {
     let visible = visible.expect("visible ranges after applied split navigate");
     assert!(
         visible.contains(LIVE_OLD_LINE_DEST),
-        "split applied navigate must place the old-side destination in the visible UIA range, got {visible}; command {command}"
+        "split applied navigate must place the old-side destination in the visible native range, got {visible}; command {command}"
     );
 }
 
@@ -3978,7 +3978,7 @@ fn public_live_close_finishes_owned_worker_and_preserves_peer_claim() {
     assert_eq!(tasks[0]["claimedBy"], "marcusm");
     assert_eq!(tasks[0]["body"], peer_body);
     let text = soda_native_test_support::wait_document_contains(peer.0, "after")
-        .expect("peer source remains available through UIA");
+        .expect("peer source remains available through native");
     assert!(
         text.contains("after"),
         "peer must retain its fixture source"
@@ -4161,7 +4161,7 @@ fn live_sta_history_combo_binds_advertised_oid_and_pinned_refresh() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     let shown = soda_native_test_support::wait_document_contains(pid, "history-worktree")
-        .expect("initial in-process UIA worktree");
+        .expect("initial in-process native worktree");
     assert!(
         shown.contains("history-worktree"),
         "STA host must first show the working-set body, got {shown}"
@@ -4207,7 +4207,7 @@ fn live_sta_history_combo_binds_advertised_oid_and_pinned_refresh() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for history adopt");
     let bound = soda_native_test_support::wait_document_contains(pid, "history-one")
-        .expect("UIA after history ComboBox bind");
+        .expect("native after history ComboBox bind");
     assert!(
         bound.contains("history-one") && !bound.contains("history-worktree"),
         "bound history source must present history-one, got {bound}"
@@ -4221,7 +4221,7 @@ fn live_sta_history_combo_binds_advertised_oid_and_pinned_refresh() {
     }
     soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for pinned refresh");
     let refreshed = soda_native_test_support::wait_document_contains(pid, "history-one")
-        .expect("UIA after pinned history refresh");
+        .expect("native after pinned history refresh");
     assert!(
         refreshed.contains("history-one") && !refreshed.contains("history-mutated"),
         "refresh must keep the bound history body, got {refreshed}"
@@ -4272,7 +4272,7 @@ fn live_sta_history_keeps_committed_a_when_queued_b_fails() {
     let pid = std::process::id();
     let mut live_frame = InProcessLiveFrame::new(pid, &desktop, &done_rx);
     soda_native_test_support::wait_document_contains(pid, "history-worktree")
-        .expect("initial in-process UIA worktree");
+        .expect("initial in-process native worktree");
     soda_native_test_support::select_history_source_for_pid(pid, &first[..8])
         .expect("select committed source A");
     let submitted = {
@@ -4425,7 +4425,7 @@ fn public_live_history_ellipsis_combo_binds_inventory_and_pins_refresh() {
     soda_native_test_support::select_history_source_for_pid(pid, &first[..8])
         .expect("select advertised history oid through public CLI ComboBox");
     let bound_text = soda_native_test_support::wait_document_contains(pid, "history-one")
-        .expect("UIA after public CLI history bind");
+        .expect("native after public CLI history bind");
     assert!(
         bound_text.contains("history-one") && !bound_text.contains("history-worktree"),
         "public CLI bind must present history-one, got {bound_text}"
@@ -4455,7 +4455,7 @@ fn public_live_history_ellipsis_combo_binds_inventory_and_pins_refresh() {
         thread::yield_now();
     }
     let refreshed = soda_native_test_support::wait_document_contains(pid, "history-one")
-        .expect("UIA after public CLI pinned history refresh");
+        .expect("native after public CLI pinned history refresh");
     stop_owned_viewer(pid);
     assert!(
         refreshed.contains("history-one") && !refreshed.contains("history-mutated"),

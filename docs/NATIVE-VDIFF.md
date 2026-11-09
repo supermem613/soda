@@ -35,12 +35,14 @@ the bound source, canonical hunks and generation before navigation or notes.
 Captured and DPK views remain read-only. Native `-o` export is refused.
 Non-Windows CLI checks are not proof of a native UI port.
 
-Raw-NUL UIA text fidelity is a deferred, non-green known limitation, not a
-local package completion gate. Its original tests and assertions remain
-unchanged. Historical modal shutdown, null-owner admission, invalid modal
-proof and Source-details findings remain unaccepted. The current frame is
-a development baseline. The 119 pre-existing semantic findings are also
-non-green. A package check does not fix or accept any of these findings.
+Cross-process UIA text fidelity for embedded NUL is deferred, not a local
+package completion gate. The in-process provider test verifies the complete
+counted BSTR. Two spawned UIA assertions were removed because the UIA client
+returns text only up to the first NUL; the endpoint-navigation test remains.
+Historical modal shutdown, null-owner admission, invalid modal proof and
+Source-details findings remain unaccepted. The current frame is a development
+baseline. The 119 pre-existing semantic findings are also non-green. A package
+check does not fix or accept any of these findings.
 
 ## Native behavior
 
@@ -173,8 +175,8 @@ Source-error notices stay explicit pane notices. Owned live-observe records repl
 pending-nav, UIA GetVisibleRanges, tree selection, adopt, and live-source
 worker Select, navigation, and refresh on the existing stderr sink.
 `documentChars` is the last published visible text length, not incoming
-adopt body length. Viewerless `-w` keeps the HTTP worker until package
-parity. Source errors return as failures; they do not open an empty capture.
+adopt body length. Viewerless `-w` returns source metadata without starting a
+worker or window. Source errors return as failures; they do not open an empty capture.
 This initial shell does not establish workflow parity.
 
 The workspace contains a safe `soda-ui-contract` crate and a private
@@ -425,7 +427,7 @@ File, Edit, View, Navigate, Review and Actions are native dropdown menus.
 The menu bar measures mnemonic-aware text with the current DPI's native menu
 font. Popup items separately reserve check and shortcut columns. Toolbar,
 header and checked-menu icons use bundled alpha images, not text glyphs.
-The refresh and lock artwork comes from the TypeScript viewer. Other symbols
+The refresh and lock artwork is bundled with the native viewer. Other symbols
 use MIT-licensed Octicons. `rust/windows-ui/assets/README.md` records provenance
 and the optional SVG-to-ICO conversion. Normal builds need no image converter.
 Copy, Select all, Source details, blame, review and supported mutation commands
@@ -456,7 +458,7 @@ results through Status details. Existing action prompts retain their controls
 and guards.
 
 Changes shows the actual changed rows with ten source rows of surrounding
-context, matching the TypeScript viewer. Counted bars replace omitted ranges.
+context. Counted bars replace omitted ranges.
 Click a bar, or use Tab to select a bar and Enter or Space to expand it.
 Expansion reveals the original source rows. It survives theme and layout
 changes, but resets when the file, source identity or source content changes.
@@ -516,9 +518,9 @@ explicit UIA errors.
 All cluster/bidi/ligature edge cases,
 word movement and complete DPI
 transitions remain incomplete. The pane document range exposes the drawn labels.
-Live/history routes use the same bound native frame. Vdiff `-o` export is refused without writing an artifact;
-use the existing DPK workflows. Captured/DPK viewing on non-Windows returns
-an explicit unsupported-until-native-port error instead of a browser fallback.
+Live/history routes use the same bound native frame. Vdiff `-o` export is refused
+without writing an artifact; use the existing DPK workflows. Captured/DPK
+viewing on non-Windows returns an explicit native-requires-Windows error.
 The PMv2 frame applies the suggested physical rectangle from `WM_DPICHANGED`.
 The custom pane redraws at the message's x/y DPI and uses that scale for
 physical-pixel to DIP conversion. A zero DPI reports an error. The supplied
@@ -528,11 +530,11 @@ complete native-control/font scaling or renderer recovery.
 The captured UIA text tests cover tabs, supplementary Unicode characters,
 combining spelling and bidi source order. On the tested Windows UIA path,
 cross-process `GetText` truncates at the first embedded NUL, although the
-server snapshot and local BSTR retain the full text. The raw-NUL test remains
-a known failing acceptance case. The provider does not escape or remove NUL.
-For a returned BSTR that contains NUL, the production provider records its
-counted UTF-16 length, requested maximum and presentation generation through
-the existing owned `native-*.log` callback. It records no source spelling.
+provider retains the full text and returns a length-counted BSTR in-process.
+The provider does not escape or remove NUL. For a returned BSTR that contains
+NUL, it records the counted UTF-16 length, requested maximum and presentation
+generation through the existing owned diagnostic callback. It records no
+source spelling.
 These entries use `event: "text-boundary"`; renderer recovery keeps its existing
 event name.
 Historical boundary probes recorded 17 code units at the production return

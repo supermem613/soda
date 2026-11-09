@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use git2::{Repository, Signature};
 use serde_json::json;
@@ -81,6 +82,52 @@ fn live_repo_open(changelist: &str) -> (Fixture, String) {
         )
         .expect("open pending working-set file");
     (Fixture(root), head)
+}
+
+#[test]
+fn plain_vdiff_launch_reports_native_window_not_browser_worker() {
+    let (fixture, _) = live_repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "-w"])
+        .current_dir(&fixture.0)
+        .output()
+        .expect("run sd vdiff -w");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse vdiff launch envelope");
+    let launch = envelope["data"][0]
+        .as_object()
+        .expect("native vdiff launch details");
+    assert_eq!(
+        launch.get("window").and_then(serde_json::Value::as_str),
+        Some("native")
+    );
+}
+
+#[test]
+fn vdiff_rejects_static_html_export_with_native_only_guidance() {
+    let (fixture, _) = live_repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "-o", "review.html"])
+        .current_dir(&fixture.0)
+        .output()
+        .expect("run static vdiff export request");
+
+    assert_eq!(output.status.code(), Some(1));
+    let response: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse static-export refusal");
+    let error = response["error"]
+        .as_str()
+        .expect("static-export refusal must include an error");
+    assert!(
+        error.contains("static HTML export has been removed"),
+        "{error}"
+    );
+    assert!(error.contains("Use sd diff for JSON capture"), "{error}");
 }
 
 #[test]
