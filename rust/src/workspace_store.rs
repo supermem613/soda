@@ -607,6 +607,7 @@ impl WorkspaceStore {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_shelved_files(
         &self,
         repo_root: &Path,

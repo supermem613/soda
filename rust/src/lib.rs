@@ -19,6 +19,7 @@ pub mod git_compatibility;
 pub mod git_engine;
 pub mod help;
 pub mod history;
+pub mod hook_recovery;
 pub mod hook_protocol;
 pub mod hooks;
 pub mod interlock;

@@ -1,6 +1,7 @@
 //! Checked lifecycle and capture for an owned subprocess tree.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
@@ -14,13 +15,25 @@ use std::time::Duration;
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_millis(600_000);
 const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
-#[derive(Debug)]
 pub(crate) struct ProcessOutput {
     pub(crate) status: i32,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) timed_out: bool,
     pub(crate) duration_ms: u64,
+}
+
+impl fmt::Debug for ProcessOutput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProcessOutput")
+            .field("status", &self.status)
+            .field("stdout", &self.stdout)
+            .field("stderr", &self.stderr)
+            .field("timed_out", &self.timed_out)
+            .field("duration_ms", &self.duration_ms)
+            .finish()
+    }
 }
 enum ProcessCommand<'a> {
     Legacy {
