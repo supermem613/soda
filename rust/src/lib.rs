@@ -48,7 +48,6 @@ pub mod review_command;
 pub mod review_conflict_chunks;
 pub mod review_display;
 pub mod review_file_navigation;
-pub mod review_html;
 pub mod review_hunks;
 pub mod review_live_watch;
 pub mod review_mcp;
@@ -62,8 +61,8 @@ pub mod review_source;
 pub mod review_tdiff;
 pub mod review_tdiff_interactive;
 pub mod review_vdiff;
-pub mod review_vdiff_worker;
-pub mod review_worker_process;
+#[cfg(windows)]
+pub use review_vdiff::run_native_vdiff_worker;
 pub mod schema;
 pub mod shelf;
 pub mod shelf_manifest;
@@ -2095,7 +2094,8 @@ fn canonicalize_submit_paths(
             &head_paths
         };
         if let Some(exact) = candidates.iter().find(|candidate| **candidate == path) {
-            file.workspace_path = exact.clone();
+            file.workspace_path =
+                git_relative_path(&context.repo_root, &exact.clone());
             continue;
         }
         let mut matches = candidates
@@ -2171,17 +2171,19 @@ fn canonicalize_submit_paths(
                                 "Git HEAD file identity was not resolved".to_owned(),
                             )
                         })?;
+                        let canonical = git_relative_path(&context.repo_root, canonical);
                         let head_bytes = context
                             .repository
-                            .read_head_worktree_form(Path::new(canonical))
+                            .read_head_worktree_form(Path::new(&canonical))
                             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                         let worktree_bytes = context
                             .repository
-                            .read_worktree_bytes(Path::new(canonical))
+                            .read_worktree_bytes(Path::new(&canonical))
                             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                         if matches!((head_bytes, worktree_bytes), (Some(head), Some(work)) if head == work)
                         {
-                            file.workspace_path = canonical.clone();
+                            file.workspace_path =
+                                git_relative_path(&context.repo_root, &canonical.clone());
                             continue;
                         }
                     }

@@ -65,11 +65,9 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --ba
   command and `cargo build --release --package soda-rs --bin sd`, both in the
   main Soda checkout. The semantic checker scopes direct process APIs to that
   source path and rejects literal executable names there.
-- `src/review_worker_process.rs` may launch the current Rust executable as
-  `sd vdiff --__vdiff-worker`, with no worker descendants. On Windows it uses a
-  named, handle-isolating process API so captured caller output closes when the
-  launcher exits. The semantic checker recognizes `windows_spawn::Command` and
-  rejects its use outside this source path.
+- `src/review_vdiff.rs` may launch the resolved current executable as the
+  private native vdiff worker. It must pass no browser URL or HTTP worker
+  surface and must write readiness only after the native frame is created.
 - `src/owned_process.rs` is the sole owned process boundary for sidequest
   setup/check work and SDK-prepared commands. It preserves the sidequest
   worktree cwd and inherited environment for existing setup/check callers,
@@ -82,10 +80,8 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --ba
   helpers; only this owner executes them. Filter consumer integration remains
   separately gated. Sidequest planning stays in `sidequest_process`; only
   execution uses the shared owner.
-- Browser launch is separate from worker launch. `opener::open` is allowed
-  only in `src/review_worker_process.rs`; direct calls and imports are rejected
-  elsewhere. This permits the OS handler or configured browser without
-  approving arbitrary process APIs.
+- Browser launch is prohibited for vdiff. The native worker boundary does not
+  open a browser, HTTP worker, or static HTML surface.
 - No other product or test source may launch processes or configured helpers.
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is

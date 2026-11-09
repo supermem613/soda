@@ -1,40 +1,46 @@
-//! Cross-process owned tree select and passive UIA document read for live tests.
+//! Cross-process owned tree select and native document read for live tests.
 //! Handles stay inside this helper. Callers hold ActiveDesktop around select.
 
+use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::core::{Result, HRESULT, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, WAIT_TIMEOUT, WPARAM,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, RECT, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern,
-    TreeScope_Descendants, UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId,
-};
 use windows::Win32::UI::Controls::{
     NMTREEVIEWW, TVIF_PARAM, TVITEMW, TVM_GETCOUNT, TVN_SELCHANGEDW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindowTextW,
-    GetWindowThreadProcessId, PostMessageW, SendMessageW, CBN_SELCHANGE, CB_GETCOUNT, CB_GETCURSEL,
-    CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, WM_CLOSE, WM_COMMAND, WM_NOTIFY, WM_NULL,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetWindowTextW,
+    GetWindowThreadProcessId, PostMessageW, SendMessageW,
+    SetWindowTextW, BM_CLICK, CBN_SELCHANGE, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT,
+    CB_GETLBTEXTLEN, CB_SETCURSEL, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_NOTIFY,
+    GetWindowRect, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL,
 };
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
-        }
-    }
+#[repr(C)]
+struct NativeCopyData {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *mut c_void,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn IsWindowEnabled(hwnd: HWND) -> windows::core::BOOL;
+    fn SetCursorPos(x: i32, y: i32) -> windows::core::BOOL;
+    fn mouse_event(
+        dw_flags: u32,
+        dx: u32,
+        dy: u32,
+        dw_data: u32,
+        dw_extra_info: usize,
+    );
 }
 
 struct Found {
@@ -88,6 +94,71 @@ fn class_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&name[..size.max(0) as usize])
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FrameCandidate {
+    ExactPid,
+    UniqueFallback,
+}
+
+fn choose_frame_candidate(
+    expected_pid: u32,
+    candidate_pid: u32,
+    exact_available: bool,
+    unique_fallback_available: bool,
+) -> Option<FrameCandidate> {
+    if exact_available && candidate_pid == expected_pid {
+        return Some(FrameCandidate::ExactPid);
+    }
+    if !exact_available && unique_fallback_available {
+        return Some(FrameCandidate::UniqueFallback);
+    }
+    None
+}
+
+struct FallbackFound {
+    pid: u32,
+    count: usize,
+    frame: HWND,
+    tree: HWND,
+    pane: HWND,
+    combo: HWND,
+}
+
+unsafe extern "system" fn fallback_top(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+    unsafe {
+        let mut name = [0u16; 256];
+        let size = GetClassNameW(hwnd, &mut name);
+        let class = String::from_utf16_lossy(&name[..size.max(0) as usize]);
+        if class != "SodaNativeReview" {
+            return true.into();
+        }
+        let fallback = &mut *(data.0 as *mut FallbackFound);
+        fallback.count += 1;
+        if fallback.frame.is_invalid() {
+            fallback.frame = hwnd;
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            fallback.pid = pid;
+            let mut found = Found {
+                pid,
+                frame: hwnd,
+                tree: HWND::default(),
+                pane: HWND::default(),
+                combo: HWND::default(),
+            };
+            let _ = EnumChildWindows(
+                Some(hwnd),
+                Some(child),
+                LPARAM(&mut found as *mut Found as isize),
+            );
+            fallback.tree = found.tree;
+            fallback.pane = found.pane;
+            fallback.combo = found.combo;
+        }
+        true.into()
+    }
+}
+
 fn locate(pid: u32) -> Result<Found> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -107,6 +178,42 @@ fn locate(pid: u32) -> Result<Found> {
             }
             return Ok(found);
         }
+        let mut fallback = FallbackFound {
+            pid,
+            count: 0,
+            frame: HWND::default(),
+            tree: HWND::default(),
+            pane: HWND::default(),
+            combo: HWND::default(),
+        };
+        unsafe {
+            EnumWindows(
+                Some(fallback_top),
+                LPARAM(&mut fallback as *mut FallbackFound as isize),
+            )?;
+        }
+        let candidate = choose_frame_candidate(
+            pid,
+            fallback.pid,
+            !found.frame.is_invalid() && !found.tree.is_invalid() && !found.pane.is_invalid(),
+            fallback.count == 1,
+        );
+        if matches!(candidate, Some(FrameCandidate::UniqueFallback))
+            && !fallback.frame.is_invalid()
+            && !fallback.tree.is_invalid()
+            && !fallback.pane.is_invalid()
+        {
+            unsafe {
+                SendMessageW(fallback.frame, WM_NULL, None, None);
+            }
+            return Ok(Found {
+                pid,
+                frame: fallback.frame,
+                tree: fallback.tree,
+                pane: fallback.pane,
+                combo: fallback.combo,
+            });
+        }
         if Instant::now() >= deadline {
             return Err(windows::core::Error::new(
                 HRESULT(0x80004005u32 as i32),
@@ -122,108 +229,131 @@ fn locate(pid: u32) -> Result<Found> {
     }
 }
 
-fn select_named_file(tree: HWND, file_name: &str) -> Result<()> {
+fn select_named_file(frame: HWND, tree: HWND, pane: HWND, file_name: &str) -> Result<()> {
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let root = loop {
-            match automation.ElementFromHandle(tree) {
-                Ok(element) => break element,
-                Err(error) => {
-                    if error.code() != HRESULT(0x80004005u32 as i32) || Instant::now() >= deadline {
-                        return Err(windows::core::Error::new(
-                            error.code(),
-                            format!("tree admission: {error}"),
-                        ));
-                    }
-                    std::thread::yield_now();
-                }
-            }
-        };
-        let condition =
-            automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(file_name))?;
-        loop {
-            match root.FindFirst(TreeScope_Descendants, &condition) {
-                Ok(item) => {
-                    item.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                        UIA_SelectionItemPatternId,
-                    )?
-                    .Select()?;
-                    return Ok(());
-                }
-                Err(error) => {
-                    if Instant::now() >= deadline {
-                        return Err(windows::core::Error::new(
-                            HRESULT(0x80004005u32 as i32),
-                            format!("live tree has no file {file_name}: {error}"),
-                        ));
-                    }
-                    std::thread::yield_now();
-                }
-            }
+        let count = SendMessageW(tree, TVM_GETCOUNT, None, None).0 as usize;
+        if count == 0 {
+            return Err(windows::core::Error::new(
+                HRESULT(0x80004005u32 as i32),
+                "live native tree has no files",
+            ));
         }
+        for _ in 0..count {
+            let text = native_pane_text(pane, 1)?;
+            if text.contains(file_name) {
+                return Ok(());
+            }
+            SendMessageW(
+                frame,
+                WM_COMMAND,
+                Some(WPARAM(3)),
+                None,
+            );
+        }
+        Err(windows::core::Error::new(
+            HRESULT(0x80004005u32 as i32),
+            format!("live native tree has no file {file_name}"),
+        ))
+    }
+}
+
+fn native_pane_text(pane: HWND, kind: usize) -> Result<String> {
+    let response = std::env::temp_dir().join(format!(
+        "soda-native-probe-{}-{}-{}.txt",
+        std::process::id(),
+        kind,
+        pane.0 as isize
+    ));
+    let _ = std::fs::remove_file(&response);
+    let wide = response
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut copy = NativeCopyData {
+        dw_data: kind,
+        cb_data: (wide.len() * 2) as u32,
+        lp_data: wide.as_ptr() as *mut c_void,
+    };
+    unsafe {
+        SendMessageW(
+            pane,
+            WM_COPYDATA,
+            Some(WPARAM(0)),
+            Some(LPARAM((&mut copy as *mut NativeCopyData) as isize)),
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&response) {
+            let _ = std::fs::remove_file(&response);
+            return Ok(text);
+        }
+        if Instant::now() >= deadline {
+            return Err(windows::core::Error::new(
+                HRESULT(0x80004005u32 as i32),
+                "native pane text probe did not return",
+            ));
+        }
+        std::thread::yield_now();
     }
 }
 
 fn document_text(pane: HWND) -> Result<String> {
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let element = loop {
-            match automation.ElementFromHandle(pane) {
-                Ok(element) => break element,
-                Err(error) => {
-                    if error.code() != HRESULT(0x80004005u32 as i32) || Instant::now() >= deadline {
-                        return Err(windows::core::Error::new(
-                            error.code(),
-                            format!("pane admission: {error}"),
-                        ));
-                    }
-                    std::thread::yield_now();
-                }
-            }
-        };
-        let pattern = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
-        let range = pattern.DocumentRange()?;
-        Ok(range.GetText(-1)?.to_string())
-    }
+    native_pane_text(pane, 1)
 }
 
 fn visible_text(pane: HWND) -> Result<String> {
+    native_pane_text(pane, 2)
+}
+
+pub fn click_pane_text_for_pid(pid: u32) -> Result<()> {
+    let found = locate(pid)?;
+    let mut client = RECT::default();
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let element = loop {
-            match automation.ElementFromHandle(pane) {
-                Ok(element) => break element,
-                Err(error) => {
-                    if error.code() != HRESULT(0x80004005u32 as i32) || Instant::now() >= deadline {
-                        return Err(windows::core::Error::new(
-                            error.code(),
-                            format!("pane admission: {error}"),
-                        ));
-                    }
-                    std::thread::yield_now();
-                }
-            }
-        };
-        let pattern = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
-        let ranges = pattern.GetVisibleRanges()?;
-        let mut text = String::new();
-        for index in 0..ranges.Length()? {
-            text.push_str(&ranges.GetElement(index)?.GetText(-1)?.to_string());
-        }
-        Ok(text)
+        GetClientRect(found.pane, &mut client)?;
+        let point = LPARAM(
+            (((client.right / 3) as u16 as u32)
+                | (((client.bottom / 3) as u16 as u32) << 16)) as isize,
+        );
+        SendMessageW(
+            found.pane,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(0)),
+            Some(point),
+        );
+        SendMessageW(
+            found.pane,
+            WM_LBUTTONUP,
+            Some(WPARAM(0)),
+            Some(point),
+        );
+        SendMessageW(found.frame, WM_NULL, None, None);
+        SendMessageW(found.pane, WM_NULL, None, None);
     }
+    Ok(())
+}
+
+pub fn real_click_pane_text_for_pid(pid: u32) -> Result<()> {
+    let found = locate(pid)?;
+    let mut pane = RECT::default();
+    unsafe {
+        GetWindowRect(found.pane, &mut pane)?;
+        for y_part in [1, 2, 3] {
+            for x_part in [1, 2, 3] {
+                let x = pane.left + ((pane.right - pane.left) * x_part) / 4;
+                let y = pane.top + ((pane.bottom - pane.top) * y_part) / 4;
+                if !SetCursorPos(x, y).as_bool() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                mouse_event(0x0002, 0, 0, 0, 0);
+                mouse_event(0x0004, 0, 0, 0, 0);
+                SendMessageW(found.frame, WM_NULL, None, None);
+                SendMessageW(found.pane, WM_NULL, None, None);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Held process handle so GetExitCodeProcess still works after the viewer exits.
@@ -501,7 +631,7 @@ pub fn close_review_frame(pid: u32) -> Result<()> {
     Ok(())
 }
 
-/// Read the live pane document through UIA without changing the tree selection.
+/// Read the live pane document without changing the tree selection.
 pub fn document_text_for_pid(pid: u32) -> Result<String> {
     let found = locate(pid)?;
     unsafe {
@@ -519,7 +649,7 @@ pub fn frame_title_for_pid(pid: u32) -> Result<String> {
     Ok(String::from_utf16_lossy(&title[..size.max(0) as usize]))
 }
 
-/// Read the live pane visible ranges through UIA without changing the tree selection.
+/// Read the live pane visible text without changing the tree selection.
 pub fn visible_text_for_pid(pid: u32) -> Result<String> {
     let found = locate(pid)?;
     unsafe {
@@ -564,64 +694,77 @@ pub fn tree_item_count(pid: u32) -> Result<usize> {
     Ok(count as usize)
 }
 
+struct NamedControl {
+    name: String,
+    found: HWND,
+}
+
+unsafe extern "system" fn named_control(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+    unsafe {
+        let target = &mut *(data.0 as *mut NamedControl);
+        let mut text = [0u16; 256];
+        let size = GetWindowTextW(hwnd, &mut text);
+        if size > 0 {
+            let label = String::from_utf16_lossy(&text[..size as usize]);
+            let label = label.split('\t').next().unwrap_or(&label).replace('&', "");
+            if label.trim() == target.name {
+                target.found = hwnd;
+                return false.into();
+            }
+        }
+        let _ = EnumChildWindows(Some(hwnd), Some(named_control), data);
+        true.into()
+    }
+}
+
+fn find_named_control(frame: HWND, name: &str) -> Result<HWND> {
+    let mut target = NamedControl {
+        name: name.to_owned(),
+        found: HWND::default(),
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(frame),
+            Some(named_control),
+            LPARAM(&mut target as *mut NamedControl as isize),
+        );
+    }
+    if target.found.is_invalid() {
+        Err(windows::core::Error::new(
+            HRESULT(0x80004005u32 as i32),
+            format!("native control {name:?} not found"),
+        ))
+    } else {
+        Ok(target.found)
+    }
+}
+
 pub fn review_button_enabled_for_pid(pid: u32, name: &str) -> Result<bool> {
     let found = locate(pid)?;
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        let condition =
-            automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))?;
-        automation
-            .ElementFromHandle(found.frame)?
-            .FindFirst(TreeScope_Descendants, &condition)?
-            .CurrentIsEnabled()
-            .map(|enabled| enabled.as_bool())
-    }
+    find_named_control(found.frame, name).map(|control| unsafe {
+        IsWindowEnabled(control).as_bool()
+    })
 }
 
 pub fn invoke_review_button_for_pid(pid: u32, name: &str) -> Result<()> {
     let found = locate(pid)?;
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        // Reuse locate's admission budget. Measured native action startup is
-        // 0.76-1.30 s, including public launch and owned shutdown.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let root = automation.ElementFromHandle(found.frame)?;
-            let condition =
-                automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))?;
-            match root.FindFirst(TreeScope_Descendants, &condition) {
-                Ok(button) => {
-                    if button.CurrentIsEnabled()?.as_bool() {
-                        return button
-                            .GetCurrentPatternAs::<
-                                windows::Win32::UI::Accessibility::IUIAutomationInvokePattern,
-                            >(windows::Win32::UI::Accessibility::UIA_InvokePatternId)?
-                            .Invoke()
-                            .map_err(|error| {
-                                windows::core::Error::new(
-                                    error.code(),
-                                    format!("native button {name:?} Invoke failed: {error}"),
-                                )
-                            });
-                    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(control) = find_named_control(found.frame, name) {
+            if unsafe { IsWindowEnabled(control).as_bool() } {
+                unsafe {
+                    SendMessageW(control, BM_CLICK, None, None);
                 }
-                Err(error) if error.code().is_ok() => {}
-                Err(error) => return Err(error),
+                return Ok(());
             }
-            if Instant::now() >= deadline {
-                return Err(windows::core::Error::new(
-                    HRESULT(0x80004005u32 as i32),
-                    format!("native review button {name:?} did not become available"),
-                ));
-            }
-            std::thread::yield_now();
         }
+        if Instant::now() >= deadline {
+            return Err(windows::core::Error::new(
+                HRESULT(0x80004005u32 as i32),
+                format!("native review button {name:?} did not become available"),
+            ));
+        }
+        std::thread::yield_now();
     }
 }
 
@@ -658,10 +801,6 @@ pub fn select_review_thread_for_pid(pid: u32, index: usize) -> Result<()> {
 fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
     let found = locate(pid)?;
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let input =
             windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), control)?;
         if class_of(input) != "Edit" {
@@ -670,10 +809,9 @@ fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
                 "owned native action input is not an EDIT control",
             ));
         }
-        let element = automation.ElementFromHandle(input)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(input).as_bool()
-            || !element.CurrentIsEnabled()?.as_bool()
+            || !IsWindowEnabled(input).as_bool()
         {
             if Instant::now() >= deadline {
                 return Err(windows::core::Error::new(
@@ -683,19 +821,12 @@ fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
             }
             std::thread::yield_now();
         }
-        let value = element
-            .GetCurrentPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationValuePattern>(
-                windows::Win32::UI::Accessibility::UIA_ValuePatternId,
-            )?;
-        value
-            .SetValue(&windows::core::BSTR::from(text))
-            .map_err(|error| {
-                windows::core::Error::new(
-                    error.code(),
-                    format!("native EDIT {control} SetValue({text:?}) failed: {error}"),
-                )
-            })?;
-        if value.CurrentValue()? != text {
+        let wide = text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
+        SetWindowTextW(input, windows::core::PCWSTR(wide.as_ptr()))?;
+        let mut actual = [0u16; 4096];
+        let size = GetWindowTextW(input, &mut actual);
+        let actual = String::from_utf16_lossy(&actual[..size.max(0) as usize]);
+        if actual != text {
             return Err(windows::core::Error::new(
                 HRESULT(0x80004005u32 as i32),
                 "owned native EDIT value differs from the requested input",
@@ -716,21 +847,19 @@ pub fn review_merge_preview_for_pid(pid: u32) -> Result<(String, bool)> {
 fn review_action_value_for_pid(pid: u32, control: i32) -> Result<(String, bool)> {
     let found = locate(pid)?;
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let input =
             windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), control)?;
-        let value = automation
-            .ElementFromHandle(input)?
-            .GetCurrentPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationValuePattern>(
-            windows::Win32::UI::Accessibility::UIA_ValuePatternId,
-        )?;
-        Ok((
-            value.CurrentValue()?.to_string(),
-            value.CurrentIsReadOnly()?.as_bool(),
-        ))
+        let mut text = [0u16; 4096];
+        let size = GetWindowTextW(input, &mut text);
+        let value = String::from_utf16_lossy(&text[..size.max(0) as usize]);
+        let readonly = SendMessageW(
+            input,
+            0x00B2,
+            None,
+            None,
+        )
+        .0 != 0;
+        Ok((value, readonly))
     }
 }
 
@@ -785,15 +914,10 @@ pub fn select_review_merge_target_for_pid(
 pub fn review_action_status_for_pid(pid: u32) -> Result<String> {
     let found = locate(pid)?;
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _apartment = Apartment;
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let status = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), 14)?;
-        automation
-            .ElementFromHandle(status)?
-            .CurrentName()
-            .map(|value| value.to_string())
+        let mut text = [0u16; 4096];
+        let size = GetWindowTextW(status, &mut text);
+        Ok(String::from_utf16_lossy(&text[..size.max(0) as usize]))
     }
 }
 
@@ -829,10 +953,10 @@ pub fn send_tree_selchanged(pid: u32, index: usize) -> Result<()> {
     Ok(())
 }
 
-/// Select `file_name` in the owned live tree, then read the pane document through UIA.
+/// Select `file_name` in the owned live tree, then read the pane document natively.
 pub fn select_file_and_document_text(pid: u32, file_name: &str) -> Result<String> {
     let found = locate(pid)?;
-    select_named_file(found.tree, file_name)?;
+    select_named_file(found.frame, found.tree, found.pane, file_name)?;
     unsafe {
         SendMessageW(found.frame, WM_NULL, None, None);
         SendMessageW(found.pane, WM_NULL, None, None);
@@ -863,5 +987,31 @@ pub fn select_file_and_document_text(pid: u32, file_name: &str) -> Result<String
             }));
         }
         std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_lookup_prefers_exact_pid() {
+        assert_eq!(
+            choose_frame_candidate(1234, 1234, true, true),
+            Some(FrameCandidate::ExactPid)
+        );
+    }
+
+    #[test]
+    fn frame_lookup_accepts_one_fallback_frame_when_pid_mismatch() {
+        assert_eq!(
+            choose_frame_candidate(1234, 5678, false, true),
+            Some(FrameCandidate::UniqueFallback)
+        );
+    }
+
+    #[test]
+    fn frame_lookup_rejects_ambiguous_fallback() {
+        assert_eq!(choose_frame_candidate(1234, 5678, false, false), None);
     }
 }

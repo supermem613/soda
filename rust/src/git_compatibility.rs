@@ -11,7 +11,6 @@ pub enum GitCompatibilityFamily {
     GuardAndLifecycleHooks,
     CredentialHelpers,
     SshAuthentication,
-    BrowserLaunch,
     EditorLaunch,
     ConfiguredTools,
     ExternalMergeTools,
@@ -34,7 +33,7 @@ pub struct GitCompatibilityEntry {
     pub evidence: &'static str,
 }
 
-static PHASE_18_GIT_COMPATIBILITY: [GitCompatibilityEntry; 17] = [
+static PHASE_18_GIT_COMPATIBILITY: [GitCompatibilityEntry; 16] = [
     GitCompatibilityEntry {
         family: GitCompatibilityFamily::CleanSmudgeFilters,
         disposition: GitCompatibilityDisposition::RejectBeforeMutation,
@@ -91,11 +90,6 @@ static PHASE_18_GIT_COMPATIBILITY: [GitCompatibilityEntry; 17] = [
         evidence: "explicit libgit2 SSH credentials",
     },
     GitCompatibilityEntry {
-        family: GitCompatibilityFamily::BrowserLaunch,
-        disposition: GitCompatibilityDisposition::ApprovedHostBoundary,
-        evidence: "opener OS boundary handles browser launch",
-    },
-    GitCompatibilityEntry {
         family: GitCompatibilityFamily::EditorLaunch,
         disposition: GitCompatibilityDisposition::RawGitBypass,
         evidence: "docs/GIT-COVERAGE.md sends configured editors to raw Git",
@@ -146,7 +140,6 @@ mod tests {
             GitCompatibilityFamily::GuardAndLifecycleHooks,
             GitCompatibilityFamily::CredentialHelpers,
             GitCompatibilityFamily::SshAuthentication,
-            GitCompatibilityFamily::BrowserLaunch,
             GitCompatibilityFamily::EditorLaunch,
             GitCompatibilityFamily::ConfiguredTools,
             GitCompatibilityFamily::ExternalMergeTools,
@@ -226,10 +219,6 @@ mod tests {
             (
                 GitCompatibilityFamily::SshAuthentication,
                 GitCompatibilityDisposition::Native,
-            ),
-            (
-                GitCompatibilityFamily::BrowserLaunch,
-                GitCompatibilityDisposition::ApprovedHostBoundary,
             ),
             (
                 GitCompatibilityFamily::EditorLaunch,

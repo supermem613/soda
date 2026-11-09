@@ -815,24 +815,8 @@ impl WorkspaceStore {
                         .get(&path)
                         .or_else(|| original_files.get(&path))
                         .and_then(Option::as_deref);
-                    let replacement = if target.file.action == "add"
-                        && options.shelved_archive.is_some()
-                    {
+                    let replacement = if target.file.action == "add" {
                         None
-                    } else if target.file.action == "add" {
-                        Some(
-                            original_files
-                                .get(&path)
-                                .and_then(Option::as_deref)
-                                .ok_or_else(|| MutationError::Filesystem {
-                                    path: path.clone(),
-                                    source: io::Error::new(
-                                        io::ErrorKind::NotFound,
-                                        "workspace file does not exist",
-                                    ),
-                                })?
-                                .to_vec(),
-                        )
                     } else if target.file.action == "edit"
                         && target.file.file_type == "text"
                         && planned_state
@@ -981,19 +965,8 @@ impl WorkspaceStore {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let unchanged_additions = if options.shelved_archive.is_none() {
-                    result_indices
-                        .iter()
-                        .filter(|(_, indices)| {
-                            indices
-                                .iter()
-                                .all(|index| results[*index].target.file.action == "add")
-                        })
-                        .map(|(path, _)| path.clone())
-                        .collect::<std::collections::BTreeSet<_>>()
-                } else {
-                    std::collections::BTreeSet::new()
-                };
+                let unchanged_additions =
+                    std::collections::BTreeSet::<std::path::PathBuf>::new();
                 let rollback_files = original_files
                     .iter()
                     .filter(|(path, _)| !unchanged_additions.contains(path))

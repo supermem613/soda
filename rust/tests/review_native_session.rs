@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use git2::{Repository, Signature};
 use serde_json::json;
@@ -84,6 +85,52 @@ fn live_repo_open(changelist: &str) -> (Fixture, String) {
 }
 
 #[test]
+fn plain_vdiff_launch_reports_native_window_not_browser_worker() {
+    let (fixture, _) = live_repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "-w"])
+        .current_dir(&fixture.0)
+        .output()
+        .expect("run sd vdiff -w");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse vdiff launch envelope");
+    let launch = envelope["data"][0]
+        .as_object()
+        .expect("native vdiff launch details");
+    assert_eq!(
+        launch.get("window").and_then(serde_json::Value::as_str),
+        Some("native")
+    );
+}
+
+#[test]
+fn vdiff_rejects_static_html_export_with_native_only_guidance() {
+    let (fixture, _) = live_repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
+        .args(["vdiff", "-o", "review.html"])
+        .current_dir(&fixture.0)
+        .output()
+        .expect("run static vdiff export request");
+
+    assert_eq!(output.status.code(), Some(1));
+    let response: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse static-export refusal");
+    let error = response["error"]
+        .as_str()
+        .expect("static-export refusal must include an error");
+    assert!(
+        error.contains("static HTML export has been removed"),
+        "{error}"
+    );
+    assert!(error.contains("Use sd diff for JSON capture"), "{error}");
+}
+
+#[test]
 fn live_working_tree_session_binds_inventory_and_rejects_stale_hydration() {
     let (fixture, _) = live_repo();
     let mut session =
@@ -146,6 +193,38 @@ fn live_working_tree_session_binds_inventory_and_rejects_stale_hydration() {
             .is_none(),
         "refresh must invalidate in-flight hydration"
     );
+    session.close().expect("dispose live session");
+}
+
+#[test]
+// This proves session refresh only; it does not exercise the viewer watcher, adoption, or paint.
+fn live_session_refresh_replaces_the_selected_current_source() {
+    let (fixture, _) = live_repo();
+    let mut session =
+        NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-tree session");
+    assert!(
+        session.select_file("tracked.txt", Some("default")),
+        "select the current working-tree source"
+    );
+
+    let initial_snapshot = session.snapshot();
+    let initial = session
+        .hydrate_selected(initial_snapshot.generation)
+        .expect("hydrate initial live source")
+        .expect("initial live source record");
+    assert_eq!(initial["newContent"], "after\n");
+
+    let refreshed_content = "refreshed-session-content\n";
+    fs::write(fixture.0.join("tracked.txt"), refreshed_content)
+        .expect("rewrite current-file source");
+    let refreshed_snapshot = session.refresh().expect("refresh live source session");
+    let refreshed = session
+        .hydrate_selected(refreshed_snapshot.generation)
+        .expect("hydrate refreshed live source")
+        .expect("refreshed live source record");
+
+    assert_eq!(refreshed["newContent"], refreshed_content);
+    assert_ne!(refreshed["newContent"], initial["newContent"]);
     session.close().expect("dispose live session");
 }
 

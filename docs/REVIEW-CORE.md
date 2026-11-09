@@ -1,8 +1,9 @@
-# Renderer-neutral review core
+# Historical renderer-neutral review core
 
-This document is the authoritative home of the naming story and of the
-shared-core review rules. Later work updates this section rather than creating
-a second account elsewhere.
+> This file records the former TypeScript and browser review architecture. Its
+> paths and browser-runtime contracts are not current. The native vdiff
+> implementation and validation are documented in
+> [`NATIVE-VDIFF.md`](./NATIVE-VDIFF.md).
 
 ## Renderer-neutral modules
 
