@@ -4036,6 +4036,57 @@ impl State {
         ))
     }
 
+    fn observe_successful_live_presentation(&self) -> windows::core::Result<()> {
+        if self.live.is_none() {
+            return Ok(());
+        }
+        let observation = {
+            let visible = self.visible.lock().map_err(|error| {
+                invalid_text(format!("native presented snapshot read failed: {error}"))
+            })?;
+            let key = (visible.generation, visible.presentation);
+            (key.0 != 0 && key.1 != 0 && self.reported_live_presentation.get() != Some(key))
+                .then_some((
+                    key,
+                    visible.text.len(),
+                    visible.split,
+                    visible.scroll_y,
+                    visible.range,
+                ))
+        };
+        let Some(((generation, presentation), document_chars, split, scroll_y, range)) =
+            observation
+        else {
+            return Ok(());
+        };
+        let active = self.live_active.borrow().clone();
+        let source = self.live_source_identity.borrow().clone();
+        let detail = format!(
+            " active={} source={source:?} bodyConfirmed={}",
+            live_identity_label(active.as_ref()),
+            self.live_confirmed_source_body(),
+        );
+        emit_live_observe(
+            &self.diagnostic,
+            LiveObserve {
+                stage: "presented",
+                hwnd: self.pane,
+                command_id: None,
+                generation,
+                presentation,
+                document_chars,
+                split,
+                scroll_y,
+                range,
+                dest_start: None,
+                detail: Some(&detail),
+            },
+        )?;
+        self.reported_live_presentation
+            .set(Some((generation, presentation)));
+        Ok(())
+    }
+
     fn draw_rows(&self) -> windows::core::Result<bool> {
         // SAFETY: UI-thread-only rendering uses owned UTF16 buffers, COM objects and a live pane HWND.
         unsafe {
@@ -4941,6 +4992,7 @@ impl State {
                     )
                 })?;
             }
+            self.observe_successful_live_presentation()?;
             if self.restore_viewport_anchor()? {
                 return self.draw_rows();
             }
