@@ -23,6 +23,7 @@ struct StreamsState {
 
 #[derive(Debug, Default, Deserialize)]
 struct StreamState {
+    tip: Option<String>,
     #[serde(rename = "baseSha")]
     base_sha: Option<String>,
     #[serde(rename = "attachedRef")]
@@ -179,12 +180,15 @@ fn stream_history(
     names
         .into_iter()
         .map(|name| {
+            let binding = state.streams.get(&name);
             let tip = if name == DEFAULT_STREAM {
                 default_tip
             } else {
-                optional_reference(repository, &format!("refs/sd/streams/{name}"))?
+                match binding.and_then(|stream| stream.tip.as_deref()) {
+                    Some(tip) => Some(parse_oid(&name, "tip", tip)?),
+                    None => optional_reference(repository, &format!("refs/sd/streams/{name}"))?,
+                }
             };
-            let binding = state.streams.get(&name);
             let base = if name == DEFAULT_STREAM {
                 let bound = match default.filter(|stream| stream.remote_branch.is_some()) {
                     Some(stream) => match tracking_tip(repository, stream)? {

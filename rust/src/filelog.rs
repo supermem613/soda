@@ -227,6 +227,11 @@ pub(crate) fn author_date(author: &GitSignature) -> Option<String> {
     let offset = i64::from(author.offset_minutes);
     let sign = if offset < 0 { '-' } else { '+' };
     let offset = offset.abs();
+    if offset == 0 {
+        return Some(format!(
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z"
+        ));
+    }
     Some(format!(
         "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{sign}{:02}:{:02}",
         offset / 60,

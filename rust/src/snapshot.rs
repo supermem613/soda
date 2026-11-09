@@ -456,12 +456,13 @@ fn snapshot_pending_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io:
                     "pending workspacePath must be a string",
                 )
             })?;
-            if Path::new(path).is_relative() {
-                // TypeScript expands this spelling before checking undo state hashes.
-                // Keep the captured payload and its hash consistent with that reader.
-                let absolute = repo_root.join(path).components().collect::<PathBuf>();
-                file["workspacePath"] = Value::String(absolute.to_string_lossy().into_owned());
-                changed = true;
+            let declared = Path::new(path);
+            if declared.is_absolute() {
+                if let Ok(relative) = declared.strip_prefix(repo_root) {
+                    file["workspacePath"] =
+                        Value::String(relative.to_string_lossy().replace('\\', "/"));
+                    changed = true;
+                }
             }
         }
     }

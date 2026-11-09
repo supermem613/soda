@@ -348,7 +348,7 @@ fn preflight_file(
     };
 
     if matches!(file.action, DpkAction::Delete) {
-        if current.is_some() && head_bytes.as_deref() != current.as_deref() {
+        if !options.force && current.is_some() && head_bytes.as_deref() != current.as_deref() {
             return Err(local_wip_refusal(&path));
         }
         return Ok(PlannedFile {
@@ -379,7 +379,10 @@ fn preflight_file(
     })?;
     // Changed facets contain worktree bytes. Only original facets are canonical.
     let changed = changed_payload.to_vec();
-    if current.as_deref() != head_bytes.as_deref() && current.as_deref() != Some(&changed) {
+    if !options.force
+        && current.as_deref() != head_bytes.as_deref()
+        && current.as_deref() != Some(&changed)
+    {
         return Err(local_wip_refusal(&path));
     }
     let original = match file.action {

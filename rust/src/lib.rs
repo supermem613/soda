@@ -7417,9 +7417,35 @@ mod tests {
             })
         );
         assert_invalid(&render_at(root, ["filelog"]), "filelog");
-        assert_invalid(
+        let multiple = assert_success(
             &render_at(root, ["filelog", "src/history.txt", "extra"]),
             "filelog",
+        );
+        assert_eq!(
+            multiple["data"],
+            json!({
+                "files": [
+                    {
+                        "path": "src/history.txt",
+                        "revisions": [
+                            {
+                                "cl": second.to_string(),
+                                "date": "2023-11-14T22:23:20.000Z",
+                                "description": "update history file",
+                            },
+                            {
+                                "cl": first.to_string(),
+                                "date": "2023-11-14T22:13:20.000Z",
+                                "description": "add history file",
+                            },
+                        ],
+                    },
+                    {
+                        "path": "extra",
+                        "revisions": [],
+                    },
+                ],
+            })
         );
     }
 
@@ -7825,8 +7851,8 @@ mod tests {
         assert!(body.contains("workspace command test"));
         assert!(body.contains("src/main.rs"));
         assert!(!root.join(".sd").exists());
-        let unknown = assert_success(&render_at(root, ["describe", "deadbeef"]), "describe");
-        assert!(unknown["data"][0]["error"]
+        let unknown = assert_failed(&render_at(root, ["describe", "deadbeef"]), "describe");
+        assert!(unknown["error"]
             .as_str()
             .required("describe unknown error")
             .contains("unknown changelist"));
@@ -13630,20 +13656,17 @@ mod tests {
         write_archive(&drift_root.join("delete.dpk"), &delete_manifest())
             .required("write DPK drift archive");
         fs::write(drift_root.join("src/main.rs"), b"drifted bytes\n").required("write DPK drift");
-        assert_success(
+        let drifted = assert_failed(
             &render_at(drift_root, ["apply", "delete.dpk", "-c", "target"]),
             "apply",
         );
-        assert!(!drift_root.join("src/main.rs").exists());
-        let drift_pending = cli_workspace(drift_root, "verify")
-            .required("open DPK drift workspace")
-            .store
-            .read("verify")
-            .required("read DPK drift pending");
-        assert_eq!(drift_pending.changelists["target"].files.len(), 1);
+        assert!(drifted["error"]
+            .as_str()
+            .required("read DPK drift refusal")
+            .contains("already opened"));
         assert_eq!(
-            drift_pending.changelists["target"].files[0].action,
-            "delete"
+            fs::read(drift_root.join("src/main.rs")).required("read DPK drift bytes"),
+            b"drifted bytes\n"
         );
 
         let rollback_repository = TestRepository::new();
