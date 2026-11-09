@@ -2927,6 +2927,15 @@ fn reconcile_auto_discovered_submit_files(
     state: &mut PendingState,
     timestamp: &str,
 ) -> Result<(), CliCommandError> {
+    reconcile_auto_discovered_submit_files_forced(context, state, timestamp, &BTreeSet::new())
+}
+
+fn reconcile_auto_discovered_submit_files_forced(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
+    timestamp: &str,
+    forced_paths: &BTreeSet<String>,
+) -> Result<(), CliCommandError> {
     let repository = Repository::open(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
     let mut options = StatusOptions::new();
@@ -2946,7 +2955,24 @@ fn reconcile_auto_discovered_submit_files(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
-        let status = entry.status();
+        let status = if forced_paths.contains(&normalized_path) {
+            let mut forced = entry.status();
+            if !forced.intersects(
+                Status::WT_MODIFIED
+                    | Status::WT_NEW
+                    | Status::WT_DELETED
+                    | Status::WT_RENAMED
+                    | Status::WT_TYPECHANGE,
+            ) {
+                forced.insert(Status::WT_MODIFIED);
+            }
+            forced
+        } else {
+            context
+                .repository
+                .normalize_worktree_status(Path::new(&workspace_path), entry.status())
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        };
         if !status.intersects(
             Status::WT_NEW
                 | Status::WT_MODIFIED
@@ -3059,10 +3085,19 @@ pub(crate) fn reconcile_auto_discovered_files_with_lock(
     context: &WorkspaceContext,
     timestamp: &str,
 ) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
+    reconcile_auto_discovered_files_with_forced_lock(context, timestamp, &BTreeSet::new())
+}
+
+pub(crate) fn reconcile_auto_discovered_files_with_forced_lock(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    forced_paths: &BTreeSet<String>,
+) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
     context.store.with_pending_lock(timestamp, |state| {
-        reconcile_auto_discovered_submit_files(context, state, timestamp).map_err(|error| {
-            crate::workspace_store::WorkspaceStoreError::Reconcile(error.message())
-        })
+        reconcile_auto_discovered_submit_files_forced(context, state, timestamp, forced_paths)
+            .map_err(|error| {
+                crate::workspace_store::WorkspaceStoreError::Reconcile(error.message())
+            })
     })
 }
 

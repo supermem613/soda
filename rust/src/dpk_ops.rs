@@ -435,6 +435,14 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     })?;
     let timestamp = timestamp_now()?;
     let context = workspace_context(repo_root, &timestamp)?;
+    let forced_staged_paths = context
+        .repository
+        .staged_index_issues()
+        .map_err(|error| DpkOpsError::Failed(error.to_string()))?
+        .into_iter()
+        .filter(|(_, issue)| *issue != "conflicted")
+        .map(|(path, _)| normalize_workspace_path(&path))
+        .collect::<BTreeSet<_>>();
     if !options.dry_run {
         let staged_paths = context
             .repository
@@ -446,8 +454,12 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
                 .unstage_index_paths(&staged_paths)
                 .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
         }
-        crate::reconcile_auto_discovered_files_with_lock(&context, &timestamp)
-            .map_err(store_failed)?;
+        crate::reconcile_auto_discovered_files_with_forced_lock(
+            &context,
+            &timestamp,
+            &forced_staged_paths,
+        )
+        .map_err(store_failed)?;
     }
     let pending = context
         .store
