@@ -1,5 +1,5 @@
 //! Private test-client reservation for the shared active desktop, not a viewer lock.
-//! UIA queries do not acquire it. Never transfer ownership to a viewer thread
+//! native queries do not acquire it. Never transfer ownership to a viewer thread
 //! or hold it while waiting for an isolated test process to exit.
 
 use std::marker::PhantomData;

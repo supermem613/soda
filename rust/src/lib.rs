@@ -47,7 +47,6 @@ pub mod review_command;
 pub mod review_conflict_chunks;
 pub mod review_display;
 pub mod review_file_navigation;
-pub mod review_html;
 pub mod review_hunks;
 pub mod review_live_watch;
 pub mod review_mcp;
@@ -61,8 +60,8 @@ pub mod review_source;
 pub mod review_tdiff;
 pub mod review_tdiff_interactive;
 pub mod review_vdiff;
-pub mod review_vdiff_worker;
-pub mod review_worker_process;
+#[cfg(windows)]
+pub use review_vdiff::run_native_vdiff_worker;
 pub mod schema;
 pub mod shelf;
 pub mod shelf_manifest;
