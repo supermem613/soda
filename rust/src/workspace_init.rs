@@ -590,32 +590,6 @@ pub fn cli_workspace_with_transaction_barrier(
     Ok(context)
 }
 
-pub(crate) fn index_recovery_pending(
-    repository: &GitRepository,
-) -> Result<bool, WorkspaceInitError> {
-    let paths = paths_for_repository(repository)?;
-    let worktree = worktree_name(repository)?;
-    let history = paths.journal_undo_history_path();
-    for path in [
-        paths.merge_transaction_path(&worktree),
-        paths.unsubmit_transaction_path(&worktree),
-        paths.carry_journal_path(&worktree),
-        history_restore_journal_path(&history),
-        redo_retention_journal_path(&history),
-    ] {
-        if path.try_exists().map_err(|source| {
-            WorkspaceInitError::Filesystem(FilesystemError {
-                operation: "inspect index recovery state at".to_owned(),
-                path,
-                source,
-            })
-        })? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 pub fn transaction_barrier(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,

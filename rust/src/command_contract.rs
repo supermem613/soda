@@ -162,42 +162,6 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     Ok(())
 }
 
-pub(crate) fn has_flag(args: &[String], flag: &str) -> Result<bool, String> {
-    let catalog = CATALOG
-        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let contract = catalog
-        .commands
-        .iter()
-        .filter(|candidate| {
-            candidate.path.len() <= args.len()
-                && candidate
-                    .path
-                    .iter()
-                    .zip(args)
-                    .all(|(expected, actual)| expected == actual)
-        })
-        .max_by_key(|candidate| candidate.path.len());
-    let Some(contract) = contract else {
-        return Ok(false);
-    };
-    let value_flags = option_value_flags(&contract.help);
-    let mut arguments = args[contract.path.len()..].iter();
-    while let Some(argument) = arguments.next() {
-        if argument == "--" {
-            break;
-        }
-        if argument == flag {
-            return Ok(true);
-        }
-        if value_flags.contains(&argument.as_str()) {
-            arguments.next();
-        }
-    }
-    Ok(false)
-}
-
 fn option_value_flags(help: &str) -> Vec<&str> {
     help.lines()
         .map(str::trim)
