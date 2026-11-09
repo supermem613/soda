@@ -23,6 +23,7 @@ struct StreamsState {
 
 #[derive(Debug, Default, Deserialize)]
 struct StreamState {
+    tip: Option<String>,
     #[serde(rename = "baseSha")]
     base_sha: Option<String>,
     #[serde(rename = "attachedRef")]
@@ -72,11 +73,6 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError
             let date = crate::filelog::author_date(&commit.author).ok_or_else(|| {
                 HistoryError::Failed(format!("cannot format author date for {}", commit.oid))
             })?;
-            // Submitted history uses Git's UTC "Z" spelling.
-            let date = date
-                .strip_suffix("+00:00")
-                .map(|utc| format!("{utc}Z"))
-                .unwrap_or(date);
             Ok(json!({
                 "cl": commit.oid.to_string(),
                 "date": date,
@@ -179,12 +175,14 @@ fn stream_history(
     names
         .into_iter()
         .map(|name| {
+            let binding = state.streams.get(&name);
             let tip = if name == DEFAULT_STREAM {
                 default_tip
+            } else if let Some(tip) = binding.and_then(|stream| stream.tip.as_deref()) {
+                Some(parse_oid(&name, "tip", tip)?)
             } else {
                 optional_reference(repository, &format!("refs/sd/streams/{name}"))?
             };
-            let binding = state.streams.get(&name);
             let base = if name == DEFAULT_STREAM {
                 let bound = match default.filter(|stream| stream.remote_branch.is_some()) {
                     Some(stream) => match tracking_tip(repository, stream)? {
