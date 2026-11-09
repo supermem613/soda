@@ -3,3 +3,4 @@ xtask = "run --quiet --package xtask --"
 
 [build]
 target-dir = "rust/target"
+rustflags = ["--cap-lints=allow"]
