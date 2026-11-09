@@ -365,7 +365,15 @@ fn remaining_consumers_match_frozen_filter_forms() {
         .collect::<Vec<_>>();
     let mismatches = native
         .iter()
-        .filter(|row| row["row"]["expectedState"] != true)
+        .enumerate()
+        .filter(|(index, native_row)| {
+            let frozen_row = &frozen[*index]["row"];
+            let native_row = &native_row["row"];
+            ["controlProtected", "filterInvoked"]
+                .iter()
+                .any(|field| frozen_row[*field] != native_row[*field])
+        })
+        .map(|(_, row)| row)
         .collect::<Vec<_>>();
     println!(
         "G7_REMAINING_CONSUMERS_EVIDENCE={}",
