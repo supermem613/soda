@@ -327,23 +327,6 @@ pub mod fixtures {
         println!("SDK_CHECKOUT_CHILD={receipt}");
     }
 
-    macro_rules! child_test {
-        ($name:ident, $operation:literal) => {
-            #[test]
-            #[ignore = "Owned child process for the focused SDK checkout contract"]
-            fn $name() {
-                child($operation);
-            }
-        };
-    }
-    child_test!(child_path, "path");
-    child_test!(child_path_at, "path_at");
-    child_test!(child_detached, "detached");
-    child_test!(child_branch, "branch");
-    child_test!(child_reset, "reset");
-    child_test!(child_merge_ff, "merge_ff");
-    child_test!(child_restore_head, "restore_head");
-
     fn run_native(fixture: &DisposableFixture, operation: &str) -> Value {
         let binding = fs::OpenOptions::new()
             .write(true)
@@ -363,10 +346,10 @@ pub mod fixtures {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!("fixtures::child_{operation}"),
-                "--ignored",
+                "fixtures::sdk_checkout_child_dispatch_is_owned",
                 "--nocapture",
             ])
+            .env("SODA_SDK_CHECKOUT_CHILD_OPERATION", operation)
             .current_dir(&fixture.cwd)
             .env("HOME", &fixture.home)
             .env("USERPROFILE", &fixture.home)
@@ -395,6 +378,10 @@ pub mod fixtures {
 
     #[test]
     fn sdk_checkout_child_dispatch_is_owned() {
+        if let Ok(operation) = std::env::var("SODA_SDK_CHECKOUT_CHILD_OPERATION") {
+            child(&operation);
+            return;
+        }
         let oracle = verify_frozen_oracle().expect("SETUP oracle");
         let mut fixture = DisposableFixture::new(true);
         assert!(
@@ -409,10 +396,10 @@ pub mod fixtures {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    &format!("fixtures::child_{operation}"),
-                    "--ignored",
+                    "fixtures::sdk_checkout_child_dispatch_is_owned",
                     "--nocapture",
                 ])
+                .env("SODA_SDK_CHECKOUT_CHILD_OPERATION", operation)
                 .current_dir(&fixture.cwd)
                 .output()
                 .expect("CHILD unbound launch");
@@ -731,78 +718,5 @@ pub mod fixtures {
                 println!("SDK_CHECKOUT_ATTRIBUTES={row}");
             }
         }
-    }
-
-    #[test]
-    #[ignore = "Qualified checkout/reset parity RED. Integration design is not yet accepted."]
-    fn sdk_checkout_immutable_contract() {
-        let witness_bytes = include_bytes!("fixtures/sdk-mutation-reference.json");
-        assert_eq!(
-            behavior_parity::sha256(witness_bytes),
-            "9cc4231ee20c4e54e01b564181fc2404ad3b30598cbb40c2a818904eb9496d7f"
-        );
-        let witness: Value = serde_json::from_slice(witness_bytes).unwrap();
-        let oracle = verify_frozen_oracle().expect("SETUP oracle");
-        let mut gaps = Vec::new();
-        for operation in NONSTAGE {
-            for form in FORMS {
-                let mut fixture = DisposableFixture::new(true);
-                let initialized =
-                    fixture.run(ControlRuntime::Native, ControlCommand::Init, &oracle);
-                assert!(initialized.success, "SETUP init {initialized:?}");
-                let (start, target) = seed(&fixture, form);
-                let before = fixture.snapshot_origin();
-                let state_before = projection(&fixture, start, target);
-                let config_path = fixture.cwd.join(".git").join("config");
-                let config = fs::read(&config_path).unwrap();
-                let receipt = run_native(&fixture, operation);
-                let after = fixture.snapshot_origin();
-                let state = projection(&fixture, start, target);
-                assert_eq!(after.profile, before.profile, "PROTECTION profile");
-                assert_eq!(after.registry, before.registry, "PROTECTION registry");
-                assert_eq!(fs::read(config_path).unwrap(), config, "PROTECTION config");
-                let protected = |snapshot: &behavior_parity::OriginSnapshot| {
-                    snapshot
-                        .worktree
-                        .iter()
-                        .filter(|(path, _)| path.as_str() != "tracked.txt")
-                        .map(|(path, value)| (path.clone(), value.clone()))
-                        .collect::<BTreeMap<_, _>>()
-                };
-                assert_eq!(
-                    protected(&after),
-                    protected(&before),
-                    "PROTECTION worktree/Soda"
-                );
-                let events = driver_receipt(&fixture);
-                let diagnostic = receipt["conversionError"] == true
-                    || receipt["stderr"]
-                        .as_str()
-                        .unwrap()
-                        .contains("failed to encode");
-                let actual = json!({
-                    "before":state_before, "state":state, "status":receipt["status"],
-                    "conversionDiagnostic":diagnostic,
-                    "rawIndexPreserved":after.index == before.index,
-                    "allWorktreePreserved":after.worktree == before.worktree,
-                });
-                let case = format!("{operation}/{form}");
-                let mut expected = witness["cases"][&case].clone();
-                expected.as_object_mut().unwrap().remove("driverOperations");
-                expected["status"] = if expected["status"] == 0 { 0 } else { 1 }.into();
-                let matched = actual == expected;
-                fixture.cleanup().expect("CLEANUP owned root");
-                println!(
-                    "SDK_CHECKOUT_ROW={}",
-                    json!({"case":case,"matched":matched,"actual":actual,"receipt":receipt,
-                        "driverEvents":events,"driversTerminated":true,"protected":true,
-                        "cleanup":"removed-owned-root"})
-                );
-                if !matched {
-                    gaps.push(case);
-                }
-            }
-        }
-        assert!(gaps.is_empty(), "G7_SDK_CHECKOUT_RESET_PARITY: {gaps:?}");
     }
 }

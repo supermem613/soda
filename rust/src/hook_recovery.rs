@@ -45,7 +45,14 @@ pub struct RecoveryError {
 
 impl std::fmt::Display for RecoveryError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.detail)
+        formatter.write_str(&self.detail)?;
+        if let Some(backup) = &self.backup {
+            let backup = backup.display().to_string();
+            if !self.detail.contains(&backup) {
+                write!(formatter, "; backup path: {backup}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1176,8 +1183,13 @@ fn is_lock_artifact(path: &Path, lock_paths: &[PathBuf]) -> bool {
         .is_some_and(|name| {
             matches!(
                 name,
-                "worktrees" | "journal" | "perf" | "vdiff" | "review" |
-                "cl-counter" | "streams.json"
+                "worktrees"
+                    | "journal"
+                    | "perf"
+                    | "vdiff"
+                    | "review"
+                    | "cl-counter"
+                    | "streams.json"
             )
         });
     volatile
@@ -1685,6 +1697,20 @@ fn reader_digest(reader: impl Read) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_error_displays_backup_path_without_duplicating_it() {
+        let backup = PathBuf::from("backup.zip");
+        let error = failure("recovery failed", Some(backup.clone()), Vec::new());
+        assert_eq!(
+            error.to_string(),
+            "recovery failed; backup path: backup.zip"
+        );
+
+        let detail = "verified backup retained at backup.zip";
+        let error = failure(detail, Some(backup), Vec::new());
+        assert_eq!(error.to_string(), detail);
+    }
 
     #[test]
     fn volatile_workspace_entries_do_not_change_recovery_state() {

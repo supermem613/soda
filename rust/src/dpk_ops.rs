@@ -435,10 +435,21 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     })?;
     let timestamp = timestamp_now()?;
     let context = workspace_context(repo_root, &timestamp)?;
-    let pending = context
+    let mut pending = context
         .store
         .read(timestamp.clone())
         .map_err(store_failed)?;
+    crate::reconcile_auto_discovered_files(&context, &mut pending, &timestamp).map_err(
+        |error| {
+            DpkOpsError::Failed(match error {
+                crate::CliCommandError::Invalid(message)
+                | crate::CliCommandError::Failed(message) => message,
+                crate::CliCommandError::FailedWithHint { error, hint } => {
+                    format!("{error} {hint}")
+                }
+            })
+        },
+    )?;
     let target_cl = select_apply_changelist(&pending, options.changelist.as_deref(), &context)?;
     let plan = preflight_apply(&context, &pending, &archive, options.force)?;
 

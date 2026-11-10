@@ -181,7 +181,10 @@ fn stream_history(
             } else if let Some(tip) = binding.and_then(|stream| stream.tip.as_deref()) {
                 Some(parse_oid(&name, "tip", tip)?)
             } else {
-                optional_reference(repository, &format!("refs/sd/streams/{name}"))?
+                match binding.and_then(|stream| stream.tip.as_deref()) {
+                    Some(tip) => Some(parse_oid(&name, "tip", tip)?),
+                    None => optional_reference(repository, &format!("refs/sd/streams/{name}"))?,
+                }
             };
             let base = if name == DEFAULT_STREAM {
                 let bound = match default.filter(|stream| stream.remote_branch.is_some()) {

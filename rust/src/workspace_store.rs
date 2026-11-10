@@ -582,6 +582,26 @@ impl WorkspaceStore {
         )
     }
 
+    pub(crate) fn revert_shelved_files(
+        &self,
+        repo_root: &Path,
+        changelist: &str,
+        archive: &ShelfArchive,
+        timestamp: &str,
+    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
+        self.revert_opened_files_with_options(
+            repo_root,
+            &[],
+            Some(changelist),
+            PendingRevertOptions {
+                all: true,
+                shelved_archive: Some(archive),
+            },
+            timestamp,
+            sidecar::write_pending,
+        )
+    }
+
     pub(crate) fn revert_opened_files_with_pending_writer<F>(
         &self,
         repo_root: &Path,
@@ -604,27 +624,6 @@ impl WorkspaceStore {
             },
             timestamp,
             write_pending,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn clear_shelved_files(
-        &self,
-        repo_root: &Path,
-        changelist: &str,
-        archive: &ShelfArchive,
-        timestamp: &str,
-    ) -> Result<Vec<workspace_ops::RevertResult>, WorkspaceStoreError> {
-        self.revert_opened_files_with_options(
-            repo_root,
-            &[],
-            Some(changelist),
-            PendingRevertOptions {
-                all: true,
-                shelved_archive: Some(archive),
-            },
-            timestamp,
-            sidecar::write_pending,
         )
     }
 
@@ -654,11 +653,11 @@ impl WorkspaceStore {
                     workspace_ops::select_revert_targets(&state, paths, changelist, options.all)
                         .map_err(MutationError::Workspace)?;
                 let mut archived_records =
-                    std::collections::BTreeMap::<&str, &ShelfFileRecord>::new();
+                    std::collections::BTreeMap::<String, &ShelfFileRecord>::new();
                 if let Some(archive) = options.shelved_archive {
                     for record in &archive.files {
                         if archived_records
-                            .insert(record.depot_path.as_str(), record)
+                            .insert(normalize_workspace_path(&record.depot_path), record)
                             .is_some()
                         {
                             return Err(MutationError::Reconcile(format!(
@@ -691,7 +690,7 @@ impl WorkspaceStore {
                 for target in &targets {
                     let archived_record = if options.shelved_archive.is_some() {
                         let record = archived_records
-                            .get(target.file.depot_path.as_str())
+                            .get(&normalize_workspace_path(&target.file.depot_path))
                             .copied()
                             .ok_or_else(|| {
                                 MutationError::Reconcile(format!(
@@ -816,7 +815,11 @@ impl WorkspaceStore {
                         .or_else(|| original_files.get(&path))
                         .and_then(Option::as_deref);
                     let replacement = if target.file.action == "add" {
-                        None
+                        if options.shelved_archive.is_some() {
+                            None
+                        } else {
+                            current.map(<[u8]>::to_vec)
+                        }
                     } else if target.file.action == "edit"
                         && target.file.file_type == "text"
                         && planned_state
@@ -903,16 +906,15 @@ impl WorkspaceStore {
                                 "could not restore tracked edit without a repository.".to_owned(),
                             )
                         })?;
-                        Some(
-                            repository
-                                .read_blob_worktree_form(revision, &repository_path)
-                                .map_err(|error| {
-                                    MutationError::Git(format!(
-                                        "could not restore {} from recorded revision {}: {error}",
-                                        target.file.workspace_path, target.file.have_rev
-                                    ))
-                                })?,
-                        )
+                        let replacement = repository
+                            .read_blob_worktree_form(revision, &repository_path)
+                            .map_err(|error| {
+                                MutationError::Git(format!(
+                                    "could not restore {} from recorded revision {}: {error}",
+                                    target.file.workspace_path, target.file.have_rev
+                                ))
+                            })?;
+                        Some(replacement)
                     } else {
                         return Err(MutationError::Git(format!(
                             "cannot revert unsupported action '{}' for {}.",
@@ -965,8 +967,7 @@ impl WorkspaceStore {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let unchanged_additions =
-                    std::collections::BTreeSet::<std::path::PathBuf>::new();
+                let unchanged_additions = std::collections::BTreeSet::<std::path::PathBuf>::new();
                 let rollback_files = original_files
                     .iter()
                     .filter(|(path, _)| !unchanged_additions.contains(path))
@@ -1875,7 +1876,17 @@ mod tests {
         let pending_before =
             fs::read(store.pending_path()).required("read pending before changed cleanup");
 
-        let error = match store.clear_shelved_files(&repo_root, "shelf", &archive, "cleanup") {
+        let error = match store.revert_opened_files_with_options(
+            &repo_root,
+            &[],
+            Some("shelf"),
+            PendingRevertOptions {
+                all: true,
+                shelved_archive: Some(&archive),
+            },
+            "cleanup",
+            sidecar::write_pending,
+        ) {
             Ok(_) => panic!("changed addition should not be cleared"),
             Err(error) => error,
         };

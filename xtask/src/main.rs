@@ -66,8 +66,11 @@ fn help() {
     );
 }
 
-fn ci_commands() -> Vec<Vec<&'static str>> {
-    vec![
+fn ci_commands() -> Vec<Vec<String>> {
+    let threads = std::thread::available_parallelism()
+        .map(|cpus| (cpus.get() / 2).max(1))
+        .unwrap_or(1);
+    let mut commands: Vec<Vec<String>> = vec![
         vec!["fmt", "--all", "--", "--check"],
         vec![
             "clippy",
@@ -78,7 +81,7 @@ fn ci_commands() -> Vec<Vec<&'static str>> {
             "-D",
             "warnings",
         ],
-        vec!["test", "--workspace"],
+        vec!["test", "--workspace", "--no-fail-fast"],
         vec![
             "run",
             "--quiet",
@@ -91,6 +94,15 @@ fn ci_commands() -> Vec<Vec<&'static str>> {
             "rust/src",
         ],
     ]
+    .into_iter()
+    .map(|args| args.into_iter().map(str::to_owned).collect())
+    .collect();
+    commands[2].extend([
+        "--".to_owned(),
+        "--test-threads".to_owned(),
+        threads.to_string(),
+    ]);
+    commands
 }
 
 fn ci(root: &Path) -> Result<i32> {
@@ -114,8 +126,22 @@ mod tests {
     #[test]
     fn ci_covers_workspace_and_native_semantic_baseline() {
         let commands = super::ci_commands();
+        let cpus = std::thread::available_parallelism()
+            .expect("available CPU count")
+            .get();
+        let threads = (cpus / 2).max(1).to_string();
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
-        assert_eq!(commands[2], ["test", "--workspace"]);
+        assert_eq!(
+            commands[2],
+            [
+                "test",
+                "--workspace",
+                "--no-fail-fast",
+                "--",
+                "--test-threads",
+                &threads,
+            ]
+        );
         assert_eq!(
             commands[3],
             [

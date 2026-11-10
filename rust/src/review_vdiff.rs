@@ -92,9 +92,7 @@ fn native_captured_files(records: &[serde_json::Value]) -> Vec<TextFile> {
 }
 
 #[cfg(windows)]
-fn native_live_files(
-    session: &mut NativeReviewSession,
-) -> Result<NativeLiveInventory, String> {
+fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInventory, String> {
     let snapshot = session.snapshot();
     let original = snapshot.selected.clone();
     let mut files = Vec::with_capacity(snapshot.files.len());
@@ -144,7 +142,7 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
     let snapshot = session.snapshot();
     let (files, selected, file_identities) = native_live_files(session)?;
     let active_file_identity = snapshot.selected.clone();
-    let viewer = ViewerAdopt {
+    let mut viewer = ViewerAdopt {
         generation: snapshot.generation.max(1),
         loading: false,
         error: None,
@@ -155,6 +153,10 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
         active_file_identity: active_file_identity.clone(),
         file_identities: file_identities.clone(),
     };
+    if let Some((command_id, line)) = session.pending_visible_navigation() {
+        viewer.navigation_command_id = Some(command_id.clone());
+        viewer.destination_line = *line;
+    }
     Ok(SourceViewerAdopt {
         actions_enabled: session.supports_actions(),
         navigation_row: session.pending_navigation_row(),
@@ -177,11 +179,25 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
 fn spawn_native_source_runtime(
     mut session: NativeReviewSession,
     pending: Arc<Mutex<VecDeque<SourceViewerAdopt>>>,
-) -> (
-    mpsc::Sender<SourceLiveCommand>,
-    std::thread::JoinHandle<Result<(), String>>,
-) {
+) -> Result<
+    (
+        mpsc::Sender<SourceLiveCommand>,
+        std::thread::JoinHandle<Result<(), String>>,
+    ),
+    String,
+> {
     let (sender, receiver) = mpsc::channel::<SourceLiveCommand>();
+    let control_sender = sender.clone();
+    let control = crate::review_native_control::NativeReviewControl::start(move |request| {
+        let (reply, response) = mpsc::channel();
+        control_sender
+            .send(SourceLiveCommand::AgentRequest { request, reply })
+            .map_err(|error| error.to_string())?;
+        response.recv().map_err(|error| error.to_string())?
+    })?;
+    session
+        .set_control_url(control.url.clone())
+        .map_err(|error| error.to_string())?;
     let watch_root = session
         .repo_root()
         .or_else(|| session.workspace_dir())
@@ -312,19 +328,46 @@ fn spawn_native_source_runtime(
                         );
                     }
                     SourceLiveCommand::AgentRequest { request, reply } => {
-                        let response = session.agent_request(request).map_err(|error| error.to_string());
+                        let response = session
+                            .agent_request(request)
+                            .map_err(|error| error.to_string())
+                            .and_then(|response| {
+                                if session
+                                    .apply_pending_navigation()
+                                    .map_err(|error| error.to_string())?
+                                    .is_some()
+                                {
+                                    let adopt = native_source_adopt(&mut session)?;
+                                    pending
+                                        .lock()
+                                        .map_err(|error| {
+                                            format!("cannot lock native adopt queue: {error}")
+                                        })?
+                                        .push_back(adopt);
+                                }
+                                Ok(response)
+                            });
                         let _ = reply.send(response);
                     }
                     SourceLiveCommand::ReviewContext { owner, action, reply } => {
+                        let mutation = matches!(
+                            action,
+                            soda_ui_contract::NativeContextAction::PostNote { .. }
+                                | soda_ui_contract::NativeContextAction::Reply { .. }
+                        );
+                        let composer =
+                            !matches!(action, soda_ui_contract::NativeContextAction::Blame { .. });
                         let result = session
-                            .review_context(&owner.old_content, &owner.new_content, action)
-                            .map_err(|error| error.to_string());
+                            .review_context(&owner.old_content, &owner.new_content, action);
+                        let applied = mutation
+                            && (result.is_ok()
+                                || result.as_ref().is_err_and(|error| error.mutation_applied()));
                         let _ = reply.send(soda_windows_ui::NativeContextReply {
                             owner,
-                            result,
-                            mutation: false,
-                            applied: false,
-                            composer: false,
+                            result: result.map_err(|error| error.to_string()),
+                            mutation,
+                            applied,
+                            composer,
                         });
                     }
                     SourceLiveCommand::FileAction { owner, context, action, reply } => {
@@ -359,10 +402,13 @@ fn spawn_native_source_runtime(
                     }
                 }
             }
+            // Release queued replies before the control ingress joins.
+            drop(receiver);
+            drop(control);
             Ok(())
         })
-        .expect("spawn native vdiff runtime");
-    (sender, worker)
+        .map_err(|error| format!("cannot spawn native vdiff runtime: {error}"))?;
+    Ok((sender, worker))
 }
 
 #[cfg(windows)]
@@ -415,6 +461,10 @@ fn wait_for_native_ready(
                 let mut result = ready;
                 if let Some(details) = result.get_mut(0).and_then(Value::as_object_mut) {
                     details.insert("viewerPid".to_owned(), serde_json::json!(child.id()));
+                    details.insert(
+                        "logPath".to_owned(),
+                        serde_json::json!(log_path.to_string_lossy()),
+                    );
                 }
                 return Ok(result);
             }
@@ -474,7 +524,9 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
         .map_err(|error| format!("cannot start native vdiff: {error}"))?;
     let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
     let _ = fs::remove_file(&ready_path);
-    let _ = fs::remove_file(&log_path);
+    if ready.is_err() {
+        let _ = fs::remove_file(&log_path);
+    }
     ready
 }
 
@@ -522,7 +574,9 @@ fn spawn_native_captured_worker(
     let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
     let _ = fs::remove_file(&ready_path);
     let _ = fs::remove_file(&capture_path);
-    let _ = fs::remove_file(&log_path);
+    if ready.is_err() {
+        let _ = fs::remove_file(&log_path);
+    }
     ready
 }
 
@@ -582,7 +636,8 @@ pub fn run_native_vdiff_worker(
     let files = initial.adopt.files.clone();
     let snapshot = session.snapshot();
     let pending = Arc::new(Mutex::new(VecDeque::from(vec![initial])));
-    let (sender, worker) = spawn_native_source_runtime(session, pending.clone());
+    let (sender, worker) = spawn_native_source_runtime(session, pending.clone())?;
+    let shutdown = sender.clone();
     let initial_adopt = pending
         .lock()
         .expect("native source adopt queue")
@@ -623,6 +678,7 @@ pub fn run_native_vdiff_worker(
     if let Err(error) = &result {
         eprintln!("sd vdiff native worker exited: {error}");
     }
+    let _ = shutdown.send(SourceLiveCommand::Shutdown);
     let _ = worker.join();
     result
 }
@@ -679,18 +735,15 @@ pub fn run(
                 .replace("`sd tdiff", "`sd vdiff"),
         )
     })?;
-    if request.source.stdin || request.source.from_diff.is_some() {
-        let captured = resolve_offline_review_source(
-            "vdiff",
-            request.target.as_deref(),
-            &request.source,
-            stdin_text,
-            working_dir,
-        )
-        .map_err(ReviewVdiffError::Captured)?
-        .ok_or_else(|| {
-            ReviewVdiffError::Invalid("soda: no captured diff was supplied.".to_owned())
-        })?;
+    if let Some(captured) = resolve_offline_review_source(
+        "vdiff",
+        request.target.as_deref(),
+        &request.source,
+        stdin_text,
+        working_dir,
+    )
+    .map_err(ReviewVdiffError::Captured)?
+    {
         #[cfg(windows)]
         {
             return launch_native_captured(&captured.records, no_window)

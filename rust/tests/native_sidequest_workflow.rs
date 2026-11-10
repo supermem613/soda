@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use git2::{IndexAddOption, Oid, Repository, RepositoryInitOptions, Signature};
 use serde_json::Value;
-use soda_rs::{render_at, sidequest_start, workspace_init};
+use soda_rs::{render_at, sidequest_fold, sidequest_start, workspace_init};
 use uuid::Uuid;
 
 const NAME: &str = "root-cause-protobufjs-policy";
@@ -22,6 +22,7 @@ const FILES: [(&str, &[u8]); 3] = [
 struct Fixture {
     root: PathBuf,
     origin: PathBuf,
+    home: PathBuf,
     child: PathBuf,
     base: Oid,
 }
@@ -109,6 +110,7 @@ impl Fixture {
         Self {
             root,
             origin,
+            home,
             child,
             base,
         }
@@ -198,6 +200,194 @@ fn newly_started_sidequest_submits_all_pending_content_to_its_registered_stream(
         &["submit", "-c", "default", "-d", "reviewed policy"],
     );
     assert_submitted_content(&fixture, submitted);
+}
+
+#[test]
+fn refreshed_sidequest_submits_after_fast_forward_and_merge() {
+    for (diverged, conflict) in [(false, false), (true, false), (true, true)] {
+        let mut fixture = Fixture::new();
+        successful(
+            &fixture.child,
+            &[
+                "assign", "-c", "default", FILES[0].0, FILES[1].0, FILES[2].0,
+            ],
+        );
+        let saved = successful(&fixture.child, &["shelf", "save", "default"]);
+        let shelf_id = saved["data"][0]["id"].as_str().expect("recovery shelf");
+        if diverged {
+            let path = if conflict {
+                "origin.txt"
+            } else {
+                "sidequest.txt"
+            };
+            fs::write(fixture.child.join(path), b"sidequest change\n")
+                .expect("write sidequest commit");
+            successful(
+                &fixture.child,
+                &["submit", "-d", "Commit sidequest content before refresh"],
+            );
+        }
+        let origin_tip = {
+            fs::write(fixture.origin.join("origin.txt"), b"origin change\n")
+                .expect("write origin change");
+            let repository = Repository::open(&fixture.origin).expect("open origin");
+            let mut index = repository.index().expect("open origin index");
+            index
+                .add_path(Path::new("origin.txt"))
+                .expect("stage origin change");
+            index.write().expect("persist origin index");
+            let tree_id = index.write_tree().expect("write origin tree");
+            let tree = repository.find_tree(tree_id).expect("read origin tree");
+            let parent = repository.find_commit(fixture.base).expect("origin parent");
+            let signature =
+                Signature::now("Soda Test", "soda-test@example.invalid").expect("signature");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &signature,
+                    &signature,
+                    "Advance origin",
+                    &tree,
+                    &[&parent],
+                )
+                .expect("commit origin change")
+        };
+        sidequest_fold::run(
+            &["refresh".into(), NAME.into()],
+            Some(&fixture.child),
+            &fixture.home,
+        )
+        .expect("refresh sidequest");
+        if conflict {
+            successful(&fixture.child, &["resolve", "origin.txt", "-i"]);
+            // Select the fixture home without changing other test threads.
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
+                .args(["continue"])
+                .current_dir(&fixture.child)
+                .env("HOME", &fixture.home)
+                .env("USERPROFILE", &fixture.home)
+                .output()
+                .expect("continue the fixture refresh");
+            assert!(
+                output.status.success(),
+                "continue refresh: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        fixture.base = origin_tip;
+        successful(&fixture.child, &["shelf", "restore", shelf_id, "-k"]);
+        let submitted = successful(
+            &fixture.child,
+            &["submit", "-d", "Commit reviewed content after refresh"],
+        );
+        assert_submitted_content(&fixture, submitted);
+    }
+}
+
+#[test]
+fn up_to_date_refresh_recovers_legacy_tip_without_changing_pending_work() {
+    let fixture = Fixture::new();
+    let first = successful(&fixture.child, &["submit", "-d", "Commit initial content"]);
+    let streams_path = fixture.origin.join(".sd").join("streams.json");
+    let mut streams: Value =
+        serde_json::from_slice(&fs::read(&streams_path).expect("stream state"))
+            .expect("stream JSON");
+    streams["streams"][NAME]["tip"] = Value::String(fixture.base.to_string());
+    fs::write(
+        &streams_path,
+        serde_json::to_vec(&streams).expect("legacy state"),
+    )
+    .expect("restore legacy saved tip");
+    fs::write(fixture.child.join("follow-up.txt"), b"pending follow-up\n")
+        .expect("write pending follow-up");
+    successful(
+        &fixture.child,
+        &["assign", "-c", "default", "follow-up.txt"],
+    );
+    let before = fixture.status();
+
+    sidequest_fold::run(
+        &["refresh".into(), NAME.into()],
+        Some(&fixture.child),
+        &fixture.home,
+    )
+    .expect("recover already-refreshed stream with pending work");
+
+    assert_eq!(
+        fs::read(fixture.child.join("follow-up.txt")).expect("pending follow-up"),
+        b"pending follow-up\n"
+    );
+    assert_eq!(fixture.status()["data"]["files"], before["data"]["files"]);
+    let streams: Value =
+        serde_json::from_slice(&fs::read(&streams_path).expect("recovered stream state"))
+            .expect("recovered stream JSON");
+    assert_eq!(streams["streams"][NAME]["tip"], first["data"][0]["commit"]);
+    let submitted = successful(&fixture.child, &["submit", "-d", "Commit follow-up"]);
+    assert_submitted_content(&fixture, submitted);
+}
+
+#[test]
+fn up_to_date_refresh_preserves_unrelated_metadata_and_mismatched_references() {
+    for move_reference in [false, true] {
+        let fixture = Fixture::new();
+        let repository = Repository::open(&fixture.origin).expect("open origin");
+        let tree = repository
+            .find_commit(fixture.base)
+            .expect("baseline commit")
+            .tree()
+            .expect("baseline tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").expect("signature");
+        let unrelated = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "Unrelated history",
+                &tree,
+                &[],
+            )
+            .expect("unrelated commit");
+        let streams_path = fixture.origin.join(".sd").join("streams.json");
+        let expected = if move_reference {
+            repository
+                .reference(
+                    &format!("refs/sd/streams/{NAME}"),
+                    unrelated,
+                    true,
+                    "fixture drift",
+                )
+                .expect("move stream reference");
+            format!("sidequest HEAD does not match stream {NAME}")
+        } else {
+            let mut streams: Value =
+                serde_json::from_slice(&fs::read(&streams_path).expect("stream state"))
+                    .expect("stream JSON");
+            streams["streams"][NAME]["tip"] = Value::String(unrelated.to_string());
+            fs::write(
+                &streams_path,
+                serde_json::to_vec(&streams).expect("unrelated state"),
+            )
+            .expect("write unrelated saved tip");
+            format!("stream {NAME} metadata tip is not an ancestor of its refreshed HEAD")
+        };
+        let before = fs::read(&streams_path).expect("saved stream state");
+
+        let error = sidequest_fold::run(
+            &["refresh".into(), NAME.into()],
+            Some(&fixture.child),
+            &fixture.home,
+        )
+        .expect_err("refuse inconsistent recovery");
+
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(
+            fs::read(&streams_path).expect("preserved stream state"),
+            before
+        );
+        fixture.assert_pending_content();
+    }
 }
 
 fn assert_submitted_content(fixture: &Fixture, submitted: Value) {

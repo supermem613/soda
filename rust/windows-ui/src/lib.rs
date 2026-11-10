@@ -1,5 +1,4 @@
 //! Private Windows binding boundary. No platform handles cross its public API.
-
 #[cfg(windows)]
 mod diff_layout;
 

@@ -520,6 +520,10 @@ mod test {
 
     #[test]
     fn credential_helper1() {
+        if cfg!(windows) {
+            return;
+        } // shell scripts don't work on Windows
+
         let cfg = test_cfg! {
             "credential.helper" => "!f() { echo username=a; echo password=b; }; f"
         };
@@ -542,6 +546,10 @@ mod test {
 
     #[test]
     fn credential_helper3() {
+        if cfg!(windows) {
+            return;
+        } // shell scripts don't work on Windows
+
         let cfg = test_cfg! {
             "credential.https://example.com.helper" =>
                     "!f() { echo username=c; }; f",
@@ -673,6 +681,10 @@ echo password=$2
 
     #[test]
     fn credential_helper9() {
+        if cfg!(windows) {
+            return;
+        } // shell scripts don't work on Windows
+
         let cfg = test_cfg! {
             "credential.helper" => "!f() { while read line; do eval $line; done; if [ \"$host\" = example.com:3000 ]; then echo username=a; echo password=b; fi; }; f"
         };

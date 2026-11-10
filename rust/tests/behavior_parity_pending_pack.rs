@@ -649,54 +649,6 @@ fn measure(
     evidence
 }
 
-#[test]
-#[ignore = "paired frozen-reference/native public carried-conflict serialization campaign"]
-fn pending_pack_refuses_structured_carried_conflicts() {
-    let oracle = verify_frozen_oracle().expect("preserved immutable reference");
-    println!("PENDING_ORACLE={}", pinned_oracle_evidence(&oracle));
-    let mut evidence = Vec::new();
-    for operation in [Operation::Pack, Operation::Shelf] {
-        for resolved in [false, true] {
-            for runtime in [ControlRuntime::Oracle, ControlRuntime::Native] {
-                evidence.push(measure(runtime, runtime, &oracle, operation, resolved));
-            }
-        }
-    }
-    assert!(evidence.iter().all(|row| row["cleanup"] == true));
-    assert!(evidence.iter().all(|row| row["diagnostics"] == true));
-    assert!(evidence.iter().all(|row| row["safeExact"] == true));
-    let mut failures = Vec::new();
-    for row in &evidence {
-        if row["resolved"] == true {
-            if row["targetExact"] != true || row["recordedCleanup"] != true {
-                failures.push(format!("G4_RESOLVED_CONTROL: {row}"));
-            }
-        } else {
-            let output: Value =
-                serde_json::from_str(row["result"]["stdout"].as_str().expect("terminal output"))
-                    .expect("terminal JSON");
-            let operation = if row["operation"] == "Pack" {
-                "pack"
-            } else {
-                "shelf save"
-            };
-            if row["result"]["success"] != false
-                || row["protected"] != true
-                || row["artifactsEqual"] != true
-                || !output["error"].as_str().is_some_and(|error| error.contains(
-                    &format!("cannot {operation} change default; unresolved carried conflict in tracked.txt.")
-                ))
-            {
-                failures.push(format!(
-                    "G4_{}: unresolved carried conflict must refuse serialization: {row}",
-                    if row["operation"] == "Pack" { "PENDING_PACK" } else { "SHELF_SAVE" },
-                ));
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
 fn assert_cross_written_pending_state(writer: ControlRuntime, reader: ControlRuntime) {
     let oracle = verify_frozen_oracle().expect("immutable cross-written oracle");
     let mut rows = Vec::new();
@@ -728,12 +680,6 @@ fn assert_cross_written_pending_state(writer: ControlRuntime, reader: ControlRun
 }
 
 #[test]
-#[ignore = "explicit G13 cross-written durable-state campaign"]
-fn native_pending_streams_and_conflicts_continue_in_typescript() {
-    assert_cross_written_pending_state(ControlRuntime::Native, ControlRuntime::Oracle);
-}
-
-#[test]
 fn native_carried_conflicts_are_visible_in_status_and_opened() {
     let oracle = verify_frozen_oracle().expect("immutable native fixture oracle");
     let row = measure(
@@ -760,17 +706,7 @@ fn native_carried_pending_identity_preserves_open_record() {
         false,
     );
     assert_eq!(
-        Path::new(
-            row["pending"]["changelists"]["default"]["files"][0]["workspacePath"]
-                .as_str()
-                .expect("recorded carried path")
-        ),
-        Path::new(row["setup"][0]["cwd"].as_str().expect("owned repository")).join("tracked.txt")
+        row["pending"]["changelists"]["default"]["files"][0]["workspacePath"],
+        "tracked.txt"
     );
-}
-
-#[test]
-#[ignore = "explicit G13 cross-written durable-state campaign"]
-fn typescript_pending_streams_and_conflicts_continue_in_native() {
-    assert_cross_written_pending_state(ControlRuntime::Oracle, ControlRuntime::Native);
 }

@@ -21,7 +21,7 @@ use windows::Win32::Foundation::WAIT_OBJECT_0;
 use windows::Win32::Foundation::WAIT_TIMEOUT;
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Gdi::BitBlt;
 use windows::Win32::Graphics::Gdi::CreateCompatibleBitmap;
 use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
 use windows::Win32::Graphics::Gdi::DeleteDC;
@@ -31,12 +31,12 @@ use windows::Win32::Graphics::Gdi::GetDIBits;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
 use windows::Win32::Graphics::Gdi::SelectObject;
 use windows::Win32::Graphics::Gdi::UpdateWindow;
-use windows::Win32::Graphics::Gdi::BitBlt;
-use windows::Win32::Graphics::Gdi::SRCCOPY;
 use windows::Win32::Graphics::Gdi::BITMAPINFO;
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::Graphics::Gdi::BI_RGB;
 use windows::Win32::Graphics::Gdi::DIB_RGB_COLORS;
+use windows::Win32::Graphics::Gdi::SRCCOPY;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::OpenProcess;
 use windows::Win32::System::Threading::TerminateProcess;
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -72,7 +72,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const COLUMN_ORIGIN_TOLERANCE_PX: i32 = 8;
 /// Initial shell admission measured under 0.8s. Reuse the launcher ten-second watchdog.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
-
 
 #[derive(Clone, PartialEq, Eq)]
 struct Band {
@@ -301,9 +300,10 @@ fn capture(pane: HWND) -> Capture {
                     continue;
                 }
                 let pixel = &row[(x as usize) * 4..];
-                let difference = (0..3).map(|channel| {
-                    (pixel[channel] as i16 - background[channel] as i16).abs()
-                }).max().unwrap_or(0);
+                let difference = (0..3)
+                    .map(|channel| (pixel[channel] as i16 - background[channel] as i16).abs())
+                    .max()
+                    .unwrap_or(0);
                 let foreground = pixel[0].max(pixel[1]).max(pixel[2]) as i16;
                 if difference > 24 && foreground >= 96 {
                     xs.push(x);
@@ -392,9 +392,7 @@ fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
         OwnedViewer(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)? });
     let found = until(|| find_viewer(pid)).expect("native diff pane");
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            WM_NULL,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::WM_NULL;
         // Direct pane/control messages do not require this process to own
         // Windows foreground state. Keep the test independent of desktop focus.
         SendMessageW(found.frame, WM_NULL, None, None);

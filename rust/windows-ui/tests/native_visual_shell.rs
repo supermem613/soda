@@ -23,33 +23,56 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
     let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
     let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
     let identity = ("src/alpha.rs".to_owned(), "shell".to_owned());
-    let sources = vec![(first.clone(), "First".into()), (second.clone(), "Second".into())];
+    let sources = vec![
+        (first.clone(), "First".into()),
+        (second.clone(), "Second".into()),
+    ];
     let runtime = SourceRuntime {
-        generation: 1, commands, pending: pending.clone(),
-        active_file_identity: Some(identity.clone()), file_identities: vec![identity.clone()],
-        sources: sources.clone(), source_identity: SourceIdentity::History { oid: first.clone() },
-        bound_oid: Some(first.clone()), binding_revision: 1, inventory_revision: 1,
+        generation: 1,
+        commands,
+        pending: pending.clone(),
+        active_file_identity: Some(identity.clone()),
+        file_identities: vec![identity.clone()],
+        sources: sources.clone(),
+        source_identity: SourceIdentity::History { oid: first.clone() },
+        bound_oid: Some(first.clone()),
+        binding_revision: 1,
+        inventory_revision: 1,
     };
     let mut observer = None;
     soda_windows_ui::run_live_sources(
-        vec![fixture("src/alpha.rs")], 1,
+        vec![fixture("src/alpha.rs")],
+        1,
         || unsafe {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|error| error.to_string())?;
             SendMessageW(frame, WM_COMMAND, Some(WPARAM(66)), None);
-            assert!(matches!(received.try_recv().unwrap(), SourceLiveCommand::Refresh));
+            assert!(matches!(
+                received.try_recv().unwrap(),
+                SourceLiveCommand::Refresh
+            ));
             let loading = SourceViewerAdopt {
-                actions_enabled: false, navigation_row: None, merge_files: Vec::new(),
+                actions_enabled: false,
+                navigation_row: None,
+                merge_files: Vec::new(),
                 adopt: ViewerAdopt {
-                    generation: 1, loading: true, error: None,
-                    files: vec![fixture("src/alpha.rs")], selected: 0,
-                    destination_line: None, navigation_command_id: None,
-                    active_file_identity: Some(identity.clone()), file_identities: vec![identity],
+                    generation: 1,
+                    loading: true,
+                    error: None,
+                    files: vec![fixture("src/alpha.rs")],
+                    selected: 0,
+                    destination_line: None,
+                    navigation_command_id: None,
+                    active_file_identity: Some(identity.clone()),
+                    file_identities: vec![identity],
                 },
-                sources, source_identity: SourceIdentity::History { oid: first.clone() },
-                bound_oid: Some(first.clone()), pending_oid: None,
-                binding_revision: 1, inventory_revision: 1,
+                sources,
+                source_identity: SourceIdentity::History { oid: first.clone() },
+                bound_oid: Some(first.clone()),
+                pending_oid: None,
+                binding_revision: 1,
+                inventory_revision: 1,
             };
             pending.lock().unwrap().push_back(loading.clone());
             let ui_thread = soda_windows_ui::current_ui_thread();
@@ -63,31 +86,48 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                     // Use the existing source-adoption test's admission budget and poll interval.
                     let wait = |enabled: bool| {
                         let deadline = Instant::now() + Duration::from_secs(10);
-                        while (SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(66)), None).0 != 0)
+                        while (SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(66)), None).0
+                            != 0)
                             != enabled
                         {
-                            assert!(Instant::now() < deadline, "source command availability did not converge");
+                            assert!(
+                                Instant::now() < deadline,
+                                "source command availability did not converge"
+                            );
                             std::thread::sleep(Duration::from_millis(20));
                         }
-                        println!("native-source-command-state: enabled={enabled}; raw={}", SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(66)), None).0);
+                        println!(
+                            "native-source-command-state: enabled={enabled}; raw={}",
+                            SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(66)), None).0
+                        );
                     };
                     wait(false);
                     for command in [66, 71, 72] {
                         assert_eq!(
-                            GetMenuState(GetMenu(frame), command as u32, MF_BYCOMMAND) & MF_GRAYED.0,
-                            MF_GRAYED.0, "loading is visibly disabled in the shared menu state"
+                            GetMenuState(GetMenu(frame), command as u32, MF_BYCOMMAND)
+                                & MF_GRAYED.0,
+                            MF_GRAYED.0,
+                            "loading is visibly disabled in the shared menu state"
                         );
                         assert_eq!(
-                            SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(command)), None).0,
-                            0, "loading is visibly disabled in the toolbar"
+                            SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(command)), None)
+                                .0,
+                            0,
+                            "loading is visibly disabled in the toolbar"
                         );
                         // Both direct and accelerator-style WM_COMMAND reach the same dispatch.
                         for notification in [0, 1] {
-                            SendMessageW(frame, WM_COMMAND, Some(WPARAM(command | (notification << 16))), None);
+                            SendMessageW(
+                                frame,
+                                WM_COMMAND,
+                                Some(WPARAM(command | (notification << 16))),
+                                None,
+                            );
                         }
                     }
                     assert_eq!(
-                        SendMessageW(combo, CB_GETCURSEL, None, None).0, 1,
+                        SendMessageW(combo, CB_GETCURSEL, None, None).0,
+                        1,
                         "disabled source commands preserve the accepted history selection"
                     );
                     let mut ready = loading;
@@ -104,7 +144,9 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                             } if oid == second && owner == first),
                         "the next actor command is the newly enabled history request"
                     );
-                    ready.source_identity = SourceIdentity::History { oid: second.clone() };
+                    ready.source_identity = SourceIdentity::History {
+                        oid: second.clone(),
+                    };
                     ready.bound_oid = Some(second.clone());
                     ready.adopt.generation = 2;
                     ready.binding_revision = 2;
@@ -113,7 +155,10 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                     soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
                     while SendMessageW(combo, CB_GETCURSEL, None, None).0 != 2 {
-                        assert!(Instant::now() < deadline, "accepted history did not converge");
+                        assert!(
+                            Instant::now() < deadline,
+                            "accepted history did not converge"
+                        );
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     SendMessageW(frame, WM_COMMAND, Some(WPARAM(71)), None);
@@ -122,7 +167,10 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                             source_identity: SourceIdentity::History { oid: owner }, .. }
                         if oid == first && owner == second));
                     SendMessageW(frame, WM_COMMAND, Some(WPARAM(66)), None);
-                    assert!(matches!(received.try_recv().unwrap(), SourceLiveCommand::Refresh));
+                    assert!(matches!(
+                        received.try_recv().unwrap(),
+                        SourceLiveCommand::Refresh
+                    ));
                 });
                 PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
                 proof
@@ -131,7 +179,8 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
         },
         |_| Ok(()),
         runtime,
-    ).unwrap();
+    )
+    .unwrap();
     observer.unwrap().join().unwrap().unwrap();
 }
 

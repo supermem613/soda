@@ -180,18 +180,13 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
             ),
         )?;
         let before = snapshot(&fixture)?;
-        let staging_recovery =
-            matches!(runtime, ControlRuntime::Native) && case.starts_with("staged");
-        let mut expected_after = before.clone();
-        let original_index = if staging_recovery {
-            let repository = Repository::open(&fixture.cwd)?;
-            let mut baseline = git2::Index::new()?;
-            baseline.read_tree(&repository.head()?.peel_to_tree()?)?;
-            expected_after["index"] = index_snapshot(&baseline);
-            Some(fs::read(repository.path().join("index"))?)
-        } else {
-            None
-        };
+        let expected_after = before.clone();
+        let index_path = Repository::open(&fixture.cwd)?.path().join("index");
+        // The frozen CLI refreshes index stat data. Native refusal preserves its bytes.
+        let original_index = (matches!(runtime, ControlRuntime::Native)
+            && case.starts_with("staged"))
+        .then(|| fs::read(&index_path))
+        .transpose()?;
         let tracked_before = fs::read(fixture.cwd.join("tracked.txt"))?;
         let mut args = vec![
             "apply".to_owned(),
@@ -208,8 +203,6 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
         let diagnostic = format!("{}{}", applied.stdout, applied.stderr);
         let refusal = if filtering {
             diagnostic.contains("owned smudge refusal")
-        } else if staging_recovery {
-            applied.stdout.contains("already opened in a changelist")
         } else {
             [
                 "already opened",
@@ -237,30 +230,15 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
             && final_bytes.as_deref() == Some(expected_bytes);
         commands.push(applied);
         let after = snapshot(&fixture)?;
-        let index_backup = if let Some(original_index) = original_index {
-            let repository = Repository::open(&fixture.cwd)?;
-            let mut recovered = false;
-            for entry in fs::read_dir(repository.path())? {
-                let path = entry?.path();
-                if path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.starts_with("index.doctor-") && name.ends_with(".backup")
-                    })
-                    && fs::read(path)? == original_index
-                {
-                    recovered = true;
-                }
-            }
-            recovered
+        let index_preserved = if let Some(original_index) = original_index {
+            fs::read(&index_path)? == original_index
         } else {
             true
         };
         Ok(json!({
-            "protected": expected_after == after && index_backup,
+            "protected": expected_after == after && index_preserved,
             "before": before, "after": after, "expectedAfter": expected_after,
-            "indexBackup": index_backup,
+            "indexPreserved": index_preserved,
             "expectedState": expected_state, "expectedSuccess": should_succeed,
             "actualBytes": final_bytes, "expectedBytes": expected_bytes,
         }))
@@ -313,7 +291,22 @@ fn apply_matches_frozen_byte_and_safety_contracts() {
         .collect::<Vec<_>>();
     let mismatches = native
         .iter()
-        .filter(|row| row["row"]["expectedState"] != true || row["row"]["protected"] != true)
+        .enumerate()
+        .filter(|(index, native_row)| {
+            let frozen_row = &frozen[*index]["row"];
+            let native_row = &native_row["row"];
+            [
+                "protected",
+                "indexPreserved",
+                "expectedState",
+                "actualBytes",
+                "expectedBytes",
+                "expectedSuccess",
+            ]
+            .iter()
+            .any(|field| frozen_row[*field] != native_row[*field])
+        })
+        .map(|(_, row)| row)
         .collect::<Vec<_>>();
     let protection_errors = frozen
         .iter()

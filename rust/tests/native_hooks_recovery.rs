@@ -586,6 +586,50 @@ fn worktrees_contain_root(worktrees: &Value, root: &Path) -> bool {
 }
 
 #[test]
+fn explicit_fresh_baseline_repairs_shared_scope_without_other_doctor_repairs() -> TestResult {
+    let fixture = Fixture::new()?;
+    let linked_provenance = fs::read(Fixture::metadata_path(&fixture.linked))?;
+    soda_rs::hook_recovery::recover(
+        &fixture.root,
+        &fixture.prior,
+        &fixture.base.join("initial-baseline-backup.zip"),
+    )?;
+    fs::write(Fixture::metadata_path(&fixture.linked), linked_provenance)?;
+    fixture.set_hooks_path(&fixture.root, &Fixture::hooks_dir(&fixture.linked))?;
+
+    let marker = fixture
+        .root
+        .join(".sd/review/sessions/unrelated/manifest.json");
+    fs::create_dir_all(marker.parent().ok_or("review session parent")?)?;
+    fs::write(&marker, b"preserve unrelated review state\n")?;
+    let baseline = slash_path(&fixture.prior);
+    let backup_path = fixture.base.join("shared-baseline-backup.zip");
+    let backup = slash_path(&backup_path);
+    let repaired = fixture.cli(
+        &fixture.root,
+        &["doctor", "fix", "-p", &baseline, "-o", &backup],
+    )?;
+    let record = repaired
+        .as_array()
+        .ok_or("doctor records")?
+        .iter()
+        .find(|record| record["name"] == "git-interlock")
+        .ok_or("hook recovery receipt")?;
+    assert_eq!(record["protected"], true);
+    assert_eq!(record["verified"], true);
+    assert_eq!(
+        fs::read(&marker).map_err(|error| format!("preserve unrelated review state: {error}"))?,
+        b"preserve unrelated review state\n"
+    );
+    for root in [&fixture.root, &fixture.linked] {
+        let status = fixture.cli(root, &["hooks", "status"])?;
+        assert_eq!(status["protected"], true);
+        assert_eq!(status["healthy"], true);
+    }
+    Ok(())
+}
+
+#[test]
 fn fresh_baseline_recovers_missing_provenance() -> TestResult {
     for state in [
         MissingState::OriginPointsAtLinked,

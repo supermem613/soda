@@ -59,6 +59,12 @@ impl From<SidequestStoreError> for SidequestFoldError {
     }
 }
 
+impl From<crate::stream::StreamError> for SidequestFoldError {
+    fn from(error: crate::stream::StreamError) -> Self {
+        Self::InvalidInput(error.to_string())
+    }
+}
+
 impl From<GitRepositoryError> for SidequestFoldError {
     fn from(error: GitRepositoryError) -> Self {
         Self::Git(error)
@@ -105,20 +111,21 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
     let stream_ref = stream_reference(&entry.stream);
     let stream_tip = reference_target(&repository, &stream_ref)?;
     let sidequest_repository = GitRepository::discover(&entry.path)?;
-    ensure_clean(&sidequest_repository, &name)?;
 
     if origin_tip.to_string() == entry.base_sha {
+        record_refresh(home_dir, &name, &entry.base_sha)?;
         return Ok(json!({
             "baseSha": entry.base_sha,
             "name": name,
             "status": "up-to-date",
         }));
     }
+    ensure_clean(&sidequest_repository, &name)?;
 
     if stream_tip.to_string() == entry.base_sha {
         repository.update_reference_cas(&stream_ref, origin_tip, Some(stream_tip))?;
         sidequest_repository.checkout_detached(origin_tip)?;
-        update_base_sha(home_dir, &name, &origin_tip.to_string())?;
+        record_refresh(home_dir, &name, &origin_tip.to_string())?;
         return Ok(json!({
             "baseSha": origin_tip.to_string(),
             "name": name,
@@ -165,7 +172,7 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
     )?;
     repository.update_reference_cas(&stream_ref, refreshed_tip, Some(stream_tip))?;
     sidequest_repository.checkout_detached(refreshed_tip)?;
-    update_base_sha(home_dir, &name, &origin_tip.to_string())?;
+    record_refresh(home_dir, &name, &origin_tip.to_string())?;
 
     Ok(json!({
         "baseSha": origin_tip.to_string(),
@@ -691,7 +698,17 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn update_base_sha(home_dir: &Path, name: &str, base_sha: &str) -> Result<(), SidequestFoldError> {
+fn record_refresh(home_dir: &Path, name: &str, base_sha: &str) -> Result<(), SidequestFoldError> {
+    let registry = read_global_sidequests(home_dir)?;
+    let entry = registry
+        .sidequests
+        .get(name)
+        .ok_or_else(|| no_such_sidequest(name))?;
+    crate::stream::record_refreshed_sidequest(
+        Path::new(&entry.repo_root),
+        Path::new(&entry.path),
+        &entry.stream,
+    )?;
     mutate_global_sidequests(home_dir, |registry| {
         if let Some(entry) = registry.sidequests.get_mut(name) {
             entry.base_sha = base_sha.to_owned();
@@ -1122,7 +1139,7 @@ pub(crate) fn complete_refresh_after_merge(
     name: &str,
     base_sha: &str,
 ) -> Result<(), SidequestFoldError> {
-    update_base_sha(home_dir, name, base_sha)
+    record_refresh(home_dir, name, base_sha)
 }
 
 fn required_name(args: &[String], verb: &str) -> Result<String, SidequestFoldError> {
@@ -1204,19 +1221,25 @@ mod tests {
                 .reference("refs/heads/local", base, true, "create local head")
                 .expect("local reference");
             git_repository
-                .set_head("refs/heads/local")
-                .expect("local head");
+                .set_head("refs/heads/main")
+                .expect("initial default head");
             drop(tree);
             drop(index);
             drop(git_repository);
 
             let wrapper = GitRepository::discover(&repo).expect("discover");
-            wrapper
-                .update_reference_cas(&stream_reference("alpha"), base, None)
-                .expect("stream reference");
+            crate::workspace_init::initialize(&repo, "sidequest-fold")?;
+            crate::stream::register_sidequest_stream(&repo, "alpha", "sidequest-fold")?;
             wrapper
                 .worktree_add_detached(&sidequest, base)
                 .expect("sidequest worktree");
+            crate::stream::register_sidequest_worktree(
+                &repo,
+                &sidequest,
+                "alpha",
+                "sidequest-fold",
+            )?;
+            Repository::open(&repo)?.set_head("refs/heads/local")?;
 
             let name = "alpha".to_owned();
             let entry = SidequestEntry {

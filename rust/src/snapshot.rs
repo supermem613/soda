@@ -351,11 +351,12 @@ fn capture_snapshot_with_worktree_filter(
             Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
             Err(source) => return Err(io_error(&entry.source_path, source)),
         };
-        let bytes = if entry.name
+        let is_pending = entry.name
             == format!(
                 "{WORKSPACE_PREFIX}worktrees/{}/pending.json",
                 input.worktree
-            ) {
+            );
+        let bytes = if is_pending {
             snapshot_pending_bytes(&bytes, input.repo_root)
                 .map_err(|source| io_error(&entry.source_path, source))?
         } else {
@@ -367,7 +368,10 @@ fn capture_snapshot_with_worktree_filter(
         }
         fs::write(&destination, &bytes).map_err(|source| io_error(&destination, source))?;
 
-        let hash_bytes = if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
+        let hash_bytes = if is_pending {
+            snapshot_pending_hash_bytes(&bytes, input.repo_root)
+                .map_err(|source| io_error(&entry.source_path, source))?
+        } else if entry.name == format!("{WORKSPACE_PREFIX}streams.json") {
             canonical_json_bytes(&bytes)
         } else {
             bytes.clone()
@@ -472,6 +476,38 @@ fn snapshot_pending_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io:
     } else {
         Ok(bytes.to_vec())
     }
+}
+
+fn snapshot_pending_hash_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io::Error> {
+    let mut value: Value = serde_json::from_slice(bytes)?;
+    let changes = value["changelists"].as_object_mut().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pending changelists must be an object",
+        )
+    })?;
+    for change in changes.values_mut() {
+        let files = change["files"].as_array_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "pending files must be an array")
+        })?;
+        for file in files {
+            let path = file["workspacePath"].as_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "pending workspacePath must be a string",
+                )
+            })?;
+            let declared = Path::new(path);
+            if !declared.is_absolute() {
+                // The oracle resolves pending paths before hashing, while snapshots stay relative.
+                let absolute = repo_root.join(declared).to_string_lossy().into_owned();
+                #[cfg(windows)]
+                let absolute = absolute.replace('/', "\\");
+                file["workspacePath"] = Value::String(absolute);
+            }
+        }
+    }
+    serde_json::to_vec(&value).map_err(io::Error::other)
 }
 
 fn default_state_info(
@@ -661,13 +697,15 @@ fn io_error(path: &Path, source: io::Error) -> SnapshotCaptureError {
 mod tests {
     use super::{
         capture_snapshot, collect_pending_worktree_entries, collect_workspace_entries,
-        normalize_status_path, read_scoped_sidequests, SnapshotCaptureInput,
+        normalize_status_path, read_scoped_sidequests, snapshot_pending_bytes,
+        snapshot_pending_hash_bytes, SnapshotCaptureInput,
     };
     use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
     use crate::test_support::Required;
     use crate::undo::read_snapshot_manifest;
     use git2::{Repository, Signature};
     use indexmap::IndexMap;
+    use serde_json::Value;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -703,6 +741,36 @@ mod tests {
                 "/home/example/repo/src/main.rs"
             ),
             "src/main.rs"
+        );
+    }
+
+    #[test]
+    fn pending_snapshot_keeps_relative_paths_but_hashes_absolute_paths() {
+        let root = test_root("pending-hash-paths")
+            .canonicalize()
+            .required("canonicalize test root");
+        let bytes = br#"{"version":3,"changelists":{"default":{"files":[{"workspacePath":"tracked.txt"}]}}}"#;
+
+        let snapshot = snapshot_pending_bytes(bytes, &root).required("normalize snapshot paths");
+        let snapshot: Value =
+            serde_json::from_slice(&snapshot).required("parse snapshot pending state");
+        assert_eq!(
+            snapshot["changelists"]["default"]["files"][0]["workspacePath"],
+            "tracked.txt"
+        );
+
+        let hash = snapshot_pending_hash_bytes(
+            &serde_json::to_vec(&snapshot).required("serialize snapshot pending state"),
+            &root,
+        )
+        .required("resolve hash paths");
+        let hash: Value = serde_json::from_slice(&hash).required("parse pending hash state");
+        let expected = root.join("tracked.txt").to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let expected = expected.replace('/', "\\");
+        assert_eq!(
+            hash["changelists"]["default"]["files"][0]["workspacePath"],
+            expected
         );
     }
 

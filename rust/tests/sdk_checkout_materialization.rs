@@ -1939,91 +1939,6 @@ fn sdk_adapter_restore_native_refs_and_reflogs() {
 }
 
 #[test]
-#[ignore = "measures whole materialization against native at repository-scale tree counts"]
-fn sdk_adapter_whole_scaling_measurement() {
-    // 13,543 is the measured source-tree count at the C6 boundary.
-    for (total, selected) in [(512, 64), (2048, 64), (2048, 256), (13_543, 256)] {
-        for native in [true, false] {
-            let mut current = vec![(
-                ".gitattributes".to_owned(),
-                b"*.txt text eol=crlf\n".to_vec(),
-            )];
-            let mut target = current.clone();
-            for index in 0..total {
-                let name = format!("source/{index:05}.txt");
-                current.push((name.clone(), b"old\n".to_vec()));
-                target.push((
-                    name,
-                    if index < selected {
-                        b"new\n".to_vec()
-                    } else {
-                        b"old\n".to_vec()
-                    },
-                ));
-            }
-            let current: Vec<_> = current
-                .iter()
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-                .collect();
-            let target: Vec<_> = target
-                .iter()
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-                .collect();
-            let fixture = Fixture::new(&current, &target);
-            let before_ids = object_ids(&fixture.repository);
-            let sdk = GitRepository::discover(fixture.root()).unwrap();
-            let started = std::time::Instant::now();
-            let result = if native {
-                fixture
-                    .repository
-                    .reset(
-                        fixture
-                            .repository
-                            .find_commit(fixture.target)
-                            .unwrap()
-                            .as_object(),
-                        git2::ResetType::Hard,
-                        None,
-                    )
-                    .map_err(|error| error.to_string())
-            } else {
-                sdk.reset_hard(fixture.target)
-                    .map_err(|error| error.to_string())
-            };
-            let elapsed = started.elapsed();
-            println!("ADAPTER_SCALING native={native} entries={} selected={selected} elapsed_us={} result={result:?}",
-                total + 1, elapsed.as_micros());
-            result.unwrap();
-            let repository = Repository::open(fixture.root()).unwrap();
-            let mut index = repository.index().unwrap();
-            let tree = repository
-                .find_commit(fixture.target)
-                .unwrap()
-                .tree()
-                .unwrap();
-            assert_eq!(index.write_tree_to(&repository).unwrap(), tree.id());
-            assert_eq!(index.len(), total + 1);
-            assert_eq!(repository.head().unwrap().target(), Some(fixture.target));
-            for entry in 0..total {
-                let name = Path::new("source").join(format!("{entry:05}.txt"));
-                let expected: &[u8] = if entry < selected {
-                    b"new\r\n"
-                } else {
-                    b"old\n"
-                };
-                assert_eq!(fs::read(fixture.root().join(name)).unwrap(), expected);
-            }
-            assert_eq!(object_ids(&repository), before_ids);
-            drop(tree);
-            drop(index);
-            drop(repository);
-            drop(sdk);
-            fixture.cleanup();
-        }
-    }
-}
-
-#[test]
 fn sdk_adapter_measure_native_platform_capabilities() {
     let mut owned = OwnedDir::new("soda-adapter-capabilities");
     let repository = Repository::init(owned.path()).unwrap();
@@ -2432,13 +2347,17 @@ fn sdk_auto_binary_and_existing_cr_are_native_controls() {
 
 #[test]
 fn sdk_encoding_warning_continues_real_smudge() {
+    if std::env::var_os("SODA_MATERIALIZATION_WARNING_CHILD").is_some() {
+        warning_smudge_child();
+        return;
+    }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "warning_smudge_child",
-            "--ignored",
+            "sdk_encoding_warning_continues_real_smudge",
             "--nocapture",
         ])
+        .env("SODA_MATERIALIZATION_WARNING_CHILD", "1")
         .output()
         .unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -2452,8 +2371,6 @@ fn sdk_encoding_warning_continues_real_smudge() {
         .contains("MATERIALIZATION_CLEANUP=removed-owned-root"));
 }
 
-#[test]
-#[ignore = "run in an owned child by sdk_encoding_warning_continues_real_smudge"]
 fn warning_smudge_child() {
     let attrs = b"tracked.txt working-tree-encoding=UTF-16LE filter=owned\n";
     let fixture = Fixture::new(

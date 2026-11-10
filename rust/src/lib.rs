@@ -1,6 +1,6 @@
 pub mod annotate;
-pub mod checkout_form;
 pub mod checkout_filter;
+pub mod checkout_form;
 pub mod chunks;
 mod command_contract;
 pub mod config;
@@ -19,8 +19,8 @@ pub mod git_compatibility;
 pub mod git_engine;
 pub mod help;
 pub mod history;
-pub mod hook_recovery;
 pub mod hook_protocol;
+pub mod hook_recovery;
 pub mod hooks;
 pub mod interlock;
 pub mod interlock_meta;
@@ -51,9 +51,9 @@ pub mod review_file_navigation;
 pub mod review_hunks;
 pub mod review_live_watch;
 pub mod review_mcp;
-pub mod review_navigation;
 pub mod review_native_control;
 pub mod review_native_session;
+pub mod review_navigation;
 pub mod review_providers;
 pub mod review_records;
 pub mod review_sessions;
@@ -279,8 +279,9 @@ use crate::undo::{
     validate_event_id, HistoryDirection, SnapshotLabel, UndoOperation, UndoSnapshotRef, UndoStatus,
 };
 use crate::workspace::{
-    classify_workspace_file, find_opened_file, normalize_workspace_path, validate_changelist_name,
-    WorkspaceFileType, DEFAULT_CHANGELIST,
+    classify_workspace_file, find_opened_file, normalize_workspace_path,
+    normalize_workspace_path_preserving_case, validate_changelist_name, WorkspaceFileType,
+    DEFAULT_CHANGELIST,
 };
 use crate::workspace_init::{cli_workspace, read_repo_meta, WorkspaceContext};
 use crate::workspace_ops::{ChunkAssignmentRequest, WorkspaceOpError};
@@ -412,7 +413,7 @@ Commands:
   history                              Read native submitted commit history
   label <name>                          Create, annotate, or delete a label
   labels [pattern]                      Read native git tag names matching pattern
-  opened [-c <changelist>]              Read opened files
+  opened [-c <changelist>] [-a]         Read opened files
   print [-q] <path>[@<rev>]...          Read tracked file contents at a revision
   reopen -c <changelist> <path>         Move an opened file to a changelist
   shelf save [cl]                       Save a pending changelist as a shelf
@@ -690,6 +691,44 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             }
         }
     }
+    let staging_read_only = match staging_is_read_only(&args) {
+        Ok(read_only) => read_only,
+        Err(error) => {
+            return CliOutput {
+                stdout: error_envelope(
+                    args.first().map_or("", String::as_str),
+                    &format!("soda: {error}"),
+                    Some("Run `sd doctor` to inspect the index."),
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+    };
+    let staging_managed = manages_staged_index(&args, staging_read_only);
+    let staging_message = if staging_managed {
+        match prepare_staged_index(repo_root.as_ref(), &args, staging_read_only) {
+            Ok(message) => message,
+            Err(error) if staging_read_only => Some(format!(
+                "warning: could not inspect staged index content: {error}"
+            )),
+            Err(error) => {
+                return CliOutput {
+                    stdout: error_envelope(
+                        args.first().map_or("", String::as_str),
+                        &format!("soda: {error}"),
+                        Some("Run `sd doctor` to inspect the index."),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    stderr: String::new(),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
+                };
+            }
+        }
+    } else {
+        None
+    };
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
@@ -941,6 +980,38 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             [command, ..] => unknown_command_output(command, started_at),
         }
     })();
+    if let Some(message) = &staging_message {
+        output.stderr.push_str("soda: ");
+        output.stderr.push_str(message);
+        output.stderr.push('\n');
+    }
+    if staging_managed && !staging_read_only {
+        match prepare_staged_index(repo_root.as_ref(), &args, false) {
+            Ok(Some(message)) if Some(&message) != staging_message.as_ref() => {
+                output.stderr.push_str("soda: ");
+                output.stderr.push_str(&message);
+                output.stderr.push('\n');
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let message = format!(
+                    "{} finished, but index unstaging failed: {error}",
+                    args.first().map_or("", String::as_str)
+                );
+                if output.exit_code == SUCCESS_EXIT_CODE {
+                    output.stdout = error_envelope(
+                        args.first().map_or("", String::as_str),
+                        &format!("soda: {message}"),
+                        Some("Run `sd doctor` to inspect the index."),
+                        started_at.elapsed().as_millis(),
+                    );
+                } else {
+                    output.stderr.push_str(&format!("soda: {message}\n"));
+                }
+                output.exit_code = COMMAND_ERROR_EXIT_CODE;
+            }
+        }
+    }
     if let Some(runtime_journal) = runtime_journal.take() {
         let journal_write_errors = runtime_journal.finish(&output, &hook_journal);
         surface_journal_write_errors(&mut output, journal_write_errors);
@@ -951,6 +1022,93 @@ fn render_preprocessed_at<P: AsRef<Path>>(
         output.stderr.push('\n');
     }
     output
+}
+
+fn staging_is_read_only(args: &[String]) -> Result<bool, crate::git_engine::GitRepositoryError> {
+    let preview = crate::command_contract::has_flag(args, "-n").map_err(|message| {
+        crate::git_engine::GitRepositoryError::Index(crate::git_engine::GitErrorDetails {
+            code: "InvalidCommandCatalog".to_owned(),
+            message,
+        })
+    })?;
+    if preview {
+        return Ok(true);
+    }
+    let command = args.first().map(String::as_str).unwrap_or_default();
+    let subcommand = args.get(1).map(String::as_str).unwrap_or_default();
+    Ok(match command {
+        "" | "-h" | "-V" | "help" | "schema" | "clone" | "doctor" | "annotate" | "chunks"
+        | "conflicts" | "describe" | "diff" | "filelog" | "files" | "history" | "journal"
+        | "labels" | "materialize" | "opened" | "pack" | "print" | "report" | "status"
+        | "tdiff" | "vdiff" => true,
+        "config" => matches!(subcommand, "" | "get" | "list" | "path"),
+        "stream" => matches!(subcommand, "" | "list" | "show"),
+        "shelf" => matches!(subcommand, "" | "list" | "show"),
+        "sidequest" => {
+            matches!(
+                subcommand,
+                "" | "list" | "path" | "status" | "history" | "inspect" | "review" | "diagnose"
+            ) || (subcommand == "metadata" && args.len() <= 3)
+        }
+        "hooks" => matches!(subcommand, "" | "status"),
+        "dev" => args.get(2).is_none_or(|arg| arg == "status"),
+        "recovery" => matches!(subcommand, "" | "scan"),
+        "review" => matches!(
+            subcommand,
+            "" | "list" | "show" | "inbox" | "navigate" | "mcp"
+        ),
+        _ => false,
+    })
+}
+
+fn manages_staged_index(args: &[String], read_only: bool) -> bool {
+    if args.is_empty() {
+        return true;
+    }
+    match (args[0].as_str(), args.get(1).map(String::as_str)) {
+        ("submit" | "resolve" | "revert", _) | ("doctor", Some("fix")) => false,
+        ("unsubmit", _) => read_only,
+        ("apply", _) => read_only,
+        _ => true,
+    }
+}
+
+fn prepare_staged_index(
+    repo_root: &Path,
+    args: &[String],
+    read_only: bool,
+) -> Result<Option<String>, crate::git_engine::GitRepositoryError> {
+    if args.is_empty()
+        || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
+        || (args[0] == "doctor" && args.get(1).is_some_and(|arg| arg == "fix"))
+    {
+        return Ok(None);
+    }
+    let repository = match crate::git_engine::GitRepository::discover(repo_root) {
+        Ok(repository) => repository,
+        Err(crate::git_engine::GitRepositoryError::Discover(ref details))
+            if details.code == "NotFound" =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let paths = repository.staged_index_paths()?;
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    if read_only {
+        return Ok(Some(format!(
+            "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
+            paths.len()
+        )));
+    }
+    let backup = repository.unstage_index_paths(&paths)?;
+    Ok(Some(format!(
+        "unstaged {} path(s) without changing worktree files; original index backup: {}",
+        paths.len(),
+        backup.display()
+    )))
 }
 
 pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
@@ -1109,6 +1267,7 @@ fn without_soda_prefix(message: String) -> String {
 enum SidequestCommandFailure {
     Invalid { message: String, hint: &'static str },
     Failed(String),
+    CheckFailed(Box<crate::sidequest_process::CheckFailed>),
 }
 
 fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
@@ -1162,17 +1321,17 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
         }),
         "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
             crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
-                let invalid = matches!(
-                    error,
-                    crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(_)
-                );
-                if invalid {
-                    SidequestCommandFailure::Invalid {
-                        message: error.to_string(),
-                        hint: USAGE_HINT,
+                match error {
+                    crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(message) => {
+                        SidequestCommandFailure::Invalid {
+                            message,
+                            hint: USAGE_HINT,
+                        }
                     }
-                } else {
-                    SidequestCommandFailure::Failed(error.to_string())
+                    crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(error) => {
+                        SidequestCommandFailure::CheckFailed(error)
+                    }
+                    error => SidequestCommandFailure::Failed(error.to_string()),
                 }
             })
         }
@@ -1206,6 +1365,17 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                 "sidequest",
                 &format!("soda: {message}"),
                 Some(USAGE_HINT),
+                started_at.elapsed().as_millis(),
+            ),
+            stderr: String::new(),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+        Err(SidequestCommandFailure::CheckFailed(error)) => CliOutput {
+            stdout: error_envelope_with_detail(
+                "sidequest",
+                &format!("soda: {}", error.message()),
+                &error.hint(),
+                &error.detail(),
                 started_at.elapsed().as_millis(),
             ),
             stderr: String::new(),
@@ -1794,10 +1964,10 @@ fn run_workspace_command(
     match command {
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
-        "revert" => run_revert(args, repo_root),
+        "revert" => run_revert(args, repo_root, journal_event_id),
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
-        "submit" => run_submit(args, repo_root, hook_journal),
+        "submit" => run_submit(args, repo_root, journal_event_id, hook_journal),
         "unsubmit" => crate::unsubmit::run(args, repo_root).map_err(|error| match error {
             crate::unsubmit::UnsubmitError::Invalid(message) => CliCommandError::Invalid(message),
             crate::unsubmit::UnsubmitError::Failed(message) => CliCommandError::Failed(message),
@@ -1984,6 +2154,14 @@ fn timestamp_now() -> Result<String, CliCommandError> {
 }
 
 fn repo_relative_argument(repo_root: &Path, argument: &str) -> Result<String, CliCommandError> {
+    let relative = repo_relative_argument_preserving_case(repo_root, argument)?;
+    Ok(normalize_workspace_path(&relative))
+}
+
+fn repo_relative_argument_preserving_case(
+    repo_root: &Path,
+    argument: &str,
+) -> Result<String, CliCommandError> {
     if argument.trim().is_empty() {
         return Err(CliCommandError::Invalid(
             "file path must not be empty".to_owned(),
@@ -1995,7 +2173,7 @@ fn repo_relative_argument(repo_root: &Path, argument: &str) -> Result<String, Cl
     } else {
         argument.replace('\\', "/")
     };
-    let normalized = normalize_workspace_path(&relative);
+    let normalized = normalize_workspace_path_preserving_case(&relative);
     if normalized.is_empty()
         || normalized == "."
         || normalized.split('/').any(|component| component == "..")
@@ -2094,8 +2272,7 @@ fn canonicalize_submit_paths(
             &head_paths
         };
         if let Some(exact) = candidates.iter().find(|candidate| **candidate == path) {
-            file.workspace_path =
-                git_relative_path(&context.repo_root, &exact.clone());
+            file.workspace_path = git_relative_path(&context.repo_root, &exact.clone());
             continue;
         }
         let mut matches = candidates
@@ -2314,7 +2491,11 @@ fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
 }
 
-fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+fn run_revert(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, CliCommandError> {
     let mut all = false;
     let mut force = false;
     let mut changelist = None;
@@ -2339,6 +2520,7 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                     "usage: revert [-f] [-a] [-c <changelist>] <path-or-change>...".to_owned(),
                 ));
             }
+            "." => all = true,
             path => paths.push(repo_relative_argument(repo_root, path)?),
         }
         index += 1;
@@ -2363,60 +2545,70 @@ fn run_revert(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     let timestamp = timestamp_now()?;
     if !all && changelist.is_none() && paths.len() == 1 {
         let candidate = &paths[0];
-        let state = context
+        let mut state = context
             .store
             .read(timestamp.clone())
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-        let opened = find_opened_file(&state, candidate).is_some();
+        let mut opened = find_opened_file(&state, candidate).is_some();
         if state.changelists.contains_key(candidate) {
             return Err(CliCommandError::Failed(format!(
                 "cannot revert pending changelist '{candidate}' as a submitted change"
             )));
         }
-        match context.repository.resolve_commitish(candidate) {
-            Ok(commit) => {
-                if opened {
-                    return Err(CliCommandError::Invalid(format!(
-                        "target '{candidate}' is ambiguous: it is both an opened file and a submitted change"
-                    )));
-                }
-                let metadata = read_repo_meta(&context.repo_root)
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?
-                    .ok_or_else(|| {
-                        CliCommandError::Failed(
-                            "repository metadata is missing; initialize the workspace first"
-                                .to_owned(),
+        if !opened && fs::metadata(repo_root.join(candidate)).is_ok() {
+            reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            state = context
+                .store
+                .read(timestamp.clone())
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            opened = find_opened_file(&state, candidate).is_some();
+        }
+        if !opened {
+            match context.repository.resolve_commitish(candidate) {
+                Ok(commit) => {
+                    let metadata = read_repo_meta(&context.repo_root)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliCommandError::Failed(
+                                "repository metadata is missing; initialize the workspace first"
+                                    .to_owned(),
+                            )
+                        })?;
+                    let result = context
+                        .store
+                        .revert_submitted_change(
+                            &context.repo_root,
+                            &context.repository,
+                            &metadata.clone_prefix,
+                            commit,
+                            force,
+                            &timestamp,
                         )
-                    })?;
-                let result = context
-                    .store
-                    .revert_submitted_change(
-                        &context.repo_root,
-                        &context.repository,
-                        &metadata.clone_prefix,
-                        commit,
-                        force,
-                        &timestamp,
-                    )
-                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-                return Ok(json!([{
-                    "cl": result.changelist,
-                    "revertOf": result.target,
-                    "paths": result.paths,
-                }]));
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    return Ok(json!([{
+                        "cl": result.changelist,
+                        "revertOf": result.target,
+                        "paths": result.paths,
+                    }]));
+                }
+                Err(error) if looks_like_revision(candidate) => {
+                    return Err(CliCommandError::Failed(error.to_string()));
+                }
+                Err(_) if force => {
+                    return Err(CliCommandError::Invalid(
+                        "-f is only valid when reverting one submitted change".to_owned(),
+                    ));
+                }
+                Err(_) => {}
             }
-            Err(error) if looks_like_revision(candidate) => {
-                return Err(CliCommandError::Failed(error.to_string()));
-            }
-            Err(_) if force => {
-                return Err(CliCommandError::Invalid(
-                    "-f is only valid when reverting one submitted change".to_owned(),
-                ));
-            }
-            Err(_) => {}
         }
     }
-    let event_id = Uuid::new_v4().to_string();
+    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let event_id = journal_event_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let before_state = context
         .store
         .read(timestamp.clone())
@@ -2930,6 +3122,15 @@ fn reconcile_auto_discovered_submit_files(
     state: &mut PendingState,
     timestamp: &str,
 ) -> Result<(), CliCommandError> {
+    reconcile_auto_discovered_submit_files_forced(context, state, timestamp, &BTreeSet::new())
+}
+
+fn reconcile_auto_discovered_submit_files_forced(
+    context: &WorkspaceContext,
+    state: &mut PendingState,
+    timestamp: &str,
+    forced_paths: &BTreeSet<String>,
+) -> Result<(), CliCommandError> {
     let repository = Repository::open(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
     let mut options = StatusOptions::new();
@@ -2949,7 +3150,24 @@ fn reconcile_auto_discovered_submit_files(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
-        let status = entry.status();
+        let status = if forced_paths.contains(&normalized_path) {
+            let mut forced = entry.status();
+            if !forced.intersects(
+                Status::WT_MODIFIED
+                    | Status::WT_NEW
+                    | Status::WT_DELETED
+                    | Status::WT_RENAMED
+                    | Status::WT_TYPECHANGE,
+            ) {
+                forced.insert(Status::WT_MODIFIED);
+            }
+            forced
+        } else {
+            context
+                .repository
+                .normalize_worktree_status(Path::new(&workspace_path), entry.status())
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        };
         if !status.intersects(
             Status::WT_NEW
                 | Status::WT_MODIFIED
@@ -3062,17 +3280,26 @@ pub(crate) fn reconcile_auto_discovered_files_with_lock(
     context: &WorkspaceContext,
     timestamp: &str,
 ) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
-    context
-        .store
-        .with_pending_lock(timestamp, |state| {
-            reconcile_auto_discovered_submit_files(context, state, timestamp)
-                .map_err(|error| crate::workspace_store::WorkspaceStoreError::Reconcile(error.message()))
-        })
+    reconcile_auto_discovered_files_with_forced_lock(context, timestamp, &BTreeSet::new())
+}
+
+pub(crate) fn reconcile_auto_discovered_files_with_forced_lock(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    forced_paths: &BTreeSet<String>,
+) -> Result<(), crate::workspace_store::WorkspaceStoreError> {
+    context.store.with_pending_lock(timestamp, |state| {
+        reconcile_auto_discovered_submit_files_forced(context, state, timestamp, forced_paths)
+            .map_err(|error| {
+                crate::workspace_store::WorkspaceStoreError::Reconcile(error.message())
+            })
+    })
 }
 
 fn run_submit(
     args: &[String],
     repo_root: &Path,
+    journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
     let mut changelist = DEFAULT_CHANGELIST;
@@ -3130,7 +3357,9 @@ fn run_submit(
     }
     crate::merge::assert_no_active_merge(&context)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let event_id = Uuid::new_v4().to_string();
+    let event_id = journal_event_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let mut submitted_commit = None;
     let submit_result = context
         .store
@@ -4610,10 +4839,12 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
         }
     };
     let context = workspace_context(repo_root)?;
-    let state = context
+    let timestamp = timestamp_now()?;
+    let mut state = context
         .store
-        .read(timestamp_now()?)
+        .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    reconcile_auto_discovered_files(&context, &mut state, &timestamp)?;
     let mut files = BTreeMap::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
@@ -4695,10 +4926,13 @@ fn opened_workspace_type(
 fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
     let changelist = match args {
         [] => None,
+        [all] if all == "-a" => None,
         [flag, name] if flag == "-c" => Some(name.as_str()),
+        [all, flag, name] if all == "-a" && flag == "-c" => Some(name.as_str()),
+        [flag, name, all] if flag == "-c" && all == "-a" => Some(name.as_str()),
         _ => {
             return Err(CliCommandError::Invalid(
-                "usage: opened [-c <changelist>]".to_owned(),
+                "usage: opened [-c <changelist>] [-a]".to_owned(),
             ));
         }
     };
@@ -4735,12 +4969,17 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             {
                 continue;
             }
-            let file_type = opened_workspace_type(repo_root, &file.action, &path, &file.file_type)?;
+            let action = status["files"]
+                .as_array()
+                .and_then(|files| files.iter().find(|file| file["path"] == path))
+                .and_then(|file| file["action"].as_str())
+                .unwrap_or(&file.action);
+            let file_type = opened_workspace_type(repo_root, action, &path, &file.file_type)?;
             files_by_cl.entry(name.clone()).or_default().push(json!({
                 "path": path,
                 "cl": name,
-                "rev": if file.action == "add" { "1" } else { "head" },
-                "action": file.action,
+                "rev": if action == "add" { "1" } else { "head" },
+                "action": action,
                 "type": file_type,
             }));
         }
@@ -5042,12 +5281,11 @@ fn build_shelf_archive(
     let mut records = Vec::with_capacity(files.len());
     for file in files {
         let relative =
-            repo_relative_argument(&context.repo_root, &file.workspace_path).map_err(|error| {
-                match error {
+            repo_relative_argument_preserving_case(&context.repo_root, &file.workspace_path)
+                .map_err(|error| match error {
                     CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
                     CliCommandError::FailedWithHint { error, hint } => format!("{error} {hint}"),
-                }
-            })?;
+                })?;
         let absolute_path = context.repo_root.join(&relative);
         let file_type = shelf_file_type(file, &absolute_path)?;
         let (changed, original) = match file.action.as_str() {
@@ -5113,12 +5351,9 @@ fn build_shelf_archive(
             "delete" => ShelfAction::Delete,
             _ => unreachable!("unsupported shelf action was rejected above"),
         };
+        let depot_path = format!("//depot/{relative}");
         records.push(ShelfFileRecord::new(
-            action,
-            file_type,
-            file.depot_path.clone(),
-            changed,
-            original,
+            action, file_type, depot_path, changed, original,
         ));
     }
 
@@ -5182,7 +5417,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
 
     let targets = context
         .store
-        .revert_opened_files(&context.repo_root, &[], Some(&source_cl), true, &timestamp)
+        .revert_shelved_files(&context.repo_root, &source_cl, &archive, &timestamp)
         .map_err(|error| {
             CliCommandError::Failed(format!(
                 "shelf {shelf_id} was published but cleanup failed: {error}"
@@ -5195,7 +5430,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
             archive.files.len()
         )));
     }
-    verify_shelf_cleanup(&context, &source_cl, &archive).map_err(|error| {
+    verify_shelf_cleanup(&context, &source_cl, &archive, &targets).map_err(|error| {
         CliCommandError::Failed(format!(
             "shelf {shelf_id} was saved but cleanup verification failed: {error}"
         ))
@@ -5213,6 +5448,7 @@ fn verify_shelf_cleanup(
     context: &WorkspaceContext,
     source_cl: &str,
     archive: &ShelfArchive,
+    reverted: &[workspace_ops::RevertResult],
 ) -> Result<(), String> {
     let state = context
         .store
@@ -5229,6 +5465,7 @@ fn verify_shelf_cleanup(
     }
     for file in &archive.files {
         let relative = crate::conflicts::depot_to_repo_relative(&file.depot_path);
+        let normalized_relative = normalize_workspace_path(&relative);
         let path = Path::new(&relative);
         match file.action {
             DpkAction::Add => {
@@ -5253,14 +5490,23 @@ fn verify_shelf_cleanup(
                     .ok_or_else(|| {
                         format!("tracked file {} is missing after cleanup", file.depot_path)
                     })?;
-                let expected = context
-                    .repository
-                    .read_head_worktree_form(path)
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| format!("HEAD has no tracked bytes for {}", file.depot_path))?;
+                let expected = reverted
+                    .iter()
+                    .find(|result| {
+                        normalize_workspace_path(&result.target.file.workspace_path)
+                            == normalized_relative
+                    })
+                    .ok_or_else(|| {
+                        format!("no revert result was recorded for {}", file.depot_path)
+                    })?
+                    .replacement
+                    .as_deref()
+                    .ok_or_else(|| {
+                        format!("revert did not restore bytes for {}", file.depot_path)
+                    })?;
                 if actual != expected {
                     return Err(format!(
-                        "tracked file {} does not match restored HEAD bytes",
+                        "tracked file {} does not match restored bytes",
                         file.depot_path
                     ));
                 }
@@ -5442,6 +5688,23 @@ fn error_envelope(command: &str, error: &str, hint: Option<&str>, timing_ms: u12
         SCHEMA_VERSION,
         timing_ms,
         escape_json(error),
+    )
+}
+
+fn error_envelope_with_detail(
+    command: &str,
+    error: &str,
+    hint: &str,
+    detail: &str,
+    timing_ms: u128,
+) -> String {
+    format!(
+        "{{\"ok\":false,\"command\":\"{}\",\"schemaVersion\":{},\"timingMs\":{},\"error\":\"{}\",\"hint\":\"{}\",\"detail\":{detail}}}\n",
+        escape_json(command),
+        SCHEMA_VERSION,
+        timing_ms,
+        escape_json(error),
+        escape_json(hint),
     )
 }
 
@@ -6015,7 +6278,7 @@ mod tests {
 
     #[test]
     fn help_exceptions_render_text_and_succeed() {
-        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>]              Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
+        let expected = "sd v0.1.0 (soda-rs)\n\nUsage: sd <command> [options]\n\nOptions:\n  -h, --help  Show this help text\n  -V          Show the version\n\nCommands:\n  change <name>                         Create a named changelist\n  reword -c <changelist> -d <description>\n                                         Update a pending changelist description\n  revert [-a] [-c <changelist>] <path>...\n                                         Revert opened add/edit/delete files\n  submit [-c <changelist>] [-d <description>]\n                                         Submit opened add/edit files\n  assign -c <changelist> <path>         Move an opened file to a changelist\n  annotate <path>                       Read native HEAD line attribution\n  chunk -c <changelist> <file>:<start>-<end>\n                                         Assign changed chunks to a changelist\n  chunk -d <file>:<start>-<end>         Return changed chunks to default\n  chunks [<path>]                       Read changed chunk ownership\n  conflicts                             Read native whole-file conflicts\n  resolve <file> -u|-i|-b               Resolve one native index conflict\n  merge <stream> [-f]                   Merge a local named stream\n  merge continue                        Finalize a resolved stream merge\n          merge abort                           Abort and restore a stream merge\n  describe <cl>                         Read native commit summary\n  diff [-p <file.dpk>]                 Read the native worktree or DPK diff\n  pack [<changelist>] [-o <file.dpk>]    Write a portable DPK archive\n  apply <file.dpk> [-f] [-c <cl>] [-n]    Apply a DPK archive\n  materialize <path> [-c <cl>]            Read base and post images\n  filelog <path>                        Read native file revision history\n  files                                 Read tracked HEAD file paths\n  history                              Read native submitted commit history\n  label <name>                          Create, annotate, or delete a label\n  labels [pattern]                      Read native git tag names matching pattern\n  opened [-c <changelist>] [-a]         Read opened files\n  print <path>                          Read native HEAD file text\n  reopen -c <changelist> <path>         Move an opened file to a changelist\n  status                                 Read repository and workspace status\n";
         let expected = expected.replace("sd v0.1.0", &format!("sd v{}", super::VERSION));
         let expected = expected.replace(
             "Submit opened add/edit files\n  assign -c",
@@ -6309,21 +6572,14 @@ mod tests {
             fs::read(force_root.join("src/main.rs")).required("read refused force file"),
             b"local-wip\n"
         );
-        let forced = assert_success(
-            &render_at(
-                force_root,
-                ["shelf", "restore", force_id.as_str(), "-f", "-k"],
-            ),
-            "shelf restore",
+        let forced_refusal = render_at(
+            force_root,
+            ["shelf", "restore", force_id.as_str(), "-f", "-k"],
         );
-        assert_eq!(forced["data"][0]["path"], "src/main.rs");
-        assert_eq!(forced["data"][0]["action"], "edit");
-        assert_eq!(forced["data"][0]["cl"], "default");
-        assert_eq!(forced["data"][0]["id"], force_id);
-        assert_eq!(forced["data"][0]["inferred"], false);
+        assert_failed(&forced_refusal, "shelf");
         assert_eq!(
-            fs::read(force_root.join("src/main.rs")).required("read forced shelf file"),
-            b"a\nforced-shelf\nc\n"
+            fs::read(force_root.join("src/main.rs")).required("read refused forced shelf file"),
+            b"local-wip\n"
         );
 
         let deleted = assert_success(
@@ -7064,9 +7320,7 @@ mod tests {
             .required("range unsubmit changelist");
         assert_eq!(
             pending.changelists[changelist].files[0].workspace_path,
-            root.join("src/main.rs")
-                .to_string_lossy()
-                .replace('\\', "/")
+            "src/main.rs"
         );
         assert!(!context
             .store
@@ -7794,11 +8048,8 @@ mod tests {
         assert!(body.contains("workspace command test"));
         assert!(body.contains("src/main.rs"));
         assert!(!root.join(".sd").exists());
-        let unknown = assert_success(&render_at(root, ["describe", "deadbeef"]), "describe");
-        assert!(unknown["data"][0]["error"]
-            .as_str()
-            .required("describe unknown error")
-            .contains("unknown changelist"));
+        let unknown = assert_failed(&render_at(root, ["describe", "deadbeef"]), "describe");
+        assert_eq!(unknown["error"], "soda: unknown changelist deadbeef");
         assert_invalid(&render_at(root, ["describe"]), "describe");
     }
 
@@ -10844,7 +11095,7 @@ mod tests {
     }
 
     #[test]
-    fn revert_unlinks_added_file_and_clears_pending_state() {
+    fn revert_preserves_added_file_bytes() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         assert_success(&render_at(root, ["change", "feature"]), "change");
@@ -10880,7 +11131,10 @@ mod tests {
                 "was": "add",
             }])
         );
-        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read retained addition"),
+            b"new file\n"
+        );
     }
 
     #[test]
@@ -10930,11 +11184,11 @@ mod tests {
         write_history(
             context.store.undo_history_path(),
             &UndoHistory {
-            extra: BTreeMap::new(),
+                extra: BTreeMap::new(),
                 version: UNDO_VERSION,
                 undo: Vec::new(),
                 redo: vec![UndoOperation {
-                extra: BTreeMap::new(),
+                    extra: BTreeMap::new(),
                     event_id: "redo-event".to_owned(),
                     command: "edit".to_owned(),
                     argv: vec!["src/added.txt".to_owned()],
@@ -10997,7 +11251,10 @@ mod tests {
             "redo-event"
         );
         assert!(retained_stash.exists());
-        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read retained undo addition"),
+            b"new file\n"
+        );
     }
 
     #[test]
@@ -11142,6 +11399,11 @@ mod tests {
             .clone();
         let pending_path = context.store.pending_path();
         let pending_after_revert = fs::read(&pending_path).required("read pending after revert");
+        assert_eq!(
+            fs::read(&added_path).required("read retained round-trip addition"),
+            b"added file\n"
+        );
+        fs::write(&added_path, b"addition drift\n").required("write scoped undo redo drift");
         fs::write(root.join("src/main.rs"), b"drift\n").required("write undo redo drift");
         let pending_before_preview =
             fs::read(&pending_path).required("read pending before undo preview");
@@ -11174,6 +11436,10 @@ mod tests {
             fs::read(root.join("src/main.rs")).required("read drift after undo preview"),
             b"drift\n"
         );
+        assert_eq!(
+            fs::read(&added_path).required("read scoped drift after undo preview"),
+            b"addition drift\n"
+        );
 
         let mut history_with_non_top =
             read_history(&history_path).required("read history for non-top undo");
@@ -11200,10 +11466,13 @@ mod tests {
         assert_eq!(undo["data"]["stashedWorkspaceChanges"], "snapshot");
         assert_eq!(undo["data"]["wouldStashWorkspaceChanges"], false);
         assert_eq!(undo["data"]["redoneBy"], "sd redo");
-        assert!(added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read original addition after undo"),
+            b"added file\n"
+        );
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read main after undo"),
-            b"a\nb\nc\n"
+            b"drift\n"
         );
         assert_ne!(
             fs::read(&pending_path).required("read pending after undo"),
@@ -11216,7 +11485,10 @@ mod tests {
         assert_eq!(redo["data"]["restoredWorkspaceChanges"], "snapshot");
         assert_eq!(redo["data"]["wouldStashWorkspaceChanges"], false);
         assert_eq!(redo["data"]["undoneBy"], "sd undo");
-        assert!(!added_path.exists());
+        assert_eq!(
+            fs::read(&added_path).required("read restored addition drift after redo"),
+            b"addition drift\n"
+        );
         assert_eq!(
             fs::read(root.join("src/main.rs")).required("read main after redo"),
             b"drift\n"
@@ -11247,7 +11519,7 @@ mod tests {
         let journal_path = crate::undo::history_restore_journal_path(&history_path);
         let history_before = UndoHistory::default();
         let operation = UndoOperation {
-                extra: BTreeMap::new(),
+            extra: BTreeMap::new(),
             event_id: "event-startup-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11311,7 +11583,7 @@ mod tests {
         let history_path = context.store.undo_history_path();
         let journal_path = crate::undo::history_restore_journal_path(&history_path);
         let operation = UndoOperation {
-                extra: BTreeMap::new(),
+            extra: BTreeMap::new(),
             event_id: "event-prepared-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -11387,7 +11659,7 @@ mod tests {
         let history_path = context.store.undo_history_path();
         let journal_path = crate::undo::redo_retention_journal_path(&history_path);
         let operation = UndoOperation {
-                extra: BTreeMap::new(),
+            extra: BTreeMap::new(),
             event_id: "event-redo-recovery".to_owned(),
             command: "revert".to_owned(),
             argv: vec!["revert".to_owned(), "src/main.rs".to_owned()],
@@ -12146,8 +12418,14 @@ mod tests {
             "revert",
         );
         assert_eq!(result["data"].as_array().map(Vec::len), Some(1));
-        assert!(!feature_path.exists());
-        assert!(other_path.exists());
+        assert_eq!(
+            fs::read(&feature_path).required("read retained scoped addition"),
+            b"feature\n"
+        );
+        assert_eq!(
+            fs::read(&other_path).required("read unrelated addition"),
+            b"other\n"
+        );
 
         let persisted = crate::workspace_init::cli_workspace(root, "verify")
             .required("reopen scoped revert workspace")
@@ -13599,20 +13877,17 @@ mod tests {
         write_archive(&drift_root.join("delete.dpk"), &delete_manifest())
             .required("write DPK drift archive");
         fs::write(drift_root.join("src/main.rs"), b"drifted bytes\n").required("write DPK drift");
-        assert_success(
+        let drifted = assert_failed(
             &render_at(drift_root, ["apply", "delete.dpk", "-c", "target"]),
             "apply",
         );
-        assert!(!drift_root.join("src/main.rs").exists());
-        let drift_pending = cli_workspace(drift_root, "verify")
-            .required("open DPK drift workspace")
-            .store
-            .read("verify")
-            .required("read DPK drift pending");
-        assert_eq!(drift_pending.changelists["target"].files.len(), 1);
+        assert!(drifted["error"]
+            .as_str()
+            .required("read DPK drift refusal")
+            .contains("already opened"));
         assert_eq!(
-            drift_pending.changelists["target"].files[0].action,
-            "delete"
+            fs::read(drift_root.join("src/main.rs")).required("read DPK drift bytes"),
+            b"drifted bytes\n"
         );
 
         let rollback_repository = TestRepository::new();

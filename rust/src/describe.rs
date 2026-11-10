@@ -48,10 +48,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DescribeErro
                 Err(GitRepositoryError::Reference(details))
                     if matches!(details.code.as_str(), "NotFound" | "InvalidSpec") =>
                 {
-                    records.push(json!({
-                        "error": format!("unknown changelist {changelist}")
-                    }));
-                    continue;
+                    return Err(DescribeError::Failed(format!(
+                        "unknown changelist {changelist}"
+                    )));
                 }
                 Err(error) => return Err(DescribeError::Failed(error.to_string())),
             }
