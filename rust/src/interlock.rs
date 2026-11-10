@@ -1066,11 +1066,7 @@ fn shared_baseline_protection(
 ) -> Result<bool, GitInterlockError> {
     let workspace = WorkspacePaths::from_repo_root(root);
     let own = match read_interlock_provenance(&workspace.git_interlock_meta_path()) {
-        Ok(InterlockProvenance::Native(metadata))
-            if metadata.scope == "doctor-fresh-baseline-recovery" =>
-        {
-            metadata
-        }
+        Ok(InterlockProvenance::Native(metadata)) => metadata,
         Ok(_) => return Ok(false),
         Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             return Ok(false)
@@ -1097,13 +1093,12 @@ fn shared_baseline_protection(
     let InterlockProvenance::Native(owner_metadata) = owner_metadata else {
         return Ok(false);
     };
-    if owner_metadata.scope != "doctor-fresh-baseline-recovery"
-        || !valid_metadata(&owner_metadata, &owner.path, &configured)
-        || !paths_equal(
-            Path::new(&own.prior_hooks_path),
-            Path::new(&owner_metadata.prior_hooks_path),
-        )
-    {
+    let shared_policy = valid_metadata(&owner_metadata, &owner.path, &configured)
+        && paths_equal(
+            &resolve_prior_hooks_policy(root, &own.prior_hooks_path, true)?.0,
+            &resolve_prior_hooks_policy(&owner.path, &slash_path(&configured), true)?.0,
+        );
+    if !shared_policy {
         return Err(GitInterlockError::Invalid(
             "shared managed hooks do not have matching authenticated fresh baselines".to_owned(),
         ));
@@ -1238,6 +1233,19 @@ pub(crate) fn resolve_adopted_prior_hooks_path(
     repository_root: &Path,
     configured: &str,
 ) -> Result<String, GitInterlockError> {
+    let (prior, fresh_baseline) = resolve_prior_hooks_policy(repository_root, configured, false)?;
+    Ok(if fresh_baseline {
+        slash_path(&prior)
+    } else {
+        configured.to_owned()
+    })
+}
+
+pub(crate) fn resolve_prior_hooks_policy(
+    repository_root: &Path,
+    configured: &str,
+    verify_dispatchers: bool,
+) -> Result<(PathBuf, bool), GitInterlockError> {
     let mut prior = normalize_configured_path(repository_root, configured);
     let mut visited = std::collections::BTreeSet::new();
     let mut fresh_baseline = false;
@@ -1247,11 +1255,7 @@ pub(crate) fn resolve_adopted_prior_hooks_path(
                 .parent()
                 .is_some_and(|parent| parent.file_name().is_some_and(|name| name == ".sd"));
         if !is_dispatcher {
-            return Ok(if fresh_baseline {
-                slash_path(&prior)
-            } else {
-                configured.to_owned()
-            });
+            return Ok((prior, fresh_baseline));
         }
         let worktrees = GitRepository::discover(repository_root)?.list_worktrees()?;
         if !visited.insert(path_key(&prior)) {
@@ -1338,6 +1342,25 @@ pub(crate) fn resolve_adopted_prior_hooks_path(
                 "invalid Git interlock provenance at {}",
                 metadata_path.display()
             )));
+        }
+        if verify_dispatchers {
+            if developer_disabled_state(&prior)?.disabled {
+                return Err(GitInterlockError::Invalid(format!(
+                    "managed prior hooks are developer-disabled: {}",
+                    prior.display()
+                )));
+            }
+            for (name, blocked_verb, guidance) in REQUIRED_HOOKS {
+                let path = prior.join(name);
+                require_regular_hook_path(&path, false)?;
+                let body = fs::read_to_string(&path).map_err(|source| io_error(&path, source))?;
+                if body != hook_body(blocked_verb, guidance) {
+                    return Err(GitInterlockError::Invalid(format!(
+                        "invalid managed prior hook: {}",
+                        path.display()
+                    )));
+                }
+            }
         }
         if let InterlockProvenance::Native(metadata) = &metadata {
             fresh_baseline |= metadata.scope == "doctor-fresh-baseline-recovery";

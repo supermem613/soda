@@ -138,7 +138,12 @@ fn source_lines(text: &str) -> (Vec<String>, Vec<SourceLine>) {
             end: Utf8Offset(offset + line.len()),
         });
         offset += line.len();
-        lines.push(line.to_owned());
+        // Compare line bodies consistently with Git's working-tree EOL handling.
+        // Spans still refer to each side's original bytes, including terminators.
+        lines.push(
+            line.strip_suffix("\r\n")
+                .map_or_else(|| line.to_owned(), |body| format!("{body}\n")),
+        );
     }
     (lines, spans)
 }

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ops::Range;
 use std::os::windows::io::AsRawHandle;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -1858,6 +1859,7 @@ struct LayoutRun {
     height: f32,
     terminator: String,
     selectable: bool,
+    changed_words: Vec<Range<usize>>,
 }
 
 impl LayoutRun {
@@ -2259,6 +2261,7 @@ struct State {
     live_confirmed: RefCell<Option<(String, String)>>,
     applying_adopt: Cell<bool>,
     pending_navigation: RefCell<Option<PendingNavigationApply>>,
+    pending_first_change: Cell<bool>,
     frame_title: String,
     action_reply: mpsc::Sender<NativeActionReply>,
     action_results: RefCell<Receiver<NativeActionReply>>,
@@ -2494,7 +2497,20 @@ impl FileHeaderPresentation<'_> {
                     "No file selected".to_owned()
                 }
             },
-            |identity| identity.0,
+            |identity| {
+                self.files
+                    .iter()
+                    .enumerate()
+                    .find(|(index, file)| {
+                        self.identities
+                            .get(*index)
+                            .map_or(file.path == identity.0, |candidate| candidate == &identity)
+                    })
+                    .map_or_else(
+                        || identity.0.clone(),
+                        |(_, file)| diff_layout::file_title(file),
+                    )
+            },
         )
     }
 
@@ -2670,6 +2686,20 @@ impl State {
                                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                             );
                         }
+                        brush.SetColor(&native_color(word_color(self.theme.get(), *kind)));
+                        for range in &run.changed_words {
+                            for hit in run.rectangles(range.start, range.end)? {
+                                target.FillRectangle(
+                                    &D2D_RECT_F {
+                                        left: hit.left.max(run.x),
+                                        right: (hit.left + hit.width).min(run.x + run.width),
+                                        top: (hit.top - offset).max(0.0),
+                                        bottom: (hit.top + hit.height - offset).min(height),
+                                    },
+                                    &brush,
+                                );
+                            }
+                        }
                         let selected = if self.all_files.get() {
                             self.source_selection
                                 .borrow()
@@ -2805,6 +2835,16 @@ fn row_color(theme: shell::Theme, kind: RowKind) -> windows::Win32::Foundation::
         (shell::Theme::Dark, RowKind::Insert) => shell::rgb(15, 42, 30),
         (shell::Theme::Light, RowKind::Delete) => shell::rgb(255, 235, 233),
         (shell::Theme::Light, RowKind::Insert) => shell::rgb(218, 251, 225),
+    }
+}
+
+fn word_color(theme: shell::Theme, kind: RowKind) -> windows::Win32::Foundation::COLORREF {
+    match (theme, kind) {
+        (shell::Theme::Dark, RowKind::Delete) => shell::rgb(92, 30, 35),
+        (shell::Theme::Dark, RowKind::Insert) => shell::rgb(34, 83, 47),
+        (shell::Theme::Light, RowKind::Delete) => shell::rgb(255, 185, 185),
+        (shell::Theme::Light, RowKind::Insert) => shell::rgb(168, 235, 184),
+        _ => row_color(theme, kind),
     }
 }
 
@@ -4352,7 +4392,12 @@ impl State {
                             if !document.is_empty() {
                                 document.push('\n');
                             }
-                            run.start = document.len();
+                            let start = document.len();
+                            for range in &mut run.changed_words {
+                                range.start = start + (range.start - run.start);
+                                range.end = start + (range.end - run.start);
+                            }
+                            run.start = start;
                             document.push_str(run.text.text());
                             run.y += shift;
                             run.file = file_index;
@@ -4469,6 +4514,7 @@ impl State {
                             file: file_index,
                             source_start: None,
                             shared_source_start: None,
+                            changed_words: Vec::new(),
                             layout,
                             text: Rc::new(TextSnapshot::new(label)),
                             start,
@@ -4507,6 +4553,7 @@ impl State {
                                 file: file_index,
                                 source_start: None,
                                 shared_source_start: None,
+                                changed_words: Vec::new(),
                                 layout,
                                 text: Rc::new(TextSnapshot::new(notice.clone())),
                                 start,
@@ -4538,6 +4585,7 @@ impl State {
                         work.tokenizations += 2;
                         work.token_bytes += file.old.text().len() + file.new.text().len();
                     });
+                    let word_highlights = diff_layout::word_highlights(file);
                     let old_tokens = diff_layout::tokens(&file.path, file.old.text());
                     let new_tokens = diff_layout::tokens(&file.path, file.new.text());
                     let largest_number = file
@@ -4600,6 +4648,7 @@ impl State {
                                 file: file_index,
                                 source_start: None,
                                 shared_source_start: None,
+                                changed_words: Vec::new(),
                                 layout,
                                 text: Rc::new(TextSnapshot::new(label.clone())),
                                 start,
@@ -4703,6 +4752,14 @@ impl State {
                                 let run = LayoutRun {
                                     file: file_index,
                                     source_start: Some(span.start.0),
+                                    changed_words: word_highlights[row_index]
+                                        .iter()
+                                        .map(|range| {
+                                            let base = start + label.len() - body_text.len();
+                                            base + range.start - span.start.0
+                                                ..base + range.end - span.start.0
+                                        })
+                                        .collect(),
                                     shared_source_start: if !split && kind == RowKind::Context {
                                         let row = &file.rows[row_index];
                                         let (other, other_source) = if side {
@@ -4712,8 +4769,13 @@ impl State {
                                         };
                                         other
                                             .filter(|other| {
-                                                other_source.text().get(other.start.0..other.end.0)
-                                                    == Some(raw)
+                                                other_source
+                                                    .text()
+                                                    .get(other.start.0..other.end.0)
+                                                    .is_some_and(|text| {
+                                                        text.trim_end_matches(['\r', '\n'])
+                                                            == body_text
+                                                    })
                                             })
                                             .map(|other| other.start.0)
                                     } else {
@@ -5033,6 +5095,9 @@ impl State {
                 })?;
             }
             self.observe_successful_live_presentation()?;
+            if self.land_first_change()? {
+                return self.draw_rows();
+            }
             if self.restore_viewport_anchor()? {
                 return self.draw_rows();
             }
@@ -5733,6 +5798,58 @@ impl State {
         Ok(())
     }
 
+    fn land_first_change(&self) -> windows::core::Result<bool> {
+        if !self.pending_first_change.get() {
+            return Ok(false);
+        }
+        if self.pending_navigation.borrow().is_some() || self.header_anchor.borrow().is_some() {
+            self.pending_first_change.set(false);
+            return Ok(false);
+        }
+        if self.live_loading.get() {
+            return Ok(false);
+        }
+        let files = self.presentation_files();
+        let Some(file) = files
+            .get(self.selected.get())
+            .filter(|file| file.notice.is_none())
+        else {
+            return Ok(false);
+        };
+        let Some(index) = file.change_rows().next() else {
+            self.pending_first_change.set(false);
+            return Ok(false);
+        };
+        let snapshot = self
+            .visible
+            .lock()
+            .map_err(|error| invalid_text(error.to_string()))?;
+        let Some(row) = snapshot
+            .rows
+            .iter()
+            .find(|row| row.file == self.selected.get() && row.row_index == index)
+        else {
+            return Ok(false);
+        };
+        let position = (row.top * snapshot.pixels_per_dip).floor() as i32;
+        drop(snapshot);
+        drop(files);
+        self.pending_first_change.set(false);
+        self.viewport_anchor.replace(None);
+        self.header_anchor.replace(None);
+        let previous = self.scroll_y.get();
+        self.set_scroll_preserving_owner(position)?;
+        self.selected_change.set(Some(index));
+        self.publish_command_state()?;
+        (self.diagnostic)(&format!(
+            "native first-change landing: file={} row={index} scroll_y={}",
+            self.selected.get(),
+            self.scroll_y.get(),
+        ))
+        .map_err(invalid_text)?;
+        Ok(previous != self.scroll_y.get())
+    }
+
     fn change_destinations(&self) -> windows::core::Result<(Option<usize>, Option<usize>)> {
         if let Some(paint) = self.measured_paint.borrow().as_ref().filter(|paint| {
             paint.key.presentation == self.presentation.get()
@@ -6211,6 +6328,9 @@ impl State {
         if self.applying_adopt.get() {
             return Ok(());
         }
+        if !self.all_files.get() {
+            self.pending_first_change.set(true);
+        }
         self.action_status_message.replace(None);
         let Some(live) = self.live.as_ref() else {
             if self.all_files.get() {
@@ -6601,6 +6721,11 @@ impl State {
                 (Some(active), Some(incoming)) => active == incoming,
                 _ => false,
             };
+            if adopt.navigation_command_id.is_some() {
+                self.pending_first_change.set(false);
+            } else if !same_file && !self.all_files.get() {
+                self.pending_first_change.set(true);
+            }
             let confirmed_matches = match (self.live_confirmed.borrow().as_ref(), incoming.as_ref())
             {
                 (Some(confirmed), Some(incoming)) => confirmed == incoming,
@@ -10407,6 +10532,7 @@ fn run_inner(
             live_confirmed: RefCell::new(None),
             applying_adopt: Cell::new(false),
             pending_navigation: RefCell::new(None),
+            pending_first_change: Cell::new(true),
             frame_title: title.to_owned(),
             action_reply,
             action_results: RefCell::new(action_results),
@@ -10766,6 +10892,38 @@ mod tests {
     }
 
     #[test]
+    fn file_header_exposes_line_ending_conversion_without_source_noise() {
+        let files = vec![TextFile {
+            path: "SKILL.md".into(),
+            notice: None,
+            old: TextSnapshot::new("same\n".into()),
+            new: TextSnapshot::new("same\r\n".into()),
+            rows: Vec::new(),
+        }];
+        let owner = DocumentOwner {
+            source: SourceIdentity::WorkingSet,
+            binding: 1,
+            inventory: 1,
+        };
+        let header = FileHeaderPresentation {
+            files: &files,
+            identities: &[],
+            selected: &Cell::new(0),
+            all_files: false,
+            sections: &[],
+            owner: &owner,
+            top: 0.0,
+        };
+        assert_eq!(
+            (header.title(), header.text()),
+            (
+                "SKILL.md [LF -> CRLF]".into(),
+                "SKILL.md [LF -> CRLF]\nRead-only diff".into(),
+            )
+        );
+    }
+
+    #[test]
     fn visible_header_single_default_retains_selected_file_across_scroll(
     ) -> windows::core::Result<()> {
         let owner = DocumentOwner {
@@ -11086,6 +11244,7 @@ mod tests {
                 live_confirmed: RefCell::new(None),
                 applying_adopt: Cell::new(false),
                 pending_navigation: RefCell::new(None),
+                pending_first_change: Cell::new(true),
                 frame_title: "sd vdiff".to_owned(),
                 action_reply,
                 action_results: RefCell::new(action_results),
@@ -14401,12 +14560,35 @@ mod tests {
 
     #[test]
     fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib() -> windows::core::Result<()> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
         let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
         let state = &fixture.state;
         {
             let mut files = state.files.borrow_mut();
-            files[1].rows[0].kind = RowKind::Insert;
-            files[1].rows[0].old = None;
+            let file = &mut files[1];
+            file.old = TextSnapshot::new("version = \"1.0.17\"\n".into());
+            file.new = TextSnapshot::new("version = \"1.0.12\"\n".into());
+            file.rows = vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.old.text().len()),
+                    }),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.new.text().len()),
+                    }),
+                },
+            ];
         }
         state.scroll_y.set(0);
         state.presentation.set(state.presentation.get() + 1);
@@ -14551,6 +14733,27 @@ mod tests {
             text_pixels > 0,
             "the inserted source row must paint text over the reference fill"
         );
+        let layouts = state.layouts.borrow();
+        let mut word_pixels = Vec::new();
+        for (side, text, fill) in [(false, "17", 0x005c_1e23), (true, "12", 0x0022_532f)] {
+            let run = layouts
+                .iter()
+                .find(|run| run.file == 1 && run.side == side && run.selectable)
+                .expect("the replacement source side is painted");
+            let start = run.start + run.body + run.text.text()[run.body..].find(text).unwrap();
+            let hit = run.rectangles(start, start + text.len())?[0];
+            let left = (hit.left * scale_x).ceil() as usize;
+            let right = ((hit.left + hit.width) * scale_x).floor() as usize;
+            let top = ((hit.top - offset) * scale_y).ceil() as usize;
+            let bottom = ((hit.top + hit.height - offset) * scale_y).floor() as usize;
+            word_pixels.push((top..bottom).any(|y| {
+                pixels[y * width as usize + left..y * width as usize + right]
+                    .iter()
+                    .any(|pixel| pixel & 0x00ff_ffff == fill)
+            }));
+        }
+        // Changed words use stronger red/green fills than their source rows.
+        assert_eq!(word_pixels, [true, true]);
         Ok(())
     }
 
@@ -14565,23 +14768,6 @@ mod tests {
         check: impl FnOnce(&State) -> windows::core::Result<()>,
     ) -> Result<(), String> {
         use soda_ui_contract::{DisplayRow, SourceLine};
-        unsafe extern "system" fn owned(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
-            // SAFETY: EnumWindows lends the callback the caller-owned HWND output slot.
-            unsafe {
-                let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                let mut class = [0; 64];
-                let length = GetClassNameW(hwnd, &mut class);
-                if pid == std::process::id()
-                    && String::from_utf16_lossy(&class[..length as usize]) == "SodaNativeReview"
-                {
-                    *(data.0 as *mut HWND) = hwnd;
-                }
-            }
-            true.into()
-        }
-        let _desktop =
-            renderer_test_resource::ActiveDesktop::reserve().map_err(|e| e.to_string())?;
         let mut text = String::new();
         let mut rows = Vec::new();
         for number in 1..=80 {
@@ -14613,9 +14799,34 @@ mod tests {
         };
         let mut other = file.clone();
         other.path = "src/other.rs".into();
+        with_files_renderer(vec![file, other], live, check)
+    }
+
+    fn with_files_renderer(
+        files: Vec<TextFile>,
+        live: Option<SourceRuntime>,
+        check: impl FnOnce(&State) -> windows::core::Result<()>,
+    ) -> Result<(), String> {
+        unsafe extern "system" fn owned(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+            // SAFETY: EnumWindows lends the callback the caller-owned HWND output slot.
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let mut class = [0; 64];
+                let length = GetClassNameW(hwnd, &mut class);
+                if pid == std::process::id()
+                    && String::from_utf16_lossy(&class[..length as usize]) == "SodaNativeReview"
+                {
+                    *(data.0 as *mut HWND) = hwnd;
+                }
+            }
+            true.into()
+        }
+        let _desktop =
+            renderer_test_resource::ActiveDesktop::reserve().map_err(|e| e.to_string())?;
         run_configured(
             "sd vdiff — captured review",
-            vec![file, other],
+            files,
             // SAFETY: The callback locates only this process's frame and borrows its live STA State.
             || unsafe {
                 let mut frame = HWND::default();
@@ -14636,6 +14847,131 @@ mod tests {
             live.map(LiveBridge::Sources),
             None,
         )
+    }
+
+    #[test]
+    fn initial_presentation_lands_on_the_first_measured_change() -> Result<(), String> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+        let mut text = String::new();
+        let rows = (1..=80)
+            .map(|number| {
+                let start = text.len();
+                text.push_str(&format!(
+                    "{number}: {}\n",
+                    "wide wrapped source context ".repeat(60)
+                ));
+                let span = SourceLine {
+                    number,
+                    start: Utf8Offset(start),
+                    end: Utf8Offset(text.len()),
+                };
+                DisplayRow {
+                    kind: if number == 40 {
+                        RowKind::Insert
+                    } else {
+                        RowKind::Context
+                    },
+                    old: Some(span),
+                    new: Some(span),
+                }
+            })
+            .collect();
+        let file = TextFile {
+            path: "wrapped.txt".into(),
+            notice: None,
+            old: TextSnapshot::new(text.clone()),
+            new: TextSnapshot::new(text),
+            rows,
+        };
+        with_files_renderer(vec![file], None, |state| {
+            let snapshot = state.visible.lock().unwrap();
+            let first = snapshot
+                .rows
+                .iter()
+                .find(|row| row.row_index == 39)
+                .unwrap();
+            let expected =
+                ((first.top * snapshot.pixels_per_dip).floor() as i32).clamp(0, state.max_scroll());
+            assert_eq!(snapshot.scroll_y, expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn new_file_lands_on_first_change_before_next_and_previous_change() -> Result<(), String> {
+        with_renderer(|state| {
+            state.files.borrow_mut()[1].rows[59].kind = RowKind::Insert;
+            state.all_lines.set(true);
+            // SAFETY: Resize only the fixture's owned frame on its UI thread.
+            unsafe {
+                MoveWindow(state.frame, 0, 0, 1200, 400, false)?;
+            }
+            state.focus_file(1, false)?;
+            state.draw_rows()?;
+            let destination = |index| {
+                let snapshot = state.visible.lock().unwrap();
+                let row = snapshot
+                    .rows
+                    .iter()
+                    .find(|row| row.file == 1 && row.row_index == index)
+                    .unwrap();
+                ((row.top * snapshot.pixels_per_dip).floor() as i32).clamp(0, state.max_scroll())
+            };
+            let expected = vec![destination(39), destination(59), destination(39)];
+            let mut actual = vec![state.scroll_y.get()];
+            state.navigate_change(true)?;
+            actual.push(state.scroll_y.get());
+            state.navigate_change(false)?;
+            actual.push(state.scroll_y.get());
+            assert_eq!(actual, expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn live_first_change_waits_for_body_and_yields_to_explicit_navigation() -> Result<(), String> {
+        for line in [None, Some(70)] {
+            let (runtime, requests) = continuous_source_runtime(0);
+            with_source_renderer(Some(runtime), |state| {
+                let bodies = state.files.borrow().clone();
+                state.all_lines.set(true);
+                // SAFETY: Resize only the fixture's owned frame on its UI thread.
+                unsafe {
+                    MoveWindow(state.frame, 0, 0, 1200, 400, false)?;
+                }
+                state.focus_file(1, false)?;
+                state.draw_rows()?;
+                let mut adopt =
+                    scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies);
+                if let Some(line) = line {
+                    adopt.adopt.destination_line = Some(line);
+                    adopt.adopt.navigation_command_id =
+                        Some("explicit-first-change-override".into());
+                    adopt.navigation_row = Some(usize::try_from(line).unwrap() - 1);
+                }
+                scroll_reset_rca_queue(state, adopt);
+                state.apply_live_adopt()?;
+                state.draw_rows()?;
+                state.complete_pending_navigation()?;
+                state.draw_rows()?;
+                state.complete_pending_navigation()?;
+                state.draw_rows()?;
+                let snapshot = state.visible.lock().unwrap();
+                let row = snapshot
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.file == 1
+                            && row.row_index == usize::try_from(line.unwrap_or(40)).unwrap() - 1
+                    })
+                    .unwrap();
+                let expected = ((row.top * snapshot.pixels_per_dip).floor() as i32)
+                    .clamp(0, state.max_scroll());
+                assert_eq!(snapshot.scroll_y, expected, "explicit line {line:?}");
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     fn continuous_source_runtime(selected: usize) -> (SourceRuntime, Receiver<SourceLiveCommand>) {
@@ -15445,6 +15781,128 @@ mod tests {
                 continuous_clipboard_text(state.pane)?,
                 state.files.borrow()[1].new.text(),
                 "Ctrl+A is the exact focused-file source side, not the aggregate document"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn cached_word_marks_follow_their_source_after_an_earlier_fold_expands(
+    ) -> windows::core::Result<()> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
+        let mut fixture = loading_follow_fixture(w!("SodaCachedWordMarks"))?;
+        let state = &mut fixture.state;
+        {
+            let mut files = state.files.borrow_mut();
+            files[0].rows[39].kind = RowKind::Insert;
+            let file = &mut files[1];
+            file.old = TextSnapshot::new("version = \"1.0.17\"\n".into());
+            file.new = TextSnapshot::new("version = \"1.0.12\"\n".into());
+            file.rows = vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.old.text().len()),
+                    }),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.new.text().len()),
+                    }),
+                },
+            ];
+        }
+        let requests = loading_follow_runtime(state);
+        loading_follow_load_current(state, &requests)?;
+        state.split.set(false);
+        state.all_lines.set(false);
+        state.replace_presentation()?;
+        state.draw_rows()?;
+        state.expand_fold(0)?;
+        state.draw_rows()?;
+        let layouts = state.layouts.borrow();
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (side, word) in [(false, "17"), (true, "12")] {
+            let run = layouts
+                .iter()
+                .find(|run| run.file == 1 && run.side == side && run.selectable)
+                .unwrap();
+            for range in &run.changed_words {
+                actual.extend(
+                    run.rectangles(range.start, range.end)?
+                        .iter()
+                        .map(|hit| (hit.left, hit.top, hit.width, hit.height)),
+                );
+            }
+            let start = run.start + run.body + run.text.text()[run.body..].find(word).unwrap();
+            expected.extend(
+                run.rectangles(start, start + word.len())?
+                    .iter()
+                    .map(|hit| (hit.left, hit.top, hit.width, hit.height)),
+            );
+        }
+        assert_eq!(actual, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn unified_line_ending_context_keeps_old_source_selection() -> Result<(), String> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
+        with_renderer(|state| {
+            {
+                let mut files = state.files.borrow_mut();
+                let file = &mut files[0];
+                file.old = TextSnapshot::new("same\n".into());
+                file.new = TextSnapshot::new("same\r\n".into());
+                file.rows = vec![DisplayRow {
+                    kind: RowKind::Context,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(5),
+                    }),
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(6),
+                    }),
+                }];
+            }
+            state.set_file_scope(true)?;
+            // SAFETY: Commands target the fixture's owned frame on its STA.
+            unsafe {
+                SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(shell::SPLIT)), None);
+            }
+            state.draw_rows()?;
+            state.active_side.set(false);
+            state.select_all()?;
+            // SAFETY: The same frame owns the current source selection.
+            unsafe {
+                SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(shell::UNIFIED)), None);
+            }
+            state.draw_rows()?;
+            state.copy_selection()?;
+            assert_eq!(
+                (
+                    state
+                        .visible
+                        .lock()
+                        .unwrap()
+                        .selection
+                        .map(|selection| selection.side),
+                    continuous_clipboard_text(state.pane)?,
+                ),
+                (Some(false), "same\n".to_owned())
             );
             Ok(())
         })
