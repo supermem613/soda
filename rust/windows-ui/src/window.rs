@@ -2261,6 +2261,7 @@ struct State {
     live_confirmed: RefCell<Option<(String, String)>>,
     applying_adopt: Cell<bool>,
     pending_navigation: RefCell<Option<PendingNavigationApply>>,
+    pending_first_change: Cell<bool>,
     frame_title: String,
     action_reply: mpsc::Sender<NativeActionReply>,
     action_results: RefCell<Receiver<NativeActionReply>>,
@@ -5094,6 +5095,9 @@ impl State {
                 })?;
             }
             self.observe_successful_live_presentation()?;
+            if self.land_first_change()? {
+                return self.draw_rows();
+            }
             if self.restore_viewport_anchor()? {
                 return self.draw_rows();
             }
@@ -5794,6 +5798,58 @@ impl State {
         Ok(())
     }
 
+    fn land_first_change(&self) -> windows::core::Result<bool> {
+        if !self.pending_first_change.get() {
+            return Ok(false);
+        }
+        if self.pending_navigation.borrow().is_some() || self.header_anchor.borrow().is_some() {
+            self.pending_first_change.set(false);
+            return Ok(false);
+        }
+        if self.live_loading.get() {
+            return Ok(false);
+        }
+        let files = self.presentation_files();
+        let Some(file) = files
+            .get(self.selected.get())
+            .filter(|file| file.notice.is_none())
+        else {
+            return Ok(false);
+        };
+        let Some(index) = file.change_rows().next() else {
+            self.pending_first_change.set(false);
+            return Ok(false);
+        };
+        let snapshot = self
+            .visible
+            .lock()
+            .map_err(|error| invalid_text(error.to_string()))?;
+        let Some(row) = snapshot
+            .rows
+            .iter()
+            .find(|row| row.file == self.selected.get() && row.row_index == index)
+        else {
+            return Ok(false);
+        };
+        let position = (row.top * snapshot.pixels_per_dip).floor() as i32;
+        drop(snapshot);
+        drop(files);
+        self.pending_first_change.set(false);
+        self.viewport_anchor.replace(None);
+        self.header_anchor.replace(None);
+        let previous = self.scroll_y.get();
+        self.set_scroll_preserving_owner(position)?;
+        self.selected_change.set(Some(index));
+        self.publish_command_state()?;
+        (self.diagnostic)(&format!(
+            "native first-change landing: file={} row={index} scroll_y={}",
+            self.selected.get(),
+            self.scroll_y.get(),
+        ))
+        .map_err(invalid_text)?;
+        Ok(previous != self.scroll_y.get())
+    }
+
     fn change_destinations(&self) -> windows::core::Result<(Option<usize>, Option<usize>)> {
         if let Some(paint) = self.measured_paint.borrow().as_ref().filter(|paint| {
             paint.key.presentation == self.presentation.get()
@@ -6272,6 +6328,9 @@ impl State {
         if self.applying_adopt.get() {
             return Ok(());
         }
+        if !self.all_files.get() {
+            self.pending_first_change.set(true);
+        }
         self.action_status_message.replace(None);
         let Some(live) = self.live.as_ref() else {
             if self.all_files.get() {
@@ -6662,6 +6721,11 @@ impl State {
                 (Some(active), Some(incoming)) => active == incoming,
                 _ => false,
             };
+            if adopt.navigation_command_id.is_some() {
+                self.pending_first_change.set(false);
+            } else if !same_file && !self.all_files.get() {
+                self.pending_first_change.set(true);
+            }
             let confirmed_matches = match (self.live_confirmed.borrow().as_ref(), incoming.as_ref())
             {
                 (Some(confirmed), Some(incoming)) => confirmed == incoming,
@@ -10468,6 +10532,7 @@ fn run_inner(
             live_confirmed: RefCell::new(None),
             applying_adopt: Cell::new(false),
             pending_navigation: RefCell::new(None),
+            pending_first_change: Cell::new(true),
             frame_title: title.to_owned(),
             action_reply,
             action_results: RefCell::new(action_results),
@@ -11179,6 +11244,7 @@ mod tests {
                 live_confirmed: RefCell::new(None),
                 applying_adopt: Cell::new(false),
                 pending_navigation: RefCell::new(None),
+                pending_first_change: Cell::new(true),
                 frame_title: "sd vdiff".to_owned(),
                 action_reply,
                 action_results: RefCell::new(action_results),
@@ -14702,23 +14768,6 @@ mod tests {
         check: impl FnOnce(&State) -> windows::core::Result<()>,
     ) -> Result<(), String> {
         use soda_ui_contract::{DisplayRow, SourceLine};
-        unsafe extern "system" fn owned(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
-            // SAFETY: EnumWindows lends the callback the caller-owned HWND output slot.
-            unsafe {
-                let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                let mut class = [0; 64];
-                let length = GetClassNameW(hwnd, &mut class);
-                if pid == std::process::id()
-                    && String::from_utf16_lossy(&class[..length as usize]) == "SodaNativeReview"
-                {
-                    *(data.0 as *mut HWND) = hwnd;
-                }
-            }
-            true.into()
-        }
-        let _desktop =
-            renderer_test_resource::ActiveDesktop::reserve().map_err(|e| e.to_string())?;
         let mut text = String::new();
         let mut rows = Vec::new();
         for number in 1..=80 {
@@ -14750,9 +14799,34 @@ mod tests {
         };
         let mut other = file.clone();
         other.path = "src/other.rs".into();
+        with_files_renderer(vec![file, other], live, check)
+    }
+
+    fn with_files_renderer(
+        files: Vec<TextFile>,
+        live: Option<SourceRuntime>,
+        check: impl FnOnce(&State) -> windows::core::Result<()>,
+    ) -> Result<(), String> {
+        unsafe extern "system" fn owned(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+            // SAFETY: EnumWindows lends the callback the caller-owned HWND output slot.
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let mut class = [0; 64];
+                let length = GetClassNameW(hwnd, &mut class);
+                if pid == std::process::id()
+                    && String::from_utf16_lossy(&class[..length as usize]) == "SodaNativeReview"
+                {
+                    *(data.0 as *mut HWND) = hwnd;
+                }
+            }
+            true.into()
+        }
+        let _desktop =
+            renderer_test_resource::ActiveDesktop::reserve().map_err(|e| e.to_string())?;
         run_configured(
             "sd vdiff — captured review",
-            vec![file, other],
+            files,
             // SAFETY: The callback locates only this process's frame and borrows its live STA State.
             || unsafe {
                 let mut frame = HWND::default();
@@ -14773,6 +14847,131 @@ mod tests {
             live.map(LiveBridge::Sources),
             None,
         )
+    }
+
+    #[test]
+    fn initial_presentation_lands_on_the_first_measured_change() -> Result<(), String> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+        let mut text = String::new();
+        let rows = (1..=80)
+            .map(|number| {
+                let start = text.len();
+                text.push_str(&format!(
+                    "{number}: {}\n",
+                    "wide wrapped source context ".repeat(60)
+                ));
+                let span = SourceLine {
+                    number,
+                    start: Utf8Offset(start),
+                    end: Utf8Offset(text.len()),
+                };
+                DisplayRow {
+                    kind: if number == 40 {
+                        RowKind::Insert
+                    } else {
+                        RowKind::Context
+                    },
+                    old: Some(span),
+                    new: Some(span),
+                }
+            })
+            .collect();
+        let file = TextFile {
+            path: "wrapped.txt".into(),
+            notice: None,
+            old: TextSnapshot::new(text.clone()),
+            new: TextSnapshot::new(text),
+            rows,
+        };
+        with_files_renderer(vec![file], None, |state| {
+            let snapshot = state.visible.lock().unwrap();
+            let first = snapshot
+                .rows
+                .iter()
+                .find(|row| row.row_index == 39)
+                .unwrap();
+            let expected =
+                ((first.top * snapshot.pixels_per_dip).floor() as i32).clamp(0, state.max_scroll());
+            assert_eq!(snapshot.scroll_y, expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn new_file_lands_on_first_change_before_next_and_previous_change() -> Result<(), String> {
+        with_renderer(|state| {
+            state.files.borrow_mut()[1].rows[59].kind = RowKind::Insert;
+            state.all_lines.set(true);
+            // SAFETY: Resize only the fixture's owned frame on its UI thread.
+            unsafe {
+                MoveWindow(state.frame, 0, 0, 1200, 400, false)?;
+            }
+            state.focus_file(1, false)?;
+            state.draw_rows()?;
+            let destination = |index| {
+                let snapshot = state.visible.lock().unwrap();
+                let row = snapshot
+                    .rows
+                    .iter()
+                    .find(|row| row.file == 1 && row.row_index == index)
+                    .unwrap();
+                ((row.top * snapshot.pixels_per_dip).floor() as i32).clamp(0, state.max_scroll())
+            };
+            let expected = vec![destination(39), destination(59), destination(39)];
+            let mut actual = vec![state.scroll_y.get()];
+            state.navigate_change(true)?;
+            actual.push(state.scroll_y.get());
+            state.navigate_change(false)?;
+            actual.push(state.scroll_y.get());
+            assert_eq!(actual, expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn live_first_change_waits_for_body_and_yields_to_explicit_navigation() -> Result<(), String> {
+        for line in [None, Some(70)] {
+            let (runtime, requests) = continuous_source_runtime(0);
+            with_source_renderer(Some(runtime), |state| {
+                let bodies = state.files.borrow().clone();
+                state.all_lines.set(true);
+                // SAFETY: Resize only the fixture's owned frame on its UI thread.
+                unsafe {
+                    MoveWindow(state.frame, 0, 0, 1200, 400, false)?;
+                }
+                state.focus_file(1, false)?;
+                state.draw_rows()?;
+                let mut adopt =
+                    scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies);
+                if let Some(line) = line {
+                    adopt.adopt.destination_line = Some(line);
+                    adopt.adopt.navigation_command_id =
+                        Some("explicit-first-change-override".into());
+                    adopt.navigation_row = Some(usize::try_from(line).unwrap() - 1);
+                }
+                scroll_reset_rca_queue(state, adopt);
+                state.apply_live_adopt()?;
+                state.draw_rows()?;
+                state.complete_pending_navigation()?;
+                state.draw_rows()?;
+                state.complete_pending_navigation()?;
+                state.draw_rows()?;
+                let snapshot = state.visible.lock().unwrap();
+                let row = snapshot
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.file == 1
+                            && row.row_index == usize::try_from(line.unwrap_or(40)).unwrap() - 1
+                    })
+                    .unwrap();
+                let expected = ((row.top * snapshot.pixels_per_dip).floor() as i32)
+                    .clamp(0, state.max_scroll());
+                assert_eq!(snapshot.scroll_y, expected, "explicit line {line:?}");
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     fn continuous_source_runtime(selected: usize) -> (SourceRuntime, Receiver<SourceLiveCommand>) {
