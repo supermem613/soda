@@ -2494,7 +2494,20 @@ impl FileHeaderPresentation<'_> {
                     "No file selected".to_owned()
                 }
             },
-            |identity| identity.0,
+            |identity| {
+                self.files
+                    .iter()
+                    .enumerate()
+                    .find(|(index, file)| {
+                        self.identities
+                            .get(*index)
+                            .map_or(file.path == identity.0, |candidate| candidate == &identity)
+                    })
+                    .map_or_else(
+                        || identity.0.clone(),
+                        |(_, file)| diff_layout::file_title(file),
+                    )
+            },
         )
     }
 
@@ -4712,8 +4725,13 @@ impl State {
                                         };
                                         other
                                             .filter(|other| {
-                                                other_source.text().get(other.start.0..other.end.0)
-                                                    == Some(raw)
+                                                other_source
+                                                    .text()
+                                                    .get(other.start.0..other.end.0)
+                                                    .is_some_and(|text| {
+                                                        text.trim_end_matches(['\r', '\n'])
+                                                            == body_text
+                                                    })
                                             })
                                             .map(|other| other.start.0)
                                     } else {
@@ -10766,6 +10784,38 @@ mod tests {
     }
 
     #[test]
+    fn file_header_exposes_line_ending_conversion_without_source_noise() {
+        let files = vec![TextFile {
+            path: "SKILL.md".into(),
+            notice: None,
+            old: TextSnapshot::new("same\n".into()),
+            new: TextSnapshot::new("same\r\n".into()),
+            rows: Vec::new(),
+        }];
+        let owner = DocumentOwner {
+            source: SourceIdentity::WorkingSet,
+            binding: 1,
+            inventory: 1,
+        };
+        let header = FileHeaderPresentation {
+            files: &files,
+            identities: &[],
+            selected: &Cell::new(0),
+            all_files: false,
+            sections: &[],
+            owner: &owner,
+            top: 0.0,
+        };
+        assert_eq!(
+            (header.title(), header.text()),
+            (
+                "SKILL.md [LF -> CRLF]".into(),
+                "SKILL.md [LF -> CRLF]\nRead-only diff".into(),
+            )
+        );
+    }
+
+    #[test]
     fn visible_header_single_default_retains_selected_file_across_scroll(
     ) -> windows::core::Result<()> {
         let owner = DocumentOwner {
@@ -15445,6 +15495,60 @@ mod tests {
                 continuous_clipboard_text(state.pane)?,
                 state.files.borrow()[1].new.text(),
                 "Ctrl+A is the exact focused-file source side, not the aggregate document"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn unified_line_ending_context_keeps_old_source_selection() -> Result<(), String> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
+        with_renderer(|state| {
+            {
+                let mut files = state.files.borrow_mut();
+                let file = &mut files[0];
+                file.old = TextSnapshot::new("same\n".into());
+                file.new = TextSnapshot::new("same\r\n".into());
+                file.rows = vec![DisplayRow {
+                    kind: RowKind::Context,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(5),
+                    }),
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(6),
+                    }),
+                }];
+            }
+            state.set_file_scope(true)?;
+            // SAFETY: Commands target the fixture's owned frame on its STA.
+            unsafe {
+                SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(shell::SPLIT)), None);
+            }
+            state.draw_rows()?;
+            state.active_side.set(false);
+            state.select_all()?;
+            // SAFETY: The same frame owns the current source selection.
+            unsafe {
+                SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(shell::UNIFIED)), None);
+            }
+            state.draw_rows()?;
+            state.copy_selection()?;
+            assert_eq!(
+                (
+                    state
+                        .visible
+                        .lock()
+                        .unwrap()
+                        .selection
+                        .map(|selection| selection.side),
+                    continuous_clipboard_text(state.pane)?,
+                ),
+                (Some(false), "same\n".to_owned())
             );
             Ok(())
         })

@@ -87,6 +87,43 @@ fn empty_text_projects_a_complete_empty_file() {
 }
 
 #[test]
+fn line_ending_conversion_keeps_real_review_edits_local() {
+    let old = "## Review control plane\n\nHuman review surfaces stay on their launchers:\n\nAgents must not launch those UIs just to inspect a review.\n";
+    let new = "## Review control plane\r\n\r\nHuman review UIs stay on their launchers:\r\n\r\nAgents must not launch those UIs just to inspect a review.\r\n";
+    for (old, new) in [(old, new), (new, old)] {
+        let display = project_text_file(&json!({
+            "kind": "file", "path": "SKILL.md", "oldContent": old, "newContent": new
+        }))
+        .unwrap();
+        assert_eq!(
+            display.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            [
+                RowKind::Context,
+                RowKind::Context,
+                RowKind::Delete,
+                RowKind::Insert,
+                RowKind::Context,
+                RowKind::Context,
+            ]
+        );
+        for row in &display.rows {
+            if let Some(span) = row.old {
+                assert_eq!(
+                    &display.old.text()[span.start.0..span.end.0],
+                    old.split_inclusive('\n').nth(span.number - 1).unwrap()
+                );
+            }
+            if let Some(span) = row.new {
+                assert_eq!(
+                    &display.new.text()[span.start.0..span.end.0],
+                    new.split_inclusive('\n').nth(span.number - 1).unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn unavailable_text_is_an_explicit_error_instead_of_an_empty_file() {
     assert_eq!(
         project_text_file(&json!({

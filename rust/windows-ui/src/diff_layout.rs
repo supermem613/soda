@@ -16,6 +16,32 @@ pub(crate) const GUTTER_WIDTH: f32 = 46.0;
 pub(crate) const SPLIT_GUTTER_WIDTH: f32 = 44.0;
 pub(crate) const TEXT_PADDING: f32 = 10.0;
 
+pub(crate) fn file_title(file: &TextFile) -> String {
+    let endings = |text: &str| {
+        let mut lf = false;
+        let mut crlf = false;
+        for line in text.split_inclusive('\n') {
+            if line.ends_with("\r\n") {
+                crlf = true;
+            } else if line.ends_with('\n') {
+                lf = true;
+            }
+        }
+        match (lf, crlf) {
+            (true, true) => Some("Mixed"),
+            (true, false) => Some("LF"),
+            (false, true) => Some("CRLF"),
+            (false, false) => None,
+        }
+    };
+    match (endings(file.old.text()), endings(file.new.text())) {
+        (Some(old), Some(new)) if old != new => {
+            format!("{} [{old} -> {new}]", file.path)
+        }
+        _ => file.path.clone(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VisualRow {
     Source {
