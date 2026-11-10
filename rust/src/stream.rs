@@ -769,6 +769,63 @@ pub(crate) fn register_sidequest_worktree(
     write_state(&loaded)
 }
 
+pub(crate) fn record_refreshed_sidequest(
+    repo_root: &Path,
+    child_root: &Path,
+    name: &str,
+) -> Result<(), StreamError> {
+    let timestamp = timestamp_now()?;
+    let context = cli_workspace(repo_root, timestamp.clone())
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    let child = GitRepository::discover(child_root)
+        .map_err(|error| StreamError::Failed(error.to_string()))?;
+    if child.info().common_git_dir != context.repository.info().common_git_dir
+        || child.info().git_dir == child.info().common_git_dir
+        || !child.info().detached
+    {
+        return Err(StreamError::Failed(
+            "sidequest must be a detached linked worktree of its origin".to_owned(),
+        ));
+    }
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let mut loaded = load_state(&paths, &context, &timestamp)?;
+    let worktree = worktree_name(&child).map_err(|error| StreamError::Failed(error.to_string()))?;
+    if current_stream(&loaded.state, &worktree)? != name {
+        return Err(StreamError::Failed(format!(
+            "sidequest worktree is not owned by stream {name}"
+        )));
+    }
+    let head = current_head(&child)?;
+    if reference_target(&named_reference(&child, name)?, name)? != head {
+        return Err(StreamError::Failed(format!(
+            "sidequest HEAD does not match stream {name}"
+        )));
+    }
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(name)
+        .ok_or_else(|| StreamError::Failed(format!("no such stream {name}")))?;
+    if let Some(tip) = &entry.tip {
+        let metadata_tip = Oid::from_str(tip).map_err(|error| {
+            StreamError::Failed(format!("stream {name} has an invalid tip: {error}"))
+        })?;
+        if metadata_tip == head {
+            return Ok(());
+        }
+        if !child
+            .is_ancestor(metadata_tip, head)
+            .map_err(|error| StreamError::Failed(error.to_string()))?
+        {
+            return Err(StreamError::Failed(format!(
+                "stream {name} metadata tip is not an ancestor of its refreshed HEAD"
+            )));
+        }
+    }
+    entry.tip = Some(head.to_string());
+    write_state(&loaded)
+}
+
 fn named_stream_target(
     loaded: &LoadedState,
     repository: &GitRepository,

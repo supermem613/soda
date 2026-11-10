@@ -76,11 +76,19 @@ impl Check {
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorError> {
-    let fix = match args {
-        [] => false,
-        [arg] if arg == "fix" => true,
-        _ => return Err(DoctorError::Invalid("usage: sd doctor [fix]".to_owned())),
-    };
+    let (fix, hook_baseline, hook_backup) = parse_args(args)?;
+    if let (Some(baseline), Some(backup)) = (&hook_baseline, &hook_backup) {
+        let check = recover_git_interlock_with_fresh_baseline(
+            repo_root,
+            &WorkspacePaths::from_repo_root(repo_root),
+            baseline,
+            backup,
+        );
+        return Ok(DoctorResult {
+            failed: !check.ok,
+            data: Value::Array(check.records),
+        });
+    }
 
     let mut checks = Vec::new();
     checks.extend(stream_diagnostics(repo_root, fix));
