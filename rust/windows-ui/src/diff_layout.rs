@@ -81,7 +81,7 @@ pub(crate) fn rows(
             continue;
         }
         let row = &file.rows[index];
-        if split && row.kind != RowKind::Context {
+        if row.kind != RowKind::Context {
             let start = index;
             while index < file.rows.len() && file.rows[index].kind != RowKind::Context {
                 index += 1;
@@ -101,10 +101,18 @@ pub(crate) fn rows(
                 })
                 .collect();
             for pair in 0..old.len().max(new.len()) {
-                result.push(VisualRow::Source {
-                    old: old.get(pair).copied(),
-                    new: new.get(pair).copied(),
-                });
+                let old = old.get(pair).copied();
+                let new = new.get(pair).copied();
+                if split {
+                    result.push(VisualRow::Source { old, new });
+                } else {
+                    if old.is_some() {
+                        result.push(VisualRow::Source { old, new: None });
+                    }
+                    if new.is_some() {
+                        result.push(VisualRow::Source { old: None, new });
+                    }
+                }
             }
         } else {
             result.push(VisualRow::Source {
@@ -143,6 +151,154 @@ pub(crate) fn fold_label(file: &TextFile, range: &Range<usize>) -> String {
         numbers(false),
         numbers(true)
     )
+}
+
+fn word_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut previous = None;
+    for (offset, character) in text.char_indices() {
+        let category = (
+            character.is_whitespace(),
+            character.is_alphanumeric() || character == '_' || !character.is_ascii(),
+        );
+        if previous == Some(category) && (category.0 || category.1) {
+            ranges.last_mut().expect("previous word").end = offset + character.len_utf8();
+        } else {
+            ranges.push(offset..offset + character.len_utf8());
+        }
+        previous = Some(category);
+    }
+    ranges
+}
+
+fn lcs_lengths<'a>(old: impl Iterator<Item = &'a str>, new: &[&str]) -> Vec<usize> {
+    let mut lengths = vec![0; new.len() + 1];
+    for old in old {
+        let mut diagonal = 0;
+        for (index, new) in new.iter().enumerate() {
+            let previous = lengths[index + 1];
+            lengths[index + 1] = if old == *new {
+                diagonal + 1
+            } else {
+                lengths[index + 1].max(lengths[index])
+            };
+            diagonal = previous;
+        }
+    }
+    lengths
+}
+
+fn common_words(
+    old: &[&str],
+    new: &[&str],
+    start: (usize, usize),
+    common: &mut Vec<(usize, usize)>,
+) {
+    if old.is_empty() || new.is_empty() {
+        return;
+    }
+    if old.len() == 1 {
+        if let Some(index) = new.iter().position(|word| *word == old[0]) {
+            common.push((start.0, start.1 + index));
+        }
+        return;
+    }
+    let middle = old.len() / 2;
+    // Hirschberg keeps word alignment linear-space, including long source lines.
+    let split = {
+        let left = lcs_lengths(old[..middle].iter().copied(), new);
+        let reversed: Vec<_> = new.iter().rev().copied().collect();
+        let right = lcs_lengths(old[middle..].iter().rev().copied(), &reversed);
+        (0..=new.len())
+            .max_by_key(|index| left[*index] + right[new.len() - index])
+            .expect("the empty prefix is a valid split")
+    };
+    common_words(&old[..middle], &new[..split], start, common);
+    common_words(
+        &old[middle..],
+        &new[split..],
+        (start.0 + middle, start.1 + split),
+        common,
+    );
+}
+
+fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let old_ranges = word_ranges(old);
+    let new_ranges = word_ranges(new);
+    let old_words: Vec<_> = old_ranges.iter().map(|range| &old[range.clone()]).collect();
+    let new_words: Vec<_> = new_ranges.iter().map(|range| &new[range.clone()]).collect();
+    let prefix = old_words
+        .iter()
+        .zip(&new_words)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let suffix = old_words[prefix..]
+        .iter()
+        .rev()
+        .zip(new_words[prefix..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let mut common = Vec::new();
+    common_words(
+        &old_words[prefix..old_words.len() - suffix],
+        &new_words[prefix..new_words.len() - suffix],
+        (prefix, prefix),
+        &mut common,
+    );
+    let mut old_changed = vec![true; old_ranges.len()];
+    let mut new_changed = vec![true; new_ranges.len()];
+    old_changed[..prefix].fill(false);
+    new_changed[..prefix].fill(false);
+    old_changed[old_ranges.len() - suffix..].fill(false);
+    new_changed[new_ranges.len() - suffix..].fill(false);
+    for (old, new) in common {
+        old_changed[old] = false;
+        new_changed[new] = false;
+    }
+    let changes = |ranges: Vec<Range<usize>>, changed: Vec<bool>| {
+        let mut result: Vec<Range<usize>> = Vec::new();
+        for (range, changed) in ranges.into_iter().zip(changed) {
+            if changed {
+                if let Some(previous) = result.last_mut().filter(|last| last.end == range.start) {
+                    previous.end = range.end;
+                } else {
+                    result.push(range);
+                }
+            }
+        }
+        result
+    };
+    (
+        changes(old_ranges, old_changed),
+        changes(new_ranges, new_changed),
+    )
+}
+
+pub(crate) fn word_highlights(file: &TextFile) -> Vec<Vec<Range<usize>>> {
+    let mut highlights = vec![Vec::new(); file.rows.len()];
+    for row in rows(file, true, &[], true) {
+        if let VisualRow::Source {
+            old: Some((old_index, old)),
+            new: Some((new_index, new)),
+        } = row
+        {
+            if file.rows[old_index].kind == RowKind::Context {
+                continue;
+            }
+            let old_text = file.old.text()[old.start.0..old.end.0].trim_end_matches(['\r', '\n']);
+            let new_text = file.new.text()[new.start.0..new.end.0].trim_end_matches(['\r', '\n']);
+            let (left, right) = changed_words(old_text, new_text);
+            highlights[old_index] = left
+                .into_iter()
+                .map(|range| old.start.0 + range.start..old.start.0 + range.end)
+                .collect();
+            highlights[new_index] = right
+                .into_iter()
+                .map(|range| new.start.0 + range.start..new.start.0 + range.end)
+                .collect();
+        }
+    }
+    highlights
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +541,99 @@ mod tests {
             })
             .collect();
         (TextSnapshot::new(text.into()), lines)
+    }
+
+    #[test]
+    fn word_marks_preserve_shared_text_between_separate_edits_and_unicode_boundaries() {
+        for (old, new, expected_old, expected_new) in [
+            (
+                "version = \"1.0.17\"",
+                "version = \"1.0.12\"",
+                vec!["17"],
+                vec!["12"],
+            ),
+            (
+                "Human review surfaces stay on their launchers; native controls stay.",
+                "Human review UIs stay on their launchers; browser controls stay.",
+                vec!["surfaces", "native"],
+                vec!["UIs", "browser"],
+            ),
+            (
+                "let cafe\u{301} = \"世界😀\";",
+                "let cafe\u{308} = \"世界😀\";",
+                vec!["cafe\u{301}"],
+                vec!["cafe\u{308}"],
+            ),
+        ] {
+            let (left, right) = changed_words(old, new);
+            assert_eq!(
+                (
+                    left.iter()
+                        .map(|range| &old[range.clone()])
+                        .collect::<Vec<_>>(),
+                    right
+                        .iter()
+                        .map(|range| &new[range.clone()])
+                        .collect::<Vec<_>>(),
+                ),
+                (expected_old, expected_new)
+            );
+        }
+    }
+
+    #[test]
+    fn unified_pairs_replacements_with_their_original_source_rows() {
+        let (old, left) = snapshot("version = \"1.0.17\"\nname = \"before\"\n");
+        let (new, right) = snapshot("version = \"1.0.12\"\nname = \"after\"\n");
+        let file = TextFile {
+            path: "Cargo.toml".into(),
+            notice: None,
+            old,
+            new,
+            rows: vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(left[0]),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(left[1]),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(right[0]),
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(right[1]),
+                },
+            ],
+        };
+        assert_eq!(
+            rows(&file, true, &[], false),
+            vec![
+                VisualRow::Source {
+                    old: Some((0, left[0])),
+                    new: None
+                },
+                VisualRow::Source {
+                    old: None,
+                    new: Some((2, right[0]))
+                },
+                VisualRow::Source {
+                    old: Some((1, left[1])),
+                    new: None
+                },
+                VisualRow::Source {
+                    old: None,
+                    new: Some((3, right[1]))
+                },
+            ]
+        );
     }
 
     #[test]

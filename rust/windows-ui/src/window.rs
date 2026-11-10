@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ops::Range;
 use std::os::windows::io::AsRawHandle;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -1858,6 +1859,7 @@ struct LayoutRun {
     height: f32,
     terminator: String,
     selectable: bool,
+    changed_words: Vec<Range<usize>>,
 }
 
 impl LayoutRun {
@@ -2683,6 +2685,20 @@ impl State {
                                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                             );
                         }
+                        brush.SetColor(&native_color(word_color(self.theme.get(), *kind)));
+                        for range in &run.changed_words {
+                            for hit in run.rectangles(range.start, range.end)? {
+                                target.FillRectangle(
+                                    &D2D_RECT_F {
+                                        left: hit.left.max(run.x),
+                                        right: (hit.left + hit.width).min(run.x + run.width),
+                                        top: (hit.top - offset).max(0.0),
+                                        bottom: (hit.top + hit.height - offset).min(height),
+                                    },
+                                    &brush,
+                                );
+                            }
+                        }
                         let selected = if self.all_files.get() {
                             self.source_selection
                                 .borrow()
@@ -2818,6 +2834,16 @@ fn row_color(theme: shell::Theme, kind: RowKind) -> windows::Win32::Foundation::
         (shell::Theme::Dark, RowKind::Insert) => shell::rgb(15, 42, 30),
         (shell::Theme::Light, RowKind::Delete) => shell::rgb(255, 235, 233),
         (shell::Theme::Light, RowKind::Insert) => shell::rgb(218, 251, 225),
+    }
+}
+
+fn word_color(theme: shell::Theme, kind: RowKind) -> windows::Win32::Foundation::COLORREF {
+    match (theme, kind) {
+        (shell::Theme::Dark, RowKind::Delete) => shell::rgb(92, 30, 35),
+        (shell::Theme::Dark, RowKind::Insert) => shell::rgb(34, 83, 47),
+        (shell::Theme::Light, RowKind::Delete) => shell::rgb(255, 185, 185),
+        (shell::Theme::Light, RowKind::Insert) => shell::rgb(168, 235, 184),
+        _ => row_color(theme, kind),
     }
 }
 
@@ -4365,7 +4391,12 @@ impl State {
                             if !document.is_empty() {
                                 document.push('\n');
                             }
-                            run.start = document.len();
+                            let start = document.len();
+                            for range in &mut run.changed_words {
+                                range.start = start + (range.start - run.start);
+                                range.end = start + (range.end - run.start);
+                            }
+                            run.start = start;
                             document.push_str(run.text.text());
                             run.y += shift;
                             run.file = file_index;
@@ -4482,6 +4513,7 @@ impl State {
                             file: file_index,
                             source_start: None,
                             shared_source_start: None,
+                            changed_words: Vec::new(),
                             layout,
                             text: Rc::new(TextSnapshot::new(label)),
                             start,
@@ -4520,6 +4552,7 @@ impl State {
                                 file: file_index,
                                 source_start: None,
                                 shared_source_start: None,
+                                changed_words: Vec::new(),
                                 layout,
                                 text: Rc::new(TextSnapshot::new(notice.clone())),
                                 start,
@@ -4551,6 +4584,7 @@ impl State {
                         work.tokenizations += 2;
                         work.token_bytes += file.old.text().len() + file.new.text().len();
                     });
+                    let word_highlights = diff_layout::word_highlights(file);
                     let old_tokens = diff_layout::tokens(&file.path, file.old.text());
                     let new_tokens = diff_layout::tokens(&file.path, file.new.text());
                     let largest_number = file
@@ -4613,6 +4647,7 @@ impl State {
                                 file: file_index,
                                 source_start: None,
                                 shared_source_start: None,
+                                changed_words: Vec::new(),
                                 layout,
                                 text: Rc::new(TextSnapshot::new(label.clone())),
                                 start,
@@ -4716,6 +4751,14 @@ impl State {
                                 let run = LayoutRun {
                                     file: file_index,
                                     source_start: Some(span.start.0),
+                                    changed_words: word_highlights[row_index]
+                                        .iter()
+                                        .map(|range| {
+                                            let base = start + label.len() - body_text.len();
+                                            base + range.start - span.start.0
+                                                ..base + range.end - span.start.0
+                                        })
+                                        .collect(),
                                     shared_source_start: if !split && kind == RowKind::Context {
                                         let row = &file.rows[row_index];
                                         let (other, other_source) = if side {
@@ -14451,12 +14494,35 @@ mod tests {
 
     #[test]
     fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib() -> windows::core::Result<()> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
         let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
         let state = &fixture.state;
         {
             let mut files = state.files.borrow_mut();
-            files[1].rows[0].kind = RowKind::Insert;
-            files[1].rows[0].old = None;
+            let file = &mut files[1];
+            file.old = TextSnapshot::new("version = \"1.0.17\"\n".into());
+            file.new = TextSnapshot::new("version = \"1.0.12\"\n".into());
+            file.rows = vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.old.text().len()),
+                    }),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.new.text().len()),
+                    }),
+                },
+            ];
         }
         state.scroll_y.set(0);
         state.presentation.set(state.presentation.get() + 1);
@@ -14601,6 +14667,27 @@ mod tests {
             text_pixels > 0,
             "the inserted source row must paint text over the reference fill"
         );
+        let layouts = state.layouts.borrow();
+        let mut word_pixels = Vec::new();
+        for (side, text, fill) in [(false, "17", 0x005c_1e23), (true, "12", 0x0022_532f)] {
+            let run = layouts
+                .iter()
+                .find(|run| run.file == 1 && run.side == side && run.selectable)
+                .expect("the replacement source side is painted");
+            let start = run.start + run.body + run.text.text()[run.body..].find(text).unwrap();
+            let hit = run.rectangles(start, start + text.len())?[0];
+            let left = (hit.left * scale_x).ceil() as usize;
+            let right = ((hit.left + hit.width) * scale_x).floor() as usize;
+            let top = ((hit.top - offset) * scale_y).ceil() as usize;
+            let bottom = ((hit.top + hit.height - offset) * scale_y).floor() as usize;
+            word_pixels.push((top..bottom).any(|y| {
+                pixels[y * width as usize + left..y * width as usize + right]
+                    .iter()
+                    .any(|pixel| pixel & 0x00ff_ffff == fill)
+            }));
+        }
+        // Changed words use stronger red/green fills than their source rows.
+        assert_eq!(word_pixels, [true, true]);
         Ok(())
     }
 
@@ -15498,6 +15585,74 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    #[test]
+    fn cached_word_marks_follow_their_source_after_an_earlier_fold_expands(
+    ) -> windows::core::Result<()> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
+        let mut fixture = loading_follow_fixture(w!("SodaCachedWordMarks"))?;
+        let state = &mut fixture.state;
+        {
+            let mut files = state.files.borrow_mut();
+            files[0].rows[39].kind = RowKind::Insert;
+            let file = &mut files[1];
+            file.old = TextSnapshot::new("version = \"1.0.17\"\n".into());
+            file.new = TextSnapshot::new("version = \"1.0.12\"\n".into());
+            file.rows = vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.old.text().len()),
+                    }),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.new.text().len()),
+                    }),
+                },
+            ];
+        }
+        let requests = loading_follow_runtime(state);
+        loading_follow_load_current(state, &requests)?;
+        state.split.set(false);
+        state.all_lines.set(false);
+        state.replace_presentation()?;
+        state.draw_rows()?;
+        state.expand_fold(0)?;
+        state.draw_rows()?;
+        let layouts = state.layouts.borrow();
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (side, word) in [(false, "17"), (true, "12")] {
+            let run = layouts
+                .iter()
+                .find(|run| run.file == 1 && run.side == side && run.selectable)
+                .unwrap();
+            for range in &run.changed_words {
+                actual.extend(
+                    run.rectangles(range.start, range.end)?
+                        .iter()
+                        .map(|hit| (hit.left, hit.top, hit.width, hit.height)),
+                );
+            }
+            let start = run.start + run.body + run.text.text()[run.body..].find(word).unwrap();
+            expected.extend(
+                run.rectangles(start, start + word.len())?
+                    .iter()
+                    .map(|hit| (hit.left, hit.top, hit.width, hit.height)),
+            );
+        }
+        assert_eq!(actual, expected);
+        Ok(())
     }
 
     #[test]
