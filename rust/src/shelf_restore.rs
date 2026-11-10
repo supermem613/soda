@@ -348,7 +348,10 @@ fn preflight_file(
     };
 
     if matches!(file.action, DpkAction::Delete) {
-        if !options.force && current.is_some() && head_bytes.as_deref() != current.as_deref() {
+        if !options.force
+            && current.is_some()
+            && head_bytes.as_deref() != current.as_deref()
+        {
             return Err(local_wip_refusal(&path));
         }
         return Ok(PlannedFile {

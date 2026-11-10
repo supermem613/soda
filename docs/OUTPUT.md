@@ -146,12 +146,12 @@ Examples in-tree:
 - `log` → `{ streams: [ { name, current, ahead, remote?, remoteBranch?, commits: [ { sha, subject } ] } ] }`
 - `doctor` → flat records `{ name, ok, detail, issueKind?, path?, action?, fixStatus? }`, one per check finding. Worktree-ledger records use `name: "worktree-ledger"` and `issueKind: "orphaned-worktree-ledger"`; `fixStatus` is `removed` when `sd doctor fix` reclaimed the ledger, `retained` when pending changelist files require manual inspection, and `failed` when cleanup could not complete. A `phantom-dirty` record (`{ issueKind: "phantom-dirty", path, fixStatus: "restored" }`) marks a working-tree file git flagged modified but byte-identical to HEAD after filters; `sd doctor fix` refreshes its index stat data without rewriting file bytes and reports `fixStatus: "restored"` only after a fresh repository read confirms clean status. A failed refresh emits an issue record instead. A `registered-temp-residue` record carries the exact residue path in `path`; plain `sd doctor` reports it without mutation, while `sd doctor fix` removes only registry-owned residue and reports `fixStatus: "removed"` or `fixStatus: "failed"`. A `case-collision` record (`{ issueKind: "case-collision", path, hint }`) marks a case-only path collision in the git index that a case-insensitive filesystem cannot materialize; `sd doctor` reports it read-only even under `fix`, because resolving it rewrites HEAD, and the record's `path` is the git-dirty variant with a hint to run `sd revert <path> -f`. A `sidecar-opened` record (`{ issueKind: "sidecar-opened", path: ".sd", action, fixStatus }`) counts pending records whose workspace path is inside the repository soda workspace. Plain `sd doctor` reports the count without mutation. `sd doctor fix` drops only those pending entries and their chunk assignments, leaves ordinary user pending records in place, and does not delete workspace files. A clean scan emits no `sidecar-opened` record.
 
-`vdiff` is a flat `ResultSet`. In live mode the foreground process returns after
-the detached worker is ready and emits one record with `url`, `window`,
-`sessionId`, `workerPid`, `logPath`, and `sessionPath`. It does not emit
-`recordCount` in live worker mode because the worker computes and serves diff
-data lazily through the browser endpoints. Static `-o` and captured input
-modes may still report `recordCount` because they already have the bundle.
+`vdiff` is a flat `ResultSet`. On Windows, live mode returns after the detached
+native worker reports readiness. Its record contains `window: "native"`,
+`sessionId`, `generation`, `source: "live"`, and `viewerPid`. Captured and DPK
+launches use `source: "captured"`; `-w` returns source metadata without opening
+a viewer. The native receipt has no browser URL, session path, or temporary log
+path. Static `-o` export is unsupported.
 
 A flat `ResultSet` (one record per row) renders to the **List** shape and is the
 right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**
@@ -219,7 +219,7 @@ emit a `kind`-discriminated flat stream as a command's default shape.
 
 **Keep flat when the payload is a render stream, not an agent tree.** `sd diff`
 and the merge bundle stay a flat record stream because their consumers are the
-vdiff browser viewer (`src/vdiff/html.ts`) and the VS Code SCM — renderers that
+native `sd vdiff` viewer and the VS Code SCM — renderers that
 walk a flat list, where the diff text dominates payload size and nesting buys
 nothing. See [`DIFF.md`](./DIFF.md). This is a deliberate, documented exception,
 not a license to flatten agent trees.
@@ -305,7 +305,7 @@ same commit. Known in-repo consumers:
 | --- | --- | --- |
 | `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
 | `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
-| `src/vdiff/html.ts` + server | the `sd diff` / merge bundle | keep the bundle flat (§6) |
+| `rust/windows-ui` native viewer | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
 The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
 `extensions/vscode/src/generated/sodaCore.ts` is generated from that source by

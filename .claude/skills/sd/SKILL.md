@@ -66,9 +66,11 @@ directory.
 
 ## Review control plane (`sd review`)
 
-Human review UIs stay on their launchers:
+Human review surfaces stay on their launchers:
 
-- `sd vdiff` opens the browser review surface (detached worker + loopback HTTP).
+- `sd vdiff` opens the Windows-native review window. It does not launch a browser
+  or an HTTP-hosted viewer. Its authenticated loopback control service only
+  handles native review actions.
 - `sd tdiff` opens the terminal review surface.
 
 Agents must not launch those UIs just to inspect a review. Use the agent control
@@ -104,7 +106,8 @@ Each note thread is one work item with an ordered `messages[]` transcript:
 3. CLI: `sd review note -m "..." -f path [-l n] [-k hunkId]` creates a thread.
 4. CLI: `sd review note <threadId> -s <session> -m "..."` appends a human message.
    On resolved/abandoned threads this reopens status to `active`.
-5. Browser vdiff: Shift+A posts through authenticated `/note` when a soda session is bound.
+5. Native vdiff has no in-window note gesture. Use the CLI commands above to
+   create or append notes.
 6. `note` never claims work. Agents `claim`, may `reply` multiple times, then
    `resolve` / `abandon`, or `release -m` to return ownership.
 
@@ -113,9 +116,9 @@ Navigate the live UI (no hang):
 1. CLI: `sd review navigate -f path [-l n] [-k hunkId]`.
 2. Returns immediately with `accepted` when the live runtime advertises `navigate`
    (vdiff worker or tdiff process), or `unavailable` when the surface cannot navigate.
-3. The worker records `runtime/command.json` and best-effort POSTs `/navigate`.
-   The browser polls `/live` for `pendingNavigate`, applies, and acks. Do not wait
-   for UI apply in the agent turn.
+3. The native worker accepts review actions through its authenticated loopback
+   control service. No browser polling is involved; do not wait beyond the CLI
+   result for UI apply.
 
 When the user says **drain**, invoke skill `sd-review-drain` (the sibling installed `sd-review-drain` skill). That skill is the short trigger. Do not require a long pasted prompt.
 

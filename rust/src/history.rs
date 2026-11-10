@@ -73,11 +73,6 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, HistoryError
             let date = crate::filelog::author_date(&commit.author).ok_or_else(|| {
                 HistoryError::Failed(format!("cannot format author date for {}", commit.oid))
             })?;
-            // Submitted history uses Git's UTC "Z" spelling.
-            let date = date
-                .strip_suffix("+00:00")
-                .map(|utc| format!("{utc}Z"))
-                .unwrap_or(date);
             Ok(json!({
                 "cl": commit.oid.to_string(),
                 "date": date,
@@ -183,6 +178,8 @@ fn stream_history(
             let binding = state.streams.get(&name);
             let tip = if name == DEFAULT_STREAM {
                 default_tip
+            } else if let Some(tip) = binding.and_then(|stream| stream.tip.as_deref()) {
+                Some(parse_oid(&name, "tip", tip)?)
             } else {
                 match binding.and_then(|stream| stream.tip.as_deref()) {
                     Some(tip) => Some(parse_oid(&name, "tip", tip)?),

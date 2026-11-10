@@ -27,12 +27,12 @@ before mutation with an explicit diagnostic.
   host boundaries are the existing Git guard and lifecycle hook executor, the
   `sd update` runner's fixed native `sd sync` and Cargo release-build commands in the main
   Soda checkout, configured HTTPS Git credential helpers, the Soda-owned
-  `sd vdiff --__vdiff-worker`, the review browser launcher, configured one-shot
-  clean/smudge and process-v2 filters, and the approved sidequest dependency
-  setup/check process boundary. The VDiff
-  worker starts no descendants. Browser launch is a separate boundary owned by
-  the parent Soda process. These exceptions do not permit arbitrary commands,
-  Git CLI fallback, or additional helper processes.
+  native `sd vdiff` worker, configured one-shot clean/smudge and process-v2
+  filters, and the approved sidequest dependency setup/check process boundary.
+  The VDiff worker starts no descendants. It owns the native viewer window;
+  it does not launch a browser or HTTP viewer. Its authenticated loopback
+  control service only handles native review actions. These exceptions do not
+  permit arbitrary commands, Git CLI fallback, or additional helper processes.
 - TypeScript and the Git CLI are test, differential, and migration-oracle
   inputs only. There is no production TypeScript fallback and no production Git
   CLI fallback.
@@ -66,10 +66,9 @@ Exact command semantics, including intentionally raw-Git operations and
 structured lifecycle-hook reporting, are taken from the linked documents and
 the differential fixtures. This contract does not create a second CLI grammar.
 
-Static VDiff HTML export (`sd vdiff -o <file>`) is an approved compatibility
-departure from the immutable reference, not a parity claim. The live viewer and
-captured JSON (`sd vdiff -p` / `-i`) and DPK inputs remain supported; use
-`sd diff` for JSON capture.
+Static VDiff HTML export (`sd vdiff -o <file>`) is unsupported and fails with an
+explicit diagnostic. The native live viewer, captured JSON (`sd vdiff -p` /
+`-i`) and DPK inputs remain supported; use `sd diff` for JSON capture.
 
 ## Durable state and recovery contracts
 

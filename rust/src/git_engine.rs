@@ -4793,15 +4793,6 @@ impl GitRepository {
         })
     }
 
-    pub(crate) fn backup_index(&self) -> Result<PathBuf, GitRepositoryError> {
-        let git_dir = self._repository.path();
-        let backup_path = git_dir.join(format!("index.doctor-{}.backup", uuid::Uuid::new_v4()));
-        write_index_transaction(git_dir, |_temporary_index, bytes| {
-            write_index_backup(&backup_path, bytes)
-        })?;
-        Ok(backup_path)
-    }
-
     pub(crate) fn unstage_index_paths(
         &self,
         paths: &[String],

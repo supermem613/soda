@@ -607,6 +607,7 @@ impl WorkspaceStore {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_shelved_files(
         &self,
         repo_root: &Path,
@@ -814,11 +815,7 @@ impl WorkspaceStore {
                         .get(&path)
                         .or_else(|| original_files.get(&path))
                         .and_then(Option::as_deref);
-                    let replacement = if target.file.action == "add"
-                        && options.shelved_archive.is_some()
-                    {
-                        None
-                    } else if target.file.action == "add" {
+                    let replacement = if target.file.action == "add" {
                         None
                     } else if target.file.action == "edit"
                         && target.file.file_type == "text"
@@ -967,8 +964,8 @@ impl WorkspaceStore {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let unchanged_additions: std::collections::BTreeSet<PathBuf> =
-                    std::collections::BTreeSet::new();
+                let unchanged_additions =
+                    std::collections::BTreeSet::<std::path::PathBuf>::new();
                 let rollback_files = original_files
                     .iter()
                     .filter(|(path, _)| !unchanged_additions.contains(path))

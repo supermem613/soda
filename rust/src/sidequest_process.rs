@@ -12,10 +12,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::Serialize;
-use serde_json::{json, value::RawValue, Map};
+use serde_json::{json, Map};
 
 const LONG_NPM_TIMEOUT: Duration = Duration::from_millis(1_800_000);
+#[cfg(test)]
 const CHECK_OUTPUT_TAIL_UNITS: usize = 4_000;
 const NPM_NO_TEST_STUB: &str = "echo \"Error: no test specified\" && exit 1";
 const RUSH_HINT: &str =
@@ -84,14 +84,8 @@ impl SetupOutcome {
 #[derive(Debug)]
 pub struct CheckFailed {
     name: String,
-    path: String,
-    stream: String,
-    command: String,
     exit_code: i32,
     timed_out: bool,
-    duration_ms: u64,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
 }
 
 impl CheckFailed {
@@ -107,71 +101,6 @@ impl CheckFailed {
         )
     }
 
-    pub(crate) fn hint(&self) -> String {
-        format!(
-            "Fix the failing check in the sidequest worktree, then run 'sd sidequest finish {}' again. The sidequest remains active.",
-            self.name
-        )
-    }
-
-    pub(crate) fn detail_json(&self) -> Result<String, serde_json::Error> {
-        #[derive(Serialize)]
-        struct SidequestDetail<'a> {
-            name: &'a str,
-            state: &'static str,
-            path: &'a str,
-            stream: &'a str,
-        }
-
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct FinishCheckDetail {
-            status: &'static str,
-            cwd: String,
-            command: String,
-            exit_code: i32,
-            timed_out: bool,
-            duration_ms: u64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            stdout: Option<Box<RawValue>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            stderr: Option<Box<RawValue>>,
-        }
-
-        #[derive(Serialize)]
-        struct Detail<'a> {
-            sidequest: SidequestDetail<'a>,
-            #[serde(rename = "finishCheck")]
-            finish_check: FinishCheckDetail,
-            next: [String; 2],
-        }
-
-        let stdout = raw_tail_json(&self.stdout)?;
-        let stderr = raw_tail_json(&self.stderr)?;
-        let detail = Detail {
-            sidequest: SidequestDetail {
-                name: &self.name,
-                state: "active",
-                path: &self.path,
-                stream: &self.stream,
-            },
-            finish_check: FinishCheckDetail {
-                status: "failed",
-                cwd: self.path.clone(),
-                command: self.command.clone(),
-                exit_code: self.exit_code,
-                timed_out: self.timed_out,
-                duration_ms: self.duration_ms,
-                stdout,
-                stderr,
-            },
-            next: [
-                "fix the failing check in the sidequest worktree".to_owned(),
-                format!("sd sidequest finish {}", self.name),
-            ],
-        };
-        serde_json::to_string(&detail)
-    }
 }
 
 #[derive(Debug)]
@@ -710,7 +639,7 @@ fn tokenize_explicit(configured: &str) -> Option<(String, Vec<String>)> {
 pub(crate) fn run_finish_check(
     name: &str,
     path: &Path,
-    stream: &str,
+    _stream: &str,
     configured: Option<&str>,
 ) -> Result<CheckOutcome, String> {
     if !check_is_configured(configured) {
@@ -727,10 +656,6 @@ pub(crate) fn run_finish_check(
         };
         (tool, args)
     };
-    let command = std::iter::once(tool.as_str())
-        .chain(args.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ");
     let result = run_process(
         OsStr::new(&tool),
         &args,
@@ -738,20 +663,13 @@ pub(crate) fn run_finish_check(
         finish_check_timeout(&tool, &args),
         true,
     );
-    let duration_ms = result.duration_ms;
     if result.status == 0 {
         return Ok(CheckOutcome::Passed);
     }
     Ok(CheckOutcome::Failed(CheckFailed {
         name: name.to_owned(),
-        path: path.to_string_lossy().into_owned(),
-        stream: stream.to_owned(),
-        command,
         exit_code: result.status,
         timed_out: result.timed_out,
-        duration_ms,
-        stdout: result.stdout,
-        stderr: result.stderr,
     }))
 }
 
@@ -794,10 +712,12 @@ fn is_ecmascript_whitespace(character: char) -> bool {
     )
 }
 
+#[cfg(test)]
 fn ecmascript_trim_utf16(text: &str) -> Vec<u16> {
     ecmascript_trim(text).encode_utf16().collect()
 }
 
+#[cfg(test)]
 fn tail_utf16(text: &str) -> Vec<u16> {
     let units = ecmascript_trim_utf16(text);
     if units.len() <= CHECK_OUTPUT_TAIL_UNITS {
@@ -807,15 +727,7 @@ fn tail_utf16(text: &str) -> Vec<u16> {
     }
 }
 
-fn raw_tail_json(bytes: &[u8]) -> Result<Option<Box<RawValue>>, serde_json::Error> {
-    let text = String::from_utf8_lossy(bytes);
-    let units = tail_utf16(&text);
-    if units.is_empty() {
-        return Ok(None);
-    }
-    RawValue::from_string(encode_json_utf16(&units)).map(Some)
-}
-
+#[cfg(test)]
 fn encode_json_utf16(units: &[u16]) -> String {
     let mut json = String::with_capacity(units.len().saturating_mul(6).saturating_add(2));
     json.push('"');

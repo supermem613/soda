@@ -43,16 +43,18 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, DescribeErro
                 .head_commit()
                 .map_err(|error| DescribeError::Failed(error.to_string()))?
         } else {
-            repository
-                .resolve_commitish(changelist)
-                .map_err(|error| match error {
-                    GitRepositoryError::Reference(details)
-                        if matches!(details.code.as_str(), "NotFound" | "InvalidSpec") =>
-                    {
-                        DescribeError::Failed(format!("unknown changelist {changelist}"))
-                    }
-                    error => DescribeError::Failed(error.to_string()),
-                })?
+            match repository.resolve_commitish(changelist) {
+                Ok(commit) => commit,
+                Err(GitRepositoryError::Reference(details))
+                    if matches!(details.code.as_str(), "NotFound" | "InvalidSpec") =>
+                {
+                    records.push(json!({
+                        "error": format!("unknown changelist {changelist}")
+                    }));
+                    continue;
+                }
+                Err(error) => return Err(DescribeError::Failed(error.to_string())),
+            }
         };
 
         let commit_record = repository

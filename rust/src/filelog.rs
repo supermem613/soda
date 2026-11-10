@@ -82,6 +82,9 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, FilelogError
     if files.is_empty() {
         return Err(FilelogError::Invalid("usage: filelog <path>...".to_owned()));
     }
+    if files.len() != 1 && maximum.is_none() && search.is_none() && range.is_none() {
+        return Err(FilelogError::Invalid("usage: filelog <path>".to_owned()));
+    }
     // The public default is 25, qualified by a 38-commit reference fixture.
     let limit = match maximum {
         Some(value) if !value.is_empty() => parse_maximum(value)?,
@@ -215,27 +218,15 @@ fn revision_value(
 }
 
 pub(crate) fn author_date(author: &GitSignature) -> Option<String> {
-    let seconds = author
-        .timestamp_seconds
-        .checked_add(i64::from(author.offset_minutes) * 60)?;
+    let seconds = author.timestamp_seconds;
     let days = seconds.div_euclid(86_400);
     let day_seconds = seconds.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days)?;
     let hour = day_seconds / 3_600;
     let minute = day_seconds % 3_600 / 60;
     let second = day_seconds % 60;
-    let offset = i64::from(author.offset_minutes);
-    let sign = if offset < 0 { '-' } else { '+' };
-    let offset = offset.abs();
-    if offset == 0 {
-        return Some(format!(
-            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z"
-        ));
-    }
     Some(format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{sign}{:02}:{:02}",
-        offset / 60,
-        offset % 60
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z"
     ))
 }
 

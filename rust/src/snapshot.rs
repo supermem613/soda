@@ -456,13 +456,14 @@ fn snapshot_pending_bytes(bytes: &[u8], repo_root: &Path) -> Result<Vec<u8>, io:
                     "pending workspacePath must be a string",
                 )
             })?;
-            let declared = Path::new(path);
-            if declared.is_absolute() {
-                if let Ok(relative) = declared.strip_prefix(repo_root) {
-                    file["workspacePath"] =
-                        Value::String(relative.to_string_lossy().replace('\\', "/"));
-                    changed = true;
-                }
+            let normalized = if Path::new(path).is_absolute() {
+                rel_repo_path(Path::new(path), repo_root)
+            } else {
+                path.replace('\\', "/")
+            };
+            if normalized != path {
+                file["workspacePath"] = Value::String(normalized);
+                changed = true;
             }
         }
     }

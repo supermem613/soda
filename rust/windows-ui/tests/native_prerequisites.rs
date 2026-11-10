@@ -3,9 +3,6 @@
 #[path = "support/test_resource.rs"]
 mod test_resource;
 
-use std::sync::mpsc;
-use std::thread;
-
 use windows::core::{w, Result};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
@@ -18,17 +15,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation};
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_BAR_CLASSES, ICC_TREEVIEW_CLASSES, INITCOMMONCONTROLSEX,
     TOOLBARCLASSNAMEW, WC_TREEVIEWW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindowVisible, PostMessageW,
-    TranslateMessage, MSG, WINDOW_EX_STYLE, WM_APP, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, IsWindowVisible, WINDOW_EX_STYLE, WS_CHILD,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 struct Apartment;
@@ -51,23 +46,8 @@ impl Drop for OwnedWindow {
     }
 }
 
-struct CompletionWake(HWND);
-
-impl Drop for CompletionWake {
-    fn drop(&mut self) {
-        // Wake the owner even when the automation thread fails. It must join this
-        // thread before destroying the window.
-        unsafe {
-            PostMessageW(Some(self.0), WM_APP, Default::default(), Default::default())
-                .expect("owned native UIA completion wake must be delivered");
-        }
-    }
-}
-
 #[test]
-fn actual_controls_mta_uia_directwrite_and_direct2d_are_available() -> Result<()> {
-    // All UI/COM objects below stay in their owning thread. The only cross-thread
-    // handle is the test window, which remains alive until the automation thread joins.
+fn actual_controls_directwrite_and_direct2d_are_available() -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Apartment;
@@ -77,7 +57,6 @@ fn actual_controls_mta_uia_directwrite_and_direct2d_are_available() -> Result<()
         })
         .ok()?;
         let desktop = test_resource::ActiveDesktop::reserve()?;
-        // Geometry is the measured 96-DPI reference fixture, not an application limit.
         let parent = OwnedWindow(CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
@@ -93,7 +72,7 @@ fn actual_controls_mta_uia_directwrite_and_direct2d_are_available() -> Result<()
             None,
         )?);
         assert!(IsWindowVisible(parent.0).as_bool());
-        let tree = CreateWindowExW(
+        let _tree = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             WC_TREEVIEWW,
             w!("Files"),
@@ -107,7 +86,7 @@ fn actual_controls_mta_uia_directwrite_and_direct2d_are_available() -> Result<()
             None,
             None,
         )?;
-        let toolbar = CreateWindowExW(
+        let _toolbar = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             TOOLBARCLASSNAMEW,
             w!("Review"),
@@ -131,7 +110,7 @@ fn actual_controls_mta_uia_directwrite_and_direct2d_are_available() -> Result<()
             16.0,
             w!("en-US"),
         )?;
-        let text: Vec<u16> = "one\tTWO\0three\r\ncaf\u{e9} e\u{301} \u{1f600} \u{5d0}\u{5d1}"
+        let text: Vec<u16> = "one\tTWO\0three\r\ncaf\u{e9} e\u{301} 😀 אב"
             .encode_utf16()
             .collect();
         let layout = write.CreateTextLayout(&text, &format, 913.0, 835.0)?;
@@ -153,49 +132,8 @@ fn actual_controls_mta_uia_directwrite_and_direct2d_are_available() -> Result<()
         )?;
         target.BeginDraw();
         target.EndDraw(None, None)?;
-        drop(desktop);
-        let raw_parent = parent.0 .0 as usize;
-        let raw_tree = tree.0 as usize;
-        let raw_toolbar = toolbar.0 as usize;
-        let (sender, receiver) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let _wake = CompletionWake(HWND(raw_parent as *mut _));
-            let result = (|| -> Result<()> {
-                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-                let _apartment = Apartment;
-                let automation: IUIAutomation =
-                    CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-                let tree = automation.ElementFromHandle(HWND(raw_tree as *mut _))?;
-                assert_eq!(tree.CurrentClassName()?.to_string(), "SysTreeView32");
-                let toolbar = automation.ElementFromHandle(HWND(raw_toolbar as *mut _))?;
-                assert_eq!(toolbar.CurrentClassName()?.to_string(), "ToolbarWindow32");
-                Ok(())
-            })();
-            sender
-                .send(result)
-                .expect("UI test receiver must stay alive");
-        });
-        loop {
-            let mut message = MSG::default();
-            let status = GetMessageW(&mut message, None, 0, 0).0;
-            assert!(
-                status > 0,
-                "native runner message pump failed or quit early"
-            );
-            if message.message == WM_APP {
-                break;
-            }
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-        worker
-            .join()
-            .expect("native UIA client must finish without panic");
-        receiver
-            .recv()
-            .expect("native UIA result must be delivered")?;
         drop(target);
-        drop(parent);
+        drop(desktop);
     }
     Ok(())
 }
