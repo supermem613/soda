@@ -194,11 +194,8 @@ fn live_records(providers: &ReviewProviders) -> Result<Vec<Value>, String> {
             records.push(Value::Object(record));
             continue;
         };
-        if selected.len() == 1 {
-            record.insert(
-                "cl".to_owned(),
-                Value::String(selected.iter().next().unwrap().clone()),
-            );
+        if let Some(cl) = selected.iter().next().filter(|_| selected.len() == 1) {
+            record.insert("cl".to_owned(), Value::String(cl.clone()));
             records.push(Value::Object(record));
             continue;
         }
@@ -981,14 +978,14 @@ fn run_with_source(
                                 Some("failed") => Some(ReviewNavigationAckStatus::Failed),
                                 _ => None,
                             };
-                            if id.is_empty() || status.is_none() {
+                            let Some(status) = status.filter(|_| !id.is_empty()) else {
                                 respond(
                                     request,
                                     400,
                                     &json!({"ok": false, "error": "navigate ack requires id and applied|failed status"}),
                                 )?;
                                 continue;
-                            }
+                            };
                             let error = message
                                 .get("error")
                                 .and_then(Value::as_str)
@@ -998,7 +995,7 @@ fn run_with_source(
                             match acknowledge_review_navigation(
                                 &bound.session_dir,
                                 id,
-                                status.expect("checked above"),
+                                status,
                                 now,
                                 error,
                             ) {

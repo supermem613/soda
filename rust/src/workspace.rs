@@ -156,7 +156,7 @@ pub fn validate_changelist_name(name: &str) -> Result<(), ChangelistNameError> {
 }
 
 pub fn normalize_workspace_path(path: &str) -> String {
-    let normalized = normalize_nfc(path).replace('\\', "/");
+    let normalized = normalize_workspace_path_preserving_case(path);
     #[cfg(windows)]
     {
         normalized.to_lowercase()
@@ -165,6 +165,10 @@ pub fn normalize_workspace_path(path: &str) -> String {
     {
         normalized
     }
+}
+
+pub fn normalize_workspace_path_preserving_case(path: &str) -> String {
+    normalize_nfc(path).replace('\\', "/")
 }
 
 pub fn find_opened_file<'a>(

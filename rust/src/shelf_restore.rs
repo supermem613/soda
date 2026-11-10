@@ -331,7 +331,6 @@ fn preflight_file(
         .map_err(|error| error.to_string())?;
     let have_rev = head_blob.map_or_else(|| "0".to_owned(), |oid| oid.to_string());
     let file_type = file.file_type.as_str().to_owned();
-
     if matches!(file.action, DpkAction::Add | DpkAction::Edit) && file.changed.is_none() {
         return Err(format!(
             "{} - shelf archive is missing the changed payload",
@@ -348,10 +347,7 @@ fn preflight_file(
     };
 
     if matches!(file.action, DpkAction::Delete) {
-        if !options.force
-            && current.is_some()
-            && head_bytes.as_deref() != current.as_deref()
-        {
+        if current.is_some() && head_bytes.as_deref() != current.as_deref() {
             return Err(local_wip_refusal(&path));
         }
         return Ok(PlannedFile {
@@ -382,10 +378,7 @@ fn preflight_file(
     })?;
     // Changed facets contain worktree bytes. Only original facets are canonical.
     let changed = changed_payload.to_vec();
-    if !options.force
-        && current.as_deref() != head_bytes.as_deref()
-        && current.as_deref() != Some(&changed)
-    {
+    if current.as_deref() != head_bytes.as_deref() && current.as_deref() != Some(&changed) {
         return Err(local_wip_refusal(&path));
     }
     let original = match file.action {

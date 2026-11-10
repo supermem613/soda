@@ -1,6 +1,6 @@
 [package]
 name = "soda-rs"
-version = "0.50.6"
+version = "1.0.17"
 edition = "2021"
 license = "MIT"
 
@@ -23,7 +23,7 @@ gix-hash = { version = "=0.28.1", features = ["sha1"] }
 gix-path = "=0.12.6"
 gix-command = "=0.12.1"
 gix-packetline = "=0.24.1"
-git2 = { path = "vendor/git2", version = "0.21", features = ["unstable", "https"] }
+git2 = { path = "vendor/git2", version = "0.21", features = ["unstable", "https", "ssh"] }
 icu_collator = { version = "=2.2.1", features = ["compiled_data"] }
 icu_locale = { package = "icu_locale_core", version = "=2.2.0" }
 indexmap = { version = "2", features = ["serde"] }
@@ -61,6 +61,7 @@ soda-native-test-support = { path = "windows-ui/tests/support" }
 signal-hook = { version = "=0.3.18", default-features = false }
 
 [lints.rust]
+dead_code = "deny"
 unsafe_code = "forbid"
 
 [lints.clippy]

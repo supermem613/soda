@@ -275,13 +275,11 @@ fn whole_file_shelf_cleanup_case() -> bool {
     );
 
     let save = repository.invoke(&["shelf", "save", DEFAULT_CHANGELIST]);
-    if !require_expected_command_error(
-        &save,
-        "cleanup verification failed",
-        "whole-file shelf save",
-    ) {
-        return false;
-    }
+    assert_eq!(
+        save.exit_code, 0,
+        "whole-file shelf save failed: {}{}",
+        save.stdout, save.stderr
+    );
     assert_eq!(
         fs::read(repository.root.join("shelf.txt")).expect("read restored opening revision"),
         opening_contents,

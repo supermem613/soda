@@ -524,6 +524,7 @@ fn owner_drawn_menu_mnemonics_return_the_enabled_item() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut bar_result = 0;
     let mut popup_result = 0;
+    let mut popup_command = 0;
     soda_windows_ui::run_captured(
         vec![fixture(0)],
         vec![("src/file_000.rs".into(), "default".into())],
@@ -546,6 +547,7 @@ fn owner_drawn_menu_mnemonics_return_the_enabled_item() {
                 Some(LPARAM(view.0 as isize)),
             )
             .0;
+            popup_command = GetMenuItemID(view, (popup_result & 0xffff) as i32);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
             Ok(())
         },
@@ -558,8 +560,12 @@ fn owner_drawn_menu_mnemonics_return_the_enabled_item() {
         "File mnemonic opens its native popup"
     );
     assert_eq!(
-        popup_result,
-        ((MNC_EXECUTE << 16) | 1) as isize,
+        popup_result >> 16,
+        MNC_EXECUTE as isize,
+        "All lines mnemonic executes its enabled command"
+    );
+    assert_eq!(
+        popup_command, 63,
         "All lines mnemonic selects its enabled command"
     );
 }
@@ -1084,7 +1090,7 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
 }
 
 #[test]
-fn retained_body_loading_notice_has_its_full_measured_height() {
+fn retained_body_loading_notice_keeps_one_native_status_row_and_accessible_text() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let file = fixture(0);
@@ -1113,7 +1119,7 @@ fn retained_body_loading_notice_has_its_full_measured_height() {
         observer = Some(std::thread::spawn(move || {
             let frame = HWND(frame as *mut _);
             let result = std::panic::catch_unwind(|| {
-                let notice = "Loading source: preserve the selected source body, the exact sidebar viewport, and all action results while the current source worker reads the current file & checks its revision. This diagnostic must remain fully readable at the approved narrow frame width.";
+                let notice = "Loading source: preserve the selected source body, the exact sidebar viewport, and all action results while the current source worker reads the current file & checks its revision. This diagnostic must remain fully available through status details at the approved narrow frame width.";
                 pending.lock().unwrap().push_back(SourceViewerAdopt {
                     actions_enabled: false, navigation_row: None, merge_files: Vec::new(),
                     adopt: ViewerAdopt {
@@ -1141,11 +1147,11 @@ fn retained_body_loading_notice_has_its_full_measured_height() {
                 SelectObject(dc, previous);
                 ReleaseDC(Some(status), dc);
                 assert!(measured.bottom > metrics.tmHeight, "this real-width diagnostic must wrap");
-                println!("status-fit: before={} required={}", client.bottom, measured.bottom);
-                wait_for(|| {
-                    GetClientRect(status, &mut client).unwrap();
-                    client.bottom >= measured.bottom
-                });
+                assert_eq!(
+                    client.bottom, metrics.tmHeight,
+                    "long notices retain one measured native status row"
+                );
+                assert_eq!(text(status), notice, "the native control retains the complete accessible notice");
                 assert_eq!(GetWindowLongW(status, GWL_STYLE) & 0x80, 0x80, "literal diagnostic ampersands use SS_NOPREFIX");
             });
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();

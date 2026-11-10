@@ -14,18 +14,22 @@ use soda_ui_contract::{
     NativeActionContext, NativeActionResult, NativeFileAction, RowKind, TextFile, TextSnapshot,
     Utf16Offset, Utf8Offset, ViewerAdopt,
 };
-use windows::core::{w, BSTR, Interface, PCWSTR};
+#[cfg(test)]
+use windows::core::BSTR;
+use windows::core::{w, Interface, PCWSTR};
+#[cfg(test)]
+use windows::Win32::Foundation::FreeLibrary;
 use windows::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, FreeLibrary, DUPLICATE_SAME_ACCESS,
-    HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM,
+    LRESULT, RECT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U};
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_PROPERTIES,
 };
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -34,20 +38,19 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, UpdateWindow, PAINTSTRUCT,
 };
-use windows::Win32::System::Com::{
-    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetOpenClipboardWindow, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::LibraryLoader::{
-    GetModuleHandleW, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(test)]
+use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThreadId, SetEvent, WaitForMultipleObjects, INFINITE,
 };
+#[cfg(test)]
 use windows::Win32::UI::Controls::RichEdit::{
     tomWord, IRichEditOle, ITextDocument, EM_GETOLEINTERFACE, MSFTEDIT_CLASS,
 };
@@ -1513,7 +1516,6 @@ fn command_availability(
     }
 }
 const RANGE_SCROLL_MESSAGE: u32 = WM_APP;
-const TEXT_REQUEST_MESSAGE: u32 = WM_APP + 1;
 const LIVE_ADOPT_MESSAGE: u32 = WM_APP + 2;
 
 pub enum LiveCommand {
@@ -1996,25 +1998,23 @@ struct NativeCopyData {
 }
 
 #[derive(Clone)]
+#[cfg(test)]
 enum TextRequestKind {
     Hit((i32, i32)),
     Rectangles(usize, usize),
     Select(usize, usize),
 }
+#[cfg(test)]
 enum TextReply {
     Hit(usize),
     Rectangles(Vec<f64>),
     Selected,
 }
+#[cfg(test)]
 struct TextRequest {
     presentation: u64,
     kind: TextRequestKind,
     result: RefCell<Option<windows::core::Result<TextReply>>>,
-}
-thread_local! {
-    // Slots are local to the publishing STA. Native messages carry a checked
-    // slot index, never a dereferenceable pointer supplied by another process.
-    static TEXT_REQUESTS: RefCell<Vec<Option<Rc<TextRequest>>>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Apartment;
@@ -2543,6 +2543,7 @@ struct VisibleSnapshot {
     presentation: u64,
     selection: Option<Selection>,
     bodies: Vec<BodyBounds>,
+    #[cfg(test)]
     lines: Vec<usize>,
     split: bool,
     generation: u64,
@@ -2741,12 +2742,6 @@ impl State {
         }
         self.record_render_work(|work| work.painted_rows += end - first);
         Ok(current)
-    }
-}
-
-impl VisibleSnapshot {
-    fn max_scroll(&self) -> i32 {
-        (self.content_height - self.page_height).max(0)
     }
 }
 
@@ -4194,10 +4189,8 @@ impl State {
                             let run = &paint.layouts[row.run];
                             let start = run.start;
                             let end = start + run.text.text().len();
-                            visible_range = Some((
-                                visible_range.map_or(start, |range| range.0),
-                                end,
-                            ));
+                            visible_range =
+                                Some((visible_range.map_or(start, |range| range.0), end));
                         }
                     }
                     let mut snapshot = self.visible.lock().map_err(|error| {
@@ -5062,11 +5055,7 @@ impl State {
         self.set_scroll_inner(position, false)
     }
 
-    fn set_scroll_inner(
-        &self,
-        position: i32,
-        follow_visible: bool,
-    ) -> windows::core::Result<()> {
+    fn set_scroll_inner(&self, position: i32, follow_visible: bool) -> windows::core::Result<()> {
         let position = position.clamp(0, self.max_scroll());
         let changed = self.scroll_y.replace(position) != position;
         if changed {
@@ -5614,7 +5603,9 @@ impl State {
         let Some(file) = files.get(self.selected.get()) else {
             return "No changed files".to_owned();
         };
-        if let Some(notice) = file.notice.as_ref().filter(|_| !self.all_files.get()) {
+        if let Some(notice) = file.notice.as_ref().filter(|_| {
+            !self.all_files.get() && !(self.live_loading.get() && self.live_confirmed_source_body())
+        }) {
             return notice.clone();
         }
         let mut labels = Vec::new();
@@ -6052,7 +6043,7 @@ impl State {
         rows: Vec<RowBounds>,
         pixels_per_dip: f32,
         page_height: i32,
-        lines: Vec<usize>,
+        _lines: Vec<usize>,
     ) -> windows::core::Result<()> {
         self.record_render_work(|work| work.documents += 1);
         let source_selection = if self.all_files.get() {
@@ -6091,7 +6082,8 @@ impl State {
                 .filter(|run| run.selectable)
                 .map(LayoutRun::body_bounds)
                 .collect(),
-            lines,
+            #[cfg(test)]
+            lines: _lines,
             split: self.split.get(),
             generation: self.live_generation.get(),
         };
@@ -7577,9 +7569,7 @@ impl State {
                 Err(error) => error,
             };
             self.review_text(&text).map_err(|error| {
-                invalid_text(format!(
-                    "native review text update failed: {error}"
-                ))
+                invalid_text(format!("native review text update failed: {error}"))
             })?;
             (self.diagnostic)(&format!("native action: review-context {text}"))
                 .map_err(invalid_text)?;
@@ -8401,13 +8391,17 @@ impl State {
         Ok(())
     }
 
+    #[cfg(test)]
     fn text_request(&self, request: &TextRequest) -> windows::core::Result<TextReply> {
         if request.presentation != self.presentation.get() {
             return Err(unavailable());
         }
         match request.kind.clone() {
             TextRequestKind::Hit(point) => {
-                let mut point = windows::Win32::Foundation::POINT { x: point.0, y: point.1 };
+                let mut point = windows::Win32::Foundation::POINT {
+                    x: point.0,
+                    y: point.1,
+                };
                 // SAFETY: Stack point is owned; convert screen coordinates for this pane.
                 unsafe {
                     windows::Win32::Graphics::Gdi::ScreenToClient(self.pane, &mut point).ok()?;
@@ -8613,9 +8607,7 @@ impl State {
 }
 
 fn unavailable() -> windows::core::Error {
-    windows::core::Error::from(windows::core::HRESULT(
-        0x80004005u32 as i32,
-    ))
+    windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32))
 }
 
 fn invalid_text(message: impl AsRef<str>) -> windows::core::Error {
@@ -8731,6 +8723,7 @@ fn unsupported() -> windows::core::Error {
     )
 }
 
+#[cfg(test)]
 fn native_word_boundaries(text: &str) -> windows::core::Result<Rc<[usize]>> {
     let snapshot = TextSnapshot::new(text.to_owned());
     let utf16 = snapshot.utf16();
@@ -9035,6 +9028,7 @@ fn native_line_boundaries(
     Ok(boundaries)
 }
 
+#[cfg(test)]
 fn moved_text_boundary(
     boundaries: &[usize],
     position: usize,
@@ -9344,16 +9338,6 @@ unsafe extern "system" fn procedure(
                             LRESULT(error.code().0 as isize)
                         }
                     };
-                }
-                if message == TEXT_REQUEST_MESSAGE && hwnd == state.pane {
-                    let request = TEXT_REQUESTS
-                        .with(|slots| slots.borrow().get(wparam.0).and_then(Clone::clone));
-                    if let Some(request) = request {
-                        let result = state.text_request(&request);
-                        *request.result.borrow_mut() = Some(result);
-                        return LRESULT(0);
-                    }
-                    return LRESULT(unavailable().code().0 as isize);
                 }
                 let result = match message {
                     WM_PAINT if hwnd == state.pane => state
@@ -14132,7 +14116,11 @@ mod tests {
         state.files.borrow_mut()[1].rows[39].kind = RowKind::Insert;
         state.set_file_scope(true)?;
         state.draw_rows()?;
-        assert_eq!(state.selected.get(), 0, "initial measurement keeps the first file selected");
+        assert_eq!(
+            state.selected.get(),
+            0,
+            "initial measurement keeps the first file selected"
+        );
         for epoch in 0..8 {
             let old = state.layouts.borrow()[0].layout.clone();
             let before = state.render_work.get();
@@ -14174,7 +14162,11 @@ mod tests {
             state.draw_rows()?;
             assert_ne!(state.layouts.borrow()[0].layout.as_raw(), old.as_raw());
             assert_eq!(state.render_work.get().documents, before.documents + 1);
-            assert_eq!(state.selected.get(), 0, "selection changed at cache epoch {epoch}");
+            assert_eq!(
+                state.selected.get(),
+                0,
+                "selection changed at cache epoch {epoch}"
+            );
             assert_eq!(state.sections.borrow()[0].identity.0, "first.rs");
             let rebuilt = state.layouts.borrow()[0].layout.clone();
             let work = state.render_work.get();
@@ -14408,8 +14400,7 @@ mod tests {
     }
 
     #[test]
-    fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib(
-    ) -> windows::core::Result<()> {
+    fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib() -> windows::core::Result<()> {
         let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
         let state = &fixture.state;
         {
@@ -14427,9 +14418,8 @@ mod tests {
         let height = rect.bottom as u32;
         let info = windows::Win32::Graphics::Gdi::BITMAPINFO {
             bmiHeader: windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<
-                    windows::Win32::Graphics::Gdi::BITMAPINFOHEADER,
-                >() as u32,
+                biSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>()
+                    as u32,
                 biWidth: width as i32,
                 biHeight: -(height as i32),
                 biPlanes: 1,
@@ -14449,14 +14439,7 @@ mod tests {
                 return Err(windows::core::Error::from_thread());
             }
             let mut pixels = std::ptr::null_mut();
-            let bitmap = match CreateDIBSection(
-                None,
-                &info,
-                DIB_RGB_COLORS,
-                &mut pixels,
-                None,
-                0,
-            ) {
+            let bitmap = match CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut pixels, None, 0) {
                 Ok(bitmap) => bitmap,
                 Err(error) => {
                     DeleteDC(memory).ok()?;
@@ -14481,16 +14464,15 @@ mod tests {
                 r#type: windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
                     format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    alphaMode:
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
                 dpiX: 96.0,
                 dpiY: 96.0,
                 usage: windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_USAGE_NONE,
                 minLevel: windows::Win32::Graphics::Direct2D::D2D1_FEATURE_LEVEL_DEFAULT,
             };
-            let target = unsafe {
-                state.draw.CreateDCRenderTarget(&properties)?
-            };
+            let target = unsafe { state.draw.CreateDCRenderTarget(&properties)? };
             unsafe {
                 target.BindDC(memory, &rect)?;
             }
@@ -14500,8 +14482,11 @@ mod tests {
             state.draw_rows()?;
             // SAFETY: The DIB section owns this width*height*32 buffer until bitmap deletion.
             Ok(unsafe {
-                std::slice::from_raw_parts(dib_pixels.cast::<u32>(), width as usize * height as usize)
-                    .to_vec()
+                std::slice::from_raw_parts(
+                    dib_pixels.cast::<u32>(),
+                    width as usize * height as usize,
+                )
+                .to_vec()
             })
         })();
         drop(state.test_render_target.borrow_mut().take());
@@ -15235,7 +15220,9 @@ mod tests {
                 result: RefCell::new(None),
             })?
             else {
-                return Err(invalid_text("native header hit returned an unrelated reply"));
+                return Err(invalid_text(
+                    "native header hit returned an unrelated reply",
+                ));
             };
             let visible = state.visible.lock().unwrap();
             let start = visible.text[..position]
@@ -15588,18 +15575,10 @@ mod tests {
                         }
                     };
                     let packed = |point: (i32, i32)| {
-                        LPARAM(
-                            ((point.0 as u16 as u32)
-                                | ((point.1 as u16 as u32) << 16))
-                                as isize,
-                        )
+                        LPARAM(((point.0 as u16 as u32) | ((point.1 as u16 as u32) << 16)) as isize)
                     };
                     state.pointer(WM_LBUTTONDOWN, WPARAM(0), packed(first))?;
-                    state.pointer(
-                        WM_MOUSEMOVE,
-                        WPARAM(MK_LBUTTON.0 as usize),
-                        packed(last),
-                    )?;
+                    state.pointer(WM_MOUSEMOVE, WPARAM(MK_LBUTTON.0 as usize), packed(last))?;
                     state.pointer(WM_LBUTTONUP, WPARAM(0), packed(last))?;
                     let selection = state
                         .source_selection
@@ -15616,11 +15595,9 @@ mod tests {
                         "pointer selection must preserve exact Unicode source in side {side}, reverse {reverse}"
                     );
                     state.pointer(WM_MOUSEMOVE, WPARAM(0), packed(first))?;
-                    let current = state
-                        .source_selection
-                        .borrow()
-                        .clone()
-                        .ok_or_else(|| invalid_text("unpressed move cleared the source selection"))?;
+                    let current = state.source_selection.borrow().clone().ok_or_else(|| {
+                        invalid_text("unpressed move cleared the source selection")
+                    })?;
                     assert_eq!(
                         (
                             &current.start.identity,
@@ -15725,7 +15702,10 @@ mod tests {
                     && rect[1] + rect[3] <= f64::from(origin.y + client.bottom)
             }));
             let max_scroll = state.max_scroll();
-            assert!(max_scroll > 0, "source fixture must have a scrollable viewport");
+            assert!(
+                max_scroll > 0,
+                "source fixture must have a scrollable viewport"
+            );
             state.set_scroll(max_scroll)?;
             state.draw_rows()?;
             assert!(
@@ -15788,13 +15768,16 @@ mod tests {
             let from = (origin.x - (3.0 * scale).round() as i32, origin.y + 20);
             let to = (from.0 + delta, from.1);
             let packed = |point: (i32, i32)| {
-                LPARAM(
-                    (point.0 as u16 as u32 | ((point.1 as u16 as u32) << 16)) as isize,
-                )
+                LPARAM((point.0 as u16 as u32 | ((point.1 as u16 as u32) << 16)) as isize)
             };
             // SAFETY: Synchronous mouse messages target this fixture's owned frame.
             unsafe {
-                SendMessageW(state.frame, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(packed(from)));
+                SendMessageW(
+                    state.frame,
+                    WM_LBUTTONDOWN,
+                    Some(WPARAM(0)),
+                    Some(packed(from)),
+                );
                 SendMessageW(
                     state.frame,
                     WM_MOUSEMOVE,
@@ -16136,17 +16119,17 @@ mod tests {
                         .top
                         * snapshot.pixels_per_dip)
                         .floor() as i32;
-                    let expected = expected.min(snapshot.max_scroll());
+                    let expected = expected.min(state.max_scroll());
                     drop(snapshot);
                     let mut rect = RECT::default();
                     // SAFETY: GetClientRect fills this stack RECT from the owned fixture pane.
                     unsafe { GetClientRect(state.pane, &mut rect)? };
                     let x = rect.right - (9.0 * dpi as f32 / 96.0).round() as i32;
                     let y = rect.bottom - (20.0 * dpi as f32 / 96.0).round() as i32;
-                    let target = state.overview.borrow().target(
-                        x as f32 * 96.0 / dpi as f32,
-                        y as f32 * 96.0 / dpi as f32,
-                    );
+                    let target = state
+                        .overview
+                        .borrow()
+                        .target(x as f32 * 96.0 / dpi as f32, y as f32 * 96.0 / dpi as f32);
                     assert_eq!(
                         target.map(|target| target.row),
                         Some(69),

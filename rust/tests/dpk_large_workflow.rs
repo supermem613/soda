@@ -18,6 +18,9 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("soda-dpk-wide-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).expect("create fixture root");
         fs::write(root.join("README.md"), b"base\n").expect("write baseline");
+        fs::create_dir_all(root.join("rust")).expect("create Rust fixture directory");
+        fs::write(root.join("rust").join("Cargo.toml"), b"base manifest\n")
+            .expect("write manifest baseline");
 
         let mut options = RepositoryInitOptions::new();
         options.initial_head("main");
@@ -37,6 +40,9 @@ impl Fixture {
         let base = Path::new("README.md");
         let mut index = repository.index().expect("open fixture index");
         index.add_path(base).expect("stage baseline");
+        index
+            .add_path(Path::new("rust/Cargo.toml"))
+            .expect("stage manifest baseline");
         index.write().expect("write baseline index");
         let tree_id = index.write_tree().expect("write baseline tree");
         let tree = repository.find_tree(tree_id).expect("read baseline tree");
@@ -241,4 +247,27 @@ fn public_shelf_save_and_restore_use_wide_shared_codec() {
             payload
         );
     }
+}
+
+#[test]
+fn public_shelf_save_preserves_case_for_head_blob_lookup() {
+    let fixture = Fixture::new();
+    let changed = b"changed manifest\n";
+    fs::write(fixture.root.join("rust").join("Cargo.toml"), changed).expect("edit manifest");
+    fixture.successful_strs(&["assign", "-c", "default", "rust/Cargo.toml"]);
+
+    let saved = fixture.successful_strs(&["shelf", "save", "default"]);
+    let shelf_id = saved["data"][0]["id"].as_str().expect("saved shelf id");
+    let archive_path = fixture
+        .root
+        .join(".sd")
+        .join("shelves")
+        .join(format!("{shelf_id}.dpk"));
+    let archive = decode_archive(&fs::read(archive_path).expect("read shelf archive"))
+        .expect("decode shelf archive");
+    let record = archive.manifest.records.first().expect("shelf record");
+
+    assert_eq!(record.depot_path, "//depot/rust/Cargo.toml");
+    assert_eq!(record.orig.as_deref(), Some(b"base manifest\n".as_slice()));
+    assert_eq!(record.changed.as_deref(), Some(changed.as_slice()));
 }

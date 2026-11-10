@@ -8,14 +8,14 @@ use crate::owned_process::{run_process, DEFAULT_TIMEOUT};
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Map};
 
 const LONG_NPM_TIMEOUT: Duration = Duration::from_millis(1_800_000);
-#[cfg(test)]
+// The frozen finish-check receipt retains the last 4,000 UTF-16 units.
 const CHECK_OUTPUT_TAIL_UNITS: usize = 4_000;
 const NPM_NO_TEST_STUB: &str = "echo \"Error: no test specified\" && exit 1";
 const RUSH_HINT: &str =
@@ -84,16 +84,18 @@ impl SetupOutcome {
 #[derive(Debug)]
 pub struct CheckFailed {
     name: String,
-    exit_code: i32,
-    timed_out: bool,
+    stream: String,
+    path: PathBuf,
+    command: String,
+    output: crate::owned_process::ProcessOutput,
 }
 
 impl CheckFailed {
     pub(crate) fn message(&self) -> String {
-        let reason = if self.timed_out {
+        let reason = if self.output.timed_out {
             "finish check timed out".to_owned()
         } else {
-            format!("finish check exited with code {}", self.exit_code)
+            format!("finish check exited with code {}", self.output.status)
         };
         format!(
             "finish check for sidequest {} failed ({}).",
@@ -101,6 +103,34 @@ impl CheckFailed {
         )
     }
 
+    pub(crate) fn hint(&self) -> String {
+        format!(
+            "Fix the failing check in the sidequest worktree, then run 'sd sidequest finish {}' again. The sidequest remains active.",
+            self.name
+        )
+    }
+
+    pub(crate) fn detail(&self) -> String {
+        let sidequest = json!({
+            "name": self.name, "path": self.path, "stream": self.stream, "state": "active",
+        });
+        let mut check = json!({
+            "status": "failed", "command": self.command, "cwd": self.path,
+            "exitCode": self.output.status, "timedOut": self.output.timed_out,
+            "durationMs": self.output.duration_ms,
+        })
+        .to_string();
+        // Raw JSON preserves the frozen encoding when the tail splits a surrogate pair.
+        check.pop();
+        let stderr = encode_json_utf16(&tail_utf16(&utf8_output(&self.output.stderr)));
+        let next = json!([
+            "fix the failing check in the sidequest worktree",
+            format!("sd sidequest finish {}", self.name),
+        ]);
+        format!(
+            "{{\"sidequest\":{sidequest},\"finishCheck\":{check},\"stderr\":{stderr}}},\"next\":{next}}}"
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -639,7 +669,7 @@ fn tokenize_explicit(configured: &str) -> Option<(String, Vec<String>)> {
 pub(crate) fn run_finish_check(
     name: &str,
     path: &Path,
-    _stream: &str,
+    stream: &str,
     configured: Option<&str>,
 ) -> Result<CheckOutcome, String> {
     if !check_is_configured(configured) {
@@ -668,8 +698,13 @@ pub(crate) fn run_finish_check(
     }
     Ok(CheckOutcome::Failed(CheckFailed {
         name: name.to_owned(),
-        exit_code: result.status,
-        timed_out: result.timed_out,
+        stream: stream.to_owned(),
+        path: path.to_path_buf(),
+        command: std::iter::once(tool.as_str())
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        output: result,
     }))
 }
 
@@ -712,12 +747,10 @@ fn is_ecmascript_whitespace(character: char) -> bool {
     )
 }
 
-#[cfg(test)]
 fn ecmascript_trim_utf16(text: &str) -> Vec<u16> {
     ecmascript_trim(text).encode_utf16().collect()
 }
 
-#[cfg(test)]
 fn tail_utf16(text: &str) -> Vec<u16> {
     let units = ecmascript_trim_utf16(text);
     if units.len() <= CHECK_OUTPUT_TAIL_UNITS {
@@ -727,7 +760,6 @@ fn tail_utf16(text: &str) -> Vec<u16> {
     }
 }
 
-#[cfg(test)]
 fn encode_json_utf16(units: &[u16]) -> String {
     let mut json = String::with_capacity(units.len().saturating_mul(6).saturating_add(2));
     json.push('"');

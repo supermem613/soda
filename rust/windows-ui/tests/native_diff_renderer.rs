@@ -258,11 +258,12 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                 .map(std::path::PathBuf::from)
         })
         .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::env::current_exe()
+                .unwrap()
                 .parent()
                 .unwrap()
-                .join("target")
-                .join("release")
+                .parent()
+                .unwrap()
                 .join("sd.exe")
         });
     let (old, new) = demo_source();

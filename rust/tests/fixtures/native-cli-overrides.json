@@ -160,6 +160,14 @@
     {
       "before": "  - describe [options] <cls...>\n    Describe changelist(s).",
       "after": "  - describe [options] <cls...>\n    Describe one or more submitted changelists."
+    },
+    {
+      "before": "  -k <hunkId>  note/navigate: hunk id (requires -f)\n",
+      "after": "  -k <hunkId>  note/navigate: hunk id (requires -f)\n  -i <sourceId>  exact source id from focused native show\n  -g <generation>  native snapshot generation from focused show\n"
+    },
+    {
+      "before": "{\"name\":\"-k\",\"type\":\"string\",\"value\":\"<hunkId>\",\"summary\":\"note/navigate: hunk id (requires -f).\"}]",
+      "after": "{\"name\":\"-k\",\"type\":\"string\",\"value\":\"<hunkId>\",\"summary\":\"note/navigate: hunk id (requires -f).\"},{\"name\":\"-i\",\"type\":\"string\",\"value\":\"<sourceId>\",\"summary\":\"Exact source id from focused native show.\"},{\"name\":\"-g\",\"type\":\"string\",\"value\":\"<generation>\",\"summary\":\"Native snapshot generation from focused show.\"}]"
     }
   ]
 }

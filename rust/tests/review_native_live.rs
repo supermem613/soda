@@ -774,6 +774,7 @@ fn public_live_vdiff_binds_session_and_exposes_agent_inventory() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("live viewer must bind a review session")
@@ -801,7 +802,7 @@ fn public_live_vdiff_binds_session_and_exposes_agent_inventory() {
             .is_some_and(|capabilities| capabilities.iter().any(|value| value == "navigate")),
         "live runtime must advertise navigate for the agent control bridge"
     );
-    stop_owned_viewer(pid);
+    drop(viewer);
 }
 
 #[test]
@@ -824,9 +825,10 @@ fn selecting_second_file_shows_exact_second_source_in_native() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let text = soda_native_test_support::select_file_and_document_text(pid, "second.txt");
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     let text = text.expect("owned tree select and native document text");
     assert!(
         text.contains(LIVE_SECOND_SOURCE),
@@ -837,8 +839,8 @@ fn selecting_second_file_shows_exact_second_source_in_native() {
 #[test]
 fn live_source_pane_click_keeps_viewer_running() {
     let fixture = live_repo();
-    let desktop =
-        soda_native_test_support::ActiveDesktop::reserve().expect("owned live pane click reservation");
+    let desktop = soda_native_test_support::ActiveDesktop::reserve()
+        .expect("owned live pane click reservation");
     let run = public_sd()
         .arg("vdiff")
         .current_dir(&fixture.0)
@@ -854,6 +856,7 @@ fn live_source_pane_click_keeps_viewer_running() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     soda_native_test_support::real_click_pane_text_for_pid(pid)
         .expect("send native source pane click");
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -869,7 +872,7 @@ fn live_source_pane_click_keeps_viewer_running() {
         "native live viewer exited during the source pane stability window"
     );
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
 }
 
 #[test]
@@ -945,13 +948,17 @@ fn live_cl_membership_refresh_shows_new_file_source() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let _viewer = OwnedViewer(pid);
     let log_path = std::path::PathBuf::from(
         details["logPath"]
             .as_str()
             .expect("native live worker log path"),
     );
+    assert!(
+        log_path.is_file(),
+        "native live worker log must be retained"
+    );
     let session_id = details["sessionId"].as_str().unwrap_or("").to_owned();
-    let _viewer = OwnedViewer(pid);
     let query = soda_native_test_support::OwnedProcessQuery::open(pid)
         .expect("open owned viewer query handle before membership write");
     let initial = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
@@ -1052,6 +1059,7 @@ fn pending_navigate_shows_exact_second_source_in_native() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("live viewer must bind a review session")
@@ -1062,19 +1070,10 @@ fn pending_navigate_shows_exact_second_source_in_native() {
         .into_iter()
         .find(|entry| entry.session_id == session_id)
         .expect("bound session is visible to the agent inventory");
-    fs::write(
-        bound.dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-second",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "second.txt", "line": 1 }
-        }))
-        .expect("serialize navigate command"),
-    )
-    .expect("write navigate command");
+    assert_eq!(
+        native_navigate(&fixture.0, &session_id, "second.txt", "1")["status"],
+        "accepted"
+    );
     let command_path = bound.dir.join("runtime").join("command.json");
     let command_deadline = Instant::now() + Duration::from_secs(10);
     let command = loop {
@@ -1089,7 +1088,7 @@ fn pending_navigate_shows_exact_second_source_in_native() {
     };
     let text = soda_native_test_support::wait_document_contains(pid, LIVE_SECOND_SOURCE);
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(
         command["status"], "applied",
         "worker must consume navigate before native proof, got {command}"
@@ -1125,6 +1124,7 @@ fn pending_navigate_shows_exact_destination_line_in_visible_range() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("live viewer must bind a review session")
@@ -1141,19 +1141,10 @@ fn pending_navigate_shows_exact_destination_line_in_visible_range() {
         loaded.contains(LIVE_LINE_DEST),
         "long-source fixture must load the destination line in the document, got {loaded}"
     );
-    fs::write(
-        bound.dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-line-100",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "visible.txt", "line": 100 }
-        }))
-        .expect("serialize line navigate command"),
-    )
-    .expect("write line navigate command");
+    assert_eq!(
+        native_navigate(&fixture.0, &session_id, "visible.txt", "100")["status"],
+        "accepted"
+    );
     let command_path = bound.dir.join("runtime").join("command.json");
     let command_deadline = Instant::now() + Duration::from_secs(10);
     let (command, visible) = loop {
@@ -1171,7 +1162,7 @@ fn pending_navigate_shows_exact_destination_line_in_visible_range() {
         std::thread::yield_now();
     };
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(
         command["status"], "applied",
         "worker must consume line navigate before visible-range proof, got {command}"
@@ -1184,7 +1175,7 @@ fn pending_navigate_shows_exact_destination_line_in_visible_range() {
 }
 
 #[test]
-fn pending_navigate_rejects_missing_destination_line_without_applied_ack() {
+fn public_navigate_rejects_missing_destination_and_keeps_confirmed_source() {
     let opened = (1..=100)
         .map(|index| format!("source row {index}\n"))
         .collect::<String>();
@@ -1207,53 +1198,51 @@ fn pending_navigate_rejects_missing_destination_line_without_applied_ack() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("live viewer must bind a review session")
         .to_owned();
     let loaded = soda_native_test_support::wait_document_contains(pid, LIVE_LINE_DEST);
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let bound = review_sessions::list_review_sessions(&workspace)
-        .expect("list live sessions")
-        .into_iter()
-        .find(|entry| entry.session_id == session_id)
-        .expect("bound session is visible to the agent inventory");
     let loaded = loaded.expect("full document must contain confirmed source before missing line");
     assert!(
         loaded.contains(LIVE_LINE_DEST),
         "long-source fixture must load confirmed text before missing-line navigate, got {loaded}"
     );
-    fs::write(
-        bound.dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-line-999",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "visible.txt", "line": 999 }
-        }))
-        .expect("serialize missing-line navigate command"),
-    )
-    .expect("write missing-line navigate command");
-    let command_path = bound.dir.join("runtime").join("command.json");
-    let command_deadline = Instant::now() + Duration::from_secs(10);
-    let command = loop {
-        let command: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(&command_path).expect("read missing-line navigate command"),
-        )
-        .expect("parse missing-line navigate command");
-        if command["status"] == "failed" || Instant::now() >= command_deadline {
-            break command;
-        }
-        std::thread::yield_now();
-    };
+    let shown = phase3_review(&fixture.0, &["show", &session_id, "-f", "visible.txt"]);
+    let rejected = public_sd()
+        .arg("review")
+        .args([
+            "navigate",
+            &session_id,
+            "-f",
+            "visible.txt",
+            "-l",
+            "999",
+            "-i",
+            shown["sourceId"].as_str().expect("focused source"),
+            "-g",
+            shown["generation"].as_str().expect("focused generation"),
+        ])
+        .current_dir(&fixture.0)
+        .output()
+        .expect("request missing native destination");
+    let command: serde_json::Value =
+        serde_json::from_slice(&rejected.stdout).expect("rejected navigation JSON");
     let confirmed = soda_native_test_support::document_text_for_pid(pid);
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(
-        command["status"], "failed",
-        "missing destination must be Failed, not Applied, got {command}"
+        rejected.status.code(),
+        Some(1),
+        "missing destination must be refused, got {command}"
+    );
+    assert!(
+        command["error"]
+            .as_str()
+            .expect("navigation refusal")
+            .contains("line is outside the exact source"),
+        "missing destination refusal: {command}"
     );
     let confirmed = confirmed.expect("confirmed document after missing-line navigate");
     assert!(
@@ -1289,9 +1278,10 @@ fn public_commit_source_shows_committed_text_in_native() {
         .expect("commit-source live launch JSON")["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let text = soda_native_test_support::wait_document_contains(pid, "before-first");
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     let text = text.expect("commit-source native document");
     assert!(
         text.contains("before-first"),
@@ -1338,6 +1328,7 @@ fn live_worktree_command_json_refresh_shows_new_source() {
         .expect("command.json live launch JSON")["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let initial = soda_native_test_support::wait_document_contains(pid, LIVE_COMMAND_JSON_SOURCE);
     let initial = initial.expect("initial command.json native source");
     assert!(
@@ -1352,7 +1343,7 @@ fn live_worktree_command_json_refresh_shows_new_source() {
     let refreshed =
         soda_native_test_support::wait_document_contains(pid, LIVE_COMMAND_JSON_REFRESHED);
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     let refreshed = refreshed.expect("passive native document after command.json refresh");
     assert!(
         refreshed.contains(LIVE_COMMAND_JSON_REFRESHED),
@@ -2536,6 +2527,7 @@ fn pending_navigate_shows_old_side_destination_line_in_visible_range() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("live viewer must bind a review session")
@@ -2553,7 +2545,10 @@ fn pending_navigate_shows_old_side_destination_line_in_visible_range() {
         loaded.contains(LIVE_OLD_LINE_DEST),
         "old-side fixture must load the destination line in the document, got {loaded}"
     );
-    write_accepted_navigate(&bound.dir, "nav-old-100", "visible.txt", 100);
+    assert_eq!(
+        native_navigate(&fixture.0, &session_id, "visible.txt", "100")["status"],
+        "accepted"
+    );
     let command_path = bound.dir.join("runtime").join("command.json");
     let command_deadline = Instant::now() + Duration::from_secs(10);
     let (command, visible) = loop {
@@ -2571,7 +2566,7 @@ fn pending_navigate_shows_old_side_destination_line_in_visible_range() {
         std::thread::yield_now();
     };
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(
         command["status"], "applied",
         "worker must apply old-side line navigate, got {command}"
@@ -2877,7 +2872,8 @@ fn live_sta_same_path_different_cl_selects_other_source() {
     let tree_deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match soda_native_test_support::tree_item_count(pid) {
-            Ok(2) => break,
+            // Two file leaves and the "other" changelist group.
+            Ok(3) => break,
             Ok(_) if Instant::now() >= tree_deadline => {
                 panic!("same-path other-cl adopt must present two tree identities before TVN")
             }
@@ -2943,6 +2939,7 @@ fn pending_navigate_shows_old_side_destination_in_split_view() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("live viewer must bind a review session")
@@ -2985,7 +2982,10 @@ fn pending_navigate_shows_old_side_destination_in_split_view() {
         .into_iter()
         .find(|entry| entry.session_id == session_id)
         .expect("bound session is visible to the agent inventory");
-    write_accepted_navigate(&bound.dir, "nav-split-100", "visible.txt", 100);
+    assert_eq!(
+        native_navigate(&fixture.0, &session_id, "visible.txt", "100")["status"],
+        "accepted"
+    );
     let command_path = bound.dir.join("runtime").join("command.json");
     let command_deadline = Instant::now() + Duration::from_secs(10);
     let (command, visible) = loop {
@@ -3003,7 +3003,7 @@ fn pending_navigate_shows_old_side_destination_in_split_view() {
         std::thread::yield_now();
     };
     drop(desktop);
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(
         command["status"], "applied",
         "worker must apply split old-side line navigate, got {command}"
@@ -4396,13 +4396,14 @@ fn public_live_history_ellipsis_empty_catalogue_shows_working_set_selector() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = receipt["data"][0]["sessionId"]
         .as_str()
         .expect("empty-catalogue history must bind a review session")
         .to_owned();
     let labels = soda_native_test_support::history_combo_labels_for_pid(pid)
         .expect("ellipsis empty catalogue must expose the History source ComboBox");
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert!(
         session_id.starts_with("native-vdiff-"),
         "live session id: {session_id}"
@@ -4435,6 +4436,7 @@ fn public_live_history_ellipsis_combo_binds_inventory_and_pins_refresh() {
     let pid = details["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = details["sessionId"]
         .as_str()
         .expect("history live viewer must bind a review session")
@@ -4483,7 +4485,6 @@ fn public_live_history_ellipsis_combo_binds_inventory_and_pins_refresh() {
         }
         let text = soda_native_test_support::document_text_for_pid(pid).unwrap_or_default();
         if text.contains("history-mutated") {
-            stop_owned_viewer(pid);
             panic!("public CLI refresh must keep the bound history body, got {text}");
         }
         assert!(
@@ -4494,7 +4495,7 @@ fn public_live_history_ellipsis_combo_binds_inventory_and_pins_refresh() {
     }
     let refreshed = soda_native_test_support::wait_document_contains(pid, "history-one")
         .expect("native after public CLI pinned history refresh");
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert!(
         refreshed.contains("history-one") && !refreshed.contains("history-mutated"),
         "public CLI refresh must keep the bound history body, got {refreshed}"
@@ -4646,6 +4647,7 @@ fn public_live_history_ellipsis_empty_commit_has_zero_inventory_rows() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = receipt["data"][0]["sessionId"]
         .as_str()
         .expect("empty-commit history must bind a review session")
@@ -4660,7 +4662,7 @@ fn public_live_history_ellipsis_empty_commit_has_zero_inventory_rows() {
         .expect("select first advertised history oid");
     let first_text = wait_pane_text(pid, HISTORY_ONE_PANE);
     assert_eq!(first_text, HISTORY_ONE_PANE);
-    wait_tree_count(pid, 1);
+    wait_tree_count(pid, 2);
     wait_structure_bound_oid(&bound.dir, &first);
     soda_native_test_support::select_history_source_for_pid(pid, &empty[..8])
         .expect("select advertised empty history commit");
@@ -4669,7 +4671,7 @@ fn public_live_history_ellipsis_empty_commit_has_zero_inventory_rows() {
     let text = wait_pane_text(pid, "No changed files");
     let label = soda_native_test_support::current_history_source_label_for_pid(pid)
         .expect("empty-commit ComboBox label");
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert!(
         label.contains(&empty[..8]),
         "empty commit must pin the empty oid in the selector, got {label}"
@@ -4712,6 +4714,7 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("native live process receipt") as u32;
+    let viewer = OwnedViewer(pid);
     let session_id = receipt["data"][0]["sessionId"]
         .as_str()
         .expect("A-then-B history must bind a review session")
@@ -4727,7 +4730,7 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
     let bound_text = wait_pane_text(pid, HISTORY_ONE_PANE);
     assert_eq!(bound_text, HISTORY_ONE_PANE);
     let source_a = wait_structure_bound_oid(&bound.dir, &first);
-    wait_tree_count(pid, 1);
+    wait_tree_count(pid, 2);
     Repository::open(&fixture.0)
         .expect("open history fixture")
         .set_head_detached(Oid::from_str(&first).expect("parse committed A"))
@@ -4751,7 +4754,6 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
                 .map(str::to_owned)
         });
         if oid.as_deref() == Some(head.as_str()) || text == "1 + history-two" {
-            stop_owned_viewer(pid);
             panic!(
                 "queued B failure must keep committed A; oid={oid:?}; tree={tree}; label={label}; text={text}"
             );
@@ -4759,7 +4761,7 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
         if label.contains(&first[..8])
             && oid.as_deref() == Some(first.as_str())
             && text == HISTORY_ONE_PANE
-            && tree == 1
+            && tree == 2
         {
             break;
         }
@@ -4772,7 +4774,7 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
     let kept = wait_structure_bound_oid(&bound.dir, &first);
     let structure = wait_structure_file_count(&bound.dir, 1);
     let kept_text = wait_pane_text(pid, HISTORY_ONE_PANE);
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(source_a["files"][0]["cl"].as_str(), Some(first.as_str()));
     assert_eq!(kept["files"][0]["cl"].as_str(), Some(first.as_str()));
     assert_eq!(
@@ -4831,10 +4833,11 @@ fn public_dpk_review_shows_exact_offline_source_in_both_views() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("owned DPK viewer") as u32;
+    let viewer = OwnedViewer(pid);
     let unified = soda_native_test_support::document_text_for_pid(pid);
     let split = soda_native_test_support::send_split_command_for_pid(pid)
         .and_then(|()| soda_native_test_support::document_text_for_pid(pid));
-    stop_owned_viewer(pid);
+    drop(viewer);
     assert_eq!(receipt["data"][0]["window"], "native");
     assert_eq!(
         unified.expect("offline unified source"),
@@ -4867,6 +4870,7 @@ fn public_native_working_file_exposes_assignment_action() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("owned viewer PID") as u32;
+    let viewer = OwnedViewer(pid);
     let action = (|| -> Result<(), String> {
         soda_native_test_support::invoke_review_button_for_pid(pid, "Assign file")
             .map_err(|error| format!("open native assignment: {error}"))?;
@@ -4949,7 +4953,7 @@ fn public_native_working_file_exposes_assignment_action() {
         );
         Ok(())
     })();
-    stop_owned_viewer(pid);
+    drop(viewer);
     let action = action.map_err(|error| {
         let log = fs::read_to_string(
             receipt["data"][0]["logPath"]
@@ -4982,6 +4986,7 @@ fn public_native_file_revert_restores_the_confirmed_file() {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("owned revert PID") as u32;
+    let viewer = OwnedViewer(pid);
     let log_path = receipt["data"][0]["logPath"]
         .as_str()
         .expect("owned revert diagnostics");
@@ -4999,14 +5004,13 @@ fn public_native_file_revert_restores_the_confirmed_file() {
                 fs::read(fixture.0.join("tracked.txt")).map_err(|error| error.to_string())?;
             let status = soda_native_test_support::review_action_status_for_pid(pid)
                 .map_err(|error| error.to_string())?;
-            if bytes == b"before\n" && status.contains("File revert applied.") {
+            let inventory = soda_native_test_support::tree_item_count(pid)
+                .map_err(|error| error.to_string())?;
+            if bytes == b"before\n" && status.contains("File revert applied.") && inventory == 0 {
                 assert!(
                     status.contains("tracked.txt [default]"),
                     "exact reverted target: {status}"
                 );
-                let inventory = soda_native_test_support::tree_item_count(pid)
-                    .map_err(|error| error.to_string())?;
-                assert_eq!(inventory, 0, "reverted working set inventory");
                 return Ok(());
             }
             let log = fs::read_to_string(log_path).map_err(|error| error.to_string())?;
@@ -5024,7 +5028,7 @@ fn public_native_file_revert_restores_the_confirmed_file() {
             thread::yield_now();
         }
     })();
-    stop_owned_viewer(pid);
+    drop(viewer);
     outcome
         .expect("native confirmation must restore the actual selected file and refresh inventory");
 }
@@ -5049,6 +5053,7 @@ fn public_native_line_assignment_reports_invalid_line_and_assigns_exact_chunk() 
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("owned chunk PID") as u32;
+    let viewer = OwnedViewer(pid);
     let log_path = receipt["data"][0]["logPath"]
         .as_str()
         .expect("chunk diagnostics");
@@ -5186,7 +5191,7 @@ fn public_native_line_assignment_reports_invalid_line_and_assigns_exact_chunk() 
             thread::yield_now();
         }
     })();
-    stop_owned_viewer(pid);
+    drop(viewer);
     let outcome = outcome.map_err(|error| {
         let log = fs::read_to_string(log_path).expect("owned native line diagnostics");
         format!("{error}; native diagnostics={log}")
@@ -5263,6 +5268,7 @@ fn public_native_changelist_actions_apply_exact_confirmed_membership() {
         );
         let receipt: serde_json::Value = serde_json::from_slice(&run.stdout).expect("CL receipt");
         let pid = receipt["data"][0]["viewerPid"].as_u64().expect("CL PID") as u32;
+        let viewer = OwnedViewer(pid);
         let outcome = (|| -> Result<(), String> {
             soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_SOURCE)
                 .map_err(|error| error.to_string())?;
@@ -5357,7 +5363,7 @@ fn public_native_changelist_actions_apply_exact_confirmed_membership() {
                 thread::yield_now();
             }
         })();
-        stop_owned_viewer(pid);
+        drop(viewer);
         outcome
             .expect("native CL action must mutate exact confirmed members and preserve other CL");
     }
@@ -5871,6 +5877,25 @@ fn public_native_blame_correlates_old_and_new_text_with_the_selected_source() {
     assert!(new.contains("Uncommitted") && new.contains("new"), "{new}");
 }
 
+fn native_navigate(root: &Path, session: &str, file: &str, line: &str) -> serde_json::Value {
+    let shown = phase3_review(root, &["show", session, "-f", file]);
+    phase3_review(
+        root,
+        &[
+            "navigate",
+            session,
+            "-f",
+            file,
+            "-l",
+            line,
+            "-i",
+            shown["sourceId"].as_str().expect("focused source"),
+            "-g",
+            shown["generation"].as_str().expect("focused generation"),
+        ],
+    )
+}
+
 fn phase3_review(root: &Path, args: &[&str]) -> serde_json::Value {
     let output = public_sd()
         .arg("review")
@@ -6102,6 +6127,10 @@ fn public_native_history_blame_keeps_both_commits_after_head_moves() {
         .expect("initial working source");
     let session = receipt["data"][0]["sessionId"].as_str().expect("session");
     let source = head.to_string();
+    soda_native_test_support::select_history_source_for_pid(pid, &source[..8])
+        .expect("select advertised history source");
+    soda_native_test_support::wait_document_contains(pid, "1 + history-two")
+        .expect("confirmed selected history source");
     let target = phase3_review(
         &fixture.0,
         &["show", session, "-f", "tracked.txt", "-i", &source],
@@ -6212,6 +6241,10 @@ fn public_native_history_blame_keeps_both_commits_after_head_moves() {
             .len(),
         1
     );
+    soda_native_test_support::select_history_source_for_pid(pid, "Working set")
+        .expect("restore advertised working source");
+    soda_native_test_support::wait_document_contains(pid, "1 + history-three")
+        .expect("confirmed restored working source");
     let working = phase3_review(
         &fixture.0,
         &["show", session, "-f", "tracked.txt", "-i", "workingSet"],

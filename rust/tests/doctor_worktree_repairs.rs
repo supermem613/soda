@@ -173,7 +173,7 @@ fn head(path: &Path) -> Oid {
 }
 
 #[test]
-fn doctor_fix_unstages_changes_without_changing_worktree_or_changelists() {
+fn doctor_fix_preserves_staged_changes_and_worktree_without_changing_changelists() {
     let fixture = DoctorRepo::new();
     let repository = Repository::open(&fixture.main).expect("open unstage fixture");
     fs::write(fixture.main.join(TRACKED), b"staged edit\n").expect("write staged edit");
@@ -193,36 +193,34 @@ fn doctor_fix_unstages_changes_without_changing_worktree_or_changelists() {
     let index_before = fs::read(repository.path().join("index")).expect("save staged index");
     let head_before = head(&fixture.main);
 
-    let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    assert_eq!(output.status.code(), Some(1));
+    let fixed = envelope(&output);
     let records = fixed["data"].as_array().expect("repair records");
-    for path in [TRACKED, "added.txt", "real-edit.txt"] {
+    for (path, state) in [
+        (TRACKED, "staged-and-worktree"),
+        ("added.txt", "staged"),
+        ("real-edit.txt", "staged-delete"),
+    ] {
         let record = records
             .iter()
             .find(|record| {
                 record["name"] == "git-index-staged"
                     && record["path"] == json!(fixture.main.join(path))
             })
-            .expect("each staged path has a repair record");
-        assert_eq!(record["recordType"], "fix");
-        assert_eq!(record["fixStatus"], "unstaged");
-        let backup = record["backupPath"]
-            .as_str()
-            .expect("original index backup path");
-        assert_eq!(fs::read(backup).expect("read index backup"), index_before);
+            .expect("each staged path has a preservation issue");
+        assert_eq!(record["recordType"], "issue");
+        assert_eq!(record["ok"], false);
+        assert_eq!(record["issueKind"], state);
+        assert_eq!(
+            record["action"],
+            "inspect staged content before changing the index; sd doctor fix preserves staged changes"
+        );
     }
     let repaired = Repository::open(&fixture.main).expect("read repaired repository");
     assert_eq!(
-        repaired
-            .index()
-            .expect("repaired index")
-            .write_tree()
-            .expect("index tree"),
-        repaired
-            .head()
-            .expect("HEAD")
-            .peel_to_tree()
-            .expect("HEAD tree")
-            .id()
+        fs::read(repaired.path().join("index")).expect("preserved staged index"),
+        index_before
     );
     assert_eq!(
         fs::read(fixture.main.join(TRACKED)).expect("partial worktree"),
@@ -236,7 +234,7 @@ fn doctor_fix_unstages_changes_without_changing_worktree_or_changelists() {
         repaired
             .status_file(Path::new("real-edit.txt"))
             .expect("deletion status"),
-        Status::WT_DELETED
+        Status::INDEX_DELETED
     );
     let opened_after = require_ok(fixture.run_sd(&fixture.main, &["opened"]));
     assert_eq!(
@@ -247,7 +245,7 @@ fn doctor_fix_unstages_changes_without_changing_worktree_or_changelists() {
 }
 
 #[test]
-fn doctor_fix_unstages_an_unborn_index_and_preserves_files() {
+fn doctor_fix_preserves_staged_content_with_an_unborn_head() {
     let fixture = DoctorRepo::new();
     let repository = Repository::open(&fixture.main).expect("unborn fixture");
     repository
@@ -256,29 +254,78 @@ fn doctor_fix_unstages_an_unborn_index_and_preserves_files() {
         .delete()
         .expect("make HEAD unborn");
     let index_before = fs::read(repository.path().join("index")).expect("staged unborn index");
-    let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    assert_eq!(output.status.code(), Some(1));
+    let fixed = envelope(&output);
     let record = fixed["data"]
         .as_array()
-        .expect("repairs")
+        .expect("issues")
         .iter()
         .find(|record| record["name"] == "git-index-staged")
-        .expect("unborn staging repair");
-    assert_eq!(record["fixStatus"], "unstaged");
+        .expect("unborn staged content issue");
+    assert_eq!(record["recordType"], "issue");
+    assert_eq!(record["ok"], false);
     assert_eq!(
-        fs::read(record["backupPath"].as_str().expect("backup path")).expect("backup"),
+        fs::read(repository.path().join("index")).expect("preserved staged index"),
         index_before
     );
     let repaired = Repository::open(&fixture.main).expect("repaired unborn repository");
-    assert_eq!(repaired.index().expect("index").len(), 0);
-    assert_eq!(
-        repaired
-            .status_file(Path::new(TRACKED))
-            .expect("worktree status"),
-        Status::WT_NEW
+    assert!(
+        repaired.head().is_err(),
+        "doctor must preserve the unborn HEAD"
     );
+    assert!(repaired.index().expect("index").len() > 0);
     assert_eq!(
         fs::read(fixture.main.join(TRACKED)).expect("retained file"),
         CONTENT
+    );
+}
+
+#[test]
+fn doctor_fix_rebuilds_index_after_a_non_utf8_path_without_changing_worktree() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open non-UTF-8 index fixture");
+    fs::write(fixture.main.join(TRACKED), b"local worktree content\n")
+        .expect("write local worktree content");
+    let mut index = repository.index().expect("index");
+    index
+        .add_path(Path::new(TRACKED))
+        .expect("stage local worktree content");
+    let mut entry = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("read staged entry");
+    entry.path = vec![0xff];
+    index.add(&entry).expect("add a non-UTF-8 index path");
+    index.write().expect("persist unreadable index state");
+    let head_before = head(&fixture.main);
+
+    let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let record = fixed["data"]
+        .as_array()
+        .expect("repair records")
+        .iter()
+        .find(|record| record["name"] == "git-index")
+        .expect("index repair");
+    assert_eq!(record["fixStatus"], "rebuilt");
+
+    let repaired = Repository::open(&fixture.main).expect("open repaired repository");
+    assert_eq!(
+        repaired
+            .index()
+            .expect("repaired index")
+            .write_tree()
+            .expect("repaired index tree"),
+        repaired
+            .head()
+            .expect("HEAD")
+            .peel_to_tree()
+            .expect("HEAD tree")
+            .id()
+    );
+    assert_eq!(head(&fixture.main), head_before);
+    assert_eq!(
+        fs::read(fixture.main.join(TRACKED)).expect("preserved worktree content"),
+        b"local worktree content\n"
     );
 }
 
@@ -289,8 +336,14 @@ fn doctor_fix_respects_an_existing_git_index_lock() {
     fs::write(fixture.main.join(TRACKED), b"staged content\n").expect("edit");
     let mut index = repository.index().expect("index");
     index.add_path(Path::new(TRACKED)).expect("stage");
+    let mut entry = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("read staged entry");
+    entry.path = vec![0xff];
+    index.add(&entry).expect("add a non-UTF-8 index path");
     index.write().expect("persist");
-    let before = fs::read(repository.path().join("index")).expect("index bytes");
+    let index_path = repository.path().join("index");
+    let before = fs::read(&index_path).expect("index bytes");
     let lock_path = repository.path().join("index.lock");
     fs::write(&lock_path, b"other Git writer\n").expect("other writer lock");
     let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
@@ -301,11 +354,12 @@ fn doctor_fix_respects_an_existing_git_index_lock() {
             .as_array()
             .expect("issues")
             .iter()
-            .any(|record| record["name"] == "git-index-staged"
+            .any(|record| record["name"] == "git-index"
                 && record["ok"] == false
+                && record["issueKind"] == "inspection-error"
                 && record["detail"]
                     .as_str()
-                    .is_some_and(|detail| detail.contains("index.lock"))),
+                    .is_some_and(|detail| detail.contains("locked"))),
         "doctor must report the blocked index writer: {result}"
     );
     assert_eq!(
@@ -323,7 +377,7 @@ fn doctor_fix_respects_an_existing_git_index_lock() {
 }
 
 #[test]
-fn doctor_fix_unstages_only_the_current_linked_worktree() {
+fn doctor_fix_preserves_staging_only_in_the_current_linked_worktree() {
     let fixture = DoctorRepo::new();
     let linked = fixture.linked_worktree();
     let main = Repository::open(&fixture.main).expect("main repository");
@@ -336,30 +390,21 @@ fn doctor_fix_unstages_only_the_current_linked_worktree() {
     }
     let main_before = fs::read(main.path().join("index")).expect("main staging");
     let linked_before = fs::read(repository.path().join("index")).expect("linked staging");
-    let fixed = require_ok(fixture.run_sd(&linked, &["doctor", "fix"]));
+    let output = fixture.run_sd(&linked, &["doctor", "fix"]);
+    assert_eq!(output.status.code(), Some(1));
+    let fixed = envelope(&output);
     let record = fixed["data"]
         .as_array()
-        .expect("repairs")
+        .expect("issues")
         .iter()
         .find(|record| record["name"] == "git-index-staged")
-        .expect("linked repair");
+        .expect("linked staged content issue");
+    assert_eq!(record["recordType"], "issue");
+    assert_eq!(record["ok"], false);
+    assert_eq!(record["path"], json!(linked.join(TRACKED)));
     assert_eq!(
-        fs::read(record["backupPath"].as_str().expect("backup")).expect("backup"),
+        fs::read(repository.path().join("index")).expect("preserved linked staging"),
         linked_before
-    );
-    let repaired = Repository::open(&linked).expect("repaired linked repository");
-    assert_eq!(
-        repaired
-            .index()
-            .expect("index")
-            .write_tree()
-            .expect("index tree"),
-        repaired
-            .head()
-            .expect("HEAD")
-            .peel_to_tree()
-            .expect("HEAD tree")
-            .id()
     );
     assert_eq!(
         fs::read(main.path().join("index")).expect("main index unchanged"),

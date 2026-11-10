@@ -16,11 +16,13 @@ use windows::Win32::UI::Controls::{
     NMTREEVIEWW, TVIF_PARAM, TVITEMW, TVM_GETCOUNT, TVN_SELCHANGEDW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetWindowTextW,
-    GetWindowThreadProcessId, PostMessageW, SendMessageW,
-    SetWindowTextW, BM_CLICK, CBN_SELCHANGE, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT,
-    CB_GETLBTEXTLEN, CB_SETCURSEL, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_NOTIFY,
-    GetWindowRect, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetMenu,
+    GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, GetWindowLongW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK,
+    CBN_SELCHANGE, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
+    ES_READONLY, GWL_STYLE, HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND,
+    WM_COPYDATA, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL,
+    WM_SETTEXT,
 };
 
 #[repr(C)]
@@ -34,13 +36,7 @@ struct NativeCopyData {
 unsafe extern "system" {
     fn IsWindowEnabled(hwnd: HWND) -> windows::core::BOOL;
     fn SetCursorPos(x: i32, y: i32) -> windows::core::BOOL;
-    fn mouse_event(
-        dw_flags: u32,
-        dx: u32,
-        dy: u32,
-        dw_data: u32,
-        dw_extra_info: usize,
-    );
+    fn mouse_event(dw_flags: u32, dx: u32, dy: u32, dw_data: u32, dw_extra_info: usize);
 }
 
 struct Found {
@@ -243,12 +239,7 @@ fn select_named_file(frame: HWND, tree: HWND, pane: HWND, file_name: &str) -> Re
             if text.contains(file_name) {
                 return Ok(());
             }
-            SendMessageW(
-                frame,
-                WM_COMMAND,
-                Some(WPARAM(3)),
-                None,
-            );
+            SendMessageW(frame, WM_COMMAND, Some(WPARAM(3)), None);
         }
         Err(windows::core::Error::new(
             HRESULT(0x80004005u32 as i32),
@@ -313,21 +304,11 @@ pub fn click_pane_text_for_pid(pid: u32) -> Result<()> {
     unsafe {
         GetClientRect(found.pane, &mut client)?;
         let point = LPARAM(
-            (((client.right / 3) as u16 as u32)
-                | (((client.bottom / 3) as u16 as u32) << 16)) as isize,
+            (((client.right / 3) as u16 as u32) | (((client.bottom / 3) as u16 as u32) << 16))
+                as isize,
         );
-        SendMessageW(
-            found.pane,
-            WM_LBUTTONDOWN,
-            Some(WPARAM(0)),
-            Some(point),
-        );
-        SendMessageW(
-            found.pane,
-            WM_LBUTTONUP,
-            Some(WPARAM(0)),
-            Some(point),
-        );
+        SendMessageW(found.pane, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(point));
+        SendMessageW(found.pane, WM_LBUTTONUP, Some(WPARAM(0)), Some(point));
         SendMessageW(found.frame, WM_NULL, None, None);
         SendMessageW(found.pane, WM_NULL, None, None);
     }
@@ -741,9 +722,39 @@ fn find_named_control(frame: HWND, name: &str) -> Result<HWND> {
 
 pub fn review_button_enabled_for_pid(pid: u32, name: &str) -> Result<bool> {
     let found = locate(pid)?;
-    find_named_control(found.frame, name).map(|control| unsafe {
-        IsWindowEnabled(control).as_bool()
-    })
+    if let Ok(control) = find_named_control(found.frame, name) {
+        return Ok(unsafe { IsWindowEnabled(control).as_bool() });
+    }
+    find_menu_command(unsafe { GetMenu(found.frame) }, name)?
+        .map(|(_, enabled)| enabled)
+        .ok_or_else(|| {
+            windows::core::Error::new(
+                HRESULT(0x80004005u32 as i32),
+                format!("native review action {name:?} not found"),
+            )
+        })
+}
+
+fn find_menu_command(menu: HMENU, name: &str) -> Result<Option<(u32, bool)>> {
+    if menu.is_invalid() {
+        return Ok(None);
+    }
+    for index in 0..unsafe { GetMenuItemCount(Some(menu)) } {
+        let length = unsafe { GetMenuStringW(menu, index as u32, None, MF_BYPOSITION) };
+        let mut text = vec![0u16; length as usize + 1];
+        let length = unsafe { GetMenuStringW(menu, index as u32, Some(&mut text), MF_BYPOSITION) };
+        let label = String::from_utf16_lossy(&text[..length as usize]);
+        let label = label.split('\t').next().unwrap_or(&label).replace('&', "");
+        if label.trim() == name {
+            let state = unsafe { GetMenuState(menu, index as u32, MF_BYPOSITION) };
+            let command = unsafe { GetMenuItemID(menu, index) };
+            return Ok(Some((command, state & (MF_DISABLED.0 | MF_GRAYED.0) == 0)));
+        }
+        if let Some(command) = find_menu_command(unsafe { GetSubMenu(menu, index) }, name)? {
+            return Ok(Some(command));
+        }
+    }
+    Ok(None)
 }
 
 pub fn invoke_review_button_for_pid(pid: u32, name: &str) -> Result<()> {
@@ -757,6 +768,17 @@ pub fn invoke_review_button_for_pid(pid: u32, name: &str) -> Result<()> {
                 }
                 return Ok(());
             }
+        }
+        if let Some((command, true)) = find_menu_command(unsafe { GetMenu(found.frame) }, name)? {
+            unsafe {
+                SendMessageW(
+                    found.frame,
+                    WM_COMMAND,
+                    Some(WPARAM(command as usize)),
+                    None,
+                );
+            }
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(windows::core::Error::new(
@@ -821,10 +843,28 @@ fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
             }
             std::thread::yield_now();
         }
-        let wide = text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
-        SetWindowTextW(input, windows::core::PCWSTR(wide.as_ptr()))?;
-        let mut actual = [0u16; 4096];
-        let size = GetWindowTextW(input, &mut actual);
+        let wide = text
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        if SendMessageW(
+            input,
+            WM_SETTEXT,
+            None,
+            Some(LPARAM(wide.as_ptr() as isize)),
+        )
+        .0 == 0
+        {
+            return Err(windows::core::Error::from_thread());
+        }
+        let mut actual = vec![0u16; wide.len()];
+        let size = SendMessageW(
+            input,
+            WM_GETTEXT,
+            Some(WPARAM(actual.len())),
+            Some(LPARAM(actual.as_mut_ptr() as isize)),
+        )
+        .0;
         let actual = String::from_utf16_lossy(&actual[..size.max(0) as usize]);
         if actual != text {
             return Err(windows::core::Error::new(
@@ -849,16 +889,17 @@ fn review_action_value_for_pid(pid: u32, control: i32) -> Result<(String, bool)>
     unsafe {
         let input =
             windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), control)?;
-        let mut text = [0u16; 4096];
-        let size = GetWindowTextW(input, &mut text);
-        let value = String::from_utf16_lossy(&text[..size.max(0) as usize]);
-        let readonly = SendMessageW(
+        let length = SendMessageW(input, WM_GETTEXTLENGTH, None, None).0;
+        let mut text = vec![0u16; length.max(0) as usize + 1];
+        let size = SendMessageW(
             input,
-            0x00B2,
-            None,
-            None,
+            WM_GETTEXT,
+            Some(WPARAM(text.len())),
+            Some(LPARAM(text.as_mut_ptr() as isize)),
         )
-        .0 != 0;
+        .0;
+        let value = String::from_utf16_lossy(&text[..size.max(0) as usize]);
+        let readonly = GetWindowLongW(input, GWL_STYLE) & ES_READONLY != 0;
         Ok((value, readonly))
     }
 }

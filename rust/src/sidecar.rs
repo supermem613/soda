@@ -316,12 +316,55 @@ pub fn read_pending(
     fallback: PendingState,
 ) -> Result<(PendingState, bool), SidecarError> {
     let (mut value, existed) = read_json_strict(path, fallback)?;
-    if value.version == 1 || value.version == 2 {
+    if value.version == 1 {
         migrate_pending_legacy(&mut value);
+    } else if value.version == 2 {
+        value.version = PENDING_VERSION;
     } else {
         validate_version(path, value.version, PENDING_VERSION)?;
     }
+    if let Some(repo_root) = pending_repo_root(path) {
+        for changelist in value.changelists.values_mut() {
+            for file in &mut changelist.files {
+                file.workspace_path =
+                    normalize_pending_workspace_path(&repo_root, &file.workspace_path);
+            }
+        }
+    }
     Ok((value, existed))
+}
+
+fn pending_repo_root(path: &Path) -> Option<PathBuf> {
+    let worktree_dir = path.parent()?;
+    let worktrees_dir = worktree_dir.parent()?;
+    let sd_dir = worktrees_dir.parent()?;
+    let repo_root = sd_dir.parent()?;
+    if worktrees_dir
+        .file_name()
+        .is_some_and(|name| name == "worktrees")
+        && sd_dir.file_name().is_some_and(|name| name == ".sd")
+    {
+        Some(repo_root.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn normalize_pending_workspace_path(repo_root: &Path, workspace_path: &str) -> String {
+    let declared = PathBuf::from(workspace_path);
+    if declared.is_absolute() {
+        if let Ok(relative) = declared.strip_prefix(repo_root) {
+            return relative.to_string_lossy().replace('\\', "/");
+        }
+        if let (Ok(canonical_root), Ok(canonical_declared)) =
+            (fs::canonicalize(repo_root), fs::canonicalize(&declared))
+        {
+            if let Ok(relative) = canonical_declared.strip_prefix(canonical_root) {
+                return relative.to_string_lossy().replace('\\', "/");
+            }
+        }
+    }
+    workspace_path.replace('\\', "/")
 }
 
 fn migrate_pending_legacy(value: &mut PendingState) {
@@ -406,10 +449,20 @@ pub fn read_state(path: &Path, fallback: WorkspaceState) -> LenientRead<Workspac
 
 pub fn write_pending(path: &Path, value: &PendingState) -> Result<(), SidecarError> {
     let mut normalized = value.clone();
-    if normalized.version == 1 || normalized.version == 2 {
+    if normalized.version == 1 {
         migrate_pending_legacy(&mut normalized);
+    } else if normalized.version == 2 {
+        normalized.version = PENDING_VERSION;
     } else {
         validate_version(path, normalized.version, PENDING_VERSION)?;
+    }
+    if let Some(repo_root) = pending_repo_root(path) {
+        for changelist in normalized.changelists.values_mut() {
+            for file in &mut changelist.files {
+                file.workspace_path =
+                    normalize_pending_workspace_path(&repo_root, &file.workspace_path);
+            }
+        }
     }
     write_json_atomic(path, &normalized)
 }
@@ -653,7 +706,7 @@ mod tests {
         let root = test_path("pending-legacy-migration");
         fs::create_dir_all(&root).required("create test directory");
         let pending_path = root.join("pending.json");
-        for legacy_version in [1, 2] {
+        for legacy_version in [1] {
             let mut pending = sample_pending();
             pending.version = legacy_version;
             pending.changelists.insert(
@@ -682,6 +735,32 @@ mod tests {
                 serde_json::from_str(&stored).required("parse migrated pending");
             assert_eq!(stored.version, PENDING_VERSION);
         }
+
+        let mut v2 = sample_pending();
+        v2.version = 2;
+        v2.changelists.insert(
+            "second".to_owned(),
+            PendingChangelist {
+                description: String::new(),
+                files: v2.changelists["default"].files.clone(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                blocks: None,
+            },
+        );
+        write_json_atomic(&pending_path, &v2).required("write named v2 pending");
+        let (upgraded, existed) =
+            read_pending(&pending_path, sample_pending()).required("read named v2 pending");
+        assert!(existed);
+        assert_eq!(upgraded.version, PENDING_VERSION);
+        assert_eq!(upgraded.changelists["default"].files.len(), 1);
+        assert_eq!(upgraded.changelists["second"].files.len(), 1);
+        write_pending(&pending_path, &upgraded).required("write upgraded v2 pending");
+        let stored = fs::read_to_string(&pending_path).required("read upgraded v2 pending");
+        let stored: PendingState =
+            serde_json::from_str(&stored).required("parse upgraded v2 pending");
+        assert_eq!(stored.version, PENDING_VERSION);
+        assert_eq!(stored.changelists["second"].files.len(), 1);
 
         remove_test_path(&root);
     }

@@ -105,16 +105,6 @@ impl<'repo> Tree<'repo> {
     /// successful visit, 1 skips the node, and -1 aborts the traversal completely.
     /// You may opt to use the enum [`TreeWalkResult`] instead.
     ///
-    /// ```ignore
-    /// let mut ct = 0;
-    /// tree.walk(TreeWalkMode::PreOrder, |_, entry| {
-    ///     assert_eq!(entry.name(), Some("foo"));
-    ///     ct += 1;
-    ///     TreeWalkResult::Ok
-    /// }).unwrap();
-    /// assert_eq!(ct, 1);
-    /// ```
-    ///
     /// See [libgit2 documentation][1] for more information.
     ///
     /// [1]: https://libgit2.org/libgit2/#HEAD/group/tree/git_tree_walk

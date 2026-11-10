@@ -104,10 +104,12 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
             }
         }
     }
-    let positionals = positional_count(
-        &args[contract.path.len()..],
-        option_value_flags(&contract.help),
-    );
+    let mut value_flags = option_value_flags(&contract.help);
+    if command == "vdiff" {
+        // Retired exports must reach the command's explicit refusal.
+        value_flags.push("-o");
+    }
+    let positionals = positional_count(&args[contract.path.len()..], value_flags);
     let required = contract
         .arguments
         .iter()
@@ -197,9 +199,60 @@ fn positional_count(args: &[String], value_flags: Vec<&str>) -> usize {
     positionals
 }
 
+pub(crate) fn has_flag(args: &[String], flag: &str) -> Result<bool, String> {
+    if args.is_empty() {
+        return Ok(false);
+    }
+    let catalog = CATALOG
+        .get_or_init(|| serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let Some(contract) = catalog
+        .commands
+        .iter()
+        .filter(|candidate| {
+            candidate.path.len() <= args.len()
+                && candidate
+                    .path
+                    .iter()
+                    .zip(args)
+                    .all(|(expected, actual)| expected == actual)
+        })
+        .max_by_key(|candidate| candidate.path.len())
+    else {
+        return Ok(false);
+    };
+    let value_flags = option_value_flags(&contract.help);
+    let mut index = contract.path.len();
+    while let Some(argument) = args.get(index) {
+        if argument == "--" {
+            break;
+        }
+        if argument == flag {
+            return Ok(true);
+        }
+        if value_flags.contains(&argument.as_str()) {
+            index += 1;
+        }
+        index += 1;
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate;
+    use super::{has_flag, validate};
+
+    #[test]
+    fn flag_detection_skips_option_values() {
+        let preview = ["unsubmit", "-a", "-n"].map(str::to_owned).to_vec();
+        assert!(has_flag(&preview, "-n").expect("read unsubmit flags"));
+
+        let description = ["reword", "-c", "default", "-d", "-n"]
+            .map(str::to_owned)
+            .to_vec();
+        assert!(!has_flag(&description, "-n").expect("read reword flags"));
+    }
 
     #[test]
     fn push_n_does_not_require_a_positional_branch() {

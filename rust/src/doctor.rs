@@ -108,7 +108,12 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(phantom_dirty_check(repo_root, fix));
     checks.push(case_collision_check(repo_root, fix));
     checks.push(ignored_opened_check(repo_root, fix));
-    checks.push(git_interlock_check(repo_root, fix));
+    checks.push(git_interlock_check(
+        repo_root,
+        fix,
+        hook_baseline.as_deref(),
+        hook_backup.as_deref(),
+    ));
     checks.push(semantic_recovery_check(repo_root, fix));
     checks.push(oversized_publish_range_check(repo_root));
 
@@ -137,6 +142,37 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         data: Value::Array(data),
         failed,
     })
+}
+
+fn parse_args(args: &[String]) -> Result<(bool, Option<PathBuf>, Option<PathBuf>), DoctorError> {
+    const USAGE: &str = "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]";
+
+    if args.is_empty() {
+        return Ok((false, None, None));
+    }
+    if args.first().map(String::as_str) != Some("fix") {
+        return Err(DoctorError::Invalid(USAGE.to_owned()));
+    }
+
+    let mut baseline = None;
+    let mut backup = None;
+    let mut args = args[1..].iter();
+    while let Some(option) = args.next() {
+        let value = args
+            .next()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| DoctorError::Invalid(USAGE.to_owned()))?;
+        match option.as_str() {
+            "-p" if baseline.is_none() => baseline = Some(PathBuf::from(value)),
+            "-o" if backup.is_none() => backup = Some(PathBuf::from(value)),
+            _ => return Err(DoctorError::Invalid(USAGE.to_owned())),
+        }
+    }
+    if baseline.is_some() != backup.is_some() {
+        return Err(DoctorError::Invalid(USAGE.to_owned()));
+    }
+
+    Ok((true, baseline, backup))
 }
 
 fn record(
@@ -995,7 +1031,10 @@ fn repo_meta_check(repo_root: &Path, fix: bool) -> Check {
     match meta.as_ref() {
         None => issues.push("repo metadata file is missing".to_owned()),
         Some(meta) => {
-            if meta.repo_path != repo_root.to_string_lossy() {
+            if !interlock::paths_equal(
+                &interlock::normalize_path(Path::new(&meta.repo_path)),
+                &interlock::normalize_path(repo_root),
+            ) {
                 issues.push(format!(
                     "repo meta repoPath {} does not match current repo root {}",
                     meta.repo_path,
@@ -2097,7 +2136,11 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     let Ok(head) = Oid::from_str(head) else {
         return error_check("git-index", "repository HEAD is not a valid commit id");
     };
-    match context.repository.read_tree(head) {
+    let tree = match context.repository.commit_tree_id(head) {
+        Ok(tree) => tree,
+        Err(error) => return error_check("git-index", error),
+    };
+    match context.repository.read_tree(tree) {
         Ok(()) if context.repository.list_index_entries().is_ok() => Check {
             name: "git-index",
             ok: true,
@@ -2207,18 +2250,76 @@ fn is_ignored_path(repo_root: &Path, relative: &str) -> bool {
     .any(|pattern| !pattern.is_empty() && !pattern.starts_with('#') && relative == pattern)
 }
 
-fn git_interlock_check(repo_root: &Path, fix: bool) -> Check {
+fn git_interlock_check(
+    repo_root: &Path,
+    fix: bool,
+    baseline: Option<&Path>,
+    backup: Option<&Path>,
+) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
+    let diagnosis = match crate::hook_recovery::diagnose(repo_root) {
+        Ok(diagnosis) => diagnosis,
+        Err(error) => return error_check("git-interlock", error),
+    };
+    if let Some(issue) = diagnosis.issue.as_ref() {
+        if fix {
+            if let (Some(baseline), Some(backup)) = (baseline, backup) {
+                return recover_git_interlock_with_fresh_baseline(
+                    repo_root,
+                    &context.workspace,
+                    baseline,
+                    backup,
+                );
+            }
+        }
+        let mut issue_record = record(
+            "issue",
+            "git-interlock",
+            false,
+            Some("git-interlock"),
+            issue,
+            "restore the original provenance, or run `sd doctor fix -p <baseline> -o <external-backup>` to capture an explicit new baseline",
+            Some(&context.workspace.git_interlock_hooks_dir()),
+        );
+        let worktrees = match serde_json::to_value(&diagnosis.worktrees) {
+            Ok(worktrees) => worktrees,
+            Err(error) => return error_check("git-interlock", error),
+        };
+        let Some(object) = issue_record.as_object_mut() else {
+            return error_check("git-interlock", "doctor issue record is not an object");
+        };
+        object.insert("worktrees".to_owned(), worktrees);
+        return Check {
+            name: "git-interlock",
+            ok: false,
+            detail: issue.to_owned(),
+            hint: Some(
+                "restore the original provenance, or provide an explicit baseline and external backup"
+                    .to_owned(),
+            ),
+            records: vec![issue_record],
+        };
+    }
     let inspection = match interlock::inspect_git_interlock(repo_root) {
         Ok(inspection) => inspection,
         Err(error) => return error_check("git-interlock", error),
     };
     if inspection.healthy {
         return Check::ok("git-interlock", "git interlock hooks are healthy");
+    }
+    if fix {
+        if let (Some(baseline), Some(backup)) = (baseline, backup) {
+            return recover_git_interlock_with_fresh_baseline(
+                repo_root,
+                &context.workspace,
+                baseline,
+                backup,
+            );
+        }
     }
     if fix && !inspection.developer_disabled {
         return match interlock::install_git_interlock(repo_root) {
@@ -2264,6 +2365,51 @@ fn git_interlock_check(repo_root: &Path, fix: bool) -> Check {
             Some(&inspection.hooks_dir),
         ),
     )
+}
+
+fn recover_git_interlock_with_fresh_baseline(
+    repo_root: &Path,
+    workspace: &WorkspacePaths,
+    baseline: &Path,
+    backup: &Path,
+) -> Check {
+    let receipt = match crate::hook_recovery::recover(repo_root, baseline, backup) {
+        Ok(receipt) => receipt,
+        Err(error) => return error_check("git-interlock", error),
+    };
+    let worktrees = match serde_json::to_value(&receipt.worktrees) {
+        Ok(worktrees) => worktrees,
+        Err(error) => return error_check("git-interlock", error),
+    };
+    let mut repaired = fixed_record(
+        "git-interlock",
+        Some("git-interlock"),
+        "recovered managed git interlock hooks with a verified fresh baseline",
+        "repaired",
+        Some(&workspace.git_interlock_hooks_dir()),
+        "repaired",
+    );
+    let Some(object) = repaired.as_object_mut() else {
+        return error_check("git-interlock", "doctor fix record is not an object");
+    };
+    object.insert(
+        "baseline".to_owned(),
+        Value::String(receipt.baseline.to_string_lossy().into_owned()),
+    );
+    object.insert(
+        "backup".to_owned(),
+        Value::String(receipt.backup.to_string_lossy().into_owned()),
+    );
+    object.insert("protected".to_owned(), Value::Bool(true));
+    object.insert("verified".to_owned(), Value::Bool(true));
+    object.insert("worktrees".to_owned(), worktrees);
+    Check {
+        name: "git-interlock",
+        ok: true,
+        detail: "git interlock hooks recovered from the explicit fresh baseline".to_owned(),
+        hint: None,
+        records: vec![repaired],
+    }
 }
 
 fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {
@@ -2441,6 +2587,17 @@ mod tests {
     fn doctor_unknown_args_are_invalid() {
         let error = run(&["repair".to_owned()], Path::new(".")).expect_err("unknown doctor arg");
         assert!(matches!(error, DoctorError::Invalid(message) if message.contains("usage")));
+    }
+
+    #[test]
+    fn doctor_fresh_baseline_options_require_both_paths() {
+        for args in [
+            vec!["fix".to_owned(), "-p".to_owned(), "baseline".to_owned()],
+            vec!["fix".to_owned(), "-o".to_owned(), "backup".to_owned()],
+        ] {
+            let error = run(&args, Path::new(".")).expect_err("incomplete recovery options");
+            assert!(matches!(error, DoctorError::Invalid(message) if message.contains("usage")));
+        }
     }
 
     #[test]

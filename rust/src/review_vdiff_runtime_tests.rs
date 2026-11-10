@@ -170,11 +170,11 @@ mod tests {
         diagnostics: mpsc::Sender<String>,
         ready: mpsc::Sender<()>,
         done: mpsc::Sender<Result<(), String>>,
-    ) -> JoinHandle<()> {
+    ) -> Result<JoinHandle<()>, String> {
         let generation = initial.adopt.generation;
         let files = initial.adopt.files.clone();
         let pending = Arc::new(Mutex::new(std::collections::VecDeque::from([initial])));
-        let (commands, worker) = spawn_native_source_runtime(session, pending.clone());
+        let (commands, worker) = spawn_native_source_runtime(session, pending.clone())?;
         let initial_adopt = pending
             .lock()
             .expect("native source adopt queue")
@@ -208,6 +208,7 @@ mod tests {
                     runtime,
                     &worker,
                 );
+                let _ = commands.send(soda_windows_ui::SourceLiveCommand::Shutdown);
                 let worker_result = worker
                     .join()
                     .map_err(|_| "native source runtime panicked".to_owned())
@@ -219,12 +220,12 @@ mod tests {
                 };
                 let _ = done.send(result);
             })
-            .expect("spawn native viewer STA");
-        viewer
+            .map_err(|error| format!("cannot spawn native viewer STA: {error}"))?;
+        Ok(viewer)
     }
 
     #[test]
-    fn watcher_refresh_reaches_adoption_and_successful_native_presentation() {
+    fn watcher_refresh_reaches_adoption_and_successful_native_presentation() -> Result<(), String> {
         let _desktop = soda_native_test_support::ActiveDesktop::reserve()
             .expect("reserve owned in-process native desktop");
         let fixture = live_repo();
@@ -234,7 +235,7 @@ mod tests {
         let (diagnostics_tx, diagnostics_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
-        let ui_thread = start_viewer(session, initial, diagnostics_tx, ready_tx, done_tx);
+        let ui_thread = start_viewer(session, initial, diagnostics_tx, ready_tx, done_tx)?;
         let mut viewer = RunningViewer {
             pid: std::process::id(),
             done: done_rx,
@@ -305,5 +306,6 @@ mod tests {
         viewer
             .close_and_join()
             .expect("native viewer should close and stop its runtime cleanly");
+        Ok(())
     }
 }

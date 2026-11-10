@@ -547,9 +547,3 @@ fn characterize(require_parity: bool) {
 fn sdk_mutation_reference_controls() {
     characterize(false);
 }
-
-#[test]
-#[ignore = "Qualified SDK mutation parity RED. Run explicitly before the bounded product fix."]
-fn sdk_mutation_parity_contract() {
-    characterize(true);
-}

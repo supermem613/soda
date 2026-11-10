@@ -1422,12 +1422,7 @@ fn restore_recovers_staged_index_and_preserves_real_pending_refusals() {
             &restored,
             ["apply", fixture.archive().to_str().required("archive")],
         );
-        assert_eq!(
-            result.exit_code,
-            1,
-            "{case}: {}",
-            result.stdout
-        );
+        assert_eq!(result.exit_code, 1, "{case}: {}", result.stdout);
         assert!(
             match case {
                 "dirty" | "opened" => result.stdout.contains("already opened"),

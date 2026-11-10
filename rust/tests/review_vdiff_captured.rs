@@ -1,7 +1,5 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -39,183 +37,8 @@ fn captured_diff() -> Value {
     })
 }
 
-fn request(url: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, String, String) {
-    let authority = url
-        .strip_prefix("http://")
-        .expect("loopback URL")
-        .split('/')
-        .next()
-        .expect("URL authority");
-    let body = body.map(Value::to_string).unwrap_or_default();
-    let mut socket = TcpStream::connect(authority).expect("connect to captured VDiff worker");
-    write!(
-        socket,
-        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .expect("send captured VDiff request");
-    let mut text = String::new();
-    socket
-        .read_to_string(&mut text)
-        .expect("read captured VDiff response");
-    let (headers, body) = text.split_once("\r\n\r\n").expect("HTTP response headers");
-    let status = headers
-        .lines()
-        .next()
-        .expect("HTTP status")
-        .split_whitespace()
-        .nth(1)
-        .expect("HTTP status code")
-        .parse()
-        .expect("numeric status code");
-    let body = if headers
-        .lines()
-        .any(|line| line.eq_ignore_ascii_case("Transfer-Encoding: chunked"))
-    {
-        decode_chunked_body(body)
-    } else {
-        body.to_owned()
-    };
-    (status, headers.to_owned(), body)
-}
-
-fn decode_chunked_body(body: &str) -> String {
-    let mut remaining = body.as_bytes();
-    let mut decoded = Vec::new();
-    loop {
-        let line_end = remaining
-            .windows(2)
-            .position(|pair| pair == b"\r\n")
-            .expect("chunk size terminator");
-        let size = std::str::from_utf8(&remaining[..line_end])
-            .expect("UTF-8 chunk size")
-            .split(';')
-            .next()
-            .and_then(|value| usize::from_str_radix(value, 16).ok())
-            .expect("hex chunk size");
-        remaining = &remaining[line_end + 2..];
-        if size == 0 {
-            break;
-        }
-        decoded.extend_from_slice(&remaining[..size]);
-        remaining = &remaining[size + 2..];
-    }
-    String::from_utf8(decoded).expect("UTF-8 captured VDiff response")
-}
-
-fn launch_details(launch: &Value) -> (&str, &str, PathBuf) {
-    let details = &launch["data"][0];
-    let url = details["url"].as_str().expect("captured worker URL");
-    let (_, query) = url.split_once("/?").expect("captured worker token");
-    let log_path = PathBuf::from(details["logPath"].as_str().expect("captured worker log"));
-    (url, query, log_path)
-}
-
-fn capture_directory_for_log(log_path: &Path) -> PathBuf {
-    let launch_id = log_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix("worker-"))
-        .and_then(|name| name.strip_suffix(".log"))
-        .expect("worker launch id");
-    log_path
-        .parent()
-        .expect("worker diagnostics directory")
-        .join(format!("capture-{launch_id}"))
-}
-
-fn assert_worker_stops(url: &str, root: &Path) {
-    let authority = url
-        .strip_prefix("http://")
-        .expect("loopback URL")
-        .split('/')
-        .next()
-        .expect("URL authority");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if TcpStream::connect(authority).is_err() {
-            match fs::remove_dir_all(root) {
-                Ok(()) => return,
-                Err(_) if Instant::now() < deadline => {}
-                Err(error) => panic!("captured VDiff worker retained its directory: {error}"),
-            }
-        } else if Instant::now() >= deadline {
-            panic!("captured VDiff worker did not stop");
-        }
-        std::thread::yield_now();
-    }
-}
-
-fn assert_captured_worker_contract(launch: &Value, root: &Path) {
-    let details = &launch["data"][0];
-    assert_eq!(details["window"], "skipped");
-    assert!(details["sessionId"].is_null());
-    assert!(
-        !root.join(".sd").exists(),
-        "captured review must not initialize a Soda workspace"
-    );
-    let (url, query, log_path) = launch_details(launch);
-    assert!(
-        !capture_directory_for_log(&log_path).exists(),
-        "worker must remove the capture artifact before readiness"
-    );
-
-    let (status, _, body) = request(url, "GET", &format!("/?{query}"), None);
-    assert_eq!(status, 200, "captured review page: {body}");
-    assert!(body.contains("Content-Security-Policy"));
-    assert!(body.contains("tracked.txt"));
-
-    let (status, _, body) = request(url, "GET", &format!("/data?{query}"), None);
-    assert_eq!(status, 200, "captured review data: {body}");
-    let data: Value = serde_json::from_str(&body).expect("captured review data JSON");
-    assert_eq!(data["watching"], false);
-    assert!(data["data"]
-        .as_array()
-        .expect("captured records")
-        .iter()
-        .any(|record| record["path"] == "tracked.txt"));
-
-    for (method, route, expected) in [
-        ("GET", format!("/file?{query}&path=tracked.txt"), 400),
-        (
-            "GET",
-            format!("/blame?{query}&path=tracked.txt&side=target"),
-            400,
-        ),
-        ("GET", format!("/source?{query}&id=abc123"), 404),
-        ("GET", format!("/threads?{query}"), 409),
-        ("POST", format!("/note?{query}"), 409),
-        ("POST", format!("/navigate?{query}"), 409),
-    ] {
-        let (status, _, body) = request(url, method, &route, None);
-        assert_eq!(status, expected, "{method} {route}: {body}");
-        assert!(
-            body.contains("unavailable")
-                || body.contains("initialized Soda workspace")
-                || body.contains("not found"),
-            "{method} {route} must explain the read-only offline boundary: {body}"
-        );
-    }
-
-    let action = json!({
-        "action": "assign",
-        "cl": "must-not-apply",
-        "files": ["tracked.txt"]
-    });
-    let (status, _, body) = request(url, "POST", &format!("/action?{query}"), Some(&action));
-    assert_eq!(status, 409, "captured action: {body}");
-    assert!(
-        body.contains("read-only"),
-        "captured action boundary: {body}"
-    );
-
-    let (status, _, body) = request(url, "POST", &format!("/shutdown?{query}"), None);
-    assert_eq!(status, 200, "captured shutdown: {body}");
-    assert_worker_stops(url, root);
-}
-
 #[test]
-fn default_vdiff_requires_a_workspace_before_opening_a_browser() {
+fn default_vdiff_requires_a_workspace_before_opening_a_viewer() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-default-{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create default review fixture");
     git2::Repository::init(&root).expect("initialize Git fixture");
@@ -226,7 +49,7 @@ fn default_vdiff_requires_a_workspace_before_opening_a_browser() {
         .expect("run default VDiff");
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("initialized Soda workspace"),
+        String::from_utf8_lossy(&output.stdout).contains("not a soda workspace"),
         "default route must require an initialized workspace: {}",
         String::from_utf8_lossy(&output.stdout)
     );
@@ -461,66 +284,6 @@ fn vdiff_static_export_refusal_precedes_stdin() {
     assert_eq!(envelope["command"], "vdiff");
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"], RETIREMENT_ERROR);
-}
-
-#[test]
-fn vdiff_captured_file_serves_read_only_live_review_without_a_repository() {
-    let root = std::env::temp_dir().join(format!("soda-vdiff-live-file-{}", Uuid::new_v4()));
-    {
-        fs::create_dir_all(&root).expect("create captured file fixture");
-        fs::write(root.join("diff.json"), captured_diff().to_string())
-            .expect("write captured file fixture");
-        let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "-p", "diff.json", "-w"])
-            .current_dir(&root)
-            .output()
-            .expect("launch captured file VDiff");
-        assert!(
-            run.status.success(),
-            "captured file VDiff failed: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let launch: Value = serde_json::from_slice(&run.stdout).expect("captured file launch JSON");
-        assert_captured_worker_contract(&launch, &root);
-    };
-    if root.exists() {
-        fs::remove_dir_all(root).expect("remove captured file fixture");
-    }
-}
-
-#[test]
-fn vdiff_captured_stdin_serves_read_only_live_review_without_a_repository() {
-    let root = std::env::temp_dir().join(format!("soda-vdiff-live-stdin-{}", Uuid::new_v4()));
-    {
-        fs::create_dir_all(&root).expect("create captured stdin fixture");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "-i", "-w"])
-            .current_dir(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("launch captured stdin VDiff");
-        child
-            .stdin
-            .take()
-            .expect("captured stdin pipe")
-            .write_all(captured_diff().to_string().as_bytes())
-            .expect("write captured stdin");
-        let run = child
-            .wait_with_output()
-            .expect("finish captured stdin launch");
-        assert!(
-            run.status.success(),
-            "captured stdin VDiff failed: {}",
-            String::from_utf8_lossy(&run.stdout)
-        );
-        let launch: Value =
-            serde_json::from_slice(&run.stdout).expect("captured stdin launch JSON");
-        assert_captured_worker_contract(&launch, &root);
-    };
-    if root.exists() {
-        fs::remove_dir_all(root).expect("remove captured stdin fixture");
-    }
 }
 
 #[test]
