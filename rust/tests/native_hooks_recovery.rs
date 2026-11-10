@@ -586,6 +586,106 @@ fn worktrees_contain_root(worktrees: &Value, root: &Path) -> bool {
 }
 
 #[test]
+fn fresh_baseline_stays_protected_after_adopting_another_worktree() -> TestResult {
+    let fixture = Fixture::new()?;
+    soda_rs::hook_recovery::recover(
+        &fixture.root,
+        &fixture.prior,
+        &fixture.base.join("baseline-before-adoption.zip"),
+    )?;
+
+    let adopted = fixture.base.join("adopted");
+    let adopted_again = fixture.base.join("adopted-again");
+    let repository = Repository::open(&fixture.root)?;
+    let commit = repository.head()?.peel_to_commit()?;
+    for (name, root) in [("adopted", &adopted), ("adopted-again", &adopted_again)] {
+        let branch = repository.branch(name, &commit, false)?;
+        let mut options = WorktreeAddOptions::new();
+        options.reference(Some(branch.get()));
+        repository.worktree(name, root, Some(&options))?;
+        fixture.cli(root, &["init"])?;
+    }
+
+    for root in [&fixture.root, &fixture.linked, &adopted, &adopted_again] {
+        let status = fixture.cli(root, &["hooks", "status"])?;
+        assert_eq!(status["protected"], true);
+        assert_eq!(status["healthy"], true);
+        assert_eq!(
+            lifecycle_hook_path(root, "post-commit")?,
+            Some(fixture.prior.join("post-commit"))
+        );
+    }
+
+    fs::write(fixture.prior.join("guard.log"), b"")?;
+    for root in [&fixture.root, &adopted, &adopted_again] {
+        fs::write(root.join("tracked.txt"), "changed after adoption\n")?;
+        let submitted = fixture.cli(root, &["submit", "-d", "Keep recovered hooks working"])?;
+        let repository = Repository::open(root)?;
+        let commit = repository.head()?.peel_to_commit()?;
+        assert_eq!(submitted[0]["commit"], commit.id().to_string());
+        assert_eq!(commit.message()?, "Keep recovered hooks working");
+        let status = fixture.cli(root, &["hooks", "status"])?;
+        assert_eq!(status["protected"], true);
+        assert_eq!(status["healthy"], true);
+    }
+    assert_eq!(
+        fs::read(fixture.prior.join("guard.log"))?,
+        b"guard\nguard\nguard\n"
+    );
+    let pointer = Fixture::hooks_dir(&adopted).join("prior.path");
+    let authentic_pointer = fs::read(&pointer)?;
+    fs::write(&pointer, slash_path(&fixture.base.join("different hooks")))?;
+    let rejected = fixture.output(&fixture.root, &["hooks", "status"])?;
+    assert_eq!(rejected.status.code(), Some(1));
+    let response: Value = serde_json::from_slice(&rejected.stdout)?;
+    assert!(
+        response["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("invalid Git interlock prior-hook pointer")),
+        "{response}"
+    );
+    fs::write(&pointer, authentic_pointer)?;
+    let restored = fixture.cli(&fixture.root, &["hooks", "status"])?;
+    assert_eq!(restored["protected"], true);
+    assert_eq!(restored["healthy"], true);
+
+    let assert_rejected = |expected: &str| -> TestResult {
+        let rejected = fixture.output(&fixture.root, &["hooks", "status"])?;
+        assert_eq!(
+            rejected.status.code(),
+            Some(1),
+            "{}",
+            output_text(&rejected)
+        );
+        let response: Value = serde_json::from_slice(&rejected.stdout)?;
+        assert!(
+            response["error"]
+                .as_str()
+                .is_some_and(|error| error.contains(expected)),
+            "{response}"
+        );
+        Ok(())
+    };
+    let hooks = Fixture::hooks_dir(&adopted);
+    let disabled = hooks.join(".developer-disabled");
+    fs::write(&disabled, b"disabled intermediate dispatcher\n")?;
+    assert_rejected("developer-disabled")?;
+    fs::remove_file(&disabled)?;
+
+    let guard = hooks.join("pre-commit");
+    let authentic_guard = fs::read(&guard)?;
+    fs::write(&guard, b"modified intermediate guard\n")?;
+    assert_rejected("invalid managed prior hook")?;
+    fs::remove_file(&guard)?;
+    assert_rejected(&guard.display().to_string())?;
+    fs::write(&guard, authentic_guard)?;
+    let restored = fixture.cli(&fixture.root, &["hooks", "status"])?;
+    assert_eq!(restored["protected"], true);
+    assert_eq!(restored["healthy"], true);
+    Ok(())
+}
+
+#[test]
 fn explicit_fresh_baseline_repairs_shared_scope_without_other_doctor_repairs() -> TestResult {
     let fixture = Fixture::new()?;
     let linked_provenance = fs::read(Fixture::metadata_path(&fixture.linked))?;
