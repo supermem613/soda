@@ -1,5 +1,8 @@
 # Native shell image assets
 
+`app.svg` is the blue `sd` badge from the approved layout sketch, by
+Marcus Markiewicz. Its palette is the same in both themes.
+
 `refresh.svg` is the exact path from Soda `src/vdiff/html.ts` (Refresh diff).
 `lock.svg` uses its exact locked-file paths and `.file-edit-lock-icon` stroke
 settings. That reference source is MIT, copyright 2026 Marcus Markiewicz.

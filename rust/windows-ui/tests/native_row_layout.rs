@@ -46,7 +46,6 @@ use windows::Win32::UI::Controls::{
     TVGN_CARET, TVGN_NEXT, TVGN_ROOT, TVM_GETNEXTITEM, TVM_SELECTITEM,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext;
 use windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_HOME, VK_NEXT};
@@ -179,6 +178,14 @@ fn find_viewer(pid: u32) -> Option<Found> {
 }
 
 fn capture(pane: HWND) -> Capture {
+    capture_at_dpi(pane, unsafe { GetDpiForWindow(pane) })
+}
+
+fn capture_at_dpi(pane: HWND, dpi: u32) -> Capture {
+    let previous =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    assert!(!previous.0.is_null(), "physical screenshot coordinates");
+    let _thread_dpi = ThreadDpi(previous);
     unsafe {
         RedrawWindow(
             Some(pane),
@@ -295,8 +302,12 @@ fn capture(pane: HWND) -> Capture {
         for y in 0..height {
             let row = &raw[(y as usize) * (width as usize) * 4..];
             let mut xs = Vec::new();
+            // The approved unified layout has a 31-DIP overview, two 47-DIP
+            // number gutters, a 22-DIP sign column and 14-DIP text padding.
+            // Full-height change edges in those gutters are not source ink.
+            let source_left = ((31 + 47 + 47 + 22 + 14) * dpi + 48) / 96;
             for x in 0..width {
-                if x < 56 || x >= width - 20 {
+                if x < source_left as i32 || x >= width - 20 {
                     continue;
                 }
                 let pixel = &row[(x as usize) * 4..];
@@ -670,10 +681,10 @@ fn captured_rows_redraw_at_the_dpi_change_message_scale() -> Result<()> {
             <= 2 * i64::from(dpi + requested)
     };
     let after = until(|| {
-        let shot = capture(found.pane);
+        let shot = capture_at_dpi(found.pane, requested);
         scaled(&shot).then_some(shot)
     })
-    .unwrap_or_else(|| capture(found.pane));
+    .unwrap_or_else(|| capture_at_dpi(found.pane, requested));
     unsafe {
         PostMessageW(Some(found.frame), WM_CLOSE, WPARAM(0), LPARAM(0))?;
         assert_eq!(WaitForSingleObject(process.0, 10_000), WAIT_OBJECT_0);
@@ -689,9 +700,6 @@ fn captured_rows_redraw_at_the_dpi_change_message_scale() -> Result<()> {
 #[test]
 fn captured_rows_occupy_one_line_and_split_at_half_width() -> Result<()> {
     let _desktop = test_resource::ActiveDesktop::reserve()?;
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
     let (process, found) = launch()?;
     let unified = until(|| {
         let shot = capture(found.pane);
@@ -725,15 +733,20 @@ fn captured_rows_occupy_one_line_and_split_at_half_width() -> Result<()> {
             unified.height
         ));
     } else {
-        for pair in unified.bands.windows(2) {
-            let ink = pair[0].y1 - pair[0].y0 + 1;
-            let pitch = pair[1].y0 - pair[0].y0;
-            if pitch >= ink * 2 {
-                failures.push(format!(
-                    "each source row must occupy one line; pitch {pitch}px ink {ink}px at dpi {dpi}. The drawn label includes the source line terminator, so each row consumes two line heights."
-                ));
-                break;
-            }
+        let expected = 3.0 * 21.0 * f64::from(dpi) / 96.0;
+        let observed = unified.bands[3].y0 - unified.bands[0].y0;
+        let heights: Vec<_> = unified
+            .bands
+            .iter()
+            .map(|band| band.y1 - band.y0 + 1)
+            .collect();
+        // The approved pitch is 21 DIPs, not a multiple of lowercase glyph ink.
+        // Account for this fixture's measured glyph heights and two raster boundaries.
+        let tolerance = heights.iter().max().unwrap() - heights.iter().min().unwrap() + 2;
+        if (f64::from(observed) - expected).abs() > f64::from(tolerance) {
+            failures.push(format!(
+                "source rows must use the approved 21-DIP pitch: expected span {expected}px, observed {observed}px at dpi {dpi}, measured glyph heights {heights:?}"
+            ));
         }
     }
     if split.bands == unified.bands || split.bands.is_empty() {

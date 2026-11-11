@@ -169,17 +169,19 @@ fn changed_rows_have_reference_fill_across_the_source_column() {
             let mut rect = RECT::default();
             GetClientRect(pane, &mut rect).map_err(|e| e.to_string())?;
             let dc = GetDC(Some(pane));
-            observed = GetPixel(dc, rect.right - 40, 2).0;
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(pane);
+            // The approved document has 8 DIP of padding before its first row.
+            observed = GetPixel(dc, rect.right - 40, ((10 * dpi + 48) / 96) as i32).0;
             ReleaseDC(Some(pane), dc);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
     )
     .unwrap();
-    // TypeScript html.ts --add is #0f2a1e, over the entire added source row.
+    // The approved layout sketch specifies #34311c across added source rows.
     assert_eq!(
-        observed, 0x001e2a0f,
-        "the actual rendered added row needs the reference full-width fill"
+        observed, 0x001c3134,
+        "the actual rendered added row needs the approved full-width amber fill"
     );
 }
 
@@ -216,6 +218,7 @@ unsafe extern "system" fn receipt_frame(hwnd: HWND, data: LPARAM) -> BOOL {
         let mut class = [0; 64];
         let count = GetClassNameW(hwnd, &mut class);
         if pid == *wanted
+            && IsWindowVisible(hwnd).as_bool()
             && String::from_utf16_lossy(&class[..count as usize]) == "SodaNativeReview"
         {
             *frame = hwnd;
@@ -330,10 +333,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     let pane =
                         FindWindowExW(Some(viewer.frame), None, w!("SodaNativeDiffPane"), None)
                             .unwrap();
-                    assert!(
-                        SetForegroundWindow(viewer.frame).as_bool(),
-                        "only the receipt-owned window receives input"
-                    );
+                    let _ = SetForegroundWindow(viewer.frame);
                     assert_eq!(GetForegroundWindow(), viewer.frame);
                     MoveWindow(viewer.frame, 60, 60, width, 800, true).unwrap();
                     SendMessageW(viewer.frame, WM_COMMAND, Some(WPARAM(command)), None);
@@ -343,11 +343,50 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     SendMessageW(pane, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
                     repaint(viewer.frame).unwrap();
                     capture_to(viewer.frame, &label, &directory).unwrap();
+                    let mut frame_rect = RECT::default();
+                    GetWindowRect(viewer.frame, &mut frame_rect).unwrap();
+                    let bounds = |window| {
+                        let mut rect = RECT::default();
+                        GetWindowRect(window, &mut rect).unwrap();
+                        serde_json::json!([
+                            rect.left - frame_rect.left,
+                            rect.top - frame_rect.top,
+                            rect.right - rect.left,
+                            rect.bottom - rect.top
+                        ])
+                    };
+                    let mut client = RECT::default();
+                    GetClientRect(viewer.frame, &mut client).unwrap();
+                    let mut origin = windows::Win32::Foundation::POINT::default();
+                    ClientToScreen(viewer.frame, &mut origin).ok().unwrap();
+                    let mut layout = serde_json::json!({
+                        "client": [origin.x - frame_rect.left, origin.y - frame_rect.top,
+                            client.right, client.bottom],
+                        "pane": bounds(pane),
+                        "toolbar": bounds(FindWindowExW(Some(viewer.frame), None,
+                            w!("ToolbarWindow32"), None).unwrap()),
+                        "tree": bounds(FindWindowExW(Some(viewer.frame), None,
+                            w!("SysTreeView32"), None).unwrap())
+                    });
+                    for (name, id) in [
+                        ("status", 14),
+                        ("search", 60),
+                        ("header", 61),
+                        ("heading", 69),
+                        ("count", 70),
+                        ("columns", 80),
+                        ("source", 81),
+                        ("caption", 82),
+                        ("note", 83),
+                    ] {
+                        layout[name] = bounds(GetDlgItem(Some(viewer.frame), id).unwrap());
+                    }
                     // Real mouse/keyboard input is restricted to the receipt-owned foreground pane.
                     let mut pane_rect = RECT::default();
                     GetClientRect(pane, &mut pane_rect).unwrap();
                     let dpi = GetDpiForWindow(pane);
-                    let x = pane_rect.right - (9.0 * dpi as f32 / 96.0).round() as i32;
+                    // The approved overview marker occupies 10..19 DIPs on the left.
+                    let x = (14.0 * dpi as f32 / 96.0).round() as i32;
                     let y = pane_rect.bottom - (20.0 * dpi as f32 / 96.0).round() as i32;
                     let mut before = SCROLLINFO {
                         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
@@ -473,6 +512,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     input_receipts.push(serde_json::json!({
             "theme":theme, "width":width, "mode":mode,
             "pid":pid, "frame":viewer.frame.0 as usize, "pane":pane.0 as usize, "dpi":dpi,
+            "layout":layout,
             "executable":executable, "inputRoute":"SendInput with receipt PID, foreground, hit-window and keyboard-focus guards",
             "overviewInput":{"x":x,"y":y,"before":before.nPos,"after":after.nPos},
             "contextKeyboard":{"key":"Enter","beforeExtent":after.nMax,"expandedExtent":expanded.nMax},

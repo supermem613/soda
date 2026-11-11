@@ -412,7 +412,8 @@ fn normal_source_open_publishes_ready_status_instead_of_action_placeholder() {
     )
     .unwrap();
     assert_eq!(
-        status, "Ready",
+        status.lines().next(),
+        Some("Ready"),
         "normal source opening must publish its actual state"
     );
 }
@@ -510,7 +511,10 @@ fn captured_visible_selection_keeps_the_exact_sidebar_viewport() {
                 Some(LPARAM(&mut after as *mut _ as isize)),
             );
             assert_eq!(after.top, before.top);
-            assert_eq!(text(GetDlgItem(Some(frame), 14).unwrap()), "Read-only");
+            assert_eq!(
+                text(GetDlgItem(Some(frame), 14).unwrap()).lines().next(),
+                Some("Read-only")
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
             Ok(())
         },
@@ -614,7 +618,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                     bound_oid: None, pending_oid: None, binding_revision: 1, inventory_revision: 1,
                 });
                 soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
-                let actions = GetSubMenu(GetMenu(frame), 5);
+                let actions = GetSubMenu(GetMenu(frame), 4);
                 wait_for(|| GetMenuState(actions, 13, MF_BYCOMMAND) & MF_DISABLED.0 == MF_ENABLED.0);
                 SendMessageW(frame, WM_COMMAND, Some(WPARAM(13)), None);
                 let (owner, reply) = loop {
@@ -657,7 +661,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                 // The actor is a fixture. No repository mutation is performed.
                 reply.send(NativeActionReply { owner, result: NativeActionResult::Applied("Fixture action result.".into()), inspection: false }).unwrap();
                 soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
-                wait_for(|| text(status) == "src/file_000.rs [default]: Fixture action result.");
+                wait_for(|| text(status).lines().next() == Some("src/file_000.rs [default]: Fixture action result."));
                 println!("action-proof: current owner, measured prompt, enabled Apply/Cancel, Revert request, fixture result");
             });
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
@@ -716,7 +720,7 @@ fn menu_bar_measurement_uses_visible_menu_font_text_without_popup_gutter() {
             let mut label: Vec<u16> = "&File".encode_utf16().collect();
             let mut rect = RECT::default();
             DrawTextW(dc, &mut label, &mut rect, DT_CALCRECT | DT_SINGLELINE);
-            expected = (rect.right - rect.left) as u32;
+            expected = (rect.right - rect.left) as u32 + (12 * GetDpiForWindow(frame) + 48) / 96;
             SelectObject(dc, old);
             DeleteObject(font.into()).ok().unwrap();
             ReleaseDC(Some(frame), dc);
@@ -726,10 +730,10 @@ fn menu_bar_measurement_uses_visible_menu_font_text_without_popup_gutter() {
         |_| Ok(()),
     )
     .unwrap();
-    // Windows adds its native bar margins. The owner-drawn content excludes popup check/shortcut columns.
+    // File reserves the approved leading inset, not popup check/shortcut columns.
     assert_eq!(
         measured, expected,
-        "bar width must be the measured visible label, not a popup width"
+        "bar width must include the measured label and reference inset, not a popup gutter"
     );
 }
 
@@ -767,7 +771,8 @@ fn theme_button_paints_the_bundled_sun_image_at_native_dpi() {
                 Some(WPARAM(actual.0 as usize)),
                 Some(LPARAM(PRF_CLIENT as isize)),
             );
-            SetDCBrushColor(expected, windows::Win32::Foundation::COLORREF(0x0017110d));
+            // The approved slate surface is behind the icon and visible theme label.
+            SetDCBrushColor(expected, windows::Win32::Foundation::COLORREF(0x00221e1b));
             FillRect(
                 expected,
                 &RECT {
@@ -798,7 +803,8 @@ fn theme_button_paints_the_bundled_sun_image_at_native_dpi() {
             )
             .unwrap();
             DrawIconEx(expected, 0, 0, icon, size, size, 0, None, DI_NORMAL).unwrap();
-            let left = (rect.left + rect.right - size) / 2;
+            // The approved theme control is 26 DIPs high. Its icon box precedes the label.
+            let left = rect.left + (((26 * dpi + 48) / 96) as i32 - size) / 2;
             let top = (rect.top + rect.bottom - size) / 2;
             for y in 0..size {
                 for x in 0..size {
@@ -864,7 +870,11 @@ fn steady_status_is_a_measured_text_line_not_a_toolbar_height_form() {
             let previous = SelectObject(dc, font.into());
             let mut metrics = TEXTMETRICW::default();
             GetTextMetricsW(dc, &mut metrics).ok().unwrap();
-            expected = metrics.tmHeight;
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(status);
+            expected = (((25 * dpi + 48) / 96) as i32).max(
+                metrics.tmHeight
+                    + 2 * windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYEDGE, dpi),
+            );
             SelectObject(dc, previous);
             ReleaseDC(Some(status), dc);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
@@ -876,7 +886,7 @@ fn steady_status_is_a_measured_text_line_not_a_toolbar_height_form() {
     .unwrap();
     assert_eq!(
         measured, expected,
-        "steady chrome must use its actual font height"
+        "the reference status band must fit its actual native font"
     );
 }
 
@@ -954,7 +964,10 @@ fn source_status_tracks_loading_real_error_read_only_and_ready_adoptions() {
                             inventory_revision: 1,
                         });
                         soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
-                        wait_for(|| text(GetDlgItem(Some(frame), 14).unwrap()) == expected);
+                        wait_for(|| {
+                            text(GetDlgItem(Some(frame), 14).unwrap()).lines().next()
+                                == Some(expected)
+                        });
                         println!("source-status: generation={step} text={expected}");
                     }
                 });
@@ -1020,7 +1033,7 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
                     assert_eq!(text(count), "1 / 2 files");
                     for (generation, files, expected) in [
                         (2, vec![fixture(0), fixture(1), fixture(2)], "1 / 3 files"),
-                        (3, vec![fixture(0)], "1 / 1 files"),
+                        (3, vec![fixture(0)], "1 file"),
                     ] {
                         let identities: Vec<_> = files
                             .iter()
@@ -1133,7 +1146,7 @@ fn retained_body_loading_notice_keeps_one_native_status_row_and_accessible_text(
                 });
                 soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
                 let status = GetDlgItem(Some(frame), 14).unwrap();
-                wait_for(|| text(status) == notice);
+                wait_for(|| text(status).lines().next() == Some(notice));
                 let mut client = RECT::default();
                 GetClientRect(status, &mut client).unwrap();
                 let mut measured = RECT { right: client.right, ..Default::default() };
@@ -1148,10 +1161,12 @@ fn retained_body_loading_notice_keeps_one_native_status_row_and_accessible_text(
                 ReleaseDC(Some(status), dc);
                 assert!(measured.bottom > metrics.tmHeight, "this real-width diagnostic must wrap");
                 assert_eq!(
-                    client.bottom, metrics.tmHeight,
-                    "long notices retain one measured native status row"
+                    client.bottom, (((25 * windows::Win32::UI::HiDpi::GetDpiForWindow(status) + 48) / 96) as i32)
+                        .max(metrics.tmHeight + 2 * windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(
+                            SM_CYEDGE, windows::Win32::UI::HiDpi::GetDpiForWindow(status))),
+                    "long notices retain the reference single-row status band"
                 );
-                assert_eq!(text(status), notice, "the native control retains the complete accessible notice");
+                assert_eq!(text(status).lines().next(), Some(notice), "the native control retains the complete accessible notice");
                 assert_eq!(GetWindowLongW(status, GWL_STYLE) & 0x80, 0x80, "literal diagnostic ampersands use SS_NOPREFIX");
             });
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();

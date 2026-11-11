@@ -46,6 +46,19 @@ check does not fix or accept any of these findings.
 
 ## Native behavior
 
+### Layout and themes
+
+The native viewer uses the approved layout: aligned pane headers above a
+compact toolbar, separate Base / Working copy labels, a left overview lane,
+line-number and change-marker gutters, and amber/red change fills. The file
+header shows the directory, filename and addition/deletion totals.
+
+The folder tree keeps its hierarchy, filter and native navigation, with file,
+folder and changelist icons. The source row shows the native dropdown when
+more than one real source is available. A single source uses a plain label.
+The viewer starts in dark mode. The Light mode / Dark mode button changes the
+palette and icons without changing the current source, selection or viewport.
+
 ### File scope
 
 Single file is the default native file scope. The toolbar and View menu expose
@@ -636,8 +649,7 @@ This proves shell admission and owned close, not exact rendered text.
 tests, and includes their source roots in the native semantic check. The
 adapter's FFI obligations are recorded in `rust/windows-ui/FFI-SAFETY.md`.
 
-The independent layout reference is an observed `sdvdiff -lo` session. Its
-custom list/diff/header classes are reference facts, not permission to replace
-the required real Windows tree, menus, dialogs and toolbar with painted
-controls. Screenshots, control measurements and executable hashes are
-recorded in POR `soda-rust-vdiff-parity-rca`.
+The approved layout preserves the real Windows tree, menus, dialogs and toolbar.
+The toolbar shows three connected mode selectors, change navigation and the
+theme button. File and history navigation remain in Navigate. Refresh remains
+in File and on F5.

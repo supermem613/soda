@@ -635,6 +635,7 @@ pub fn run_native_vdiff_worker(
     let generation = initial.adopt.generation;
     let files = initial.adopt.files.clone();
     let snapshot = session.snapshot();
+    let repository = session.repo_root().map(std::path::Path::to_path_buf);
     let pending = Arc::new(Mutex::new(VecDeque::from(vec![initial])));
     let (sender, worker) = spawn_native_source_runtime(session, pending.clone())?;
     let shutdown = sender.clone();
@@ -656,7 +657,7 @@ pub fn run_native_vdiff_worker(
         binding_revision: initial_adopt.binding_revision,
         inventory_revision: initial_adopt.inventory_revision,
     };
-    let result = soda_windows_ui::run_live_sources_supervised(
+    let result = soda_windows_ui::run_live_sources_with_repository(
         files,
         generation,
         || {
@@ -672,7 +673,8 @@ pub fn run_native_vdiff_worker(
             Ok(())
         },
         runtime,
-        &worker,
+        Some(&worker),
+        repository,
     )
     .map_err(|error| error.to_string());
     if let Err(error) = &result {

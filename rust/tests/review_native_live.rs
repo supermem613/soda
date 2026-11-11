@@ -4662,7 +4662,8 @@ fn public_live_history_ellipsis_empty_commit_has_zero_inventory_rows() {
         .expect("select first advertised history oid");
     let first_text = wait_pane_text(pid, HISTORY_ONE_PANE);
     assert_eq!(first_text, HISTORY_ONE_PANE);
-    wait_tree_count(pid, 2);
+    // Repository root, history source group, and one file.
+    wait_tree_count(pid, 3);
     wait_structure_bound_oid(&bound.dir, &first);
     soda_native_test_support::select_history_source_for_pid(pid, &empty[..8])
         .expect("select advertised empty history commit");
@@ -4730,7 +4731,8 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
     let bound_text = wait_pane_text(pid, HISTORY_ONE_PANE);
     assert_eq!(bound_text, HISTORY_ONE_PANE);
     let source_a = wait_structure_bound_oid(&bound.dir, &first);
-    wait_tree_count(pid, 2);
+    let populated_tree_rows = 3; // Repository root, history source group, and one file.
+    wait_tree_count(pid, populated_tree_rows);
     Repository::open(&fixture.0)
         .expect("open history fixture")
         .set_head_detached(Oid::from_str(&first).expect("parse committed A"))
@@ -4761,7 +4763,7 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
         if label.contains(&first[..8])
             && oid.as_deref() == Some(first.as_str())
             && text == HISTORY_ONE_PANE
-            && tree == 2
+            && tree == populated_tree_rows
         {
             break;
         }

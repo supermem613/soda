@@ -4,17 +4,23 @@ use std::ops::Range;
 
 use soda_ui_contract::{RowKind, SourceLine, TextFile};
 
-// Reference src/vdiff/html.ts: CONTEXT_RADIUS and .change-overview geometry.
+// Context behavior stays unchanged. Chrome dimensions come from the approved layout sketch.
 pub(crate) const CONTEXT_RADIUS: usize = 10;
-pub(crate) const OVERVIEW_WIDTH: f32 = 8.0;
-pub(crate) const OVERVIEW_RIGHT: f32 = 5.0;
+pub(crate) const OVERVIEW_WIDTH: f32 = 9.0;
+pub(crate) const OVERVIEW_LEFT: f32 = 10.0;
+pub(crate) const OVERVIEW_GUTTER: f32 = 31.0;
 pub(crate) const OVERVIEW_TOP: f32 = 12.0;
 pub(crate) const OVERVIEW_BOTTOM: f32 = 10.0;
 pub(crate) const OVERVIEW_MIN_MARK: f32 = 3.0;
 pub(crate) const EDGE_WIDTH: f32 = 3.0;
-pub(crate) const GUTTER_WIDTH: f32 = 46.0;
-pub(crate) const SPLIT_GUTTER_WIDTH: f32 = 44.0;
-pub(crate) const TEXT_PADDING: f32 = 10.0;
+pub(crate) const GUTTER_WIDTH: f32 = 47.0;
+pub(crate) const SPLIT_GUTTER_WIDTH: f32 = 47.0;
+pub(crate) const SIGN_WIDTH: f32 = 22.0;
+pub(crate) const TEXT_PADDING: f32 = 14.0;
+pub(crate) const ROW_HEIGHT: f32 = 21.0;
+pub(crate) const DOCUMENT_PADDING: f32 = 8.0;
+pub(crate) const CONTEXT_HEIGHT: f32 = 27.0;
+pub(crate) const CONTEXT_TEXT_LEFT: f32 = 117.0;
 
 pub(crate) fn file_title(file: &TextFile) -> String {
     let endings = |text: &str| {
@@ -131,25 +137,10 @@ pub(crate) fn rows(
     result
 }
 
-pub(crate) fn fold_label(file: &TextFile, range: &Range<usize>) -> String {
-    let numbers = |new: bool| {
-        let mut lines = file.rows[range.clone()]
-            .iter()
-            .filter_map(|row| if new { row.new } else { row.old })
-            .map(|line| line.number);
-        lines
-            .next()
-            .map(|first| {
-                let last = lines.next_back().unwrap_or(first);
-                format!("{first}-{last}")
-            })
-            .unwrap_or_else(|| "-".into())
-    };
+pub(crate) fn fold_label(range: &Range<usize>) -> String {
     format!(
-        "{} unchanged lines (old {}, new {}) - click or Enter to expand",
+        "... {} unchanged lines hidden ...   Expand context",
         range.len(),
-        numbers(false),
-        numbers(true)
     )
 }
 
