@@ -428,10 +428,17 @@ Previous file is enabled after the first file.
 Next file is enabled before the last file. Copy is enabled only when
 source text has a non-empty selection. Select all is enabled only when
 source text is available. Source details and split/unified stay enabled.
-Previous/next change moves to the start of a changed row group in the current
-file. Adjacent deleted and inserted rows form one change. The commands use
-the pane's measured row positions in split and unified view, including wrapped
-text. They stop at the first and last change without wrapping to another file.
+Previous/next change moves to the start of a changed row group. Adjacent deleted
+and inserted rows form one change. After the last change, Next opens the next
+changed file at its first change. Before the first change, Previous opens the
+previous changed file at its last change. Both follow the filtered folder-tree
+order, skip files without navigable changes, and stop at the ends of the review.
+Boundary tooltips name the destination file. The heading and tree selection
+follow the destination. Alt+Up/Down selects adjacent files in the same tree
+order without stepping through their changes.
+The commands use the pane's measured row positions in split and unified view,
+including wrapped text. Cross-file landing waits for the destination's source
+and yields to an explicit source-navigation command.
 Manual scrolling resumes navigation from the viewport. File, source and view
 replacement discard the prior change position. Loading and unavailable-source
 presentations disable change navigation. These are local view positions, not

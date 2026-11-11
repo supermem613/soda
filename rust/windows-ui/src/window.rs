@@ -3068,6 +3068,7 @@ struct State {
     tree: HWND,
     tree_items: RefCell<Vec<HTREEITEM>>,
     tree_rows: RefCell<Vec<shell::TreeRow>>,
+    file_navigation: RefCell<Vec<FileNavigation>>,
     toolbar: HWND,
     chrome: shell::Chrome,
     all_lines: Cell<bool>,
@@ -3136,6 +3137,7 @@ struct State {
     applying_adopt: Cell<bool>,
     pending_navigation: RefCell<Option<PendingNavigationApply>>,
     pending_first_change: Cell<bool>,
+    pending_change_edge: RefCell<Option<PendingChangeEdge>>,
     frame_title: String,
     action_reply: mpsc::Sender<NativeActionReply>,
     action_results: RefCell<Receiver<NativeActionReply>>,
@@ -3171,6 +3173,20 @@ struct FoldOwner {
     selected: usize,
     file: TextFile,
 }
+
+struct FileNavigation {
+    file: usize,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+struct PendingChangeEdge {
+    owner: DocumentOwner,
+    identity: (String, String),
+    forward: bool,
+}
+
+type ChangeTargets = (Option<(usize, usize)>, Option<(usize, usize)>);
 
 #[derive(Clone)]
 struct FoldBounds {
@@ -6915,26 +6931,22 @@ impl State {
     }
 
     fn navigate_file(&self, forward: bool) -> windows::core::Result<()> {
-        let items: Vec<_> = self
-            .tree_items
-            .borrow()
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(_, item)| item.0 != 0)
-            .collect();
-        if items.is_empty() {
-            return Ok(());
-        }
-        let next = if forward {
-            items.iter().find(|(index, _)| *index > self.selected.get())
-        } else {
-            items
+        let next = {
+            let files = self.file_navigation.borrow();
+            let position = files
                 .iter()
-                .rev()
-                .find(|(index, _)| *index < self.selected.get())
+                .position(|file| file.file == self.selected.get());
+            position
+                .and_then(|position| {
+                    if forward {
+                        files.get(position + 1)
+                    } else {
+                        position.checked_sub(1).and_then(|index| files.get(index))
+                    }
+                })
+                .and_then(|file| self.tree_items.borrow().get(file.file).copied())
         };
-        let Some((_, next)) = next else {
+        let Some(next) = next.filter(|item| item.0 != 0) else {
             return Ok(());
         };
         // The actual tree selection owns presentation replacement; toolbar
@@ -6961,8 +6973,17 @@ impl State {
         }
         if self.pending_navigation.borrow().is_some() || self.header_anchor.borrow().is_some() {
             self.pending_first_change.set(false);
+            self.pending_change_edge.replace(None);
             return Ok(false);
         }
+        let backward = {
+            let edge = self.pending_change_edge.borrow();
+            edge.as_ref().is_some_and(|edge| {
+                !edge.forward
+                    && edge.owner == self.document_owner()
+                    && Some(&edge.identity) == self.document_identity(self.selected.get()).as_ref()
+            })
+        };
         if self.live_loading.get() {
             return Ok(false);
         }
@@ -6973,8 +6994,14 @@ impl State {
         else {
             return Ok(false);
         };
-        let Some(index) = file.change_rows().next() else {
+        let index = if backward {
+            file.change_rows().last()
+        } else {
+            file.change_rows().next()
+        };
+        let Some(index) = index else {
             self.pending_first_change.set(false);
+            self.pending_change_edge.replace(None);
             return Ok(false);
         };
         let snapshot = self
@@ -6992,6 +7019,7 @@ impl State {
         drop(snapshot);
         drop(files);
         self.pending_first_change.set(false);
+        self.pending_change_edge.replace(None);
         self.viewport_anchor.replace(None);
         self.header_anchor.replace(None);
         let previous = self.scroll_y.get();
@@ -6999,9 +7027,10 @@ impl State {
         self.selected_change.set(Some(index));
         self.publish_command_state()?;
         (self.diagnostic)(&format!(
-            "native first-change landing: file={} row={index} scroll_y={}",
+            "native first-change landing: file={} row={index} scroll_y={} edge={}",
             self.selected.get(),
             self.scroll_y.get(),
+            if backward { "last" } else { "first" },
         ))
         .map_err(invalid_text)?;
         Ok(previous != self.scroll_y.get())
@@ -7095,8 +7124,19 @@ impl State {
         unsafe {
             UpdateWindow(self.pane).ok()?;
         }
-        let (previous, next) = self.change_destinations()?;
-        if let Some(index) = if forward { next } else { previous } {
+        let (previous, next) = self.change_targets()?;
+        if let Some((file, index)) = if forward { next } else { previous } {
+            if file != self.selected.get() {
+                self.pending_change_edge.replace(Some(PendingChangeEdge {
+                    owner: self.document_owner(),
+                    identity: self.document_identity(file).ok_or_else(unavailable)?,
+                    forward,
+                }));
+                self.pending_first_change.set(true);
+                self.focus_file(file, false)?;
+                self.draw_rows()?;
+                return self.publish_command_state();
+            }
             let snapshot = self
                 .visible
                 .lock()
@@ -7137,6 +7177,50 @@ impl State {
             )?;
         }
         self.publish_command_state()
+    }
+
+    fn change_targets(&self) -> windows::core::Result<ChangeTargets> {
+        let (previous, next) = self.change_destinations()?;
+        let selected = self.selected.get();
+        let mut targets = (
+            previous.map(|row| (selected, row)),
+            next.map(|row| (selected, row)),
+        );
+        if self.live_loading.get()
+            || self
+                .files
+                .borrow()
+                .get(selected)
+                .is_none_or(|file| file.notice.is_some())
+            || (self.pending_first_change.get() && self.pending_change_edge.borrow().is_some())
+            || (self.all_files.get()
+                && self.measured_paint.borrow().as_ref().is_none_or(|paint| {
+                    paint.key.presentation != self.presentation.get()
+                        || paint
+                            .files
+                            .iter()
+                            .find(|file| file.index == selected)
+                            .is_none_or(|file| file.projected.file.notice.is_some())
+                }))
+        {
+            return Ok((None, None));
+        }
+        let files = self.file_navigation.borrow();
+        let Some(position) = files.iter().position(|file| file.file == selected) else {
+            return Ok(targets);
+        };
+        if targets.0.is_none() {
+            targets.0 = files[..position]
+                .iter()
+                .rev()
+                .find_map(|file| file.last.map(|row| (file.file, row)));
+        }
+        if targets.1.is_none() {
+            targets.1 = files[position + 1..]
+                .iter()
+                .find_map(|file| file.first.map(|row| (file.file, row)));
+        }
+        Ok(targets)
     }
 
     fn context_menu(&self, position: LPARAM) -> windows::core::Result<()> {
@@ -7487,6 +7571,17 @@ impl State {
         if self.applying_adopt.get() {
             return Ok(());
         }
+        let retain_edge = self
+            .pending_change_edge
+            .borrow()
+            .as_ref()
+            .is_some_and(|edge| {
+                edge.owner == self.document_owner()
+                    && Some(&edge.identity) == self.document_identity(index).as_ref()
+            });
+        if !retain_edge {
+            self.pending_change_edge.replace(None);
+        }
         if !self.all_files.get() {
             self.pending_first_change.set(true);
         }
@@ -7580,6 +7675,29 @@ impl State {
                 },
             );
         }
+        // Native child order is depth-first, not inventory insertion order.
+        // Cache change edges here so command-state updates do not rescan source rows.
+        let mut children = vec![Vec::new(); rows.len() + 1];
+        for (index, row) in rows.iter().enumerate() {
+            children[row.parent.unwrap_or(rows.len())].push(index);
+        }
+        let mut pending: Vec<_> = children[rows.len()].iter().rev().copied().collect();
+        let mut navigation = Vec::new();
+        {
+            let files = self.files.borrow();
+            while let Some(index) = pending.pop() {
+                if let Some(file) = rows[index].file {
+                    let mut changes = files[file]
+                        .change_rows()
+                        .filter(|_| files[file].notice.is_none());
+                    let first = changes.next();
+                    let last = changes.last().or(first);
+                    navigation.push(FileNavigation { file, first, last });
+                }
+                pending.extend(children[index].iter().rev().copied());
+            }
+        }
+        self.file_navigation.replace(navigation);
         let was_applying = self.applying_adopt.replace(true);
         let result = (|| {
             if *self.tree_rows.borrow() == rows {
@@ -8004,6 +8122,7 @@ impl State {
             };
             if adopt.navigation_command_id.is_some() {
                 self.pending_first_change.set(false);
+                self.pending_change_edge.replace(None);
             } else if !same_file && !self.all_files.get() {
                 self.pending_first_change.set(true);
             }
@@ -8614,7 +8733,17 @@ impl State {
             has_source,
             has_selection,
         );
-        let (previous_change, next_change) = self.change_destinations()?;
+        let (previous_change, next_change) = self.change_targets()?;
+        let (previous_file, next_file) = {
+            let files = self.file_navigation.borrow();
+            let position = files
+                .iter()
+                .position(|file| file.file == self.selected.get());
+            (
+                position.is_some_and(|index| index > 0),
+                position.is_some_and(|index| index + 1 < files.len()),
+            )
+        };
         let mutable_source = matches!(self.live, Some(LiveBridge::Sources(_)))
             && self.live_actions_enabled.get()
             && *self.live_source_identity.borrow() == SourceIdentity::WorkingSet
@@ -8651,26 +8780,8 @@ impl State {
                 REVIEW_NOTES_COMMAND,
                 self.live.is_some() && self.has_action_owner(),
             ),
-            (
-                PREVIOUS_FILE_COMMAND,
-                flags.previous_file
-                    && self
-                        .tree_items
-                        .borrow()
-                        .iter()
-                        .enumerate()
-                        .any(|(index, item)| index < self.selected.get() && item.0 != 0),
-            ),
-            (
-                NEXT_FILE_COMMAND,
-                flags.next_file
-                    && self
-                        .tree_items
-                        .borrow()
-                        .iter()
-                        .enumerate()
-                        .any(|(index, item)| index > self.selected.get() && item.0 != 0),
-            ),
+            (PREVIOUS_FILE_COMMAND, previous_file),
+            (NEXT_FILE_COMMAND, next_file),
             (
                 COPY_COMMAND,
                 flags.copy || (self.all_files.get() && self.source_selection.borrow().is_some()),
@@ -8719,6 +8830,52 @@ impl State {
                 Some(WPARAM(shell::CHANGE_POSITION)),
                 Some(LPARAM(&position as *const _ as isize)),
             );
+            for (command, target, label, file_label, shortcut) in [
+                (
+                    PREVIOUS_CHANGE_COMMAND,
+                    previous_change,
+                    "Previous change",
+                    "Previous file",
+                    "Shift+F7",
+                ),
+                (
+                    NEXT_CHANGE_COMMAND,
+                    next_change,
+                    "Next change",
+                    "Next file",
+                    "F7",
+                ),
+            ] {
+                let caption = target
+                    .filter(|(file, _)| *file != self.selected.get())
+                    .and_then(|(file, _)| {
+                        self.files.borrow().get(file).map(|file| file.path.clone())
+                    })
+                    .map_or_else(
+                        || format!("{label} ({shortcut})"),
+                        |path| format!("{file_label}: {path} ({shortcut})"),
+                    );
+                let mut caption: Vec<u16> = caption.encode_utf16().chain([0]).collect();
+                let info = windows::Win32::UI::Controls::TBBUTTONINFOW {
+                    cbSize: std::mem::size_of::<windows::Win32::UI::Controls::TBBUTTONINFOW>()
+                        as u32,
+                    dwMask: windows::Win32::UI::Controls::TBIF_TEXT,
+                    pszText: windows::core::PWSTR(caption.as_mut_ptr()),
+                    ..Default::default()
+                };
+                if SendMessageW(
+                    self.toolbar,
+                    windows::Win32::UI::Controls::TB_SETBUTTONINFOW,
+                    Some(WPARAM(command)),
+                    Some(LPARAM(&info as *const _ as isize)),
+                )
+                .0 == 0
+                {
+                    return Err(invalid_text(
+                        "native toolbar could not set change navigation text",
+                    ));
+                }
+            }
             if !self.chrome.columns.is_invalid() {
                 InvalidateRect(Some(self.chrome.columns), None, false).ok()?;
             }
@@ -12125,6 +12282,7 @@ fn run_inner(
             tree,
             tree_items: RefCell::new(tree_items),
             tree_rows: RefCell::new(Vec::new()),
+            file_navigation: RefCell::new(Vec::new()),
             toolbar,
             chrome,
             all_lines: Cell::new(false),
@@ -12197,6 +12355,7 @@ fn run_inner(
             applying_adopt: Cell::new(false),
             pending_navigation: RefCell::new(None),
             pending_first_change: Cell::new(true),
+            pending_change_edge: RefCell::new(None),
             frame_title: title.to_owned(),
             action_reply,
             action_results: RefCell::new(action_results),
@@ -12994,6 +13153,7 @@ mod tests {
                 tree: HWND::default(),
                 tree_items: RefCell::new(Vec::new()),
                 tree_rows: RefCell::new(Vec::new()),
+                file_navigation: RefCell::new(Vec::new()),
                 toolbar: HWND::default(),
                 chrome: shell::Chrome::default(),
                 all_lines: Cell::new(true),
@@ -13062,6 +13222,7 @@ mod tests {
                 applying_adopt: Cell::new(false),
                 pending_navigation: RefCell::new(None),
                 pending_first_change: Cell::new(true),
+                pending_change_edge: RefCell::new(None),
                 frame_title: "sd vdiff".to_owned(),
                 action_reply,
                 action_results: RefCell::new(action_results),
@@ -15126,7 +15287,7 @@ mod tests {
                 enabled(PREVIOUS_CHANGE_COMMAND),
                 enabled(NEXT_CHANGE_COMMAND)
             ),
-            (true, false)
+            (true, true)
         );
         assert_eq!(state.error.borrow().as_ref(), None);
         Ok(())
@@ -16723,6 +16884,286 @@ mod tests {
             let expected =
                 ((first.top * snapshot.pixels_per_dip).floor() as i32).clamp(0, state.max_scroll());
             assert_eq!(snapshot.scroll_y, expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn change_buttons_wait_for_confirmed_current_source() -> windows::core::Result<()> {
+        let mut fixture = loading_follow_fixture(w!("SodaHiddenChangeSourceGate"))?;
+        let state = &mut fixture.state;
+        for file in state.files.borrow_mut().iter_mut() {
+            for row in &mut file.rows {
+                row.kind = RowKind::Context;
+            }
+            file.rows[9].kind = RowKind::Insert;
+        }
+        state.files.borrow_mut()[0].rows[49].kind = RowKind::Insert;
+        let requests = loading_follow_runtime(state);
+        state.all_files.set(true);
+        state.begin_document()?;
+        state.rebuild_file_tree()?;
+        state.schedule_file_body()?;
+        state.draw_rows()?;
+        state.navigate_change(true)?;
+        assert_eq!(
+            state.selected.get(),
+            0,
+            "a loading presentation must retain its file until source rows are confirmed"
+        );
+        let files = state.files.borrow().clone();
+        for file in files {
+            let SourceLiveCommand::LoadFileBody { owner, reply } = requests.try_recv().unwrap()
+            else {
+                panic!("expected the existing single-flight body load");
+            };
+            reply
+                .send(FileBodyReply {
+                    owner,
+                    content_generation: 1,
+                    result: Ok(file),
+                })
+                .unwrap();
+            state.apply_file_bodies()?;
+            state.draw_rows()?;
+        }
+        state
+            .selected_change
+            .set(state.files.borrow()[0].change_rows().last());
+        state.navigate_change(true)?;
+        assert_eq!(
+            (state.selected.get(), state.selected_change.get()),
+            (1, Some(9))
+        );
+        loading_follow_ack(state, &requests)?;
+        state.draw_rows()?;
+        state.navigate_change(false)?;
+        assert_eq!(
+            (state.selected.get(), state.selected_change.get()),
+            (0, Some(49))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn change_buttons_cross_files_in_both_scopes_without_wrapping() -> Result<(), String> {
+        for all_files in [false, true] {
+            with_renderer(|state| {
+                state.files.borrow_mut()[1].rows[59].kind = RowKind::Insert;
+                state.all_lines.set(true);
+                state.set_file_scope(all_files)?;
+                state.draw_rows()?;
+                let enabled = |command| unsafe {
+                    SendMessageW(
+                        state.toolbar,
+                        windows::Win32::UI::Controls::TB_ISBUTTONENABLED,
+                        Some(WPARAM(command)),
+                        None,
+                    )
+                    .0 != 0
+                };
+                let caption = |command| {
+                    let mut text =
+                        vec![0; "Next file: src/other.rs (Shift+F7)".encode_utf16().count() + 1];
+                    let mut info = windows::Win32::UI::Controls::TBBUTTONINFOW {
+                        cbSize: std::mem::size_of::<windows::Win32::UI::Controls::TBBUTTONINFOW>()
+                            as u32,
+                        dwMask: windows::Win32::UI::Controls::TBIF_TEXT,
+                        pszText: windows::core::PWSTR(text.as_mut_ptr()),
+                        cchText: text.len() as i32,
+                        ..Default::default()
+                    };
+                    // SAFETY: The fixture owns the toolbar and the output buffer for this synchronous query.
+                    unsafe {
+                        assert!(
+                            SendMessageW(
+                                state.toolbar,
+                                windows::Win32::UI::Controls::TB_GETBUTTONINFOW,
+                                Some(WPARAM(command)),
+                                Some(LPARAM(&mut info as *mut _ as isize)),
+                            )
+                            .0 >= 0
+                        );
+                    }
+                    String::from_utf16_lossy(
+                        &text[..text.iter().position(|unit| *unit == 0).unwrap()],
+                    )
+                };
+                state.selected_change.set(Some(39));
+                state.publish_command_state()?;
+                assert!(enabled(NEXT_CHANGE_COMMAND));
+                assert_eq!(caption(NEXT_CHANGE_COMMAND), "Next file: src/other.rs (F7)");
+                // SAFETY: All commands target the fixture's owned frame and toolbar.
+                let command = |forward| unsafe {
+                    SendMessageW(
+                        state.frame,
+                        WM_COMMAND,
+                        Some(WPARAM(if forward {
+                            NEXT_CHANGE_COMMAND
+                        } else {
+                            PREVIOUS_CHANGE_COMMAND
+                        })),
+                        Some(LPARAM(state.toolbar.0 as isize)),
+                    );
+                };
+                command(true);
+                assert_eq!(
+                    (state.selected.get(), state.selected_change.get()),
+                    (1, Some(39)),
+                    "the last change must continue at the next file's first change"
+                );
+                // SAFETY: The caret query borrows no native item or Rust state.
+                let caret = unsafe {
+                    SendMessageW(
+                        state.tree,
+                        windows::Win32::UI::Controls::TVM_GETNEXTITEM,
+                        Some(WPARAM(windows::Win32::UI::Controls::TVGN_CARET as usize)),
+                        None,
+                    )
+                };
+                assert_eq!(caret.0, state.tree_items.borrow()[1].0);
+                assert!(state
+                    .action_edit_text(state.chrome.header)?
+                    .contains("src/other.rs"));
+                assert_eq!(caption(NEXT_CHANGE_COMMAND), "Next change (F7)");
+                assert!(enabled(PREVIOUS_CHANGE_COMMAND));
+                command(true);
+                assert_eq!(state.selected_change.get(), Some(59));
+                assert!(enabled(PREVIOUS_CHANGE_COMMAND));
+                command(true);
+                assert_eq!(
+                    (state.selected.get(), state.selected_change.get()),
+                    (1, Some(59))
+                );
+                command(false);
+                command(false);
+                assert_eq!(
+                    (state.selected.get(), state.selected_change.get()),
+                    (0, Some(39)),
+                    "underflow must land at the previous file's last change"
+                );
+                command(false);
+                assert_eq!(
+                    (state.selected.get(), state.selected_change.get()),
+                    (0, Some(39))
+                );
+                assert_eq!(state.error.borrow().as_ref(), None);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn change_buttons_land_backward_after_live_adoption_and_yield_to_explicit_navigation(
+    ) -> Result<(), String> {
+        for line in [None, Some(70)] {
+            let (runtime, requests) = continuous_source_runtime(0);
+            with_source_renderer(Some(runtime), |state| {
+                state.files.borrow_mut()[0].rows[59].kind = RowKind::Insert;
+                let bodies = state.files.borrow().clone();
+                state.rebuild_file_tree()?;
+                state.all_lines.set(true);
+                state.focus_file(1, false)?;
+                let mut adopt =
+                    scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies);
+                // The current native source actor hydrates the complete inventory.
+                adopt.adopt.files = bodies.clone();
+                scroll_reset_rca_queue(state, adopt);
+                state.apply_live_adopt()?;
+                state.draw_rows()?;
+                state.navigate_change(false)?;
+                assert_eq!(state.selected.get(), 0);
+                let mut adopt =
+                    scroll_reset_rca_adopt(state, requests.try_recv().unwrap(), &bodies);
+                adopt.adopt.files = bodies.clone();
+                if let Some(line) = line {
+                    adopt.adopt.destination_line = Some(line);
+                    adopt.adopt.navigation_command_id = Some("explicit-cross-file-override".into());
+                    adopt.navigation_row = Some(line as usize - 1);
+                }
+                scroll_reset_rca_queue(state, adopt);
+                state.apply_live_adopt()?;
+                state.draw_rows()?;
+                state.complete_pending_navigation()?;
+                state.draw_rows()?;
+                let snapshot = state.visible.lock().unwrap();
+                let row = snapshot
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.file == 0 && row.row_index == line.map_or(59, |line| line as usize - 1)
+                    })
+                    .unwrap();
+                let expected = ((row.top * snapshot.pixels_per_dip).floor() as i32)
+                    .clamp(0, state.max_scroll());
+                assert_eq!(snapshot.scroll_y, expected, "explicit line {line:?}");
+                if line.is_none() {
+                    assert_eq!(state.selected_change.get(), Some(59));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn change_buttons_follow_filtered_hierarchy_and_skip_unchanged_files() -> Result<(), String> {
+        with_renderer(|state| {
+            let template = state.files.borrow()[0].clone();
+            *state.files.borrow_mut() = [
+                "src/first.rs",
+                "other/changed.rs",
+                "src/unchanged.rs",
+                "src/last.rs",
+            ]
+            .into_iter()
+            .map(|path| {
+                let mut file = template.clone();
+                file.path = path.into();
+                if path == "src/unchanged.rs" {
+                    file.rows[39].kind = RowKind::Context;
+                }
+                file
+            })
+            .collect();
+            state.rebuild_file_tree()?;
+            state.replace_presentation()?;
+            state.draw_rows()?;
+            state.selected_change.set(Some(39));
+            state.navigate_change(true)?;
+            assert_eq!(
+                (state.selected.get(), state.selected_change.get()),
+                (3, Some(39)),
+                "the next changed leaf is in the current folder, not the next inventory index"
+            );
+            state.navigate_file(false)?;
+            assert_eq!(state.selected.get(), 2);
+            state.navigate_change(true)?;
+            assert_eq!(
+                (state.selected.get(), state.selected_change.get()),
+                (3, Some(39))
+            );
+            state.navigate_change(true)?;
+            assert_eq!(
+                (state.selected.get(), state.selected_change.get()),
+                (1, Some(39))
+            );
+            // SAFETY: Only the fixture's owned search control receives this filter.
+            unsafe { SetWindowTextW(state.chrome.search, w!("src"))? };
+            state.rebuild_file_tree()?;
+            state.focus_file(0, false)?;
+            state.draw_rows()?;
+            state.navigate_change(true)?;
+            assert_eq!(
+                (state.selected.get(), state.selected_change.get()),
+                (3, Some(39))
+            );
+            state.navigate_change(true)?;
+            assert_eq!(
+                (state.selected.get(), state.selected_change.get()),
+                (3, Some(39))
+            );
             Ok(())
         })
     }
