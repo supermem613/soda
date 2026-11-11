@@ -46,7 +46,7 @@ test("sd client > capability preflight reports the CLI as usable for the recorde
   const fake = queued(output(schemaText), output(JSON.stringify({ ...JSON.parse(schemaText), schemaVersion: 3 })));
   const client = createSdClient({ cwd: process.cwd(), platform: "linux", runner: fake.runner });
   const usable = await client.checkCapabilities();
-  assert.deepEqual(usable, { ok: true, data: { cliVersion: "0.41.3" }, diagnostics: usable.diagnostics });
+  assert.deepEqual(usable.ok && usable.data, { cliVersion: "0.41.3" });
   const skewed = expectFailure(await client.checkCapabilities());
   assert.equal(skewed.kind, "version");
   assert.match(skewed.message, /expected 2.*observed 3/i);

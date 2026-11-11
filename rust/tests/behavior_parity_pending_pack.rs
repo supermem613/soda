@@ -693,18 +693,6 @@ fn native_carried_conflicts_are_visible_in_status_and_opened() {
     assert_eq!(row["cleanup"], true);
     assert_eq!(row["safeExact"], true);
     assert_eq!(row["protected"], true);
-}
-
-#[test]
-fn native_carried_pending_identity_preserves_open_record() {
-    let oracle = verify_frozen_oracle().expect("immutable pending-identity oracle");
-    let row = measure(
-        ControlRuntime::Native,
-        ControlRuntime::Native,
-        &oracle,
-        Operation::Pack,
-        false,
-    );
     assert_eq!(
         row["pending"]["changelists"]["default"]["files"][0]["workspacePath"],
         "tracked.txt"

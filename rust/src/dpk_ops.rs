@@ -2017,10 +2017,7 @@ mod tests {
         assert_eq!(value["base"], Value::Null);
         assert_eq!(value["post"], Value::Null);
         assert_eq!(value["postSize"], 3);
-        assert_eq!(
-            value["postSha"],
-            git_blob_sha(&[0, 255, 1]).expect("post oid")
-        );
+        assert_eq!(value["postSha"], "046f393ee9d8a6a0754b8ddadce727b4ce35f272");
     }
 
     #[test]
@@ -2080,8 +2077,8 @@ mod tests {
         assert_eq!(value["baseSize"], 5);
         assert_eq!(value["postSize"], 5);
         assert_eq!(value["binary"], false);
-        assert_eq!(value["baseSha"], git_blob_sha(b"base\n").expect("base oid"));
-        assert_eq!(value["postSha"], git_blob_sha(b"post\n").expect("post oid"));
+        assert_eq!(value["baseSha"], "df967b96a579e45a18b8251732d16804b2e56a55");
+        assert_eq!(value["postSha"], "8b1e502f812c151f7787a41e4c49c12862fe3e7e");
     }
 
     #[test]

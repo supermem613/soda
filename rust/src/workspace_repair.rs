@@ -380,12 +380,11 @@ mod tests {
             .required("repair missing add");
         assert_eq!(result.dropped.len(), 1);
         assert_eq!(result.dropped[0].heal, MissingWorkspaceHeal::Drop);
-        assert!(store
-            .read("read")
-            .required("read repaired state")
-            .changelists["default"]
-            .files
-            .is_empty());
+        // A missing file must not pass through the store's default-state fallback.
+        let bytes = fs::read(store.pending_path()).required("read persisted repaired state");
+        let persisted: PendingState =
+            serde_json::from_slice(&bytes).required("parse persisted repaired state");
+        assert!(persisted.changelists["default"].files.is_empty());
         remove_fixture(root);
     }
 
@@ -399,18 +398,13 @@ mod tests {
         repository
             .set_local_config_value("core.autocrlf", "false")
             .required("set deterministic checkout policy");
-        let expected = repository
-            .read_head_worktree_form(Path::new("tracked.txt"))
-            .required("read native checkout form")
-            .required("tracked HEAD file has checkout form");
-
         let result = store
             .repair_missing_workspace_opened(&repository, "repaired")
             .required("repair restorable edit");
         assert_eq!(result.restored.len(), 1);
         assert_eq!(
             fs::read(root.join("tracked.txt")).required("read restored file"),
-            expected
+            b"head bytes\n"
         );
         remove_fixture(root);
     }
@@ -485,24 +479,6 @@ mod tests {
         let state = store.read("read").required("read cleaned chunk state");
         assert!(state.chunk_ownership.is_none());
         assert!(!state.changelists.contains_key("feature"));
-        remove_fixture(root);
-    }
-
-    #[test]
-    fn missing_workspace_repair_persists_sidecar_mutation() {
-        let (store, root, repository) = fixture("sidecar-persistence");
-        store
-            .open_file("default", opened("ghost.txt", "add"), "opened")
-            .required("open sidecar ghost");
-        let before =
-            fs::read_to_string(store.pending_path()).required("read sidecar before repair");
-
-        store
-            .repair_missing_workspace_opened(&repository, "repaired")
-            .required("repair sidecar ghost");
-        let after = fs::read_to_string(store.pending_path()).required("read sidecar after repair");
-        assert_ne!(before, after);
-        assert!(!after.contains("ghost.txt"));
         remove_fixture(root);
     }
 

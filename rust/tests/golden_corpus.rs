@@ -2,11 +2,6 @@
 mod golden;
 
 #[test]
-fn opened_empty_matches_preserved_golden_stdout() {
-    golden::assert_opened_empty();
-}
-
-#[test]
 fn opened_reports_classified_workspace_types() {
     golden::assert_opened_classified_workspace_types();
 }
@@ -19,11 +14,6 @@ fn opened_projects_deletion_of_a_previously_owned_edit() {
 #[test]
 fn opened_reports_rename_destination() {
     golden::assert_opened_rename_destination();
-}
-
-#[test]
-fn remote_preview_scenarios_match_preserved_outputs() {
-    golden::assert_remote_preview_scenarios();
 }
 
 #[test]

@@ -78,18 +78,6 @@ function harness(options: {
   };
 }
 
-test("automation scheduler submits pending work on every periodic sync", async () => {
-  const clock = harness();
-  clock.scheduler.start();
-  clock.setNow(clock.scheduled()!.delayMs);
-  await clock.fire();
-  assert.deepEqual(clock.requests[0], {
-    submit: true,
-    sync: true,
-    description: DEFAULT_SETTINGS.submitDescription,
-  });
-});
-
 test("automation scheduler runs one sync cadence whose every tick submits then syncs", async () => {
   const clock = harness();
   clock.scheduler.start();

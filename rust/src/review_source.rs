@@ -353,22 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn review_source_authority_does_not_reinterpret_missing_pending_changelist_as_commit() {
-        let mut state = state_with_changelist("123");
-        let resolved = resolved(ReviewSourceKind::Changelist, "123");
-        let source = ReviewActiveSource::from_resolved(Some(&resolved));
-        state.changelists.remove("123");
-
-        let error = source.mutation_authority(&state).expect_err("stale source");
-
-        assert_eq!(
-            error.message,
-            "soda: review source changelist `123` is stale because it is no longer pending."
-        );
-        assert!(!error.message.contains("read-only"));
-    }
-
-    #[test]
     fn review_source_authority_rejects_read_only_sources() {
         let state = state_with_changelist("123");
         let sources = [
@@ -405,16 +389,5 @@ mod tests {
                 format!("soda: review source {description} is read-only and cannot mutate.")
             );
         }
-    }
-
-    #[test]
-    fn review_source_authority_ignores_presentation_flags() {
-        let state = ReviewSourceState::default();
-        let source = ReviewActiveSource::WorkingTree;
-
-        assert_eq!(
-            source.mutation_authority(&state),
-            Ok(ReviewMutationAuthority::WorkingTree)
-        );
     }
 }

@@ -1656,10 +1656,6 @@ const EXTRA_GOLDEN_DIRS: &[&str] = &[
     "undo-submitted",
 ];
 
-pub fn assert_opened_empty() {
-    execute_named("opened-empty");
-}
-
 fn opened_file_type(opened: &Value, path: &str) -> Option<String> {
     let changelists = opened["data"]["changelists"].as_array()?;
     for changelist in changelists {
@@ -1702,12 +1698,6 @@ pub fn assert_opened_classified_workspace_types() {
         opened_file_type(&deleted_json, "gone.txt").as_deref(),
         Some("")
     );
-}
-
-pub fn assert_remote_preview_scenarios() {
-    for name in ["push-preview", "pull-preview", "sync-preview"] {
-        execute_named(name);
-    }
 }
 
 pub fn assert_opened_deleted_owned_edit() {

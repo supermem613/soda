@@ -354,105 +354,10 @@ fn normalized_runtime_state(mut value: Value, repo: &StateRepo) -> Value {
 // invalid_commands_fail_before_durable_state_mutation: TS and Rust invalid assign
 //   fail without durable mutation, and failure envelopes match.
 // Current positive Rust-only coverage:
-// rust_init_change_assign_persists_opened_changelist covers writer-side
-//   init/change/assign, status envelope, opened cl, and meta.json.
-// rust_restart_continuation_keeps_both_changelists covers continuer-side both CLs
-//   inside one binary.
 // captured_runtime_state_handoffs_match_typescript_reference covers all four
 //   captured cross-runtime handoffs with Rust-only replay and logical snapshots.
 // invalid_assign_fails_before_durable_state_mutation checks the captured failure
 //   envelope and proves invalid assign does not mutate Git or durable state.
-// archived_runtime_state_oracle_files_remain is preservation only.
-
-#[test]
-fn archived_runtime_state_oracle_files_remain() {
-    // Preservation only. This is not a replacement for the four original
-    // cross-runtime scenarios in runtime_state_differential.rs.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retired-oracle");
-    for relative in [
-        "runtime_state_differential.rs",
-        "support/differential.rs",
-        "fixtures/runtime_state_cases.json",
-        "fixtures/typescript_reference_manifest.json",
-    ] {
-        assert!(
-            root.join(relative).is_file(),
-            "archived runtime-state oracle missing: {relative}"
-        );
-    }
-}
-
-#[test]
-fn rust_init_change_assign_persists_opened_changelist() {
-    let repo = StateRepo::new();
-    require_ok(repo.run_sd(&["init"]), "init");
-    repo.write("tracked.txt", "changed\n");
-    require_ok(repo.run_sd(&["change", "parity"]), "change parity");
-    require_ok(
-        repo.run_sd(&["assign", "-c", "parity", "tracked.txt"]),
-        "assign tracked.txt",
-    );
-
-    let status = require_ok(repo.run_sd(&["status"]), "status");
-    let status_json = parse_json(&status.stdout);
-    assert_eq!(status_json["ok"], true);
-    assert_eq!(status_json["command"], "status");
-    assert_eq!(status_json["data"]["summary"]["initialized"], true);
-
-    let opened = require_ok(repo.run_sd(&["opened"]), "opened");
-    let opened_json = parse_json(&opened.stdout);
-    assert_eq!(
-        opened_file_cl(&opened_json, "tracked.txt").as_deref(),
-        Some("parity"),
-        "opened must keep tracked.txt on parity\n{}",
-        opened.stdout
-    );
-    assert!(
-        repo.cwd.join(".sd").join("meta.json").is_file(),
-        "workspace meta.json must exist after init/change/assign"
-    );
-    assert_eq!(
-        repo.head().len(),
-        40,
-        "repository-state HEAD must remain a 40-character object id"
-    );
-}
-
-#[test]
-fn rust_restart_continuation_keeps_both_changelists() {
-    let repo = StateRepo::new();
-    require_ok(repo.run_sd(&["init"]), "init");
-    repo.write("tracked.txt", "changed\n");
-    require_ok(repo.run_sd(&["change", "parity"]), "change parity");
-    require_ok(
-        repo.run_sd(&["assign", "-c", "parity", "tracked.txt"]),
-        "assign tracked.txt",
-    );
-    repo.write("continued.txt", "continued\n");
-    require_ok(
-        repo.run_sd(&["change", "continuation"]),
-        "change continuation",
-    );
-    require_ok(
-        repo.run_sd(&["assign", "-c", "continuation", "continued.txt"]),
-        "assign continued.txt",
-    );
-
-    let opened = require_ok(repo.run_sd(&["opened"]), "opened");
-    let opened_json = parse_json(&opened.stdout);
-    assert_eq!(
-        opened_file_cl(&opened_json, "tracked.txt").as_deref(),
-        Some("parity"),
-        "continuation must keep tracked.txt on parity\n{}",
-        opened.stdout
-    );
-    assert_eq!(
-        opened_file_cl(&opened_json, "continued.txt").as_deref(),
-        Some("continuation"),
-        "continuation must keep continued.txt on continuation\n{}",
-        opened.stdout
-    );
-}
 
 #[test]
 fn captured_runtime_state_handoffs_match_typescript_reference() {

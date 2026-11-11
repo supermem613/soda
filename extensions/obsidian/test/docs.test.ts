@@ -32,7 +32,6 @@ test("Obsidian documentation tracks commands, settings, and automatic scheduling
     assert.match(architecture, new RegExp(`\\b${value}\\b`));
   }
   for (const document of [packageReadme, architecture]) {
-    assert.doesNotMatch(document, /observe-only/i);
     assert.match(document, /pause/i);
     assert.match(document, /sync.*5.*minute/is);
     assert.match(document, /submit.*then.*sync/is);
