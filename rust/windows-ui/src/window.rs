@@ -96,6 +96,14 @@ mod shell {
     pub(super) const MORE_NAVIGATION: usize = 74;
     pub(super) const SINGLE_FILE: usize = 75;
     pub(super) const ALL_FILES: usize = 76;
+    pub(super) const FLEX_SPACE: usize = 78;
+    pub(super) const CHANGE_POSITION: usize = 79;
+    const COLUMNS: usize = 80;
+    const SOURCE_LABEL: usize = 81;
+    const SOURCE_CAPTION: usize = 82;
+    const SIDEBAR_NOTE: usize = 83;
+    pub(super) const HELP: usize = 84;
+    pub(super) const SPLITTER_WIDTH: f32 = 5.0;
 
     // The approved HTML sketch is the visual contract for both native themes.
     pub(super) const FOREGROUND: COLORREF = rgb(225, 228, 232);
@@ -111,6 +119,101 @@ mod shell {
         #[default]
         Dark,
         Light,
+    }
+
+    pub(super) unsafe fn draw_columns(
+        item: &DRAWITEMSTRUCT,
+        font: HFONT,
+        metadata_font: HFONT,
+        theme: Theme,
+        split: bool,
+    ) {
+        let palette = theme.palette();
+        // SAFETY: The owner-drawn STATIC lends its HDC for this synchronous draw.
+        unsafe {
+            fill(item.hDC, &item.rcItem, palette.surface);
+            fill(
+                item.hDC,
+                &RECT {
+                    top: item.rcItem.bottom - 1,
+                    ..item.rcItem
+                },
+                palette.border,
+            );
+            let previous = SelectObject(item.hDC, font.into());
+            SetBkMode(item.hDC, TRANSPARENT);
+            SetTextColor(item.hDC, palette.muted);
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(item.hwndItem);
+            let inset = ((12 * dpi + 48) / 96) as i32;
+            let start = item.rcItem.left;
+            let middle = start + (item.rcItem.right - start) / 2;
+            let labels = if split {
+                vec![
+                    (start, middle, "Base"),
+                    (middle, item.rcItem.right, "Working copy"),
+                ]
+            } else {
+                vec![(start, item.rcItem.right, "Base / Working copy")]
+            };
+            for (index, (left, right, text)) in labels.into_iter().enumerate() {
+                SelectObject(item.hDC, metadata_font.into());
+                SetTextColor(item.hDC, palette.faint);
+                let revision = if split {
+                    if index == 0 {
+                        "old"
+                    } else {
+                        "new"
+                    }
+                } else {
+                    "old   new"
+                };
+                let mut revision: Vec<u16> = revision.encode_utf16().collect();
+                let mut measured = RECT::default();
+                DrawTextW(
+                    item.hDC,
+                    &mut revision,
+                    &mut measured,
+                    DT_CALCRECT | DT_SINGLELINE,
+                );
+                let mut metadata = RECT {
+                    left: (right - inset - measured.right).max(left + inset),
+                    right: right - inset,
+                    ..item.rcItem
+                };
+                DrawTextW(
+                    item.hDC,
+                    &mut revision,
+                    &mut metadata,
+                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
+                );
+                SelectObject(item.hDC, font.into());
+                SetTextColor(item.hDC, palette.muted);
+                let mut rectangle = RECT {
+                    left: left + inset,
+                    right: (metadata.left - inset).max(left + inset),
+                    ..item.rcItem
+                };
+                let mut wide: Vec<u16> = text.encode_utf16().collect();
+                DrawTextW(
+                    item.hDC,
+                    &mut wide,
+                    &mut rectangle,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            }
+            if split {
+                fill(
+                    item.hDC,
+                    &RECT {
+                        left: middle,
+                        right: middle + 1,
+                        ..item.rcItem
+                    },
+                    palette.border,
+                );
+            }
+            SelectObject(item.hDC, previous);
+        }
     }
 
     pub(super) unsafe fn status_message_height(
@@ -147,19 +250,122 @@ mod shell {
             Ok(rect.bottom.max(metrics.tmHeight))
         }
     }
+    pub(super) struct FooterPresentation {
+        pub left: [String; 3],
+        pub right: [String; 4],
+    }
+
+    impl FooterPresentation {
+        pub fn accessible_text(&self) -> String {
+            format!("{} | {}", self.left.join(" | "), self.right.join(" | "))
+        }
+    }
 
     pub(super) unsafe fn draw_status(
         item: &DRAWITEMSTRUCT,
         message: &str,
         font: HFONT,
         palette: Palette,
+        footer: Option<&FooterPresentation>,
     ) {
         // The native control keeps the complete accessible text. Its one-row
         // paint names the details action instead of pretending all notices fit.
         unsafe {
-            fill(item.hDC, &item.rcItem, palette.background);
+            fill(item.hDC, &item.rcItem, palette.surface);
             let previous = SelectObject(item.hDC, font.into());
             SetBkMode(item.hDC, TRANSPARENT);
+            if let Some(footer) = footer {
+                SetTextColor(item.hDC, palette.muted);
+                fill(
+                    item.hDC,
+                    &RECT {
+                        bottom: item.rcItem.top + 1,
+                        ..item.rcItem
+                    },
+                    palette.border,
+                );
+                let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(item.hwndItem) as f32 / 96.0;
+                let gap = (10.0 * scale).round() as i32;
+                let measure = |text: &str| {
+                    let mut size = windows::Win32::Foundation::SIZE::default();
+                    GetTextExtentPoint32W(
+                        item.hDC,
+                        &text.encode_utf16().collect::<Vec<_>>(),
+                        &mut size,
+                    );
+                    size.cx
+                };
+                let right_width: i32 = footer.right.iter().map(|text| measure(text)).sum::<i32>()
+                    + (footer.right.len() as i32 - 1) * (gap * 2 + 1);
+                let right_left = (item.rcItem.right - right_width).max(item.rcItem.left);
+                let summary = message.lines().next().unwrap_or("");
+                let left: [&str; 3] = if matches!(summary, "Ready" | "Read-only") {
+                    [&footer.left[0], &footer.left[1], &footer.left[2]]
+                } else {
+                    [&footer.left[0], summary, ""]
+                };
+                let draw_fields = |fields: &[&str], start: i32, end: i32, path: bool| {
+                    let mut x = start;
+                    for (index, text) in fields
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, text)| !text.is_empty())
+                    {
+                        if x >= end {
+                            break;
+                        }
+                        let width = measure(text);
+                        let mut rect = RECT {
+                            left: x,
+                            right: (x + width).min(end),
+                            ..item.rcItem
+                        };
+                        let mut wide: Vec<_> = text.encode_utf16().collect();
+                        DrawTextW(
+                            item.hDC,
+                            &mut wide,
+                            &mut rect,
+                            DT_SINGLELINE
+                                | DT_VCENTER
+                                | DT_NOPREFIX
+                                | if path && index == fields.len() - 1 {
+                                    DT_PATH_ELLIPSIS
+                                } else {
+                                    DT_END_ELLIPSIS
+                                },
+                        );
+                        x += width + gap;
+                        if index + 1 < fields.len() && x < end {
+                            let center = (item.rcItem.top + item.rcItem.bottom) / 2;
+                            fill(
+                                item.hDC,
+                                &RECT {
+                                    left: x,
+                                    right: x + 1,
+                                    top: center - (6.0 * scale).round() as i32,
+                                    bottom: center + (6.0 * scale).round() as i32,
+                                },
+                                palette.border,
+                            );
+                            x += gap + 1;
+                        }
+                    }
+                };
+                draw_fields(
+                    &left,
+                    item.rcItem.left,
+                    (right_left - gap).max(item.rcItem.left),
+                    true,
+                );
+                draw_fields(
+                    &footer.right.each_ref().map(String::as_str),
+                    right_left,
+                    item.rcItem.right,
+                    false,
+                );
+                SelectObject(item.hDC, previous);
+                return;
+            }
             SetTextColor(item.hDC, palette.foreground);
             let summary = format!(
                 "Status details (F8): {}",
@@ -186,6 +392,10 @@ mod shell {
         pub border: COLORREF,
         pub selected: COLORREF,
         pub accent: COLORREF,
+        pub raised: COLORREF,
+        pub gutter: COLORREF,
+        pub folder: COLORREF,
+        pub faint: COLORREF,
     }
 
     impl Theme {
@@ -199,15 +409,23 @@ mod shell {
                     border: BORDER,
                     selected: SELECTED,
                     accent: ACCENT,
+                    raised: rgb(35, 39, 44),
+                    gutter: rgb(29, 32, 37),
+                    folder: rgb(215, 178, 106),
+                    faint: rgb(111, 122, 136),
                 },
                 Self::Light => Palette {
                     background: rgb(255, 255, 255),
-                    surface: rgb(246, 248, 250),
-                    foreground: rgb(31, 35, 40),
-                    muted: rgb(89, 99, 110),
-                    border: rgb(208, 215, 222),
-                    selected: rgb(221, 235, 255),
-                    accent: rgb(9, 105, 218),
+                    surface: rgb(246, 247, 248),
+                    foreground: rgb(37, 42, 49),
+                    muted: rgb(88, 99, 112),
+                    border: rgb(205, 210, 216),
+                    selected: rgb(220, 234, 251),
+                    accent: rgb(36, 92, 153),
+                    raised: rgb(238, 240, 242),
+                    gutter: rgb(242, 243, 245),
+                    folder: rgb(154, 107, 22),
+                    faint: rgb(123, 132, 144),
                 },
             }
         }
@@ -291,14 +509,6 @@ mod shell {
             ],
         ),
         (
-            "&Review",
-            &[
-                (super::REVIEW_NOTES_COMMAND, "Review &notes"),
-                (super::BLAME_OLD_COMMAND, "Blame &old"),
-                (super::BLAME_NEW_COMMAND, "Blame &new"),
-            ],
-        ),
-        (
             "&Actions",
             &[
                 (super::ASSIGN_FILE_COMMAND, "&Assign file"),
@@ -310,11 +520,21 @@ mod shell {
                 (super::RESOLVE_CHUNK_COMMAND, "Resolve c&hunk"),
             ],
         ),
+        (
+            "&Review",
+            &[
+                (super::REVIEW_NOTES_COMMAND, "Review &notes"),
+                (super::BLAME_OLD_COMMAND, "Blame &old"),
+                (super::BLAME_NEW_COMMAND, "Blame &new"),
+            ],
+        ),
+        ("&Help", &[(HELP, "&Keyboard shortcuts")]),
     ];
 
     pub(super) struct FileInventory {
         pub files: Vec<TextFile>,
         pub identities: Vec<(String, String)>,
+        pub repository: Option<std::path::PathBuf>,
     }
 
     impl From<Vec<TextFile>> for FileInventory {
@@ -322,6 +542,7 @@ mod shell {
             Self {
                 files,
                 identities: Vec::new(),
+                repository: None,
             }
         }
     }
@@ -332,12 +553,45 @@ mod shell {
         pub header: HWND,
         pub heading: HWND,
         pub count: HWND,
+        pub source: HWND,
+        pub columns: HWND,
+        pub source_caption: HWND,
+        pub note: HWND,
+        pub(super) metadata_font: std::cell::RefCell<Option<super::ControlFont>>,
+        tree_images: std::cell::RefCell<Option<TreeImages>>,
+        pub(super) style_fonts: std::cell::RefCell<Vec<super::ControlFont>>,
         menu_labels: Vec<std::rc::Rc<MenuLabel>>,
+        menu_background: std::cell::RefCell<Option<MenuBackground>>,
+    }
+
+    struct MenuBackground(HBRUSH);
+
+    impl Drop for MenuBackground {
+        fn drop(&mut self) {
+            // SAFETY: Menus have been repointed to the replacement or destroyed.
+            if !unsafe { DeleteObject(self.0.into()) }.as_bool() {
+                eprintln!("native menu background cleanup failed");
+            }
+        }
+    }
+
+    struct TreeImages(HIMAGELIST);
+
+    impl Drop for TreeImages {
+        fn drop(&mut self) {
+            // SAFETY: Chrome owns this image list. It is detached before replacement or shutdown.
+            unsafe {
+                if !ImageList_Destroy(Some(self.0)).as_bool() {
+                    eprintln!("native tree image-list cleanup failed");
+                }
+            }
+        }
     }
 
     struct MenuLabel {
         text: Vec<u16>,
         bar: bool,
+        leading_inset_dips: u32,
     }
 
     impl Chrome {
@@ -368,7 +622,7 @@ mod shell {
                 w!("EDIT"),
                 w!(""),
                 SEARCH,
-                WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
             )?;
             // SAFETY: The owned EDIT copies the static cue text during this call.
             unsafe {
@@ -384,13 +638,140 @@ mod shell {
                 // SS_OWNERDRAW is the Win32 STATIC style, not the BUTTON style.
                 header: child(w!("STATIC"), w!(""), HEADER, WINDOW_STYLE(0x000d))?,
                 heading,
-                count: child(w!("STATIC"), w!(""), 70, WINDOW_STYLE::default())?,
+                count: child(w!("STATIC"), w!(""), 70, WINDOW_STYLE(0x000d))?,
+                source: child(
+                    w!("STATIC"),
+                    w!("Read-only snapshot"),
+                    SOURCE_LABEL,
+                    WINDOW_STYLE::default(),
+                )?,
+                columns: child(
+                    w!("STATIC"),
+                    w!("Base / Working copy"),
+                    COLUMNS,
+                    WINDOW_STYLE(0x000d),
+                )?,
+                source_caption: child(
+                    w!("STATIC"),
+                    w!("Change"),
+                    SOURCE_CAPTION,
+                    WINDOW_STYLE(0x0200),
+                )?,
+                note: child(
+                    w!("STATIC"),
+                    w!("Read-only snapshot"),
+                    SIDEBAR_NOTE,
+                    WINDOW_STYLE(0x000d),
+                )?,
+                metadata_font: std::cell::RefCell::new(None),
+                tree_images: std::cell::RefCell::new(None),
+                style_fonts: std::cell::RefCell::new(Vec::new()),
                 menu_labels: Vec::new(),
+                menu_background: std::cell::RefCell::new(None),
             })
         }
 
-        pub fn controls(&self) -> [HWND; 4] {
-            [self.search, self.header, self.heading, self.count]
+        pub unsafe fn menu_surface(
+            &self,
+            menu: HMENU,
+            color: COLORREF,
+        ) -> windows::core::Result<()> {
+            // SAFETY: Chrome retains the brush while these frame-owned menus use it.
+            unsafe {
+                let brush = MenuBackground(CreateSolidBrush(color));
+                if brush.0.is_invalid() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                SetMenuInfo(
+                    menu,
+                    &MENUINFO {
+                        cbSize: std::mem::size_of::<MENUINFO>() as u32,
+                        fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
+                        hbrBack: brush.0,
+                        ..Default::default()
+                    },
+                )?;
+                self.menu_background.replace(Some(brush));
+                Ok(())
+            }
+        }
+
+        pub fn controls(&self) -> [HWND; 8] {
+            [
+                self.search,
+                self.header,
+                self.heading,
+                self.count,
+                self.source,
+                self.columns,
+                self.source_caption,
+                self.note,
+            ]
+        }
+
+        pub unsafe fn tree_icons(
+            &self,
+            tree: HWND,
+            theme: Theme,
+            dpi: u32,
+        ) -> windows::core::Result<()> {
+            // SAFETY: This STA owns the tree and replaces its image list before releasing the old one.
+            unsafe {
+                let size = ((16 * dpi + 48) / 96) as i32;
+                let images = TreeImages(ImageList_Create(size, size, ILC_COLOR32, 3, 0));
+                if images.0 .0 == 0 {
+                    return Err(windows::core::Error::from_thread());
+                }
+                for (command, color) in [
+                    (FILE_ICON, theme.palette().muted),
+                    (FOLDER_ICON, theme.palette().folder),
+                    (BRANCH_ICON, theme.palette().muted),
+                ] {
+                    let image = icon_image(icon_asset(command, color, theme)?, size)?;
+                    let icon = CreateIconFromResourceEx(
+                        image,
+                        true,
+                        0x00030000,
+                        size,
+                        size,
+                        LR_DEFAULTCOLOR,
+                    )?;
+                    let index = ImageList_ReplaceIcon(images.0, -1, icon);
+                    DestroyIcon(icon)?;
+                    if index < 0 {
+                        return Err(windows::core::Error::from_thread());
+                    }
+                }
+                SendMessageW(
+                    tree,
+                    TVM_SETIMAGELIST,
+                    Some(WPARAM(TVSIL_NORMAL as usize)),
+                    Some(LPARAM(images.0 .0)),
+                );
+                SendMessageW(
+                    tree,
+                    TVM_SETITEMHEIGHT,
+                    Some(WPARAM(((29 * dpi + 48) / 96) as usize)),
+                    None,
+                );
+                self.tree_images.replace(Some(images));
+            }
+            Ok(())
+        }
+
+        pub unsafe fn detach_tree_icons(&self, tree: HWND) {
+            // SAFETY: Detach the borrowed list before Chrome releases its owned allocation.
+            unsafe {
+                if IsWindow(Some(tree)).as_bool() {
+                    SendMessageW(
+                        tree,
+                        TVM_SETIMAGELIST,
+                        Some(WPARAM(TVSIL_NORMAL as usize)),
+                        Some(LPARAM(0)),
+                    );
+                }
+            }
+            self.tree_images.borrow_mut().take();
         }
     }
 
@@ -404,6 +785,8 @@ mod shell {
         let data = std::rc::Rc::new(MenuLabel {
             text: label.encode_utf16().chain([0]).collect(),
             bar,
+            // The approved menu band starts with a 12-DIP inset.
+            leading_inset_dips: if bar && position == 0 { 12 } else { 0 },
         });
         let info = MENUITEMINFOW {
             cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
@@ -535,6 +918,111 @@ mod shell {
         }
     }
 
+    pub(super) unsafe fn draw_tree_file(
+        draw: &NMTVCUSTOMDRAW,
+        file: &TextFile,
+        status_font: HFONT,
+        theme: Theme,
+    ) -> windows::core::Result<()> {
+        // SAFETY: The tree lends its HDC and item handle during custom draw.
+        // TVM_GETITEMRECT overlays a pointer-sized handle on its input RECT.
+        unsafe {
+            let tree = draw.nmcd.hdr.hwndFrom;
+            let palette = theme.palette();
+            let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(tree) as f32 / 96.0;
+            let mut client = RECT::default();
+            GetClientRect(tree, &mut client)?;
+            let mut label = RECT::default();
+            std::ptr::write_unaligned(
+                (&mut label as *mut RECT).cast::<usize>(),
+                draw.nmcd.dwItemSpec,
+            );
+            if SendMessageW(
+                tree,
+                TVM_GETITEMRECT,
+                Some(WPARAM(1)),
+                Some(LPARAM(&mut label as *mut _ as isize)),
+            )
+            .0 == 0
+            {
+                // Native layout and teardown can notify for an item that is no
+                // longer visible. There is no label rectangle to repaint.
+                return Ok(());
+            }
+            let selected = draw.nmcd.uItemState.contains(CDIS_SELECTED);
+            let background = if selected {
+                palette.selected
+            } else {
+                palette.surface
+            };
+            let status_left = client.right - (40.0 * scale).round() as i32;
+            fill(
+                draw.nmcd.hdc,
+                &RECT {
+                    left: label.left.min(status_left),
+                    right: client.right,
+                    ..label
+                },
+                background,
+            );
+            let previous = SelectObject(
+                draw.nmcd.hdc,
+                HFONT(SendMessageW(tree, WM_GETFONT, None, None).0 as *mut _).into(),
+            );
+            SetBkMode(draw.nmcd.hdc, TRANSPARENT);
+            SetTextColor(draw.nmcd.hdc, palette.foreground);
+            label.right = status_left;
+            if label.right > label.left {
+                let mut name: Vec<_> = file
+                    .path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&file.path)
+                    .encode_utf16()
+                    .collect();
+                DrawTextW(
+                    draw.nmcd.hdc,
+                    &mut name,
+                    &mut label,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            }
+            let (status, kind) = if file.old.text().is_empty() && !file.new.text().is_empty() {
+                ('A', soda_ui_contract::RowKind::Insert)
+            } else if file.new.text().is_empty() && !file.old.text().is_empty() {
+                ('D', soda_ui_contract::RowKind::Delete)
+            } else {
+                ('M', soda_ui_contract::RowKind::Insert)
+            };
+            SelectObject(draw.nmcd.hdc, status_font.into());
+            SetTextColor(draw.nmcd.hdc, super::change_color(theme, kind));
+            let mut status_rect = RECT {
+                left: status_left,
+                right: client.right - (12.0 * scale).round() as i32,
+                ..label
+            };
+            DrawTextW(
+                draw.nmcd.hdc,
+                &mut [status as u16],
+                &mut status_rect,
+                DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+            );
+            if selected {
+                fill(
+                    draw.nmcd.hdc,
+                    &RECT {
+                        left: 0,
+                        right: (2.0 * scale).round() as i32,
+                        ..label
+                    },
+                    palette.accent,
+                );
+            }
+            SelectObject(draw.nmcd.hdc, previous);
+            Ok(())
+        }
+    }
+
     pub(super) unsafe fn control_color(dc: HDC, surface: bool, palette: Palette) -> isize {
         // SAFETY: WM_CTLCOLOR supplies this live HDC. The returned brush is a GDI stock object.
         unsafe {
@@ -563,7 +1051,9 @@ mod shell {
         item: &DRAWITEMSTRUCT,
         title: &str,
         font: HFONT,
-        palette: Palette,
+        counts_font: HFONT,
+        theme: Theme,
+        totals: (usize, usize),
     ) {
         let palette = theme.palette();
         // SAFETY: The owner-drawn STATIC owns this HDC. Fonts and text stay local to the callback.
@@ -587,13 +1077,25 @@ mod shell {
             let previous = SelectObject(item.hDC, font.into());
             SetBkMode(item.hDC, TRANSPARENT);
             let mut rectangle = item.rcItem;
-            rectangle.left += 12;
-            rectangle.right -= 34;
-            let mut logfont = LOGFONTW::default();
-            GetObjectW(
-                font.into(),
-                std::mem::size_of::<LOGFONTW>() as i32,
-                Some(&mut logfont as *mut _ as *mut _),
+            rectangle.left = glyph.right + (8.0 * scale).round() as i32;
+            rectangle.right -= inset;
+            let mut added: Vec<u16> = format!("+{}", totals.0).encode_utf16().collect();
+            let mut removed: Vec<u16> = format!("-{}", totals.1).encode_utf16().collect();
+            let mut added_size = windows::Win32::Foundation::SIZE::default();
+            let mut removed_size = windows::Win32::Foundation::SIZE::default();
+            SelectObject(item.hDC, counts_font.into());
+            GetTextExtentPoint32W(item.hDC, &added, &mut added_size);
+            GetTextExtentPoint32W(item.hDC, &removed, &mut removed_size);
+            let counts_left =
+                (rectangle.right - added_size.cx - removed_size.cx - inset).max(rectangle.left);
+            let mut counts_rect = RECT {
+                left: counts_left,
+                right: rectangle.right - removed_size.cx - inset,
+                ..rectangle
+            };
+            SetTextColor(
+                item.hDC,
+                super::change_color(theme, soda_ui_contract::RowKind::Insert),
             );
             DrawTextW(
                 item.hDC,
@@ -813,7 +1315,10 @@ mod shell {
                     SM_CXMENUCHECK,
                     windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd),
                 );
-                let mut width = bounds.right - bounds.left;
+                let mut width = bounds.right - bounds.left
+                    + ((data.leading_inset_dips * windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd)
+                        + 48)
+                        / 96) as i32;
                 if !data.bar {
                     let mut keys = text[tab.map_or(text.len(), |index| index + 1)..].to_vec();
                     let mut shortcut = RECT::default();
@@ -828,7 +1333,13 @@ mod shell {
                     width += shortcut.right + check * 3;
                 }
                 item.itemWidth = width as u32;
-                item.itemHeight = metrics.iMenuHeight.max(bounds.bottom) as u32;
+                item.itemHeight = if data.bar {
+                    // The approved application menu band is 27 DIPs high.
+                    ((27 * windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) + 48) / 96)
+                        .max(metrics.iMenuHeight.max(bounds.bottom) as u32)
+                } else {
+                    metrics.iMenuHeight.max(bounds.bottom) as u32
+                };
             });
             ReleaseDC(Some(hwnd), dc);
             result
@@ -862,8 +1373,15 @@ mod shell {
             );
             with_menu_font(hwnd, item.hDC, |_| {
                 let data = menu_label(item.itemData);
+                if data.bar {
+                    SetTextColor(item.hDC, palette.muted);
+                }
                 let text = &data.text[..data.text.len() - 1];
                 let mut rect = item.rcItem;
+                rect.left += ((data.leading_inset_dips
+                    * windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd)
+                    + 48)
+                    / 96) as i32;
                 let check = windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(
                     SM_CXMENUCHECK,
                     windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd),
@@ -878,7 +1396,14 @@ mod shell {
                     item.hDC,
                     &mut label,
                     &mut rect,
-                    DT_SINGLELINE | DT_LEFT | DT_VCENTER,
+                    DT_SINGLELINE
+                        | DT_LEFT
+                        | DT_VCENTER
+                        | if item.itemState.0 & ODS_NOACCEL.0 != 0 {
+                            DT_HIDEPREFIX
+                        } else {
+                            DRAW_TEXT_FORMAT::default()
+                        },
                 );
                 if let Some(tab) = split {
                     let mut keys = text[tab + 1..].to_vec();
@@ -906,7 +1431,44 @@ mod shell {
         }
     }
 
-    pub(super) unsafe fn layout_toolbar(toolbar: HWND) -> windows::core::Result<i32> {
+    pub(super) unsafe fn draw_menu_border(
+        hwnd: HWND,
+        palette: Palette,
+    ) -> windows::core::Result<()> {
+        // SAFETY: The frame owns the nonclient DC. Coordinates are mapped before drawing.
+        unsafe {
+            let mut client = RECT::default();
+            GetClientRect(hwnd, &mut client)?;
+            let mut origin = windows::Win32::Foundation::POINT::default();
+            ClientToScreen(hwnd, &mut origin).ok()?;
+            let mut window = RECT::default();
+            GetWindowRect(hwnd, &mut window)?;
+            let dc = GetWindowDC(Some(hwnd));
+            if dc.is_invalid() {
+                return Err(windows::core::Error::from_thread());
+            }
+            // DefWindowProc paints this one physical-pixel menu rule outside the client area.
+            let top = origin.y - window.top - 1;
+            fill(
+                dc,
+                &RECT {
+                    left: origin.x - window.left,
+                    right: origin.x - window.left + client.right,
+                    top,
+                    bottom: top + 1,
+                },
+                palette.border,
+            );
+            ReleaseDC(Some(hwnd), dc);
+            Ok(())
+        }
+    }
+
+    pub(super) unsafe fn layout_toolbar(
+        toolbar: HWND,
+        position: &str,
+        height: i32,
+    ) -> windows::core::Result<i32> {
         // SAFETY: This STA owns the toolbar. Synchronous messages borrow only stack-owned structures.
         unsafe {
             let spacer = TOOLBAR
@@ -1149,7 +1711,55 @@ mod shell {
             let palette = theme.palette();
             if draw.dwDrawStage == CDDS_PREPAINT {
                 fill(draw.hdc, &draw.rc, palette.surface);
-                return CDRF_NOTIFYITEMDRAW as isize;
+                return (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize;
+            }
+            if draw.dwDrawStage == CDDS_POSTPAINT {
+                let scale =
+                    windows::Win32::UI::HiDpi::GetDpiForWindow(draw.hdr.hwndFrom) as f32 / 96.0;
+                // Native separators bypass item custom draw and otherwise add
+                // white 3-D edges over the approved flat toolbar.
+                for (index, (command, _)) in TOOLBAR.iter().enumerate() {
+                    if !matches!(*command, 0 | FLEX_SPACE) {
+                        continue;
+                    }
+                    let mut rect = RECT::default();
+                    if SendMessageW(
+                        draw.hdr.hwndFrom,
+                        TB_GETITEMRECT,
+                        Some(WPARAM(index)),
+                        Some(LPARAM(&mut rect as *mut _ as isize)),
+                    )
+                    .0 != 0
+                    {
+                        fill(draw.hdc, &rect, palette.surface);
+                        if index > 0 && TOOLBAR[index - 1].0 == SPLIT {
+                            let center = (rect.top + rect.bottom) / 2;
+                            let left = (rect.left + rect.right) / 2;
+                            fill(
+                                draw.hdc,
+                                &RECT {
+                                    left,
+                                    right: left + (scale.round() as i32).max(1),
+                                    top: center - (9.0 * scale).round() as i32,
+                                    bottom: center + (9.0 * scale).round() as i32,
+                                },
+                                palette.border,
+                            );
+                        }
+                    }
+                }
+                let mut client = RECT::default();
+                if GetClientRect(draw.hdr.hwndFrom, &mut client).is_ok() {
+                    fill(
+                        draw.hdc,
+                        &RECT {
+                            top: client.bottom - 1,
+                            ..client
+                        },
+                        palette.border,
+                    );
+                }
+                return CDRF_DODEFAULT as isize;
             }
             if draw.dwDrawStage != CDDS_ITEMPREPAINT {
                 return CDRF_DODEFAULT as isize;
@@ -1323,6 +1933,9 @@ mod shell {
             } else {
                 text
             };
+            // Custom draw runs before the toolbar selects its font for default painting.
+            let font = HFONT(SendMessageW(draw.hdr.hwndFrom, WM_GETFONT, None, None).0 as *mut _);
+            let previous = SelectObject(draw.hdc, font.into());
             let mut wide: Vec<u16> = text.encode_utf16().collect();
             DrawTextW(
                 draw.hdc,
@@ -1330,6 +1943,7 @@ mod shell {
                 &mut rect,
                 DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
             );
+            SelectObject(draw.hdc, previous);
             CDRF_SKIPDEFAULT as isize
         }
     }
@@ -1354,6 +1968,12 @@ mod shell {
     const FOLDER_ICON: usize = usize::MAX - 2;
     const BRANCH_ICON: usize = usize::MAX - 3;
     pub(super) const SEARCH_ICON: usize = usize::MAX - 4;
+
+    pub(super) unsafe fn application_icon() -> windows::core::Result<HICON> {
+        let image = icon_image(include_bytes!("../assets/app-dark.ico"), 32)?;
+        // SAFETY: The bundled ICO owns these bytes. The caller owns the returned icon.
+        unsafe { CreateIconFromResourceEx(image, true, 0x00030000, 32, 32, LR_DEFAULTCOLOR) }
+    }
 
     fn icon_asset(
         command: usize,
@@ -2299,6 +2919,16 @@ impl Drop for ControlFont {
 }
 
 struct Classes(HINSTANCE, Vec<PCWSTR>, Rc<RefCell<Option<String>>>);
+
+struct ApplicationIcon(HICON, Rc<RefCell<Option<String>>>);
+impl Drop for ApplicationIcon {
+    fn drop(&mut self) {
+        // SAFETY: The registered classes and their windows have been destroyed.
+        if let Err(error) = unsafe { DestroyIcon(self.0) } {
+            *self.1.borrow_mut() = Some(format!("native application icon cleanup failed: {error}"));
+        }
+    }
+}
 impl Drop for Classes {
     fn drop(&mut self) {
         // SAFETY: Class names are static. This guard drops after all windows of these classes.
@@ -2430,6 +3060,7 @@ struct StatusFootprint {
 
 struct State {
     frame: HWND,
+    repository: Option<std::path::PathBuf>,
     files: RefCell<Vec<TextFile>>,
     selected: Cell<usize>,
     selected_change: Cell<Option<usize>>,
@@ -2553,6 +3184,7 @@ struct SectionBounds {
     file: usize,
     owner: DocumentOwner,
     identity: (String, String),
+    // The first file owns the leading padding. Paint rows retain their actual bounds.
     top: f32,
     header_bottom: f32,
     start: usize,
@@ -2918,6 +3550,25 @@ impl State {
                             }
                             _ => palette.muted,
                         };
+                        if matches!(row.kind, RowPaintKind::Fold(_)) {
+                            brush.SetColor(&native_color(palette.border));
+                            for (top, bottom) in
+                                [(row.top, row.top + 1.0), (row.bottom - 1.0, row.bottom)]
+                            {
+                                target.FillRectangle(
+                                    &D2D_RECT_F {
+                                        left: diff_layout::OVERVIEW_GUTTER,
+                                        right: width,
+                                        top: top - offset,
+                                        bottom: bottom - offset,
+                                    },
+                                    &brush,
+                                );
+                            }
+                            if self.focused_fold.get().is_none() {
+                                foreground = palette.faint;
+                            }
+                        }
                     }
                     RowPaintKind::Notice => foreground = palette.muted,
                     RowPaintKind::Source {
@@ -4137,6 +4788,7 @@ impl State {
                 .into_iter()
                 .chain([
                     self.tree,
+                    self.pane,
                     self.toolbar,
                     self.source_combo,
                     self.action_input,
@@ -4164,22 +4816,7 @@ impl State {
             }
             let menu = GetMenu(self.frame);
             if !menu.is_invalid() {
-                SetMenuInfo(
-                    menu,
-                    &MENUINFO {
-                        cbSize: std::mem::size_of::<MENUINFO>() as u32,
-                        fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
-                        hbrBack: HBRUSH(
-                            GetStockObject(if theme == shell::Theme::Dark {
-                                BLACK_BRUSH
-                            } else {
-                                WHITE_BRUSH
-                            })
-                            .0,
-                        ),
-                        ..Default::default()
-                    },
-                )?;
+                self.chrome.menu_surface(menu, palette.surface)?;
                 DrawMenuBar(self.frame)?;
             }
             let dark = windows::core::BOOL(i32::from(theme == shell::Theme::Dark));
@@ -4330,6 +4967,63 @@ impl State {
                     Some(LPARAM(1)),
                 );
             }
+            let mut styled = Vec::new();
+            for (control, size, weight, face) in [
+                (self.toolbar, 11, 400, None),
+                (self.chrome.heading, 13, 600, None),
+                (self.chrome.header, 12, 600, None),
+                (self.chrome.count, 11, 400, Some("Consolas")),
+                (self.chrome.columns, 11, 400, None),
+                (self.action_label, 11, 400, None),
+                (self.chrome.source_caption, 11, 400, None),
+                (self.chrome.note, 11, 400, None),
+            ] {
+                if control.is_invalid() {
+                    continue;
+                }
+                let mut description = metrics.lfMessageFont;
+                description.lfHeight = -(((size * self.dpi_y.get() + 48) / 96) as i32);
+                description.lfWeight = weight;
+                if let Some(face) = face {
+                    description.lfFaceName.fill(0);
+                    for (to, from) in description.lfFaceName.iter_mut().zip(face.encode_utf16()) {
+                        *to = from;
+                    }
+                }
+                let font = windows::Win32::Graphics::Gdi::CreateFontIndirectW(&description);
+                if font.is_invalid() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                styled.push((control, ControlFont(font, cleanup.clone())));
+            }
+            for (control, font) in &styled {
+                SendMessageW(
+                    *control,
+                    WM_SETFONT,
+                    Some(WPARAM(font.0 .0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+            self.chrome
+                .style_fonts
+                .replace(styled.into_iter().map(|(_, font)| font).collect());
+            let mut description = metrics.lfMessageFont;
+            description.lfHeight = -(((10 * self.dpi_y.get() + 48) / 96) as i32);
+            description.lfFaceName.fill(0);
+            for (to, from) in description
+                .lfFaceName
+                .iter_mut()
+                .zip("Consolas".encode_utf16())
+            {
+                *to = from;
+            }
+            let font = windows::Win32::Graphics::Gdi::CreateFontIndirectW(&description);
+            if font.is_invalid() {
+                return Err(windows::core::Error::from_thread());
+            }
+            self.chrome
+                .metadata_font
+                .replace(Some(ControlFont(font, cleanup.clone())));
         }
         // No borrow survives native dispatch. Replacement is installed on both
         // controls before the previous owned font can be released.
@@ -4655,7 +5349,16 @@ impl State {
                     content_width
                 };
                 let offset = self.scroll_y.get() as f32 * dip_from_px;
-                let mut y = 0.0;
+                let mut y = diff_layout::DOCUMENT_PADDING;
+                let fold_format = self.write.CreateTextFormat(
+                    w!("Consolas"),
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    11.0,
+                    w!("en-US"),
+                )?;
                 let mut document = String::new();
                 let mut visible_range: Option<(usize, usize)> = None;
                 let mut measured_rows = Vec::new();
@@ -4775,7 +5478,7 @@ impl State {
                             file: file_index,
                             owner: key.owner.clone(),
                             identity: self.document_identity(file_index).ok_or_else(unavailable)?,
-                            top: y,
+                            top: if sections.is_empty() { 0.0 } else { y },
                             header_bottom,
                             start: measured_file.start,
                         });
@@ -4824,7 +5527,7 @@ impl State {
                             identity: self.document_identity(file_index).ok_or_else(|| {
                                 invalid_text("native measured file has no source identity")
                             })?,
-                            top: y,
+                            top: if sections.is_empty() { 0.0 } else { y },
                             header_bottom: y + header_height,
                             start,
                         });
@@ -4944,28 +5647,47 @@ impl State {
                     space_layout.GetMetrics(&mut space_metrics)?;
                     for row in self.visual_rows_for(file_index, file) {
                         if let VisualRow::Fold(range) = row {
-                            let label = diff_layout::fold_label(file, &range);
+                            let label = diff_layout::fold_label(&range);
                             let layout = self.create_text_layout(
                                 &label.encode_utf16().collect::<Vec<_>>(),
-                                &self.format,
-                                (content_width - diff_layout::TEXT_PADDING * 2.0).max(1.0),
+                                &fold_format,
+                                (content_width
+                                    - diff_layout::CONTEXT_TEXT_LEFT
+                                    - diff_layout::TEXT_PADDING)
+                                    .max(1.0),
                                 f32::MAX,
                             )?;
                             let mut metrics = DWRITE_TEXT_METRICS::default();
                             layout.GetMetrics(&mut metrics)?;
+                            let band_height = diff_layout::CONTEXT_HEIGHT.max(metrics.height);
+                            let action = label
+                                .find("Expand context")
+                                .expect("fold label includes its action");
+                            let action_range =
+                                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
+                                    startPosition: action as u32,
+                                    length: "Expand context".len() as u32,
+                                };
+                            layout.SetFontFamilyName(w!("Segoe UI"), action_range)?;
+                            layout.SetFontSize(10.0, action_range)?;
+                            let effect = target.CreateSolidColorBrush(
+                                &native_color(self.theme.get().palette().accent),
+                                None,
+                            )?;
+                            layout.SetDrawingEffect(&effect, action_range)?;
                             if !document.is_empty() {
                                 document.push('\n');
                             }
                             let start = document.len();
                             document.push_str(&label);
-                            if y < offset + height_dip && y + metrics.height > offset {
+                            if y < offset + height_dip && y + band_height > offset {
                                 visible_range =
                                     Some((visible_range.map_or(start, |r| r.0), document.len()));
                             }
                             paint_rows.push(RowPaint {
                                 run: layouts.len(),
                                 top: y,
-                                bottom: y + metrics.height,
+                                bottom: y + band_height,
                                 kind: RowPaintKind::Fold(fold_bounds.len()),
                             });
                             layouts.push(LayoutRun {
@@ -4978,8 +5700,8 @@ impl State {
                                 start,
                                 body: 0,
                                 side: true,
-                                x: diff_layout::TEXT_PADDING,
-                                y,
+                                x: diff_layout::OVERVIEW_GUTTER + diff_layout::CONTEXT_TEXT_LEFT,
+                                y: y + (band_height - metrics.height) / 2.0,
                                 width: content_width,
                                 height: metrics.height,
                                 terminator: String::new(),
@@ -4989,9 +5711,9 @@ impl State {
                                 file: file_index,
                                 range,
                                 top: y,
-                                bottom: y + metrics.height,
+                                bottom: y + band_height,
                             });
-                            y += metrics.height;
+                            y += band_height;
                             continue;
                         }
                         let VisualRow::Source { old, new } = row else {
@@ -5649,11 +6371,17 @@ impl State {
                 )?;
                 shell::layout_toolbar(self.toolbar, &self.change_position(), toolbar_height)?;
             }
-            let status_inset = (12.0 * scale).round() as i32;
+            let status_inset = (10.0 * scale).round() as i32;
             let status_margin =
                 windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYEDGE, self.dpi_y.get());
             let status_text_height = self.status_height((rect.right - status_inset * 2).max(1))?;
-            let status_height = status_text_height + status_margin * 2;
+            let status_height = (status_text_height + status_margin * 2).max(
+                if self.action_draft.borrow().is_none() {
+                    (25.0 * scale).round() as i32
+                } else {
+                    0
+                },
+            );
             let action_height = {
                 let _ = ShowWindow(self.action_label, SW_SHOW);
                 MoveWindow(
@@ -5662,10 +6390,14 @@ impl State {
                     if self.action_draft.borrow().is_some() {
                         header_height + toolbar_height + status_margin
                     } else {
-                        (rect.bottom - status_height + status_margin).max(toolbar_height)
+                        (rect.bottom - status_height).max(toolbar_height)
                     },
                     (rect.right - status_inset * 2).max(0),
-                    status_text_height,
+                    if self.action_draft.borrow().is_none() {
+                        status_height
+                    } else {
+                        status_text_height
+                    },
                     true,
                 )?;
                 if self.action_draft.borrow().is_some() {
@@ -5765,14 +6497,53 @@ impl State {
             let content_top = header_height + toolbar_height + action_height;
             let heading_height = header_height;
             let sidebar_top = if action_height > 0 { content_top } else { 0 };
-            let source_height = if combo_width > 0 { toolbar_height } else { 0 };
-            if combo_width > 0 {
+            let source_height = (if has_sources { 36.0 } else { 26.0 } * scale).round() as i32;
+            let inset = (10.0 * scale).round() as i32;
+            let gap = (8.0 * scale).round() as i32;
+            let _ = ShowWindow(
+                self.chrome.source_caption,
+                if has_sources { SW_SHOW } else { SW_HIDE },
+            );
+            let caption_width = if has_sources {
+                let dc = windows::Win32::Graphics::Gdi::GetDC(Some(self.chrome.source_caption));
+                let font = windows::Win32::Graphics::Gdi::HFONT(
+                    SendMessageW(self.chrome.source_caption, WM_GETFONT, None, None).0 as *mut _,
+                );
+                let previous = windows::Win32::Graphics::Gdi::SelectObject(dc, font.into());
+                let mut measured = RECT::default();
+                windows::Win32::Graphics::Gdi::DrawTextW(
+                    dc,
+                    &mut "Change".encode_utf16().collect::<Vec<_>>(),
+                    &mut measured,
+                    windows::Win32::Graphics::Gdi::DT_CALCRECT
+                        | windows::Win32::Graphics::Gdi::DT_SINGLELINE,
+                );
+                windows::Win32::Graphics::Gdi::SelectObject(dc, previous);
+                windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.chrome.source_caption), dc);
+                measured.right
+            } else {
+                0
+            };
+            MoveWindow(
+                self.chrome.source_caption,
+                inset,
+                sidebar_top + heading_height + gap,
+                caption_width,
+                source_height - gap,
+                true,
+            )?;
+            let picker_inset = inset + if has_sources { caption_width + gap } else { 0 };
+            if !self.source_combo.is_invalid() {
+                let _ = ShowWindow(
+                    self.source_combo,
+                    if has_sources { SW_SHOW } else { SW_HIDE },
+                );
                 MoveWindow(
                     self.source_combo,
-                    10,
-                    sidebar_top + heading_height,
-                    (tree_width - 20).max(0),
-                    toolbar_height,
+                    picker_inset,
+                    sidebar_top + heading_height + gap,
+                    (tree_width - picker_inset - inset).max(0),
+                    (rect.bottom - heading_height).max(toolbar_height),
                     true,
                 )?;
             }
@@ -5781,39 +6552,40 @@ impl State {
                 if has_sources { SW_HIDE } else { SW_SHOW },
             );
             MoveWindow(
-                self.chrome.heading,
-                12,
-                sidebar_top + 8,
-                (tree_width - 24).max(0),
-                heading_height - 8,
+                self.chrome.source,
+                inset,
+                sidebar_top + heading_height + gap,
+                (tree_width - inset * 2).max(0),
+                source_height - gap,
                 true,
             )?;
+            self.layout_sidebar_heading(tree_width, sidebar_top, heading_height)?;
             MoveWindow(
                 self.chrome.search,
-                10,
-                sidebar_top + heading_height + source_height + 8,
-                (tree_width - 20).max(0),
-                toolbar_height - 6,
-                true,
-            )?;
-            MoveWindow(
-                self.chrome.count,
-                12,
-                sidebar_top + heading_height + source_height + toolbar_height + 8,
-                (tree_width - 24).max(0),
-                toolbar_height - 8,
+                inset + (30.0 * scale).round() as i32,
+                sidebar_top + heading_height + source_height + gap + scale.round() as i32,
+                (tree_width - inset * 2 - (37.0 * scale).round() as i32).max(0),
+                (26.0 * scale).round() as i32,
                 true,
             )?;
             MoveWindow(
                 self.chrome.header,
-                tree_width + separator + 8,
-                content_top + 6,
-                (rect.right - tree_width - separator - 16).max(0),
+                tree_width + separator,
+                0,
+                (rect.right - tree_width - separator).max(0),
                 header_height,
                 true,
             )?;
-            let tree_top = sidebar_top + heading_height + source_height + toolbar_height * 2;
-            let pane_top = content_top + header_height + 10;
+            let tree_top = sidebar_top + heading_height + source_height + toolbar_height + gap;
+            let pane_top = content_top + columns_height;
+            MoveWindow(
+                self.chrome.columns,
+                tree_width + separator,
+                content_top,
+                (rect.right - tree_width - separator).max(0),
+                columns_height,
+                true,
+            )?;
             let review_height = if self.review.open.get() {
                 (rect.bottom - content_top).max(0) / 2
             } else {
@@ -5857,12 +6629,23 @@ impl State {
                     true,
                 )?;
             }
+            // Reference tree-note is 11px/1.4 plus 8px vertical padding and a 1px border.
+            let note_height = ((11.0 * 1.4 + 8.0 * 2.0 + 1.0) * scale).ceil() as i32;
+            let note_top = (rect.bottom - review_height - note_height).max(tree_top);
+            MoveWindow(
+                self.chrome.note,
+                0,
+                note_top,
+                tree_width,
+                (rect.bottom - review_height - note_top).max(0),
+                true,
+            )?;
             MoveWindow(
                 self.tree,
                 0,
                 tree_top,
                 tree_width,
-                (rect.bottom - tree_top - review_height).max(0),
+                (note_top - tree_top).max(0),
                 true,
             )?;
             MoveWindow(
@@ -6062,7 +6845,7 @@ impl State {
             }
             for row in self.visual_rows_for(index, file) {
                 if let VisualRow::Fold(range) = row {
-                    labels.push(diff_layout::fold_label(file, &range));
+                    labels.push(diff_layout::fold_label(&range));
                     continue;
                 }
                 let VisualRow::Source { old, new } = row else {
@@ -6249,7 +7032,9 @@ impl State {
             if let Some(file_index) = file_index {
                 if let Some(navigation) = paint.navigation.get(file_index) {
                     let selected_change = if file_index == self.selected.get() {
-                        self.selected_change.get()
+                        self.selected_change
+                            .get()
+                            .filter(|_| file_index == self.selected.get())
                     } else {
                         None
                     };
@@ -6776,7 +7561,25 @@ impl State {
             TVE_EXPAND, TVGN_CARET, TVI_LAST, TVI_ROOT, TVM_EXPAND, TVM_SELECTITEM,
         };
         let query = self.action_edit_text(self.chrome.search)?;
-        let rows = shell::tree_rows(&self.files.borrow(), &self.live_identities.borrow(), &query);
+        let mut rows =
+            shell::tree_rows(&self.files.borrow(), &self.live_identities.borrow(), &query);
+        if let Some(repository) = self.repository.as_ref().filter(|_| !rows.is_empty()) {
+            for row in &mut rows {
+                row.parent = Some(row.parent.map_or(0, |parent| parent + 1));
+            }
+            rows.insert(
+                0,
+                shell::TreeRow {
+                    label: repository
+                        .file_name()
+                        .unwrap_or(repository.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    parent: None,
+                    file: None,
+                },
+            );
+        }
         let was_applying = self.applying_adopt.replace(true);
         let result = (|| {
             if *self.tree_rows.borrow() == rows {
@@ -6819,14 +7622,45 @@ impl State {
             let mut handles = Vec::new();
             for row in &rows {
                 let mut text: Vec<u16> = row.label.encode_utf16().chain([0]).collect();
+                let root = self.repository.is_some() && row.parent.is_none();
+                let group = if self.repository.is_some() {
+                    row.parent == Some(0)
+                } else {
+                    row.parent.is_none()
+                };
+                let image = if row.file.is_some() {
+                    0
+                } else if group
+                    && self
+                        .live_identities
+                        .borrow()
+                        .iter()
+                        .any(|(_, cl)| cl == &row.label)
+                {
+                    2
+                } else {
+                    1
+                };
                 let insertion = TVINSERTSTRUCTW {
                     hParent: row.parent.map_or(TVI_ROOT, |index| handles[index]),
                     hInsertAfter: TVI_LAST,
                     Anonymous: TVINSERTSTRUCTW_0 {
                         item: TVITEMW {
-                            mask: TVIF_TEXT | TVIF_PARAM,
+                            mask: TVIF_TEXT
+                                | TVIF_PARAM
+                                | windows::Win32::UI::Controls::TVIF_IMAGE
+                                | windows::Win32::UI::Controls::TVIF_SELECTEDIMAGE
+                                | windows::Win32::UI::Controls::TVIF_STATE,
                             pszText: windows::core::PWSTR(text.as_mut_ptr()),
                             lParam: LPARAM(row.file.map_or(-1, |index| index as isize)),
+                            iImage: image,
+                            iSelectedImage: image,
+                            state: if root {
+                                windows::Win32::UI::Controls::TVIS_BOLD
+                            } else {
+                                Default::default()
+                            },
+                            stateMask: windows::Win32::UI::Controls::TVIS_BOLD,
                             ..Default::default()
                         },
                     },
@@ -6882,14 +7716,82 @@ impl State {
     }
 
     fn sync_file_count(&self) -> windows::core::Result<()> {
-        let items = self.tree_items.borrow();
-        let count = items.iter().filter(|item| item.0 != 0).count();
-        let label: Vec<u16> = format!("{count} / {} files", items.len())
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        let label = {
+            let items = self.tree_items.borrow();
+            let count = items.iter().filter(|item| item.0 != 0).count();
+            if count == items.len() {
+                format!("{count} file{}", if count == 1 { "" } else { "s" })
+            } else {
+                format!("{count} / {} files", items.len())
+            }
+        };
+        let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
         // SAFETY: The owned count STATIC copies this live NUL-terminated label synchronously.
-        unsafe { SetWindowTextW(self.chrome.count, PCWSTR(label.as_ptr())) }
+        unsafe {
+            SetWindowTextW(self.chrome.count, PCWSTR(label.as_ptr()))?;
+            let mut tree = RECT::default();
+            let mut heading = RECT::default();
+            GetWindowRect(self.tree, &mut tree)?;
+            GetWindowRect(self.chrome.heading, &mut heading)?;
+            let mut origin = windows::Win32::Foundation::POINT {
+                x: heading.left,
+                y: heading.top,
+            };
+            windows::Win32::Graphics::Gdi::ScreenToClient(self.frame, &mut origin).ok()?;
+            if heading.bottom > heading.top {
+                self.layout_sidebar_heading(
+                    tree.right - tree.left,
+                    origin.y,
+                    heading.bottom - heading.top,
+                )?;
+            }
+            Ok(())
+        }
+    }
+
+    fn layout_sidebar_heading(
+        &self,
+        width: i32,
+        top: i32,
+        height: i32,
+    ) -> windows::core::Result<()> {
+        use windows::Win32::Graphics::Gdi::*;
+        let text: Vec<_> = self
+            .action_edit_text(self.chrome.count)?
+            .encode_utf16()
+            .collect();
+        // SAFETY: This STA owns the controls and restores their DC before releasing it.
+        unsafe {
+            let dc = GetDC(Some(self.chrome.count));
+            if dc.is_invalid() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let font = HFONT(SendMessageW(self.chrome.count, WM_GETFONT, None, None).0 as *mut _);
+            let previous = SelectObject(dc, font.into());
+            let mut size = windows::Win32::Foundation::SIZE::default();
+            let measured = GetTextExtentPoint32W(dc, &text, &mut size).ok();
+            SelectObject(dc, previous);
+            ReleaseDC(Some(self.chrome.count), dc);
+            measured?;
+            let inset = ((24 * self.dpi_x.get() + 48) / 96) as i32;
+            let count_width = (size.cx + inset).min(width).max(0);
+            MoveWindow(
+                self.chrome.heading,
+                0,
+                top,
+                (width - count_width).max(0),
+                height,
+                true,
+            )?;
+            MoveWindow(
+                self.chrome.count,
+                (width - count_width).max(0),
+                top,
+                count_width,
+                height,
+                true,
+            )
+        }
     }
 
     fn file_header<R>(&self, present: impl FnOnce(&FileHeaderPresentation<'_>) -> R) -> R {
@@ -8207,7 +9109,59 @@ impl State {
         unsafe { shell::status_message_height(self.action_label, width, text) }
     }
 
+    fn footer_presentation(&self) -> windows::core::Result<shell::FooterPresentation> {
+        let source = self.action_edit_text(self.chrome.source)?;
+        let file_index = self
+            .file_header(|header| header.current())
+            .unwrap_or(self.selected.get());
+        let files = self.files.borrow();
+        let line = files.get(file_index).and_then(|file| {
+            self.selected_change
+                .get()
+                .or_else(|| {
+                    file.rows
+                        .iter()
+                        .position(|row| row.kind != RowKind::Context)
+                })
+                .and_then(|index| file.rows.get(index))
+                .and_then(|row| row.new.or(row.old))
+                .map(|line| line.number)
+        });
+        Ok(shell::FooterPresentation {
+            left: [
+                format!(
+                    "{} file{}",
+                    files.len(),
+                    if files.len() == 1 { "" } else { "s" }
+                ),
+                source,
+                files
+                    .get(file_index)
+                    .map_or_else(String::new, |file| file.path.clone()),
+            ],
+            right: [
+                "F7 / Shift+F7 Change".to_owned(),
+                format!(
+                    "Ln {}",
+                    line.map_or_else(|| "-".to_owned(), |line| line.to_string())
+                ),
+                "UTF-8".to_owned(),
+                "F8 Details".to_owned(),
+            ],
+        })
+    }
+
     fn publish_shell_status(&self) -> windows::core::Result<()> {
+        if !self.chrome.note.is_invalid() {
+            let source = self.action_edit_text(self.chrome.source)?;
+            if self.action_edit_text(self.chrome.note)? != source {
+                let text: Vec<u16> = source.encode_utf16().chain([0]).collect();
+                // SAFETY: This STA owns the note and SetWindowTextW copies its caption.
+                unsafe {
+                    SetWindowTextW(self.chrome.note, PCWSTR(text.as_ptr()))?;
+                }
+            }
+        }
         if self.action_label == HWND::default() {
             return Ok(());
         }
@@ -8299,12 +9253,19 @@ impl State {
         } else {
             text
         };
+        let text = if self.action_draft.borrow().is_none() {
+            format!("{text}\n{}", self.footer_presentation()?.accessible_text())
+        } else {
+            text
+        };
         if self.action_edit_text(self.action_label)? == text {
             return Ok(());
         }
         let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
         // SAFETY: This STA owns the STATIC control. SetWindowTextW copies the live string.
-        let _ = unsafe { SetWindowTextW(self.action_label, PCWSTR(wide.as_ptr())) };
+        unsafe {
+            SetWindowTextW(self.action_label, PCWSTR(wide.as_ptr()))?;
+        }
         Ok(())
     }
 
@@ -9663,6 +10624,20 @@ unsafe extern "system" fn procedure(
                     return LRESULT(1);
                 }
             }
+            if !pointer.is_null()
+                && hwnd == (*pointer).frame
+                && matches!(message, WM_NCPAINT | WM_NCACTIVATE)
+            {
+                let result = DefWindowProcW(hwnd, message, wparam, lparam);
+                if !GetMenu(hwnd).is_invalid() {
+                    if let Err(error) = shell::draw_menu_border(hwnd, theme.palette()) {
+                        *(*pointer).error.borrow_mut() =
+                            Some(format!("native menu border paint failed: {error}"));
+                        PostQuitMessage(1);
+                    }
+                }
+                return result;
+            }
             if message == WM_NCDESTROY {
                 if !pointer.is_null() && hwnd == (*pointer).pane {
                     if let Err(error) = (*pointer).retire_visible() {
@@ -9714,18 +10689,101 @@ unsafe extern "system" fn procedure(
                     if GetClientRect(hwnd, &mut rect).is_ok() {
                         let dc = HDC(wparam.0 as *mut c_void);
                         let palette = state.theme.get().palette();
-                        shell::fill(dc, &rect, palette.background);
+                        shell::fill(dc, &rect, palette.surface);
+                        let mut search = RECT::default();
+                        if GetWindowRect(state.chrome.search, &mut search).is_ok() {
+                            let mut origin = windows::Win32::Foundation::POINT {
+                                x: search.left,
+                                y: search.top,
+                            };
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
+                                state.frame,
+                                &mut origin,
+                            );
+                            let scale = state.dpi_x.get() as f32 / 96.0;
+                            let filter = RECT {
+                                left: origin.x - (30.0 * scale).round() as i32,
+                                right: origin.x + search.right - search.left
+                                    + (7.0 * scale).round() as i32,
+                                top: origin.y - scale.round() as i32,
+                                bottom: origin.y + search.bottom - search.top
+                                    + scale.round() as i32,
+                            };
+                            let brush = windows::Win32::Graphics::Gdi::SelectObject(
+                                dc,
+                                windows::Win32::Graphics::Gdi::GetStockObject(
+                                    windows::Win32::Graphics::Gdi::DC_BRUSH,
+                                ),
+                            );
+                            let pen = windows::Win32::Graphics::Gdi::SelectObject(
+                                dc,
+                                windows::Win32::Graphics::Gdi::GetStockObject(
+                                    windows::Win32::Graphics::Gdi::DC_PEN,
+                                ),
+                            );
+                            windows::Win32::Graphics::Gdi::SetDCBrushColor(dc, palette.background);
+                            windows::Win32::Graphics::Gdi::SetDCPenColor(dc, palette.border);
+                            let radius = (6.0 * scale).round() as i32;
+                            let _ = windows::Win32::Graphics::Gdi::RoundRect(
+                                dc,
+                                filter.left,
+                                filter.top,
+                                filter.right,
+                                filter.bottom,
+                                radius,
+                                radius,
+                            );
+                            windows::Win32::Graphics::Gdi::SelectObject(dc, brush);
+                            windows::Win32::Graphics::Gdi::SelectObject(dc, pen);
+                            let glyph = RECT {
+                                left: filter.left + (7.0 * scale).round() as i32,
+                                right: filter.left + (23.0 * scale).round() as i32,
+                                top: filter.top,
+                                bottom: filter.bottom,
+                            };
+                            shell::draw_icon(
+                                dc,
+                                &glyph,
+                                shell::SEARCH_ICON,
+                                palette.muted,
+                                state.theme.get(),
+                                state.dpi_y.get(),
+                            );
+                        }
                         let mut sidebar = RECT::default();
                         let mut bar = RECT::default();
-                        if GetClientRect(state.tree, &mut sidebar).is_ok()
-                            && GetClientRect(state.toolbar, &mut bar).is_ok()
+                        if GetWindowRect(state.tree, &mut sidebar).is_ok()
+                            && GetWindowRect(state.toolbar, &mut bar).is_ok()
                         {
+                            let mut bottom = windows::Win32::Foundation::POINT {
+                                x: bar.left,
+                                y: bar.bottom,
+                            };
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
+                                state.frame,
+                                &mut bottom,
+                            );
+                            let edge = sidebar.right - sidebar.left;
+                            let separator = (5.0 * state.dpi_x.get() as f32 / 96.0).round() as i32;
                             shell::fill(
                                 dc,
                                 &RECT {
-                                    left: sidebar.right,
+                                    left: edge,
+                                    right: edge + separator,
+                                    ..rect
+                                },
+                                if state.theme.get() == shell::Theme::Dark {
+                                    shell::rgb(17, 19, 21)
+                                } else {
+                                    shell::rgb(232, 235, 238)
+                                },
+                            );
+                            shell::fill(
+                                dc,
+                                &RECT {
+                                    left: edge,
                                     top: 0,
-                                    right: sidebar.right + 1,
+                                    right: edge + 1,
                                     bottom: rect.bottom,
                                 },
                                 palette.border,
@@ -9733,13 +10791,44 @@ unsafe extern "system" fn procedure(
                             shell::fill(
                                 dc,
                                 &RECT {
-                                    left: sidebar.right + 1,
-                                    top: bar.bottom - 1,
+                                    left: edge + separator - 1,
+                                    top: bottom.y - 1,
                                     right: rect.right,
                                     bottom: bottom.y,
                                 },
                                 palette.border,
                             );
+                            shell::fill(
+                                dc,
+                                &RECT {
+                                    left: edge + separator - 1,
+                                    right: edge + separator,
+                                    ..rect
+                                },
+                                palette.border,
+                            );
+                            let mut status = RECT::default();
+                            if GetWindowRect(state.action_label, &mut status).is_ok()
+                                && state.action_draft.borrow().is_none()
+                            {
+                                let mut point = windows::Win32::Foundation::POINT {
+                                    x: status.left,
+                                    y: status.top,
+                                };
+                                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
+                                    state.frame,
+                                    &mut point,
+                                );
+                                shell::fill(
+                                    dc,
+                                    &RECT {
+                                        top: point.y,
+                                        bottom: point.y + 1,
+                                        ..rect
+                                    },
+                                    palette.border,
+                                );
+                            }
                         }
                         return LRESULT(1);
                     }
@@ -9748,14 +10837,59 @@ unsafe extern "system" fn procedure(
                     message,
                     WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN
                 ) {
-                    return LRESULT(shell::control_color(
-                        windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut c_void),
-                        HWND(lparam.0 as *mut c_void) == state.source_combo,
+                    let dc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut c_void);
+                    let brush = shell::control_color(
+                        dc,
+                        message != WM_CTLCOLOREDIT,
                         state.theme.get().palette(),
-                    ));
+                    );
+                    if [state.chrome.source, state.chrome.source_caption]
+                        .contains(&HWND(lparam.0 as *mut _))
+                    {
+                        windows::Win32::Graphics::Gdi::SetTextColor(
+                            dc,
+                            state.theme.get().palette().muted,
+                        );
+                    }
+                    return LRESULT(brush);
                 }
                 if message == WM_DRAWITEM {
                     let item = &*(lparam.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT);
+                    if item.hwndItem == state.chrome.note {
+                        use windows::Win32::Graphics::Gdi::*;
+                        let palette = state.theme.get().palette();
+                        shell::fill(item.hDC, &item.rcItem, palette.surface);
+                        shell::fill(
+                            item.hDC,
+                            &RECT {
+                                bottom: item.rcItem.top + 1,
+                                ..item.rcItem
+                            },
+                            palette.border,
+                        );
+                        if let Ok(text) = state.action_edit_text(item.hwndItem) {
+                            let font = HFONT(
+                                SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _,
+                            );
+                            let previous = SelectObject(item.hDC, font.into());
+                            SetBkMode(item.hDC, TRANSPARENT);
+                            SetTextColor(item.hDC, palette.muted);
+                            let inset = ((12 * state.dpi_x.get() + 48) / 96) as i32;
+                            let mut bounds = RECT {
+                                left: inset,
+                                right: item.rcItem.right - inset,
+                                ..item.rcItem
+                            };
+                            DrawTextW(
+                                item.hDC,
+                                &mut text.encode_utf16().collect::<Vec<_>>(),
+                                &mut bounds,
+                                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                            );
+                            SelectObject(item.hDC, previous);
+                        }
+                        return LRESULT(1);
+                    }
                     if item.hwndItem == state.action_label {
                         match state.action_edit_text(state.action_label) {
                             Ok(text) => {
@@ -9763,7 +10897,26 @@ unsafe extern "system" fn procedure(
                                     SendMessageW(state.action_label, WM_GETFONT, None, None).0
                                         as *mut _,
                                 );
-                                shell::draw_status(item, &text, font, state.theme.get().palette());
+                                let footer = if state.action_draft.borrow().is_none() {
+                                    match state.footer_presentation() {
+                                        Ok(footer) => Some(footer),
+                                        Err(error) => {
+                                            *state.error.borrow_mut() =
+                                                Some(format!("native footer paint: {error}"));
+                                            PostQuitMessage(1);
+                                            return LRESULT(1);
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                shell::draw_status(
+                                    item,
+                                    &text,
+                                    font,
+                                    state.theme.get().palette(),
+                                    footer.as_ref(),
+                                );
                             }
                             Err(error) => {
                                 *state.error.borrow_mut() =
@@ -9777,7 +10930,63 @@ unsafe extern "system" fn procedure(
                         let font = state.control_font.borrow().as_ref().map(|font| font.0);
                         if let Some(font) = font {
                             let title = state.painted_file_title();
-                            shell::draw_header(item, &title, font, state.theme.get().palette());
+                            let totals = state.file_header(|header| {
+                                header
+                                    .current()
+                                    .and_then(|index| header.files.get(index))
+                                    .map_or((0, 0), |file| {
+                                        file.rows.iter().fold((0, 0), |(added, removed), row| {
+                                            (
+                                                added + usize::from(row.kind == RowKind::Insert),
+                                                removed + usize::from(row.kind == RowKind::Delete),
+                                            )
+                                        })
+                                    })
+                            });
+                            let counts_font = windows::Win32::Graphics::Gdi::HFONT(
+                                SendMessageW(state.chrome.count, WM_GETFONT, None, None).0
+                                    as *mut _,
+                            );
+                            shell::draw_header(
+                                item,
+                                &title,
+                                font,
+                                counts_font,
+                                state.theme.get(),
+                                totals,
+                            );
+                            return LRESULT(1);
+                        }
+                    }
+                    if [
+                        state.chrome.heading,
+                        state.chrome.count,
+                        state.chrome.columns,
+                    ]
+                    .contains(&item.hwndItem)
+                    {
+                        if let Some(font) = state.control_font.borrow().as_ref().map(|font| font.0)
+                        {
+                            let styled = windows::Win32::Graphics::Gdi::HFONT(
+                                SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _,
+                            );
+                            let font = if styled.is_invalid() { font } else { styled };
+                            if item.hwndItem == state.chrome.columns {
+                                shell::draw_columns(
+                                    item,
+                                    font,
+                                    state
+                                        .chrome
+                                        .metadata_font
+                                        .borrow()
+                                        .as_ref()
+                                        .map_or(font, |font| font.0),
+                                    state.theme.get(),
+                                    state.split.get(),
+                                );
+                            } else if let Ok(text) = state.action_edit_text(item.hwndItem) {
+                                shell::draw_pane_label(item, &text, font, state.theme.get());
+                            }
                             return LRESULT(1);
                         }
                     }
@@ -9805,9 +11014,19 @@ unsafe extern "system" fn procedure(
                             if draw.nmcd.dwDrawStage == CDDS_ITEMPREPAINT {
                                 let selected = draw.nmcd.uItemState.contains(CDIS_SELECTED);
                                 let palette = state.theme.get().palette();
-                                draw.clrText = if selected {
-                                    palette.accent
-                                } else if draw.nmcd.lItemlParam.0 < 0 {
+                                let root = state.repository.is_some()
+                                    && draw.nmcd.dwItemSpec as isize
+                                        == SendMessageW(
+                                            state.tree,
+                                            windows::Win32::UI::Controls::TVM_GETNEXTITEM,
+                                            Some(WPARAM(
+                                                windows::Win32::UI::Controls::TVGN_ROOT as usize,
+                                            )),
+                                            None,
+                                        )
+                                        .0;
+                                draw.clrText = if !selected && !root && draw.nmcd.lItemlParam.0 < 0
+                                {
                                     palette.muted
                                 } else {
                                     palette.foreground
@@ -9829,55 +11048,20 @@ unsafe extern "system" fn procedure(
                                     .get(draw.nmcd.lItemlParam.0 as usize)
                                     .cloned();
                                 if let Some(file) = file {
-                                    let (status, color) = if file.old.text().is_empty()
-                                        && !file.new.text().is_empty()
-                                    {
-                                        ("A", shell::rgb(63, 185, 80))
-                                    } else if file.new.text().is_empty()
-                                        && !file.old.text().is_empty()
-                                    {
-                                        ("D", shell::rgb(248, 81, 73))
-                                    } else {
-                                        ("M", shell::rgb(210, 153, 34))
-                                    };
-                                    let mut rect = draw.nmcd.rc;
-                                    let mut client = RECT::default();
-                                    if let Err(error) = GetClientRect(state.tree, &mut client) {
+                                    let status_font = HFONT(
+                                        SendMessageW(state.chrome.count, WM_GETFONT, None, None).0
+                                            as *mut _,
+                                    );
+                                    if let Err(error) = shell::draw_tree_file(
+                                        draw,
+                                        &file,
+                                        status_font,
+                                        state.theme.get(),
+                                    ) {
                                         *state.error.borrow_mut() = Some(error.to_string());
                                         PostQuitMessage(1);
                                         return LRESULT(0);
                                     }
-                                    if draw.nmcd.uItemState.contains(CDIS_SELECTED) {
-                                        let brush = SelectObject(
-                                            draw.nmcd.hdc,
-                                            GetStockObject(HOLLOW_BRUSH),
-                                        );
-                                        let pen =
-                                            SelectObject(draw.nmcd.hdc, GetStockObject(DC_PEN));
-                                        SetDCPenColor(
-                                            draw.nmcd.hdc,
-                                            state.theme.get().palette().accent,
-                                        );
-                                        let _ = Rectangle(
-                                            draw.nmcd.hdc,
-                                            0,
-                                            rect.top,
-                                            client.right,
-                                            rect.bottom,
-                                        );
-                                        SelectObject(draw.nmcd.hdc, brush);
-                                        SelectObject(draw.nmcd.hdc, pen);
-                                    }
-                                    rect.right = client.right - 8;
-                                    SetBkMode(draw.nmcd.hdc, TRANSPARENT);
-                                    SetTextColor(draw.nmcd.hdc, color);
-                                    let mut wide: Vec<u16> = status.encode_utf16().collect();
-                                    DrawTextW(
-                                        draw.nmcd.hdc,
-                                        &mut wide,
-                                        &mut rect,
-                                        DT_RIGHT | DT_SINGLELINE | DT_VCENTER,
-                                    );
                                 }
                                 return LRESULT(CDRF_DODEFAULT as isize);
                             }
@@ -10017,6 +11201,16 @@ unsafe extern "system" fn procedure(
                             _ => return DefWindowProcW(hwnd, message, wparam, lparam),
                         };
                         state.scroll_command(command.0 as u16)
+                    }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::HELP => {
+                        let result = MessageBoxW(Some(state.frame),
+                            w!("Ctrl+P  Find file\nCtrl+C  Copy source\nCtrl+A  Select all source\nCtrl+\\  Unified / Split\nF7 / Shift+F7  Next / previous change\nAlt+Down / Alt+Up  Next / previous file\nAlt+Right / Alt+Left  Next / previous history source\nF5  Refresh\nF8  Status details\nCtrl+Shift+L  Light / dark theme\nEnter  Expand focused context\nEsc  Cancel"),
+                            w!("sd vdiff - Keyboard shortcuts"), MB_OK | MB_ICONINFORMATION);
+                        if result.0 == 0 {
+                            Err(windows::core::Error::from_thread())
+                        } else {
+                            Ok(())
+                        }
                     }
                     WM_COMMAND
                         if wparam.0 & 0xffff == STATUS_DETAILS_COMMAND
@@ -10348,7 +11542,11 @@ pub fn run_captured(
     }
     run_configured(
         "sd vdiff — captured review",
-        shell::FileInventory { files, identities },
+        shell::FileInventory {
+            files,
+            identities,
+            repository: None,
+        },
         on_ready,
         diagnostic,
         None,
@@ -10417,6 +11615,37 @@ pub fn run_live_sources(
     )
 }
 
+/// Run a live view with the provider's verified repository path.
+pub fn run_live_sources_with_repository(
+    files: Vec<TextFile>,
+    generation: u64,
+    on_ready: impl FnOnce() -> Result<(), String>,
+    diagnostic: impl Fn(&str) -> Result<(), String> + 'static,
+    live: SourceRuntime,
+    worker: Option<&JoinHandle<Result<(), String>>>,
+    repository: Option<std::path::PathBuf>,
+) -> Result<(), String> {
+    if generation == 0 {
+        return Err("live viewer requires a generation-bound snapshot".to_owned());
+    }
+    let title = repository.as_ref().map_or_else(
+        || "sd vdiff".to_owned(),
+        |path| format!("sd vdiff  |  {}", path.display()),
+    );
+    run_configured(
+        &title,
+        shell::FileInventory {
+            files,
+            identities: Vec::new(),
+            repository,
+        },
+        on_ready,
+        diagnostic,
+        Some(LiveBridge::Sources(live)),
+        worker,
+    )
+}
+
 pub fn run_live_sources_supervised(
     files: Vec<TextFile>,
     generation: u64,
@@ -10479,6 +11708,7 @@ fn run_inner(
         let shell::FileInventory {
             files,
             identities: captured_identities,
+            repository,
         } = inventory;
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Apartment;
@@ -10488,10 +11718,12 @@ fn run_inner(
         })
         .ok()?;
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let application_icon = ApplicationIcon(shell::application_icon()?, cleanup.clone());
         let mut classes = Classes(instance, Vec::new(), cleanup.clone());
         for name in [w!("SodaNativeReview"), w!("SodaNativeDiffPane")] {
             if RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(procedure),
+                hIcon: application_icon.0,
                 hInstance: instance,
                 lpszClassName: name,
                 ..Default::default()
@@ -10549,8 +11781,8 @@ fn run_inner(
                 | WS_VISIBLE
                 | WINDOW_STYLE(
                     (windows::Win32::UI::Controls::CCS_NORESIZE
-                        | windows::Win32::UI::Controls::CCS_NOPARENTALIGN)
-                        as u32
+                        | windows::Win32::UI::Controls::CCS_NOPARENTALIGN
+                        | windows::Win32::UI::Controls::CCS_NODIVIDER) as u32
                         | windows::Win32::UI::Controls::TBSTYLE_FLAT
                         | windows::Win32::UI::Controls::TBSTYLE_TOOLTIPS
                         | windows::Win32::UI::Controls::TBSTYLE_LIST,
@@ -10885,6 +12117,7 @@ fn run_inner(
         let (body_reply, body_results) = mpsc::channel();
         let state = Box::new(State {
             frame: frame.0,
+            repository,
             files: RefCell::new(files),
             selected: Cell::new(0),
             selected_change: Cell::new(None),
@@ -11631,11 +12864,15 @@ mod tests {
                 .action_status_message
                 .replace(Some(message.into()));
             fixture.state.publish_shell_status().unwrap();
+            let caption = fixture
+                .state
+                .action_edit_text(fixture.state.action_label)
+                .unwrap();
+            let (original, _) = caption
+                .rsplit_once('\n')
+                .expect("status includes footer metadata");
             assert_eq!(
-                fixture
-                    .state
-                    .action_edit_text(fixture.state.action_label)
-                    .unwrap(),
+                original,
                 format!("Source error: source read failure\n{message}"),
                 "source errors must not hide action results, refusals or prompts",
             );
@@ -11749,6 +12986,7 @@ mod tests {
             let (body_reply, body_results) = mpsc::channel();
             let state = Box::new(State {
                 frame: frame.0,
+                repository: None,
                 files: RefCell::new(vec![file.clone(), file]),
                 selected: Cell::new(1),
                 selected_change: Cell::new(None),
@@ -12001,7 +13239,7 @@ mod tests {
         let cache = state.status_footprint.borrow();
         let cache = cache.as_ref().unwrap();
         assert_eq!(
-            cache.height, before_body_change.0,
+            cache.height, before_body_change.1,
             "body versions cannot change the measured status row"
         );
         assert_eq!(state.render_work.get().status_layouts, before_body_work);
@@ -12520,8 +13758,9 @@ mod tests {
             geometry.0, geometry.2, geometry.3
         );
         assert_eq!(
-            geometry.0, row,
-            "C56 reserves one actual native font row, not the longest notice"
+            geometry.0,
+            (((25 * state.dpi_y.get() + 48) / 96) as i32).max(row),
+            "the reference band fits one native font row, not the longest notice"
         );
         Ok(())
     }
@@ -12590,7 +13829,9 @@ mod tests {
         state.publish_command_state()?;
         state.resize(state.frame)?;
         let expected = "Source error: provider refused β.txt\nAction refused: source changed.\nFiles: 2/2 ready, 0 loading, 0 failed. File actions await source confirmation.";
-        assert_eq!(state.action_edit_text(state.action_label)?, expected);
+        let caption = state.action_edit_text(state.action_label)?;
+        assert_eq!(caption.rsplit_once('\n').unwrap().0, expected);
+        let expected = caption.as_str();
         let geometry = status_closure_geometry(state)?;
         STATUS_DETAILS_CAPTURE.with(|capture| capture.replace(Some((state.frame, Vec::new()))));
         let hook = unsafe {
@@ -12690,26 +13931,6 @@ mod tests {
                     .0,
                     0
                 );
-            }
-            for control in [
-                &mut state.chrome.heading,
-                &mut state.chrome.count,
-                &mut state.chrome.header,
-            ] {
-                *control = CreateWindowExW(
-                    WINDOW_EX_STYLE::default(),
-                    w!("STATIC"),
-                    None,
-                    WS_CHILD,
-                    0,
-                    0,
-                    1,
-                    1,
-                    Some(state.frame),
-                    None,
-                    None,
-                    None,
-                )?;
             }
             let mut client = RECT::default();
             let mut outer = RECT::default();
@@ -12952,7 +14173,8 @@ mod tests {
             let geometry = status_closure_geometry(state)?;
             println!("status-closure-visible width={width} dpi={dpi} geometry={geometry:?} text={text:?}");
             assert_eq!(
-                geometry.0, geometry.1,
+                geometry.0,
+                (((25 * dpi + 48) / 96) as i32).max(geometry.1),
                 "counts, pending and filtered-owner text fit native paint geometry"
             );
             assert!(geometry.2 > 0 && geometry.3 > 0);
@@ -12969,7 +14191,10 @@ mod tests {
         assert!(snapshot.text.contains("Full source text is unavailable."));
         drop(snapshot);
         let geometry = status_closure_geometry(state)?;
-        assert_eq!(geometry.0, geometry.1);
+        assert_eq!(
+            geometry.0,
+            (((25 * state.dpi_y.get() + 48) / 96) as i32).max(geometry.1)
+        );
         assert!(
             geometry.2 > 0 && geometry.3 > 0,
             "Single keeps raw fallback in its body, not status"
@@ -13019,7 +14244,8 @@ mod tests {
                 client.bottom, paint.bottom, metrics.tmHeight
             );
             assert_eq!(
-                client.bottom, paint.bottom,
+                client.bottom,
+                (((25 * state.dpi_y.get() + 48) / 96) as i32).max(paint.bottom),
                 "independent native paint measurement fits the real STATIC client"
             );
             let memory = CreateCompatibleDC(Some(dc));
@@ -13126,6 +14352,31 @@ mod tests {
                 None,
                 None,
             )?;
+            for control in [
+                &mut state.chrome.heading,
+                &mut state.chrome.count,
+                &mut state.chrome.header,
+                &mut state.chrome.source,
+                &mut state.chrome.columns,
+                &mut state.chrome.source_caption,
+                &mut state.chrome.note,
+            ] {
+                *control = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    None,
+                    WS_CHILD,
+                    0,
+                    0,
+                    1,
+                    1,
+                    Some(state.frame),
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+            SetWindowTextW(state.chrome.source, w!("Working changes"))?;
             state.chrome.search = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("EDIT"),
@@ -16950,19 +18201,23 @@ mod tests {
                 (bounds[0].top + bounds[0].bottom) / 2.0
             };
             let y = (y * state.dpi_y.get() as f32 / 96.0).round() as i32;
+            let x = ((diff_layout::OVERVIEW_GUTTER + diff_layout::CONTEXT_TEXT_LEFT)
+                * state.dpi_x.get() as f32
+                / 96.0)
+                .round() as i32;
             // SAFETY: Native input and synchronous paint target this fixture's owned pane.
             unsafe {
                 SendMessageW(
                     state.pane,
                     WM_LBUTTONDOWN,
                     Some(WPARAM(0)),
-                    Some(LPARAM((10 | y << 16) as isize)),
+                    Some(LPARAM((x | y << 16) as isize)),
                 );
                 SendMessageW(
                     state.pane,
                     WM_LBUTTONUP,
                     Some(WPARAM(0)),
-                    Some(LPARAM((10 | y << 16) as isize)),
+                    Some(LPARAM((x | y << 16) as isize)),
                 );
                 UpdateWindow(state.pane).ok()?;
             }
