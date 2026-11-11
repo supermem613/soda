@@ -8310,6 +8310,10 @@ impl State {
 
     fn apply_action_results(&self) -> windows::core::Result<()> {
         let results: Vec<_> = self.action_results.borrow().try_iter().collect();
+        // Publication repaints native chrome. Empty idle polls retain the painted frame.
+        if results.is_empty() {
+            return Ok(());
+        }
         for reply in results {
             match reply.result {
                 NativeActionResult::Available(context) => {
@@ -11128,6 +11132,154 @@ fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_source_ticks_preserve_rendered_chrome() {
+        thread_local! {
+            static PAINTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        }
+
+        // SAFETY: This replaces only the real viewer frame's procedure on its
+        // owning STA. All messages still reach the original procedure.
+        unsafe extern "system" fn count_paints(
+            hwnd: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            PAINTS.with(|paints| {
+                let (menu, columns) = paints.get();
+                paints.set((
+                    menu + usize::from(message == WM_NCPAINT),
+                    // Control 80 is the native Base / Working copy label.
+                    columns + usize::from(message == WM_DRAWITEM && wparam.0 == 80),
+                ));
+            });
+            unsafe { procedure(hwnd, message, wparam, lparam) }
+        }
+
+        // SAFETY: EnumThreadWindows supplies live windows on this test's STA.
+        // Only the viewer's registered frame class is returned to the caller.
+        unsafe extern "system" fn own_frame(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+            unsafe {
+                let mut name = [0; 64];
+                let length = GetClassNameW(hwnd, &mut name);
+                if String::from_utf16_lossy(&name[..length as usize]) == "SodaNativeReview" {
+                    *(data.0 as *mut HWND) = hwnd;
+                }
+            }
+            true.into()
+        }
+
+        let _desktop = renderer_test_resource::ActiveDesktop::reserve().unwrap();
+        let (commands, _received) = mpsc::channel();
+        // The marked column label in the user's screenshot is above this file.
+        let source = "### Layout and themes\n";
+        let file = TextFile {
+            path: "docs/NATIVE-VDIFF.md".into(),
+            notice: None,
+            old: TextSnapshot::new(String::new()),
+            new: TextSnapshot::new(source.into()),
+            rows: vec![soda_ui_contract::DisplayRow {
+                kind: RowKind::Insert,
+                old: None,
+                new: Some(soda_ui_contract::SourceLine {
+                    number: 1,
+                    start: Utf8Offset(0),
+                    end: Utf8Offset(source.len()),
+                }),
+            }],
+        };
+        let identity = (file.path.clone(), "native-vdiff-layout".into());
+        let runtime = SourceRuntime {
+            generation: 1,
+            commands,
+            pending: Arc::new(Mutex::new(VecDeque::new())),
+            active_file_identity: Some(identity.clone()),
+            file_identities: vec![identity],
+            sources: Vec::new(),
+            source_identity: SourceIdentity::WorkingSet,
+            bound_oid: None,
+            binding_revision: 1,
+            inventory_revision: 1,
+        };
+        let mut observed = Vec::new();
+        let mut expected = Vec::new();
+        run_live_sources(
+            vec![file],
+            1,
+            || {
+                // SAFETY: Discovery and state access stay on the viewer's STA.
+                // RedrawWindow completes pending paints without inventing input
+                // or depending on a timer or desktop scheduling delay.
+                unsafe {
+                    let mut frame = HWND::default();
+                    EnumThreadWindows(
+                        GetCurrentThreadId(),
+                        Some(own_frame),
+                        LPARAM(&mut frame as *mut _ as isize),
+                    )
+                    .ok()
+                    .map_err(|error| error.to_string())?;
+                    if frame.is_invalid() {
+                        return Err("native flicker fixture frame is missing".into());
+                    }
+                    let state = &*(GetWindowLongPtrW(frame, GWLP_USERDATA) as *const State);
+                    SetWindowLongPtrW(frame, GWLP_WNDPROC, count_paints as *const () as isize);
+                    use windows::Win32::Graphics::Gdi::*;
+                    for theme in [shell::Theme::Dark, shell::Theme::Light] {
+                        if state.theme.get() != theme {
+                            SendMessageW(frame, WM_COMMAND, Some(WPARAM(shell::THEME)), None);
+                        }
+                        for mode in [shell::UNIFIED, shell::SPLIT] {
+                            SendMessageW(frame, WM_COMMAND, Some(WPARAM(mode)), None);
+                            RedrawWindow(
+                                Some(frame),
+                                None,
+                                None,
+                                RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                            )
+                            .ok()
+                            .map_err(|error| error.to_string())?;
+                            let settled = PAINTS.with(Cell::get);
+                            // Exercise the first, second and third empty poll.
+                            for _ in 0..3 {
+                                state
+                                    .apply_live_adopt()
+                                    .map_err(|error| error.to_string())?;
+                                RedrawWindow(
+                                    Some(frame),
+                                    None,
+                                    None,
+                                    RDW_ALLCHILDREN | RDW_UPDATENOW,
+                                )
+                                .ok()
+                                .map_err(|error| error.to_string())?;
+                                observed.push(PAINTS.with(Cell::get));
+                                expected.push(settled);
+                            }
+                        }
+                    }
+                    SetWindowLongPtrW(frame, GWLP_WNDPROC, procedure as *const () as isize);
+                    PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0))
+                        .map_err(|error| error.to_string())
+                }
+            },
+            |_| Ok(()),
+            runtime,
+        )
+        .unwrap();
+        assert!(
+            expected
+                .iter()
+                .all(|(menu, columns)| *menu > 0 && *columns > 0),
+            "the probe must observe real menu and column paints: {expected:?}"
+        );
+        assert_eq!(
+            observed, expected,
+            "empty live-source polls must preserve settled menu and column paint counts"
+        );
+    }
 
     struct VisibleHeaderFixture {
         files: Vec<TextFile>,
