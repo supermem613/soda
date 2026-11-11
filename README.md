@@ -195,7 +195,12 @@ on the next sd command. It cross-references each per-worktree ledger with live s
 bindings and Git worktrees, flags orphaned worktree ledger issues, and retains
 ledgers with pending changelist files for manual inspection. `sd doctor fix`
 removes reclaimable orphan ledgers so `sd status`, `sd push`, and the managed
-hooks stay aligned.
+hooks stay aligned. It also checks the native profile's sidequest registry and
+pending-state schemas. `sd doctor fix` migrates supported legacy pending state
+and reclaims verified merged sidequest residue. It retains pending work, live
+reviews, open review tasks, selected hook dispatchers, and unknown recovery data.
+Atomic temp filenames alone do not prove that a writer has stopped, so
+unverified temp files require manual inspection.
 `sd uninit` removes the managed hook config and the repo `.sd/` workspace.
 
 Your repo's own **lifecycle hooks still run**. soda reads the repo's

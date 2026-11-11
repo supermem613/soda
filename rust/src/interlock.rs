@@ -471,7 +471,7 @@ pub(crate) fn hook_lease_paths(root: &Path) -> Result<Vec<PathBuf>, GitInterlock
     Ok(paths)
 }
 
-fn with_hook_leases<T>(
+pub(crate) fn with_hook_leases<T>(
     root: &Path,
     operation: impl FnOnce() -> Result<T, GitInterlockError>,
 ) -> Result<T, GitInterlockError> {
@@ -2066,6 +2066,11 @@ pub(crate) mod tests {
         );
         write_interlock_meta(&workspace.git_interlock_meta_path(), &metadata)
             .required("write authenticated cycle fixture");
+        fs::write(
+            workspace.git_interlock_hooks_dir().join("prior.path"),
+            format!("{}\n", metadata.prior_hooks_path),
+        )
+        .required("write authenticated cycle pointer");
         let result = crate::hook_protocol::run_guard_hook_result(
             &repository.root,
             "pre-commit",
@@ -2077,10 +2082,14 @@ pub(crate) mod tests {
             result.outcome,
             crate::hook_protocol::HookOutcome::SpawnError
         );
-        assert!(result
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("cyclic Git interlock")));
+        assert!(
+            result
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("cyclic Git interlock")),
+            "expected authenticated cycle detection, got {:?}",
+            result.error
+        );
     }
 
     #[test]

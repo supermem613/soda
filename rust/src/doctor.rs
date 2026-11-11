@@ -106,8 +106,8 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(sidequest_identity_check(repo_root, fix));
     checks.push(sidequest_metadata_check(repo_root, fix));
     checks.push(sidequest_integrity_check(repo_root, fix));
-    checks.push(worktree_ledger_check(repo_root, fix));
     checks.push(sidequest_root_check(repo_root, fix));
+    checks.push(worktree_ledger_check(repo_root, fix));
     checks.push(perf_reports_check(repo_root, fix));
     checks.push(stale_opened_check(repo_root, fix));
     checks.push(sidecar_opened_check(repo_root, fix));
@@ -123,7 +123,6 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         hook_backup.as_deref(),
     ));
     checks.push(semantic_recovery_check(repo_root, fix));
-    checks.push(oversized_publish_range_check(repo_root));
 
     let mut data = Vec::new();
     for check in checks {
@@ -345,14 +344,14 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         return vec![Check::issue(
             "streams-schema",
             "workspace streams.json must contain an object",
-            "run `sd doctor fix` to repair the stream store",
+            "restore the stream store from backup; automatic repair would discard unknown state",
             record(
                 "issue",
                 "streams-schema",
                 false,
                 Some("invalid-streams-store"),
                 "workspace streams.json must contain an object",
-                "run `sd doctor fix`",
+                "restore the stream store from backup",
                 Some(&path),
             ),
         )];
@@ -367,20 +366,31 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
                 "workspace streams.json uses unsupported schema version {}",
                 schema_version.map_or_else(|| "missing".to_owned(), |version| version.to_string())
             ),
-            "run `sd doctor fix` to migrate the stream store",
+            "restore a supported stream store or use a compatible sd version",
             record(
                 "issue",
                 "streams-schema",
                 false,
                 Some("legacy-streams-schema"),
                 "workspace streams.json is not at the current schema version",
-                "run `sd doctor fix`",
+                "restore a supported stream store or use a compatible sd version",
                 Some(&path),
             ),
         ));
     }
 
-    let streams = object.get("streams").and_then(Value::as_object).cloned();
+    let fix = fix && schema_version == Some(STREAMS_SCHEMA_VERSION);
+    if object
+        .get("current")
+        .is_some_and(|value| !value.is_object())
+    {
+        checks.push(error_check(
+            "streams-current-pointer",
+            "the current stream map is not an object; restore it from backup",
+        ));
+        return checks;
+    }
+    let mut streams = object.get("streams").and_then(Value::as_object).cloned();
     let current = object
         .get("current")
         .and_then(Value::as_object)
@@ -390,6 +400,37 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
         .get(&context.worktree)
         .and_then(Value::as_str)
         .map(str::to_owned);
+    if fix
+        && streams
+            .as_ref()
+            .is_some_and(|streams| !streams.contains_key("default"))
+    {
+        let entry = serde_json::json!({"name":"default","createdAt":timestamp()});
+        state["streams"]["default"] = entry.clone();
+        if let Some(streams) = streams.as_mut() {
+            streams.insert("default".to_owned(), entry);
+        }
+        match write_json(&path, &state) {
+            Ok(()) => checks.push(Check {
+                name: "streams-default-binding",
+                ok: true,
+                detail: "restored the default stream entry".to_owned(),
+                hint: None,
+                records: vec![fixed_record(
+                    "streams-default-binding",
+                    Some("missing-default-binding"),
+                    "restored the default stream entry",
+                    "repaired",
+                    Some(&path),
+                    "fixed",
+                )],
+            }),
+            Err(error) => {
+                checks.push(error_check("streams-default-binding", error));
+                return checks;
+            }
+        }
+    }
     if current_name.is_none() {
         if fix
             && streams
@@ -430,14 +471,14 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             checks.push(Check::issue(
                 "streams-current-pointer",
                 format!("stream state has no current worktree {}", context.worktree),
-                "run `sd doctor fix` to repair the stream binding",
+                "restore the missing stream entry or select an existing stream with sd stream switch",
                 record(
                     "issue",
                     "streams-current-pointer",
                     false,
                     Some("missing-current-pointer"),
                     "stream state has no current worktree pointer",
-                    "run `sd doctor fix`",
+                    "restore the missing stream entry or select an existing stream with sd stream switch",
                     Some(&path),
                 ),
             ));
@@ -452,14 +493,14 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             checks.push(Check::issue(
                 "streams-stream-entry",
                 format!("current stream {current_name} has no stream entry"),
-                "run `sd doctor fix` to repair the stream binding",
+                "inspect the stream binding and use sd stream switch to select the intended stream",
                 record(
                     "issue",
                     "streams-stream-entry",
                     false,
                     Some("missing-stream-entry"),
                     &format!("current stream {current_name} has no stream entry"),
-                    "run `sd doctor fix`",
+                    "inspect the stream binding and use sd stream switch to select the intended stream",
                     Some(&path),
                 ),
             ));
@@ -568,11 +609,50 @@ fn detached_default_head_check(
     )
 }
 
-fn profile_sd_structure_check(_repo_root: &Path, _fix: bool) -> Check {
-    Check::ok(
-        "profile-sd-structure",
-        "profile sd layout not present; skipped",
-    )
+fn profile_sd_structure_check(repo_root: &Path, _fix: bool) -> Check {
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
+        Err(error) => return error_check("profile-sd-structure", error),
+    };
+    let metadata = match fs::symlink_metadata(&profile) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Check::ok("profile-sd-structure", "profile store is not present");
+        }
+        Err(error) => return error_check("profile-sd-structure", error),
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return error_check(
+            "profile-sd-structure",
+            format!(
+                "profile root {} must be a regular directory",
+                profile.display()
+            ),
+        );
+    }
+    for (name, directory) in [
+        ("config.json", false),
+        ("sidequests.json", false),
+        ("sidequests", true),
+    ] {
+        let path = profile.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || (directory && !metadata.is_dir())
+                    || (!directory && !metadata.is_file()) =>
+            {
+                return error_check(
+                    "profile-sd-structure",
+                    format!("unexpected file type at {}", path.display()),
+                );
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return error_check("profile-sd-structure", error),
+        }
+    }
+    Check::ok("profile-sd-structure", "native profile layout is healthy")
 }
 
 fn known_workspace_entries() -> BTreeSet<&'static str> {
@@ -588,6 +668,8 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "perf",
         "dev",
         "review",
+        "recovery",
+        "vdiff",
         "git-hooks",
         "git-hooks-trusted",
         "git-hooks-meta.json",
@@ -635,15 +717,9 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("unknown");
-        let removed = if fix {
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                fs::remove_file(&path).is_ok()
-            } else {
-                fs::remove_dir(&path).is_ok()
-            }
-        } else {
-            false
-        };
+        let removed = fix
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && fs::remove_dir(&path).is_ok();
         if fix && removed {
             records.push(fixed_record(
                 "repo-sd-structure",
@@ -686,7 +762,7 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
-fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
+fn registered_temp_residue_check(repo_root: &Path, _fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -710,51 +786,26 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             "no registered atomic temp residue",
         );
     }
-    let mut records = Vec::new();
-    let mut unresolved = 0;
-    for path in residue {
-        let removed = fix && fs::remove_file(&path).is_ok();
-        if removed {
-            records.push(fixed_record(
-                "registered-temp-residue",
-                Some("registered-temp-residue"),
-                &format!(
-                    "removed registered atomic temp residue at {}",
-                    path.display()
-                ),
-                "removed",
-                Some(&path),
-                "removed",
-            ));
-        } else {
-            unresolved += 1;
-            records.push(record(
+    residue.sort();
+    let records = residue
+        .iter()
+        .map(|path| {
+            record(
                 "issue",
                 "registered-temp-residue",
                 false,
                 Some("registered-temp-residue"),
-                &format!("registered atomic temp residue at {}", path.display()),
-                if fix {
-                    "manual action required"
-                } else {
-                    "run sd doctor fix"
-                },
-                Some(&path),
-            ));
-        }
-    }
+                &format!("retained unverified atomic temp file at {}", path.display()),
+                "inspect the writer before removing this file; its name does not prove it is stale",
+                Some(path),
+            )
+        })
+        .collect();
     Check {
         name: "registered-temp-residue",
-        ok: unresolved == 0,
-        detail: if fix {
-            format!(
-                "removed {} registered atomic temp residue file(s)",
-                records.len() - unresolved
-            )
-        } else {
-            format!("{unresolved} registered atomic temp residue file(s) to reclaim")
-        },
-        hint: Some("run `sd doctor fix` to remove safe registered temp residue".to_owned()),
+        ok: false,
+        detail: format!("{} unverified atomic temp file(s) retained", residue.len()),
+        hint: Some("inspect the writer before removing unverified temp files".to_owned()),
         records,
     }
 }
@@ -793,55 +844,74 @@ fn review_sessions_check(repo_root: &Path, fix: bool) -> Check {
             )
         }
     };
-    let root = context.workspace.review_sessions_root();
-    if !root.exists() {
-        return Check::ok(
-            "review-sessions",
-            "no soda workspace in scope for review sessions",
-        );
-    }
+    use crate::review_sessions::ReviewSessionReclaimAction;
+    let scan =
+        match crate::review_sessions::scan_review_sessions_for_reclaim(context.workspace.root()) {
+            Ok(result) => result,
+            Err(error) => return error_check("review-sessions", error),
+        };
     let mut records = Vec::new();
-    let mut unresolved = 0;
-    let entries = match fs::read_dir(&root) {
-        Ok(entries) => entries.flatten().collect::<Vec<_>>(),
-        Err(error) => return error_check("review-sessions", error),
-    };
-    for entry in entries {
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+    for item in &scan.items {
+        if item.action == ReviewSessionReclaimAction::KeepLive {
             continue;
         }
-        let path = entry.path();
-        let session_file = path.join("session.json");
-        match read_json(&session_file) {
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => {
-                let removed = fix && fs::remove_dir_all(&path).is_ok();
-                if removed {
-                    records.push(fixed_record(
-                        "review-sessions",
-                        Some("malformed-session"),
-                        &format!("removed malformed review session at {}", path.display()),
-                        "removed",
-                        Some(&path),
-                        "removed",
-                    ));
-                } else {
-                    unresolved += 1;
-                    records.push(record(
-                        "issue",
-                        "review-sessions",
-                        false,
-                        Some("malformed-session"),
-                        &format!("review session at {} is unreadable", path.display()),
-                        if fix {
-                            "manual action required"
-                        } else {
-                            "run sd doctor fix"
-                        },
-                        Some(&path),
-                    ));
-                }
-            }
+        let kind = if item.action == ReviewSessionReclaimAction::RemoveMalformed {
+            "malformed-session"
+        } else {
+            "dead-session"
+        };
+        if item.open_task_count.is_some_and(|count| count > 0) {
+            records.push(record(
+                "issue",
+                "review-sessions",
+                false,
+                Some("pending-review-tasks"),
+                "retained a dead review with open tasks",
+                "inspect and resolve the retained review tasks",
+                Some(&item.path),
+            ));
+            continue;
+        }
+        if fix {
+            let result = if item.action == ReviewSessionReclaimAction::RemoveMalformed {
+                fs::remove_dir_all(&item.path).map_err(|error| error.to_string())
+            } else {
+                crate::review_sessions::dispose_review_session(
+                    context.workspace.root(),
+                    &item.session_id,
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            };
+            records.push(match result {
+                Ok(()) => fixed_record(
+                    "review-sessions",
+                    Some(kind),
+                    &item.detail,
+                    "removed",
+                    Some(&item.path),
+                    "removed",
+                ),
+                Err(error) => record(
+                    "fix",
+                    "review-sessions",
+                    false,
+                    Some(kind),
+                    &error,
+                    "resolve the filesystem error and retry sd doctor fix",
+                    Some(&item.path),
+                ),
+            });
+        } else {
+            records.push(record(
+                "issue",
+                "review-sessions",
+                false,
+                Some(kind),
+                &item.detail,
+                "run sd doctor fix",
+                Some(&item.path),
+            ));
         }
     }
     if records.is_empty() {
@@ -849,7 +919,7 @@ fn review_sessions_check(repo_root: &Path, fix: bool) -> Check {
     }
     Check {
         name: "review-sessions",
-        ok: unresolved == 0,
+        ok: records.iter().all(|record| record["ok"] == true),
         detail: format!("review sessions: {} finding(s)", records.len()),
         hint: Some("run `sd doctor fix` to remove malformed review sessions".to_owned()),
         records,
@@ -868,14 +938,40 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
     }
     let now = now_ms();
     if fix {
-        match undo::reclaim_undo_hygiene(&undo_root, &undo_root, now, UNDO_HYGIENE_GRACE_MS) {
-            Ok(result) if result.errors.is_empty() => Check::ok(
-                "undo-hygiene",
-                format!(
+        match undo::reclaim_undo_hygiene(
+            context.workspace.root(),
+            &undo_root,
+            now,
+            UNDO_HYGIENE_GRACE_MS,
+        ) {
+            Ok(result) if result.errors.is_empty() => {
+                let detail = format!(
                     "undo hygiene: removed {} object(s), reclaimed {} byte(s)",
                     result.removed_objects, result.reclaimed_bytes
-                ),
-            ),
+                );
+                let records = if result.removed_objects == 0 {
+                    Vec::new()
+                } else {
+                    let mut receipt = fixed_record(
+                        "undo-hygiene",
+                        Some("undo-hygiene"),
+                        &detail,
+                        "removed",
+                        Some(&undo_root),
+                        "removed",
+                    );
+                    receipt["removedObjects"] = Value::from(result.removed_objects);
+                    receipt["reclaimedBytes"] = Value::from(result.reclaimed_bytes);
+                    vec![receipt]
+                };
+                Check {
+                    name: "undo-hygiene",
+                    ok: true,
+                    detail,
+                    hint: None,
+                    records,
+                }
+            }
             Ok(result) => Check::issue(
                 "undo-hygiene",
                 "undo hygiene could not reclaim all residue",
@@ -893,7 +989,7 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
             Err(error) => error_check("undo-hygiene", error),
         }
     } else {
-        match undo::scan_undo_hygiene(&undo_root, now, UNDO_HYGIENE_GRACE_MS) {
+        match undo::scan_undo_hygiene(context.workspace.root(), now, UNDO_HYGIENE_GRACE_MS) {
             Ok(scan) if scan.orphan_snapshot_dirs == 0 && scan.stale_temp_files == 0 => {
                 Check::ok("undo-hygiene", "undo hygiene: no residue to reclaim")
             }
@@ -919,7 +1015,7 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
-fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
+fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -936,6 +1032,7 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
         }
     };
     let mut problems = Vec::new();
+    let mut records = Vec::new();
     inspect_version_file(
         &context.workspace.meta_path(),
         1,
@@ -949,43 +1046,47 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            inspect_version_file(
-                &path.join("pending.json"),
-                2,
-                "pending-state",
-                &mut problems,
-            );
+            let worktree = entry.file_name().to_string_lossy().into_owned();
+            match pending_schema_record(&context.workspace, &worktree, fix) {
+                Ok(Some(record)) => records.push(record),
+                Ok(None) => {}
+                Err(error) => {
+                    problems.push(("pending-state".to_owned(), path.join("pending.json"), error))
+                }
+            }
             inspect_version_file(
                 &path.join("state.json"),
-                1,
+                u64::from(sidecar::STATE_VERSION),
                 "workspace-state",
                 &mut problems,
             );
         }
     }
-    if problems.is_empty() {
+    if problems.is_empty() && records.is_empty() {
         return Check::ok(
             "persistent-state-schema",
             "registered persistent state schemas are current",
         );
     }
-    let records = problems
-        .into_iter()
-        .map(|(kind, path, detail)| {
-            record(
-                "issue",
-                "persistent-state-schema",
-                false,
-                Some(&kind),
-                &detail,
-                "inspect and repair manually",
-                Some(&path),
-            )
-        })
-        .collect::<Vec<_>>();
+    records.extend(
+        problems
+            .into_iter()
+            .map(|(kind, path, detail)| {
+                record(
+                    "issue",
+                    "persistent-state-schema",
+                    false,
+                    Some(&kind),
+                    &detail,
+                    "inspect and repair manually",
+                    Some(&path),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     Check {
         name: "persistent-state-schema",
-        ok: false,
+        ok: records.iter().all(|record| record["ok"] == true),
         detail: format!(
             "{} registered persistent store(s) need schema attention",
             records.len()
@@ -993,6 +1094,44 @@ fn persistent_state_schema_check(repo_root: &Path, _fix: bool) -> Check {
         hint: Some("inspect the reported persistent state before repair".to_owned()),
         records,
     }
+}
+
+fn pending_schema_record(
+    workspace: &WorkspacePaths,
+    worktree: &str,
+    fix: bool,
+) -> Result<Option<Value>, String> {
+    let path = workspace.pending_path(worktree);
+    let Some(value) = read_json(&path)? else {
+        return Ok(None);
+    };
+    sidecar::read_pending(&path, crate::workspace::default_pending_state(timestamp()))
+        .map_err(|error| error.to_string())?;
+    if value["version"].as_u64() == Some(u64::from(sidecar::PENDING_VERSION)) {
+        return Ok(None);
+    }
+    if !fix {
+        return Ok(Some(record(
+            "issue",
+            "persistent-state-schema",
+            false,
+            Some("pending-state"),
+            &format!("{} has a supported legacy pending schema", path.display()),
+            "run sd doctor fix",
+            Some(&path),
+        )));
+    }
+    WorkspaceStore::new(workspace.clone(), worktree)
+        .with_pending_lock(&timestamp(), |_| Ok(()))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(fixed_record(
+        "persistent-state-schema",
+        Some("pending-state"),
+        "migrated supported pending state to the current native schema",
+        "migrated",
+        Some(&path),
+        "migrated",
+    )))
 }
 
 fn inspect_version_file(
@@ -1212,230 +1351,180 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
-fn profile_store_path(repo_root: &Path) -> Option<PathBuf> {
+fn profile_store_path(repo_root: &Path) -> Result<PathBuf, String> {
     let workspace = WorkspacePaths::from_repo_root(repo_root);
-    let config = read_json(&workspace.config_path()).ok()??;
-    config
-        .get("profileDir")
-        .and_then(Value::as_str)
-        .filter(|path| !path.trim().is_empty())
-        .map(PathBuf::from)
-}
-
-fn profile_json_check(repo_root: &Path, name: &'static str, relative: &str, _fix: bool) -> Check {
-    let Some(profile) = profile_store_path(repo_root) else {
-        return Check::ok(name, "profile store not present; skipped");
-    };
-    let path = profile.join(relative);
-    match read_json(&path) {
-        Ok(None) => Check::ok(name, "profile store not present; skipped"),
-        Ok(Some(_)) => Check::ok(name, "profile store is readable"),
-        Err(error) => error_check(name, error),
+    if let Some(config) = read_json(&workspace.config_path())? {
+        if let Some(path) = config.get("profileDir") {
+            return path
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| "profileDir must be a nonempty path".to_owned());
+        }
     }
+    crate::config::platform_home_dir()
+        .map(|home| crate::sidequest_registry::profile_dir(&home))
+        .map_err(|error| error.to_string())
 }
 
 fn sidequest_identity_check(repo_root: &Path, fix: bool) -> Check {
-    let Some(profile) = profile_store_path(repo_root) else {
-        return Check::ok("sidequest-identity", "sidequest store not present; skipped");
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
+        Err(error) => return error_check("sidequest-identity", error),
     };
     let path = profile.join("sidequests.json");
-    let Some(mut value) = (match read_json(&path) {
-        Ok(value) => value,
+    let registry = match crate::sidequest_registry::read_profile_sidequests(&profile) {
+        Ok(registry) => registry,
         Err(error) => return error_check("sidequest-identity", error),
-    }) else {
-        return Check::ok("sidequest-identity", "sidequest store not present; skipped");
     };
-    let Some(sidequests) = value.get_mut("sidequests").and_then(Value::as_object_mut) else {
+    let missing = |entry: &crate::sidequest_registry::SidequestEntry| {
+        matches!(entry.state.as_str(), "active" | "finishing")
+            && entry
+                .repo_identity
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+            && interlock::paths_equal(
+                &interlock::normalize_path(Path::new(&entry.repo_root)),
+                &interlock::normalize_path(repo_root),
+            )
+    };
+    if !registry.sidequests.values().any(missing) {
         return Check::ok(
             "sidequest-identity",
-            "sidequest store has no active sidequests",
+            "local active sidequests carry a repo identity",
         );
+    }
+    let identity = match workspace_init::read_repo_identity(repo_root) {
+        Ok(identity) => identity.map(|identity| identity.to_string()),
+        Err(error) => return error_check("sidequest-identity", error),
     };
-    let identity = fs::read_to_string(WorkspacePaths::from_repo_root(repo_root).repo_id_path())
-        .ok()
-        .map(|value| value.trim().to_owned());
     let mut records = Vec::new();
-    for (name, entry) in sidequests.iter_mut() {
-        let active = matches!(
-            entry.get("state").and_then(Value::as_str),
-            Some("active" | "finishing")
-        );
-        if !active || entry.get("repoIdentity").is_some() {
-            continue;
-        }
-        if fix {
-            if let Some(identity) = identity.as_deref() {
-                if let Some(entry) = entry.as_object_mut() {
-                    entry.insert(
-                        "repoIdentity".to_owned(),
-                        Value::String(identity.to_owned()),
-                    );
-                }
+    if let Some(identity) = identity.filter(|_| fix) {
+        let result = crate::sidequest_registry::mutate_profile_sidequests(&profile, |registry| {
+            for entry in registry
+                .sidequests
+                .values_mut()
+                .filter(|entry| missing(entry))
+            {
+                entry.repo_identity = Some(identity.clone());
                 records.push(fixed_record(
                     "sidequest-identity",
                     Some("missing-repo-identity"),
-                    "backfilled missing repoIdentity from the current repository",
+                    &format!("restored repo identity for sidequest {}", entry.name),
                     "repaired",
                     Some(&path),
                     "fixed",
                 ));
-                continue;
             }
-        }
-        records.push(record(
-            "issue",
-            "sidequest-identity",
-            false,
-            Some("missing-repo-identity"),
-            &format!("sidequest {name} is missing repoIdentity"),
-            "run sd doctor fix",
-            Some(&path),
-        ));
-    }
-    if fix
-        && records
-            .iter()
-            .all(|record| record["ok"] == Value::Bool(true))
-    {
-        if let Err(error) = write_json(&path, &value) {
+            Ok(())
+        });
+        if let Err(error) = result {
             return error_check("sidequest-identity", error);
         }
-    }
-    if records.is_empty() {
-        Check::ok(
-            "sidequest-identity",
-            "all active sidequests carry a repo identity",
-        )
     } else {
-        Check {
-            name: "sidequest-identity",
-            ok: fix,
-            detail: format!(
-                "{} active sidequest(s) missing a repo identity backlink",
-                records.len()
-            ),
-            hint: Some("run `sd doctor fix` to backfill the repo identity".to_owned()),
-            records,
+        for entry in registry.sidequests.values().filter(|entry| missing(entry)) {
+            records.push(record(
+                "issue",
+                "sidequest-identity",
+                false,
+                Some("missing-repo-identity"),
+                &format!("sidequest {} is missing repoIdentity", entry.name),
+                "initialize the repository identity, then run sd doctor fix",
+                Some(&path),
+            ));
         }
+    }
+    Check {
+        name: "sidequest-identity",
+        ok: records.iter().all(|record| record["ok"] == true),
+        detail: format!("{} local sidequest identity finding(s)", records.len()),
+        hint: None,
+        records,
     }
 }
 
-fn sidequest_metadata_check(repo_root: &Path, fix: bool) -> Check {
-    let check = profile_json_check(repo_root, "sidequest-metadata", "sidequests.json", fix);
-    if !check.ok || check.detail.contains("not present") {
-        return check;
-    }
-    let Some(profile) = profile_store_path(repo_root) else {
-        return check;
-    };
-    let path = profile.join("sidequests.json");
-    let value = match read_json(&path) {
-        Ok(Some(value)) => value,
-        Ok(None) => return Check::ok("sidequest-metadata", "sidequest store not present; skipped"),
+fn sidequest_metadata_check(repo_root: &Path, _fix: bool) -> Check {
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
         Err(error) => return error_check("sidequest-metadata", error),
     };
-    let Some(sidequests) = value.get("sidequests").and_then(Value::as_object) else {
-        return Check::ok("sidequest-metadata", "sidequest metadata bags are valid");
-    };
-    let invalid = sidequests
-        .iter()
-        .filter(|(_, entry)| {
-            entry
-                .get("metadata")
-                .is_some_and(|metadata| !metadata.is_object())
-        })
-        .map(|(name, _)| name.clone())
-        .collect::<Vec<_>>();
-    if invalid.is_empty() {
-        Check::ok("sidequest-metadata", "sidequest metadata bags are valid")
-    } else {
-        Check {
-            name: "sidequest-metadata",
-            ok: false,
-            detail: format!("{} sidequest metadata finding(s)", invalid.len()),
-            hint: Some("repair the invalid metadata bags manually".to_owned()),
-            records: invalid
-                .iter()
-                .map(|name| {
-                    record(
-                        "issue",
-                        "sidequest-metadata",
-                        false,
-                        Some("invalid-metadata"),
-                        &format!("sidequest {name} metadata must be an object"),
-                        "repair metadata manually",
-                        Some(&path),
-                    )
-                })
-                .collect(),
-        }
+    match crate::sidequest_registry::read_profile_sidequests(&profile) {
+        Ok(_) => Check::ok(
+            "sidequest-metadata",
+            "native sidequest registry and metadata are valid",
+        ),
+        Err(error) => error_check("sidequest-metadata", error),
     }
+}
+
+fn sidequest_belongs_to_repo(
+    entry: &crate::sidequest_registry::SidequestEntry,
+    repo_root: &Path,
+    identity: Option<&str>,
+) -> bool {
+    interlock::paths_equal(
+        &interlock::normalize_path(Path::new(&entry.repo_root)),
+        &interlock::normalize_path(repo_root),
+    ) && entry
+        .repo_identity
+        .as_deref()
+        .is_none_or(|entry_id| Some(entry_id) == identity)
 }
 
 fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
-    let Some(profile) = profile_store_path(repo_root) else {
-        return Check::ok(
-            "sidequest-integrity",
-            "sidequest store not present; skipped",
-        );
-    };
-    let path = profile.join("sidequests.json");
-    let value = match read_json(&path) {
-        Ok(Some(value)) => value,
-        Ok(None) => {
-            return Check::ok(
-                "sidequest-integrity",
-                "sidequest store not present; skipped",
-            )
-        }
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
         Err(error) => return error_check("sidequest-integrity", error),
     };
-    let Some(sidequests) = value.get("sidequests").and_then(Value::as_object) else {
-        return Check::ok(
-            "sidequest-integrity",
-            "no broken active sidequest worktree bookkeeping",
-        );
+    let registry = match crate::sidequest_registry::read_profile_sidequests(&profile) {
+        Ok(registry) => registry,
+        Err(error) => return error_check("sidequest-integrity", error),
     };
-    let broken = sidequests
-        .iter()
-        .filter_map(|(name, entry)| {
-            let active = matches!(
-                entry.get("state").and_then(Value::as_str),
-                Some("active" | "finishing")
-            );
-            let path = entry
-                .get("worktree")
-                .or_else(|| entry.get("worktreePath"))
-                .and_then(Value::as_str)?;
-            (active && !Path::new(path).exists()).then(|| (name.clone(), path.to_owned()))
+    let identity = match workspace_init::read_repo_identity(repo_root) {
+        Ok(identity) => identity.map(|identity| identity.to_string()),
+        Err(error) => return error_check("sidequest-integrity", error),
+    };
+    let origin = match GitRepository::discover(repo_root) {
+        Ok(repository) => repository,
+        Err(error) => return error_check("sidequest-integrity", error),
+    };
+    let records: Vec<_> = registry
+        .sidequests
+        .values()
+        .filter(|entry| {
+            matches!(entry.state.as_str(), "active" | "finishing")
+                && sidequest_belongs_to_repo(entry, repo_root, identity.as_deref())
         })
-        .collect::<Vec<_>>();
-    if broken.is_empty() {
-        Check::ok(
-            "sidequest-integrity",
-            "no broken active sidequest worktree bookkeeping",
-        )
-    } else {
-        Check {
-            name: "sidequest-integrity",
-            ok: false,
-            detail: format!("{} broken active sidequest worktree issue(s)", broken.len()),
-            hint: Some("repair stale sidequest bookkeeping manually".to_owned()),
-            records: broken
-                .iter()
-                .map(|(name, path)| {
-                    record(
-                        "issue",
-                        "sidequest-integrity",
-                        false,
-                        Some("missing-worktree"),
-                        &format!("sidequest {name} has no worktree at {path}"),
-                        "repair sidequest bookkeeping manually",
-                        Some(Path::new(path)),
-                    )
-                })
-                .collect(),
-        }
+        .filter_map(|entry| {
+            let path = Path::new(&entry.path);
+            let valid = git2::Repository::open(path).is_ok_and(|repository| {
+                repository.is_worktree()
+                    && interlock::paths_equal(repository.commondir(), &origin.info().common_git_dir)
+            });
+            if valid {
+                None
+            } else {
+                Some(record(
+                    "issue",
+                    "sidequest-integrity",
+                    false,
+                    Some("broken-worktree"),
+                    &format!(
+                        "sidequest {} has invalid native worktree bookkeeping",
+                        entry.name
+                    ),
+                    "inspect the sidequest path and Git worktree registration before recovery",
+                    Some(path),
+                ))
+            }
+        })
+        .collect();
+    Check {
+        name: "sidequest-integrity",
+        ok: records.is_empty(),
+        detail: format!("{} local sidequest worktree issue(s)", records.len()),
+        hint: None,
+        records,
     }
 }
 
@@ -1493,12 +1582,23 @@ fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
             continue;
         }
         let path = entry.path();
+        match ledger_cleanup_issue(&path) {
+            Ok(Some(reason)) => {
+                retained.push((path, reason));
+                continue;
+            }
+            Err(error) => {
+                retained.push((path, error));
+                continue;
+            }
+            Ok(None) => {}
+        }
         match sidecar::read_pending(
             &path.join("pending.json"),
             crate::workspace::default_pending_state(String::new()),
         ) {
             Ok((pending, _)) => {
-                if pending.changelists.values().any(|cl| !cl.files.is_empty()) {
+                if pending_has_work(&pending) {
                     retained.push((
                         path,
                         "Pending changelist files remain in this ledger.".to_owned(),
@@ -1595,8 +1695,531 @@ fn worktree_ledger_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
-fn sidequest_root_check(repo_root: &Path, _fix: bool) -> Check {
-    profile_json_check(repo_root, "sidequest-root", "sidequests.json", false)
+fn pending_has_work(pending: &PendingState) -> bool {
+    pending
+        .chunk_ownership
+        .as_ref()
+        .is_some_and(|ownership| !ownership.is_empty())
+        || pending.changelists.iter().any(|(name, cl)| {
+            !cl.files.is_empty()
+                || cl.blocks.as_ref().is_some_and(|blocks| !blocks.is_empty())
+                || name != crate::workspace::DEFAULT_CHANGELIST
+                || cl.description != crate::workspace::DEFAULT_CHANGELIST_DESCRIPTION
+        })
+}
+
+fn ledger_cleanup_issue(path: &Path) -> Result<Option<String>, String> {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        if !matches!(
+            name.to_str(),
+            Some("pending.json" | "state.json" | "conflicts.json" | ".lock")
+        ) || !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            return Ok(Some(format!(
+                "unverified ledger data at {}",
+                entry.path().display()
+            )));
+        }
+    }
+    let (conflicts, _) = crate::conflicts::read_conflict_store(&path.join("conflicts.json"))
+        .map_err(|error| error.to_string())?;
+    if !conflicts.conflicts.is_empty() || !conflicts.extra.is_empty() {
+        return Ok(Some(
+            "worktree conflict data needs recovery before cleanup".to_owned(),
+        ));
+    }
+    if read_json(&path.join("state.json"))?.is_some_and(|state| {
+        !state.is_object()
+            || state
+                .get("staleCheckout")
+                .is_some_and(|value| !value.is_null())
+    }) {
+        return Ok(Some(
+            "worktree state needs recovery before cleanup".to_owned(),
+        ));
+    }
+    Ok(None)
+}
+
+fn sidequest_root_check(repo_root: &Path, fix: bool) -> Check {
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
+        Err(error) => return error_check("sidequest-root", error),
+    };
+    let registry = match crate::sidequest_registry::read_profile_sidequests(&profile) {
+        Ok(registry) => registry,
+        Err(error) => return error_check("sidequest-root", error),
+    };
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => return Check::ok("sidequest-root", "not in a repo; skipped"),
+    };
+    let identity = match workspace_init::read_repo_identity(repo_root) {
+        Ok(identity) => identity.map(|identity| identity.to_string()),
+        Err(error) => return error_check("sidequest-root", error),
+    };
+    let mut records = Vec::new();
+    for (name, entry) in &registry.sidequests {
+        if entry.state != "orphaned"
+            || !sidequest_belongs_to_repo(entry, repo_root, identity.as_deref())
+        {
+            continue;
+        }
+        let result = if fix {
+            interlock::with_hook_leases(repo_root, || {
+                crate::sidequest_registry::mutate_profile_sidequests(&profile, |registry| {
+                    if registry.sidequests.get(name) != Some(entry) {
+                        return Err(crate::sidequest_registry::SidequestStoreError::Io {
+                            path: PathBuf::from(&entry.path),
+                            detail: "sidequest changed during cleanup; retry the audit".to_owned(),
+                        });
+                    }
+                    repair_orphan(&context, &profile, entry, true).map_err(|detail| {
+                        crate::sidequest_registry::SidequestStoreError::Io {
+                            path: PathBuf::from(&entry.path),
+                            detail,
+                        }
+                    })?;
+                    registry.sidequests.remove(name);
+                    Ok(())
+                })
+                .map_err(|error| interlock::GitInterlockError::Invalid(error.to_string()))?;
+                Ok(())
+            })
+            .map_err(|error| error.to_string())
+        } else {
+            repair_orphan(&context, &profile, entry, false)
+        };
+        let path = Path::new(&entry.path);
+        records.push(match result {
+            Ok(()) if fix => fixed_record(
+                "sidequest-root",
+                Some("orphaned-sidequest"),
+                &format!("removed merged sidequest residue for {name}"),
+                "removed",
+                Some(path),
+                "removed",
+            ),
+            Ok(()) => record(
+                "issue",
+                "sidequest-root",
+                false,
+                Some("orphaned-sidequest"),
+                &format!("merged sidequest {name} has reclaimable residue"),
+                "run sd doctor fix",
+                Some(path),
+            ),
+            Err(error) => {
+                let mut retained = record(
+                    if fix { "fix" } else { "issue" },
+                    "sidequest-root",
+                    false,
+                    Some("orphaned-sidequest"),
+                    &format!("retained sidequest {name}: {error}"),
+                    "inspect retained sidequest data and ownership before cleanup",
+                    Some(path),
+                );
+                if fix {
+                    retained["fixStatus"] = Value::String("retained".to_owned());
+                }
+                retained
+            }
+        });
+    }
+    Check {
+        name: "sidequest-root",
+        ok: records.iter().all(|record| record["ok"] == true),
+        detail: format!("{} local orphaned sidequest finding(s)", records.len()),
+        hint: None,
+        records,
+    }
+}
+
+fn repair_orphan(
+    context: &RepoContext,
+    profile: &Path,
+    entry: &crate::sidequest_registry::SidequestEntry,
+    fix: bool,
+) -> Result<(), String> {
+    let root = context
+        .repository
+        .info()
+        .worktree
+        .as_deref()
+        .ok_or("missing repository worktree")?;
+    let identity = workspace_init::read_repo_identity(root)
+        .map_err(|error| error.to_string())?
+        .map(|identity| identity.to_string());
+    if identity.is_none() || entry.repo_identity != identity {
+        return Err("a verified repository identity is required".to_owned());
+    }
+    for name in [&entry.name, &entry.wt_name, &entry.stream] {
+        crate::workspace::validate_changelist_name(name).map_err(|error| error.to_string())?;
+    }
+    if entry.wt_name == "main" || entry.wt_name == context.worktree || entry.stream == "default" {
+        return Err("the current worktree or default stream cannot be reclaimed".to_owned());
+    }
+    let path = Path::new(&entry.path);
+    let expected = profile.join("sidequests").join(&entry.name);
+    if !interlock::paths_equal(
+        &interlock::normalize_path(path),
+        &interlock::normalize_path(&expected),
+    ) {
+        return Err("sidequest path is outside its registered profile location".to_owned());
+    }
+    for directory in [
+        profile.to_path_buf(),
+        profile.join("sidequests"),
+        path.to_path_buf(),
+    ] {
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                return Err(format!("unsafe directory at {}", directory.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect {}: {error}", directory.display())),
+        }
+    }
+    let head = context
+        .repository
+        .info()
+        .head
+        .as_deref()
+        .ok_or("missing repository HEAD")?;
+    let merged = Oid::from_str(
+        entry
+            .merged_commit
+            .as_deref()
+            .ok_or("no verified merge receipt")?,
+    )
+    .map_err(|error| error.to_string())?;
+    if !context
+        .repository
+        .is_ancestor(
+            merged,
+            Oid::from_str(head).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?
+    {
+        return Err("the merge receipt is not reachable from repository HEAD".to_owned());
+    }
+    let ledger = context.workspace.worktree_dir(&entry.wt_name);
+    if let Some(reason) = ledger_cleanup_issue(&ledger)? {
+        return Err(reason);
+    }
+    let (pending, _) = sidecar::read_pending(
+        &ledger.join("pending.json"),
+        crate::workspace::default_pending_state(String::new()),
+    )
+    .map_err(|error| error.to_string())?;
+    if pending_has_work(&pending) {
+        return Err("pending sidequest work requires recovery".to_owned());
+    }
+    let repository = git2::Repository::open(root).map_err(|error| error.to_string())?;
+    let mut registered = false;
+    for name in &repository.worktrees().map_err(|error| error.to_string())? {
+        let name = name
+            .map_err(|error| error.to_string())?
+            .ok_or("invalid worktree name")?;
+        let worktree = repository
+            .find_worktree(name)
+            .map_err(|error| error.to_string())?;
+        if interlock::paths_equal(
+            &interlock::normalize_path(worktree.path()),
+            &interlock::normalize_path(path),
+        ) {
+            if !matches!(
+                worktree.is_locked().map_err(|error| error.to_string())?,
+                git2::WorktreeLockStatus::Unlocked
+            ) {
+                return Err("the sidequest Git worktree is locked".to_owned());
+            }
+            let admin = repository.commondir().join("worktrees").join(name);
+            let child = git2::Repository::open(admin).map_err(|error| error.to_string())?;
+            let head = child.head().map_err(|error| error.to_string())?;
+            let tip = head.peel_to_commit().map_err(|error| error.to_string())?;
+            if head.is_branch()
+                || !context
+                    .repository
+                    .is_ancestor(tip.id(), merged)
+                    .map_err(|error| error.to_string())?
+            {
+                return Err("the sidequest has an attached branch or unmerged commits".to_owned());
+            }
+            let tree = tip.tree().map_err(|error| error.to_string())?;
+            let index = child.index().map_err(|error| error.to_string())?;
+            if child
+                .diff_tree_to_index(Some(&tree), Some(&index), None)
+                .map_err(|error| error.to_string())?
+                .deltas()
+                .next()
+                .is_some()
+            {
+                return Err("the sidequest has staged Git index changes".to_owned());
+            }
+            registered = true;
+        }
+    }
+    protect_selected_sidequest_hooks(&repository, root, path)?;
+    validate_orphan_contents(path, registered)?;
+    let stream_ref = crate::stream::named_ref(&entry.stream);
+    let stream_tip = match repository.find_reference(&stream_ref) {
+        Ok(reference) => {
+            let tip = reference
+                .target()
+                .ok_or("sidequest stream ref is symbolic")?;
+            if !context
+                .repository
+                .is_ancestor(tip, merged)
+                .map_err(|error| error.to_string())?
+            {
+                return Err("the sidequest stream ref contains unmerged work".to_owned());
+            }
+            Some(tip)
+        }
+        Err(error) if error.code() == git2::ErrorCode::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let streams_path = context.workspace.streams_path();
+    let mut streams = read_json(&streams_path)?;
+    let mut changed_streams = false;
+    if let Some(state) = streams.as_mut() {
+        let current = state["current"]
+            .as_object()
+            .ok_or("invalid current stream map")?;
+        if state["schemaVersion"].as_u64() != Some(STREAMS_SCHEMA_VERSION)
+            || !state["streams"].is_object()
+            || current.iter().any(|(name, stream)| {
+                stream.as_str().is_none()
+                    || (stream.as_str() == Some(&entry.stream) && name != &entry.wt_name)
+            })
+            || current
+                .get(&entry.wt_name)
+                .is_some_and(|stream| stream.as_str() != Some(&entry.stream))
+        {
+            return Err("sidequest stream metadata has an ambiguous or active binding".to_owned());
+        }
+        if let Some(tip) = state["streams"][&entry.stream]
+            .get("tip")
+            .filter(|tip| !tip.is_null())
+        {
+            let tip = Oid::from_str(tip.as_str().ok_or("invalid stream tip")?)
+                .map_err(|error| error.to_string())?;
+            if !context
+                .repository
+                .is_ancestor(tip, merged)
+                .map_err(|error| error.to_string())?
+            {
+                return Err("sidequest stream metadata contains unmerged work".to_owned());
+            }
+        }
+        changed_streams |= state["current"]
+            .as_object_mut()
+            .ok_or("invalid current stream map")?
+            .remove(&entry.wt_name)
+            .is_some();
+        changed_streams |= state["streams"]
+            .as_object_mut()
+            .ok_or("invalid streams map")?
+            .remove(&entry.stream)
+            .is_some();
+    }
+    if !fix {
+        return Ok(());
+    }
+    if registered {
+        context
+            .repository
+            .worktree_remove_force(path)
+            .map_err(|error| error.to_string())?;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(_) => fs::remove_dir_all(path)
+            .map_err(|error| format!("cannot remove {}: {error}", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    if let Some(tip) = stream_tip {
+        context
+            .repository
+            .delete_reference(&stream_ref, Some(tip))
+            .map_err(|error| error.to_string())?;
+    }
+    if changed_streams {
+        write_json(
+            &streams_path,
+            streams.as_ref().ok_or("missing stream store")?,
+        )?;
+    }
+    Ok(())
+}
+
+fn protect_selected_sidequest_hooks(
+    repository: &git2::Repository,
+    root: &Path,
+    candidate: &Path,
+) -> Result<(), String> {
+    let mut roots = vec![root.to_path_buf()];
+    for name in &repository.worktrees().map_err(|error| error.to_string())? {
+        let name = name
+            .map_err(|error| error.to_string())?
+            .ok_or("invalid worktree name")?;
+        roots.push(
+            repository
+                .find_worktree(name)
+                .map_err(|error| error.to_string())?
+                .path()
+                .to_path_buf(),
+        );
+    }
+    for root in roots {
+        let child = match git2::Repository::open(&root) {
+            Ok(child) => child,
+            Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        let configured = match child
+            .config()
+            .map_err(|error| error.to_string())?
+            .get_path("core.hooksPath")
+        {
+            Ok(path) => path,
+            Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut path = if configured.is_absolute() {
+            configured
+        } else {
+            root.join(configured)
+        };
+        let mut visited = BTreeSet::new();
+        loop {
+            let normalized = interlock::normalize_path(&path);
+            let actual = fs::canonicalize(&path).unwrap_or_else(|_| normalized.clone());
+            let candidate_actual = fs::canonicalize(candidate)
+                .unwrap_or_else(|_| interlock::normalize_path(candidate));
+            if normalized
+                .ancestors()
+                .any(|parent| interlock::paths_equal(parent, candidate))
+                || actual
+                    .ancestors()
+                    .any(|parent| interlock::paths_equal(parent, &candidate_actual))
+            {
+                return Err("a selected Git hook dispatcher still uses the sidequest".to_owned());
+            }
+            if path.file_name().is_none_or(|name| name != "git-hooks")
+                || path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_none_or(|name| name != ".sd")
+            {
+                break;
+            }
+            if !visited.insert(crate::workspace::normalize_workspace_path(
+                &normalized.to_string_lossy(),
+            )) {
+                return Err("a selected hook chain contains a cycle".to_owned());
+            }
+            let owner = path
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("invalid hook dispatcher owner")?;
+            let provenance = crate::interlock_meta::read_interlock_provenance(
+                &owner.join(".sd").join("git-hooks-meta.json"),
+            )
+            .map_err(|error| error.to_string())?;
+            if !interlock::valid_provenance(&provenance, owner, &path) {
+                return Err("a selected hook chain has unverified provenance".to_owned());
+            }
+            path = interlock::provenance_prior_path(&provenance, owner);
+        }
+    }
+    Ok(())
+}
+
+fn validate_orphan_contents(root: &Path, registered: bool) -> Result<(), String> {
+    let mut directories = vec![root.to_path_buf()];
+    let mut has_hooks = false;
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && directory == root => {
+                continue
+            }
+            Err(error) => return Err(format!("cannot inspect {}: {error}", directory.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            if kind.is_dir() && matches!(relative.as_str(), ".sd" | ".sd/git-hooks") {
+                directories.push(path);
+                continue;
+            }
+            if !kind.is_file() {
+                return Err(format!("unverified sidequest data at {}", path.display()));
+            }
+            match relative.as_str() {
+                ".git" if registered => {}
+                ".sd/git-hooks-meta.json" | ".sd/git-hooks/prior.path" => has_hooks = true,
+                ".sd/git-hooks/.lock"
+                    if entry.metadata().map_err(|error| error.to_string())?.len() == 0 => {}
+                ".sd/git-hooks/pre-commit"
+                | ".sd/git-hooks/reference-transaction"
+                | ".sd/git-hooks/pre-push" => {
+                    let (verb, guidance) = if relative.ends_with("pre-push") {
+                        ("push", "sd push")
+                    } else {
+                        ("commit", "sd submit")
+                    };
+                    if fs::read_to_string(&path).map_err(|error| error.to_string())?
+                        != interlock::hook_body(verb, guidance)
+                    {
+                        return Err(format!("unverified hook content at {}", path.display()));
+                    }
+                    has_hooks = true;
+                }
+                _ => return Err(format!("unverified sidequest data at {}", path.display())),
+            }
+        }
+    }
+    if has_hooks {
+        let hooks = root.join(".sd").join("git-hooks");
+        let provenance = crate::interlock_meta::read_interlock_provenance(
+            &root.join(".sd").join("git-hooks-meta.json"),
+        )
+        .map_err(|error| error.to_string())?;
+        if !interlock::valid_provenance(&provenance, root, &hooks) {
+            return Err("sidequest hook provenance is not authentic".to_owned());
+        }
+        let pointer = hooks.join("prior.path");
+        match fs::read_to_string(&pointer) {
+            Ok(pointer)
+                if interlock::paths_equal(
+                    Path::new(pointer.trim_end()),
+                    &interlock::provenance_prior_path(&provenance, root),
+                ) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err("sidequest prior hook pointer is not authentic".to_owned()),
+        }
+    }
+    Ok(())
 }
 
 fn perf_reports_check(repo_root: &Path, fix: bool) -> Check {
@@ -1723,8 +2346,8 @@ fn stale_opened_check(repo_root: &Path, fix: bool) -> Check {
     }
     if fix {
         let result = store.with_pending_lock(&timestamp(), |state| {
-            let mut seen = BTreeSet::new();
             for changelist in state.changelists.values_mut() {
+                let mut seen = BTreeSet::new();
                 changelist
                     .files
                     .retain(|file| seen.insert(normalize_workspace_path(&file.workspace_path)));
@@ -2178,18 +2801,26 @@ fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
         Ok(value) => value,
         Err(error) => return error_check("ignored-opened", error),
     };
-    let found = state
+    let mut found = BTreeSet::new();
+    for file in state
         .changelists
         .values()
-        .flat_map(|changelist| changelist.files.iter())
-        .filter_map(|file| {
-            if file.auto != Some(true) {
-                return None;
+        .flat_map(|changelist| &changelist.files)
+    {
+        if file.auto != Some(true) {
+            continue;
+        }
+        let Some(relative) = repo_rel(repo_root, &file.workspace_path) else {
+            continue;
+        };
+        match is_ignored_path(repo_root, &relative) {
+            Ok(true) => {
+                found.insert(relative);
             }
-            let relative = repo_rel(repo_root, &file.workspace_path)?;
-            is_ignored_path(repo_root, &relative).then_some(relative)
-        })
-        .collect::<Vec<_>>();
+            Ok(false) => {}
+            Err(error) => return error_check("ignored-opened", error),
+        }
+    }
     if found.is_empty() {
         return Check::ok("ignored-opened", "no auto-opened ignored paths");
     }
@@ -2198,7 +2829,7 @@ fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
             for changelist in state.changelists.values_mut() {
                 changelist.files.retain(|file| {
                     repo_rel(repo_root, &file.workspace_path).is_none_or(|relative| {
-                        !is_ignored_path(repo_root, &relative) || file.auto != Some(true)
+                        !found.contains(&relative) || file.auto != Some(true)
                     })
                 });
             }
@@ -2243,19 +2874,15 @@ fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
-fn is_ignored_path(repo_root: &Path, relative: &str) -> bool {
-    if relative == ".sd" || relative.starts_with(".sd/") {
-        return true;
+fn is_ignored_path(repo_root: &Path, relative: &str) -> Result<bool, String> {
+    let repository = git2::Repository::discover(repo_root).map_err(|error| error.to_string())?;
+    let index = repository.index().map_err(|error| error.to_string())?;
+    if index.get_path(Path::new(relative), 0).is_some() {
+        return Ok(false);
     }
-    [
-        repo_root.join(".gitignore"),
-        repo_root.join(".git").join("info").join("exclude"),
-    ]
-    .iter()
-    .filter_map(|path| fs::read_to_string(path).ok())
-    .flat_map(|contents| contents.lines().map(str::to_owned).collect::<Vec<_>>())
-    .map(|line| line.trim().trim_end_matches('/').to_owned())
-    .any(|pattern| !pattern.is_empty() && !pattern.starts_with('#') && relative == pattern)
+    repository
+        .status_should_ignore(Path::new(relative))
+        .map_err(|error| error.to_string())
 }
 
 fn git_interlock_check(
@@ -2475,13 +3102,6 @@ fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {
     }
 }
 
-fn oversized_publish_range_check(_repo_root: &Path) -> Check {
-    Check::ok(
-        "oversized-publish-range",
-        "publish range diagnostics not available; skipped",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2571,6 +3191,636 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn audit_current_pending_schema_is_healthy() {
+        let root = test_repo("current-schema");
+        initialize_test_workspace(&root);
+        let path = WorkspacePaths::from_repo_root(&root).pending_path("main");
+        sidecar::write_pending(&path, &crate::workspace::default_pending_state(timestamp()))
+            .required("write native pending state");
+        let check = persistent_state_schema_check(&root, false);
+        assert!(check.ok, "{:?}", check.records);
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_migrates_supported_pending_schema() {
+        let root = test_repo("legacy-schema");
+        initialize_test_workspace(&root);
+        let path = WorkspacePaths::from_repo_root(&root).pending_path("main");
+        let mut pending =
+            serde_json::to_value(crate::workspace::default_pending_state(timestamp()))
+                .required("pending JSON");
+        pending["version"] = Value::from(2);
+        write_json(&path, &pending).required("write legacy pending");
+        persistent_state_schema_check(&root, true);
+        assert_eq!(
+            read_json(&path)
+                .required("read pending")
+                .required("pending")["version"],
+            sidecar::PENDING_VERSION
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_profile_resolution_uses_the_native_profile() {
+        let root = test_repo("native-profile");
+        initialize_test_workspace(&root);
+        assert_eq!(
+            profile_store_path(&root).required("resolve native profile"),
+            crate::config::platform_home_dir()
+                .required("native home")
+                .join(".sd")
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_profile_structure_reports_an_invalid_root() {
+        let root = test_repo("profile-layout");
+        initialize_test_workspace(&root);
+        let profile = root.join("profile-file");
+        fs::write(&profile, b"preserve profile data").required("profile file");
+        write_json(
+            &root.join(".sd").join("config.json"),
+            &serde_json::json!({"version":1,"profileDir":profile}),
+        )
+        .required("configure profile");
+        let check = profile_sd_structure_check(&root, true);
+        assert!(
+            check
+                .records
+                .iter()
+                .any(|record| record["name"] == "profile-sd-structure" && record["ok"] == false),
+            "{:?}",
+            check.records
+        );
+        assert_eq!(
+            fs::read(profile).required("profile data"),
+            b"preserve profile data"
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_preserves_unknown_workspace_data() {
+        let root = test_repo("unknown-data");
+        initialize_test_workspace(&root);
+        let path = root.join(".sd").join("important.backup");
+        fs::write(&path, b"irreplaceable user data").required("unknown data");
+        repo_sd_structure_check(&root, true);
+        assert_eq!(
+            fs::read(path).required("retained data"),
+            b"irreplaceable user data"
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_layout_accepts_supported_recovery_and_viewer_directories() {
+        let root = test_repo("supported-workspace-directories");
+        initialize_test_workspace(&root);
+        for name in ["recovery", "vdiff"] {
+            let directory = root.join(".sd").join(name);
+            fs::create_dir_all(&directory).required("supported directory");
+            fs::write(directory.join("state.txt"), name).required("retained native state");
+        }
+        let check = repo_sd_structure_check(&root, true);
+        assert_eq!(
+            (
+                check.ok,
+                fs::read(root.join(".sd").join("recovery").join("state.txt"))
+                    .required("retained recovery state"),
+                fs::read(root.join(".sd").join("vdiff").join("state.txt"))
+                    .required("retained viewer state"),
+            ),
+            (true, b"recovery".to_vec(), b"vdiff".to_vec()),
+            "{:?}",
+            check.records
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_preserves_unverified_temp_files() {
+        let root = test_repo("temp-owner");
+        initialize_test_workspace(&root);
+        let path = root.join(".sd").join("config.json.tmp.1.1");
+        fs::write(&path, b"an active writer may own this").required("temp data");
+        registered_temp_residue_check(&root, true);
+        assert_eq!(
+            fs::read(path).required("retained writer data"),
+            b"an active writer may own this"
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_keeps_live_native_review_sessions() {
+        use crate::review_sessions::*;
+        let root = test_repo("live-review");
+        initialize_test_workspace(&root);
+        let workspace = root.join(".sd");
+        create_review_session(CreateReviewSessionInput {
+            workspace_dir: workspace.clone(),
+            repo_root: root.clone(),
+            session_id: "live".to_owned(),
+            surface: ReviewSessionSurface::Vdiff,
+            cwd: root.clone(),
+            open_task_count: 0,
+            title: None,
+            now: None,
+        })
+        .required("create native session");
+        update_review_session_runtime(UpdateReviewSessionRuntimeInput {
+            workspace_dir: workspace.clone(),
+            session_id: "live".to_owned(),
+            runtime: ReviewSessionRuntimeInput::new(
+                ReviewRuntimeKind::VdiffWorker,
+                std::process::id(),
+                "fixture",
+                "fixture",
+            ),
+            now: None,
+        })
+        .required("live runtime");
+        review_sessions_check(&root, true);
+        assert_eq!(
+            read_review_session(&workspace, "live")
+                .required("read live review")
+                .required("retained live review")
+                .session_id,
+            "live"
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_retains_dead_reviews_with_open_tasks() {
+        use crate::review_sessions::*;
+        let root = test_repo("dead-review-tasks");
+        initialize_test_workspace(&root);
+        let workspace = root.join(".sd");
+        create_review_session(CreateReviewSessionInput {
+            workspace_dir: workspace.clone(),
+            repo_root: root.clone(),
+            session_id: "pending".to_owned(),
+            surface: ReviewSessionSurface::Vdiff,
+            cwd: root.clone(),
+            open_task_count: 1,
+            title: None,
+            now: None,
+        })
+        .required("pending review");
+        let check = review_sessions_check(&root, true);
+        assert_eq!(
+            (
+                check.ok,
+                read_review_session(&workspace, "pending")
+                    .required("read retained review")
+                    .required("retained task journal")
+                    .manifest
+                    .open_task_count
+            ),
+            (false, 1)
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_ignore_rules_use_git_globs_and_negations() {
+        let root = test_repo("ignore-rules");
+        fs::create_dir(root.join("build")).required("build");
+        fs::write(root.join(".gitignore"), "*.log\nbuild/*\n!build/keep.txt\n")
+            .required("ignore rules");
+        fs::write(root.join("debug.log"), b"log").required("ignored log");
+        fs::write(root.join("build").join("keep.txt"), b"keep").required("unignored file");
+        assert_eq!(
+            (
+                is_ignored_path(&root, "debug.log").required("ignored glob"),
+                is_ignored_path(&root, "build/keep.txt").required("negated glob")
+            ),
+            (true, false)
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_duplicate_repair_preserves_shared_changelist_ownership() {
+        let root = test_repo("shared-ownership");
+        initialize_test_workspace(&root);
+        let path = WorkspacePaths::from_repo_root(&root).pending_path("main");
+        let mut pending: PendingState =
+            serde_json::from_slice(pending_work_ledger_bytes()).required("pending fixture");
+        let second = pending.changelists["default"].clone();
+        pending.changelists["default"]
+            .files
+            .push(second.files[0].clone());
+        pending.changelists.insert("second".to_owned(), second);
+        sidecar::write_pending(&path, &pending).required("write shared owners");
+        stale_opened_check(&root, true);
+        let (stored, _) =
+            sidecar::read_pending(&path, crate::workspace::default_pending_state(timestamp()))
+                .required("read repaired owners");
+        assert_eq!(
+            (
+                stored.changelists["default"].files.len(),
+                stored.changelists["second"].files.len()
+            ),
+            (1, 1)
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_stream_fix_restores_the_safe_default_entry() {
+        let root = test_repo("stream-default");
+        initialize_test_workspace(&root);
+        let path = WorkspacePaths::from_repo_root(&root).streams_path();
+        let mut state = serde_json::json!({
+            "schemaVersion":4,
+            "streams":{"default":{"name":"default","createdAt":"fixture"}},
+            "current":{"main":"default"}
+        });
+        state["streams"]
+            .as_object_mut()
+            .required("streams map")
+            .remove("default");
+        write_json(&path, &state).required("remove default entry");
+        stream_diagnostics(&root, true);
+        assert_eq!(
+            read_json(&path)
+                .required("read repaired streams")
+                .required("streams")["streams"]["default"]["name"],
+            "default"
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_stream_fix_reports_unrepaired_current_state() {
+        let root = test_repo("stream-current");
+        initialize_test_workspace(&root);
+        let path = WorkspacePaths::from_repo_root(&root).streams_path();
+        let mut state = serde_json::json!({
+            "schemaVersion":4,
+            "streams":{"default":{"name":"default","createdAt":"fixture"}},
+            "current":{"main":"default"}
+        });
+        state["current"] = Value::String("preserve unknown state".to_owned());
+        write_json(&path, &state).required("invalid current map");
+        let checks = stream_diagnostics(&root, true);
+        assert!(
+            checks
+                .iter()
+                .flat_map(|check| &check.records)
+                .any(|record| record["name"] == "streams-current-pointer" && record["ok"] == false),
+            "{checks:?}"
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    fn orphan_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = test_repo(label);
+        initialize_test_workspace(&root);
+        let profile = root.join(".sd").join("profile");
+        let orphan = profile.join("sidequests").join("orphan");
+        fs::create_dir_all(&orphan).required("empty orphan directory");
+        write_json(
+            &root.join(".sd").join("config.json"),
+            &serde_json::json!({"version":1,"profileDir":profile}),
+        )
+        .required("configure isolated profile");
+        let repository = GitRepository::discover(&root).required("repository");
+        let head = repository.info().head.as_deref().required("HEAD");
+        write_json(
+            &profile.join("sidequests.json"),
+            &serde_json::json!({
+                "version":2,
+                "sidequests":{"orphan":{
+                    "name":"orphan","path":orphan,"wtName":"orphan","originWtName":"main",
+                    "repoRoot":root,"repoIdentity":fs::read_to_string(root.join(".sd").join("repo-id"))
+                        .required("identity").trim(),
+                    "stream":"orphan","originStream":"default","originRef":"refs/heads/main",
+                    "baseSha":head,"state":"orphaned","createdAt":"fixture","mergedCommit":head
+                }}
+            }),
+        )
+        .required("orphan registry");
+        (root, profile, orphan)
+    }
+
+    #[test]
+    fn audit_fix_reclaims_a_merged_orphan_with_a_receipt() {
+        let (root, profile, orphan) = orphan_fixture("orphan-root");
+        let check = sidequest_root_check(&root, true);
+        assert!(
+            check
+                .records
+                .iter()
+                .any(|record| record["recordType"] == "fix"
+                    && record["ok"] == true
+                    && record["path"].as_str() == orphan.to_str()),
+            "{:?}",
+            check.records
+        );
+        assert_eq!(
+            read_json(&profile.join("sidequests.json"))
+                .required("registry")
+                .required("registry")["sidequests"],
+            serde_json::json!({})
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_reclaims_a_merged_orphan_with_an_empty_native_conflict_store() {
+        let (root, profile, orphan) = orphan_fixture("orphan-empty-conflicts");
+        let ledger = root.join(".sd").join("worktrees").join("orphan");
+        fs::create_dir_all(&ledger).required("orphan ledger");
+        fs::write(
+            ledger.join("conflicts.json"),
+            br#"{"version":3,"conflicts":[]}"#,
+        )
+        .required("empty native conflict store");
+        let check = sidequest_root_check(&root, true);
+        assert_eq!(
+            (
+                check
+                    .records
+                    .iter()
+                    .any(|record| record["recordType"] == "fix"
+                        && record["ok"] == true
+                        && record["path"].as_str() == orphan.to_str()),
+                read_json(&profile.join("sidequests.json"))
+                    .required("registry")
+                    .required("registry")["sidequests"]
+                    .clone(),
+            ),
+            (true, serde_json::json!({})),
+            "{:?}",
+            check.records
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_orphan_repair_reports_and_preserves_conflict_data() {
+        for (label, contents) in [
+            (
+                "pending",
+                r#"{"version":3,"conflicts":[{"path":"file.txt","cls":["default"],"base":"1111111111111111111111111111111111111111","ours":"2222222222222222222222222222222222222222","theirs":"3333333333333333333333333333333333333333","createdAt":"2026-11-10T00:00:00Z"}]}"#,
+            ),
+            (
+                "extra",
+                r#"{"version":3,"conflicts":[],"recovery":{"reason":"preserve"}}"#,
+            ),
+            ("future", r#"{"version":4,"conflicts":[]}"#),
+            ("corrupt", r#"{"version":3,"conflicts":["#),
+        ] {
+            let (root, profile, orphan) = orphan_fixture(label);
+            let ledger = root.join(".sd").join("worktrees").join("orphan");
+            fs::create_dir_all(&ledger).required("orphan ledger");
+            let path = ledger.join("conflicts.json");
+            fs::write(&path, contents).required("conflict data");
+            if label == "pending" {
+                crate::conflicts::read_conflict_store(&path)
+                    .required("valid native conflict fixture");
+            }
+            let check = sidequest_root_check(&root, true);
+            assert_eq!(
+                (
+                    check.records.iter().any(|record| record["ok"] == false
+                        && record["fixStatus"] == "retained"
+                        && record["path"].as_str() == orphan.to_str()),
+                    read_json(&profile.join("sidequests.json"))
+                        .required("registry")
+                        .required("registry")["sidequests"]["orphan"]["state"]
+                        .clone(),
+                    fs::read_to_string(path).required("retained conflict data"),
+                ),
+                (true, serde_json::json!("orphaned"), contents.to_owned()),
+                "{label}: {:?}",
+                check.records
+            );
+            fs::remove_dir_all(root).required("cleanup");
+        }
+    }
+
+    #[test]
+    fn audit_identity_repair_preserves_foreign_repository_entries() {
+        let (root, profile, _) = orphan_fixture("foreign-identity");
+        let path = profile.join("sidequests.json");
+        let mut registry = read_json(&path).required("registry").required("registry");
+        let local = &mut registry["sidequests"]["orphan"];
+        local["state"] = Value::String("active".to_owned());
+        local
+            .as_object_mut()
+            .required("entry")
+            .remove("repoIdentity");
+        let mut foreign = local.clone();
+        foreign["name"] = Value::String("foreign".to_owned());
+        foreign["repoRoot"] = Value::String(root.join("other-repo").to_string_lossy().into_owned());
+        registry["sidequests"]["foreign"] = foreign.clone();
+        write_json(&path, &registry).required("registries");
+        sidequest_identity_check(&root, true);
+        let stored = read_json(&path)
+            .required("stored registry")
+            .required("registry");
+        assert_eq!(
+            (
+                stored["sidequests"]["orphan"]["repoIdentity"].clone(),
+                stored["sidequests"]["foreign"].clone()
+            ),
+            (
+                Value::String(
+                    fs::read_to_string(root.join(".sd").join("repo-id"))
+                        .required("identity")
+                        .trim()
+                        .to_owned()
+                ),
+                foreign
+            )
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_integrity_checks_the_native_worktree_path() {
+        let (root, profile, orphan) = orphan_fixture("native-integrity");
+        let path = profile.join("sidequests.json");
+        let mut registry = read_json(&path).required("registry").required("registry");
+        registry["sidequests"]["orphan"]["state"] = Value::String("active".to_owned());
+        write_json(&path, &registry).required("active entry");
+        let check = sidequest_integrity_check(&root, false);
+        assert!(
+            check
+                .records
+                .iter()
+                .any(|record| record["ok"] == false && record["path"].as_str() == orphan.to_str()),
+            "{:?}",
+            check.records
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_orphan_repair_reports_and_preserves_user_data() {
+        let (root, _, orphan) = orphan_fixture("orphan-user-data");
+        let path = orphan.join("valuable.txt");
+        fs::write(&path, b"unsubmitted user data").required("user file");
+        let check = sidequest_root_check(&root, true);
+        assert_eq!(
+            (
+                check
+                    .records
+                    .iter()
+                    .any(|record| record["ok"] == false
+                        && record["path"].as_str() == orphan.to_str()),
+                fs::read(&path).required("retained user data")
+            ),
+            (true, b"unsubmitted user data".to_vec())
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_fix_reclaims_authenticated_hook_residue() {
+        let (root, profile, orphan) = orphan_fixture("orphan-hooks");
+        fs::remove_dir(&orphan).required("prepare linked worktree");
+        let repository = GitRepository::discover(&root).required("repository");
+        let head =
+            Oid::from_str(repository.info().head.as_deref().required("HEAD")).required("HEAD oid");
+        repository
+            .worktree_add_detached(&orphan, head)
+            .required("fixture linked worktree");
+        interlock::install_git_interlock(&orphan).required("fixture hooks");
+        interlock::install_git_interlock(&root).required("select main hooks");
+        fs::remove_file(orphan.join("file.txt")).required("hollow merged checkout");
+        let check = sidequest_root_check(&root, true);
+        assert_eq!(
+            (check.ok, directory_entry_names(&profile.join("sidequests"))),
+            (true, Vec::<String>::new()),
+            "{:?}",
+            check.records
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_orphan_repair_preserves_a_selected_hook_dispatcher() {
+        let (root, _, orphan) = orphan_fixture("orphan-selected-hooks");
+        let repository = git2::Repository::open(&root).required("repository");
+        repository
+            .config()
+            .required("config")
+            .set_str(
+                "core.hooksPath",
+                &orphan.join(".sd").join("git-hooks").to_string_lossy(),
+            )
+            .required("selected hooks");
+        let check = sidequest_root_check(&root, true);
+        assert!(
+            check.records.iter().any(|record| record["ok"] == false
+                && record["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("selected Git hook"))),
+            "{:?}",
+            check.records
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_orphan_repair_preserves_unmerged_stream_work() {
+        let (root, _, _) = orphan_fixture("orphan-unmerged-stream");
+        let repository = git2::Repository::open(&root).required("repository");
+        let parent = repository
+            .head()
+            .required("HEAD")
+            .peel_to_commit()
+            .required("commit");
+        let tree = parent.tree().required("tree");
+        let signature =
+            Signature::now("Doctor Test", "doctor@example.invalid").required("signature");
+        let tip = repository
+            .commit(
+                None,
+                &signature,
+                &signature,
+                "new unmerged work",
+                &tree,
+                &[&parent],
+            )
+            .required("unmerged commit");
+        repository
+            .reference("refs/sd/streams/orphan", tip, false, "fixture")
+            .required("stream ref");
+        let check = sidequest_root_check(&root, true);
+        assert!(
+            check.records.iter().any(|record| record["ok"] == false
+                && record["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("unmerged"))),
+            "{:?}",
+            check.records
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_ledger_repair_reports_and_preserves_unknown_data() {
+        let (root, worktrees) = initialized_worktree_ledger_test("unknown-ledger-data");
+        let ledger = worktrees.join("orphan-unknown");
+        fs::create_dir_all(&ledger).required("ledger");
+        let path = ledger.join("valuable.backup");
+        fs::write(&path, b"recoverable data").required("user backup");
+        let check = worktree_ledger_check(&root, true);
+        assert_eq!(
+            (
+                check
+                    .records
+                    .iter()
+                    .any(|record| record["ok"] == false
+                        && record["path"].as_str() == ledger.to_str()),
+                fs::read(&path).required("retained backup")
+            ),
+            (true, b"recoverable data".to_vec())
+        );
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn audit_undo_reclamation_returns_a_fix_receipt() {
+        let root = test_repo("undo-receipt");
+        initialize_test_workspace(&root);
+        let undo = WorkspacePaths::from_repo_root(&root).journal_undo_dir();
+        fs::create_dir_all(&undo).required("undo directory");
+        fs::write(undo.join("history.json.tmp.1.1"), b"stale atomic history")
+            .required("stale registered undo temp");
+        let check = undo_hygiene_check(&root, true);
+        assert_eq!(
+            check
+                .records
+                .iter()
+                .find(|record| record["name"] == "undo-hygiene")
+                .map(|record| (
+                    record["recordType"].clone(),
+                    record["ok"].clone(),
+                    record["removedObjects"].clone(),
+                    record["reclaimedBytes"].clone()
+                )),
+            Some((
+                Value::String("fix".to_owned()),
+                Value::Bool(true),
+                Value::from(1),
+                Value::from(b"stale atomic history".len())
+            ))
+        );
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]

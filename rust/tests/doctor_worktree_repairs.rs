@@ -173,6 +173,58 @@ fn head(path: &Path) -> Oid {
 }
 
 #[test]
+fn doctor_fix_reclaims_native_profile_orphans_and_then_reports_healthy() {
+    let fixture = DoctorRepo::new();
+    let profile = fixture.home.join(".sd");
+    let orphan = profile.join("sidequests").join("merged-orphan");
+    fs::create_dir_all(&orphan).expect("merged orphan residue");
+    let tip = head(&fixture.main).to_string();
+    let identity =
+        fs::read_to_string(fixture.main.join(".sd").join("repo-id")).expect("repository identity");
+    fs::write(
+        profile.join("sidequests.json"),
+        serde_json::to_vec(&json!({
+            "version":2,
+            "sidequests":{"merged-orphan":{
+                "name":"merged-orphan","path":orphan,"wtName":"merged-orphan",
+                "originWtName":"main","repoRoot":fixture.main,"repoIdentity":identity.trim(),
+                "stream":"merged-orphan","originStream":"default","originRef":"refs/heads/main",
+                "baseSha":tip,"state":"orphaned","createdAt":"fixture","mergedCommit":tip
+            }}
+        }))
+        .expect("serialize registry"),
+    )
+    .expect("write native registry");
+    let audit = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(
+        audit["data"]
+            .as_array()
+            .expect("audit records")
+            .iter()
+            .any(|record| record["name"] == "sidequest-root"
+                && record["ok"] == false
+                && record["path"].as_str() == orphan.to_str()),
+        "{audit}"
+    );
+    let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        fixed["data"]
+            .as_array()
+            .expect("fix receipts")
+            .iter()
+            .any(|record| record["name"] == "sidequest-root"
+                && record["recordType"] == "fix"
+                && record["ok"] == true
+                && record["path"].as_str() == orphan.to_str()),
+        "{fixed}"
+    );
+    assert_eq!(
+        require_ok(fixture.run_sd(&fixture.main, &["doctor"]))["data"],
+        json!([])
+    );
+}
+
+#[test]
 fn doctor_fix_preserves_staged_changes_and_worktree_without_changing_changelists() {
     let fixture = DoctorRepo::new();
     let repository = Repository::open(&fixture.main).expect("open unstage fixture");

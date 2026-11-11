@@ -360,10 +360,40 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     assert_eq!(GetForegroundWindow(), viewer.frame);
                     SetCursorPos(point.x, point.y).unwrap();
                     assert_eq!(WindowFromPoint(point), pane);
-                    let mouse = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|dw_flags| INPUT {
+                    // Prove the click targets the overview even if the cursor moves before input.
+                    let mut displaced = windows::Win32::Foundation::POINT {
+                        x: pane_rect.right / 3,
+                        y: 2,
+                    };
+                    ClientToScreen(pane, &mut displaced).ok().unwrap();
+                    SetCursorPos(displaced.x, displaced.y).unwrap();
+                    assert_eq!(WindowFromPoint(displaced), pane);
+                    let screen_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                    let screen_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                    assert!(screen_width > 1 && screen_height > 1);
+                    let absolute = |pixel: i32, origin: i32, extent: i32| {
+                        i32::try_from(
+                            (i64::from(pixel) - i64::from(origin)) * i64::from(u16::MAX)
+                                / i64::from(extent - 1),
+                        )
+                        .unwrap()
+                    };
+                    // SendInput keeps this move and click together, including on secondary monitors.
+                    let mouse = [
+                        (
+                            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                            absolute(point.x, GetSystemMetrics(SM_XVIRTUALSCREEN), screen_width),
+                            absolute(point.y, GetSystemMetrics(SM_YVIRTUALSCREEN), screen_height),
+                        ),
+                        (MOUSEEVENTF_LEFTDOWN, 0, 0),
+                        (MOUSEEVENTF_LEFTUP, 0, 0),
+                    ]
+                    .map(|(dw_flags, dx, dy)| INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
+                                dx,
+                                dy,
                                 dwFlags: dw_flags,
                                 ..Default::default()
                             },
@@ -382,7 +412,13 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         }
                         assert!(
                             Instant::now() < deadline,
-                            "real overview input must reach an actual change"
+                            "real overview input must reach an actual change: {label}; before pos={} max={} page={}; after pos={} max={} page={}",
+                            before.nPos,
+                            before.nMax,
+                            before.nPage,
+                            after.nPos,
+                            after.nMax,
+                            after.nPage
                         );
                         std::thread::sleep(Duration::from_millis(20));
                     }

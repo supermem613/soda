@@ -683,7 +683,7 @@ fn rollback_head(
     }
 }
 
-fn named_ref(name: &str) -> String {
+pub(crate) fn named_ref(name: &str) -> String {
     format!("{STREAM_REF_PREFIX}{name}")
 }
 

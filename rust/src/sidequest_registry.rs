@@ -165,29 +165,41 @@ pub fn mutate_global_sidequests<F>(
 where
     F: FnOnce(&mut SidequestRegistry),
 {
-    let profile = profile_dir(home_dir);
+    mutate_profile_sidequests(&profile_dir(home_dir), |registry| {
+        mutate(registry);
+        Ok(())
+    })
+}
+
+pub(crate) fn mutate_profile_sidequests<F>(
+    profile: &Path,
+    mutate: F,
+) -> Result<SidequestRegistry, SidequestStoreError>
+where
+    F: FnOnce(&mut SidequestRegistry) -> Result<(), SidequestStoreError>,
+{
     fs::create_dir_all(&profile).map_err(|error| SidequestStoreError::Io {
-        path: profile.clone(),
+        path: profile.to_path_buf(),
         detail: error.to_string(),
     })?;
     let written = locks::run_guarded(
         profile.join("sidequest-registry.lock"),
         LockOptions::default(),
         || -> Result<SidequestRegistry, SidequestStoreError> {
-            let mut registry = read_global_sidequests(home_dir)?;
-            mutate(&mut registry);
+            let mut registry = read_profile_sidequests(profile)?;
+            mutate(&mut registry)?;
             registry.version = REGISTRY_VERSION;
             for entry in registry.sidequests.values_mut() {
                 if entry.metadata.as_ref().is_some_and(BTreeMap::is_empty) {
                     entry.metadata = None;
                 }
             }
-            sidecar::write_json_atomic(&registry_path(home_dir), &registry).map_err(|error| {
-                SidequestStoreError::Io {
-                    path: registry_path(home_dir),
+            sidecar::write_json_atomic(&profile.join("sidequests.json"), &registry).map_err(
+                |error| SidequestStoreError::Io {
+                    path: profile.join("sidequests.json"),
                     detail: error.to_string(),
-                }
-            })?;
+                },
+            )?;
             Ok(registry)
         },
     )
