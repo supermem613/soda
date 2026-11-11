@@ -25,6 +25,16 @@ export interface StaleBundleVersionResult {
   stderr: string;
 }
 
+interface LocalPackageManifest {
+  name: string;
+  version: string;
+  type?: string;
+  bin?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  engines?: Record<string, string>;
+  scripts?: Record<string, string>;
+}
+
 function run(tool: string, args: string[], cwd: string): string {
   const result = runCheck(tool, args, cwd);
   if (result.status !== 0) {
@@ -44,7 +54,12 @@ export function installAndConvertLocalPackage(root: string): LocalInstallConvers
     fs.mkdirSync(packageRoot, { recursive: true });
     fs.mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
     fs.cpSync(path.join(root, "dist", "bundle"), path.join(packageRoot, "dist", "bundle"), { recursive: true });
-    fs.copyFileSync(path.join(root, "package.json"), path.join(packageRoot, "package.json"));
+    const sourcePackage = /* SAFETY: package.json supplies the package identity and install fields used by this fixture. */
+      JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as LocalPackageManifest;
+    // This fixture installs the already-built bundle. Source lifecycle scripts would make the
+    // temporary package rebuild itself from files that the fixture intentionally does not copy.
+    delete sourcePackage.scripts;
+    fs.writeFileSync(path.join(packageRoot, "package.json"), `${JSON.stringify(sourcePackage, null, 2)}\n`, "utf8");
 
     run("npm", [
       "install",
