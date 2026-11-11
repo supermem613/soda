@@ -21,8 +21,7 @@ use soda_ui_contract::TextFile;
 use soda_ui_contract::ViewerAdopt;
 #[cfg(windows)]
 use soda_windows_ui::{
-    FileBodyReply, SourceIdentity as WindowsSourceIdentity, SourceLiveCommand, SourceRuntime,
-    SourceViewerAdopt,
+    SourceIdentity as WindowsSourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt,
 };
 
 #[cfg(windows)]
@@ -216,40 +215,6 @@ fn spawn_native_source_runtime(
                 };
                 if let Some(command) = command {
                     match command {
-                    SourceLiveCommand::LoadFileBody { owner, reply } => {
-                        let native_identity =
-                            windows_source_identity(&owner.source_identity);
-                        let result = session
-                            .hydrate_file_with_identity(
-                                &owner.file_identity.0,
-                                &owner.file_identity.1,
-                                &native_identity,
-                                owner.binding_revision,
-                                owner.inventory_revision,
-                                owner.content_generation,
-                            )
-                            .map(|(generation, record)| {
-                                project_captured_file(&record)
-                                    .or_else(|_| {
-                                        project_captured_file(&serde_json::json!({
-                                            "kind": "file",
-                                            "path": owner.file_identity.0,
-                                        }))
-                                    })
-                                    .map(|file| (generation, file))
-                            })
-                            .map_err(|error| error.to_string())
-                            .and_then(|result| result.map_err(|error| error.to_string()));
-                        let (content_generation, text_file) = match result {
-                            Ok((generation, file)) => (generation, Ok(file)),
-                            Err(error) => (owner.content_generation.unwrap_or(0), Err(error)),
-                        };
-                        let _ = reply.send(FileBodyReply {
-                            owner,
-                            content_generation,
-                            result: text_file,
-                        });
-                    }
                     SourceLiveCommand::Refresh => {
                         if session.refresh().is_ok() {
                             if let Ok(adopt) = native_source_adopt(&mut session) {

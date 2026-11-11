@@ -59,83 +59,36 @@ more than one real source is available. A single source uses a plain label.
 The viewer starts in dark mode. The Light mode / Dark mode button changes the
 palette and icons without changing the current source, selection or viewport.
 
-### File scope
+### File display
 
-Single file is the default native file scope. The toolbar and View menu expose
-Single file and All files separately from Changes / All lines and
-Split / Unified. All files uses one measured document, scrollbar and overview,
-with a header for each file in source inventory order. A header includes its
-changelist when the bound source supplies one. Header or sidebar navigation
-changes the file target. In All files, scrolling selects the file owning the
-top visible measured content. File actions follow that exact file and changelist.
-In All files, the fixed top filename follows the file owning the top visible
-measured content, including headers, folded context and loading notices. The
-label updates in both scroll directions and after layout changes.
-The sidebar keeps its viewport when that row is already visible and reveals it
-only when necessary. Following does not rebuild the tree or reload the diff.
-If the sidebar filter excludes that file, the old highlight is cleared and the
-status names the excluded owner. The filter stays unchanged.
-Live file actions wait for authoritative selection and content-epoch confirmation.
-Drafts and pending actions keep their original owner and cannot move to a new file.
-Returning to Single file shows the current selected file.
+The pane displays the selected file. The sidebar, file navigation and change
+navigation select the file. Scrolling keeps that selection. The header and file
+actions use the selected path and changelist. Changes / All lines and
+Split / Unified control the selected file's presentation.
 
-Scroll-only paints reuse measured source layouts, gutters, file sections and
-the complete accessibility document. Only intersecting rows are drawn. The
-overview reuses a viewport-sized native bitmap. Content, source, folds, display
-mode, width, DPI, theme and render-target changes rebuild the affected measured
-presentation. Selection highlights remain current without measuring source
-again. The painted caption and its native text use the same visible-file owner.
-Progressive body arrivals retain unchanged per-file native layouts, gutters,
-source snapshots and accessibility line metrics in that same measured cache.
-Only changed content or invalid geometry is measured again. Ordered document
-publication still occurs when the complete text changes. Change arrows use the
-measured index for the visible file, including after manual scroll and reflow.
+Scroll-only paints reuse the selected file's measured source layouts, gutters
+and complete accessibility document. Only intersecting rows are drawn. The
+overview reuses a viewport-sized native bitmap. Content, source, selected file,
+folds, display mode, width, DPI, theme and render-target changes rebuild the
+measured presentation. Selection highlights remain current without measuring
+source again. Change arrows use the selected file's measured change index and
+continue to the adjacent file at its first or last change, without wrapping.
 
-Live all-file bodies load through the existing source actor, without selecting
-each file. One body read is outstanding at a time. Already-ready watch events
-are checked between actor iterations with the existing debounce and classifier.
-Each reply retains exact source, binding revision, inventory revision, content
-generation, path, changelist and document request identity. Refresh and source
-changes retire document requests. Old replies cannot select a file, retarget an
-action or complete a pending navigation. Refresh checks the live content
-generation even when the selected file body is unchanged. While F5 revalidates
-the same source inventory, the pane retains its displayed source and viewport
-as a pending preview. The status reports `Revalidating source...` and current
-body counts. Copy, applied agent navigation and file actions still require
-confirmed current bodies. Repeated refreshes retain unchanged per-file layouts
-and do not select another file because a loading placeholder moved.
-An inventory authority revision can advance without changing the source binding
-or ordered file identities. The pane retains that preview and its layouts, but
-each body must confirm independently under the new inventory revision.
-The file header names the still-published sections while that revision is
-adopted, provided their source binding and ordered file identities match.
-This display-only check does not give old sections current action authority.
-A different source, binding or ordered file inventory discards the old preview.
-Provider errors and unsupported legacy background loading remain explicit
-notices, not empty or cached source presented as current.
-The compact status reports ready, loading and failed body counts separately from
-selected-file readiness. A changed content epoch during file selection requires
-a source refresh and leaves file actions disabled.
-Status uses one stable row measured from the current native control font and DPI,
-not from notice length. The row shows a compact summary and a details hint.
-Click it or choose Status details (F8) to read the full current notices, errors,
-body counts, pending confirmation and filtered-owner text in a native dialog.
-Notice changes do not resize the diff or sidebar.
-Source drags wait while no measured source body is available. Same-epoch proof
-can resume a drag. A changed epoch clears its anchor and releases pane capture.
-Clicking an unavailable section cannot select a neighboring file's source.
+The existing live source actor loads the selected file. Adoption checks the
+request generation, exact file identity and source binding. Old replies cannot
+retarget file actions or complete a newer navigation request. Provider failures
+remain explicit notices. File actions and review commands require fresh
+selected-file context. Drafts and pending actions keep their original owner.
 
-All-file source selection stays on one source side and retains file-owned byte
-endpoints. Cross-file copy includes complete intermediate source bodies and
-hidden context, with their original line endings and no added separators.
-If any selected body is unavailable, copy reports the refusal and leaves the
-clipboard unchanged. Ctrl+A selects only the focused file and active source
-side. Single-file ordinary copy retains its existing displayed-row behavior.
-Cross-file selection does not create a cross-file action target. File actions
-and review commands still require the existing fresh selected-file context.
-UIA exposes headers and notices as document text, separately from source-copy
-endpoints. File-only navigation is acknowledged after its exact header is in
-the published visible range.
+Status uses one stable row measured from the native control font and DPI, not
+from notice length. Click it or choose Status details (F8) to read the complete
+current notices and errors in a native dialog. Notice changes do not resize the
+diff or sidebar.
+
+Selection stays on one source side of the selected file. Ctrl+A selects that
+file's complete active source side, including hidden context. Ordinary copy
+uses the selected displayed source rows. Original Unicode text and line endings
+are preserved. UIA exposes the selected file's document and source geometry.
 
 The Windows-native viewer is under implementation. On Windows, captured
 full-text input through `sd vdiff -p <file>`, `sd vdiff -i`, or a positional

@@ -629,8 +629,8 @@ fn approved_toolbar_matches_the_sketch_command_order() {
                     visible.push(button.idCommand);
                 }
             }
-            // These are the controls, in order, in the user-approved HTML toolbar.
-            assert_eq!(visible, [75, 76, 62, 63, 64, 65, 7, 79, 8, 73]);
+            // Retained controls keep their relative order from the approved toolbar.
+            assert_eq!(visible, [62, 63, 64, 65, 7, 79, 8, 73]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -657,7 +657,7 @@ fn approved_toolbar_segments_have_connected_edges() {
                 SendMessageW(
                     toolbar,
                     TB_GETRECT,
-                    Some(WPARAM(75)),
+                    Some(WPARAM(62)),
                     Some(LPARAM(&mut button as *mut _ as isize)),
                 )
                 .0,
@@ -853,21 +853,17 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
                     .ok()
                     .map_err(|e| e.to_string())?;
                 let dc = GetDC(Some(toolbar));
-                let mut colors = Vec::new();
-                // HTML has plain spacing between its three segmented groups.
-                for index in [2, 5] {
-                    let mut rect = RECT::default();
-                    SendMessageW(
-                        toolbar,
-                        TB_GETITEMRECT,
-                        Some(WPARAM(index)),
-                        Some(LPARAM(&mut rect as *mut _ as isize)),
-                    );
-                    colors.extend(
-                        (rect.left..rect.right)
-                            .map(|x| GetPixel(dc, x, (rect.top + rect.bottom) / 2).0),
-                    );
-                }
+                // Plain spacing separates the context and column groups.
+                let mut rect = RECT::default();
+                SendMessageW(
+                    toolbar,
+                    TB_GETITEMRECT,
+                    Some(WPARAM(2)),
+                    Some(LPARAM(&mut rect as *mut _ as isize)),
+                );
+                let mut colors: Vec<_> = (rect.left..rect.right)
+                    .map(|x| GetPixel(dc, x, (rect.top + rect.bottom) / 2).0)
+                    .collect();
                 ReleaseDC(Some(toolbar), dc);
                 colors.sort_unstable();
                 colors.dedup();
@@ -1189,7 +1185,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
             let screen = GetDC(Some(toolbar));
             let mut mismatches = Vec::new();
             for (command, label, background, foreground) in [
-                (75, "Single file", 0x0058_3d26, 0x00ff_ba89),
+                (62, "Changes", 0x0058_3d26, 0x00ff_ba89),
                 (73, "Light mode", 0x0022_1e1b, 0x00e8_e4e1),
             ] {
                 let mut bounds = RECT::default();
@@ -1229,7 +1225,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
                     None,
                     Some(LPARAM(&draw as *const _ as isize)),
                 );
-                let height = (((if command == 75 { 27 } else { 26 }) * dpi + 48) / 96) as i32;
+                let height = (((if command == 62 { 27 } else { 26 }) * dpi + 48) / 96) as i32;
                 let mut text = bounds;
                 text.top += ((text.bottom - text.top - height) / 2).max(0);
                 text.bottom = (text.top + height).min(bounds.bottom);
@@ -1271,7 +1267,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
                 DeleteDC(expected).ok().map_err(|e| e.to_string())?;
             }
             ReleaseDC(Some(toolbar), screen);
-            assert_eq!(mismatches, [("Single file", 0), ("Light mode", 0)]);
+            assert_eq!(mismatches, [("Changes", 0), ("Light mode", 0)]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -1962,7 +1958,7 @@ fn native_shell_narrow_primary_and_overflow_controls_are_inside_the_client() {
                         && toolbar_bounds.right <= frame_bounds.right,
                     "the toolbar itself must be inside the actual {theme} frame: toolbar={toolbar_bounds:?}, frame={frame_bounds:?}, client={client:?}"
                 );
-                let mut commands = vec![75, 76, 62, 63, 64, 65, 73];
+                let mut commands = vec![62, 63, 64, 65, 73];
                 if SendMessageW(toolbar, TB_GETSTATE, Some(WPARAM(7)), None).0
                     & TBSTATE_HIDDEN as isize
                     != 0

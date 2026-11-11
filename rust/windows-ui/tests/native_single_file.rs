@@ -44,7 +44,7 @@ fn fixture(path: &str, text: &str) -> TextFile {
 }
 
 #[test]
-fn file_scope_defaults_single_and_is_independent_of_context_and_columns() {
+fn view_menu_exposes_the_retained_display_controls() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut observed = None;
     soda_windows_ui::run(
@@ -57,21 +57,18 @@ fn file_scope_defaults_single_and_is_independent_of_context_and_columns() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
-            let menu = GetMenu(frame);
-            let checked = |command| {
-                let state = GetMenuState(menu, command, MF_BYCOMMAND);
-                state != u32::MAX && state & MF_CHECKED.0 != 0
-            };
-            let label = |command| {
-                let mut buffer = [0; 64];
-                let count = GetMenuStringW(menu, command, Some(&mut buffer), MF_BYCOMMAND);
-                String::from_utf16_lossy(&buffer[..count as usize]).replace('&', "")
-            };
-            let initial = (label(75), label(76), checked(75));
-            SendMessageW(frame, WM_COMMAND, Some(WPARAM(76)), None);
-            let all = (checked(76), checked(62), checked(64));
-            SendMessageW(frame, WM_COMMAND, Some(WPARAM(75)), None);
-            observed = Some((initial, all, checked(75)));
+            let menu = GetSubMenu(GetMenu(frame), 2);
+            observed = Some(
+                (0..GetMenuItemCount(Some(menu)))
+                    .map(|index| {
+                        let length = GetMenuStringW(menu, index as u32, None, MF_BYPOSITION);
+                        let mut buffer = vec![0; length as usize + 1];
+                        let count =
+                            GetMenuStringW(menu, index as u32, Some(&mut buffer), MF_BYPOSITION);
+                        String::from_utf16_lossy(&buffer[..count as usize]).replace('&', "")
+                    })
+                    .collect::<Vec<_>>(),
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |message| {
@@ -82,11 +79,14 @@ fn file_scope_defaults_single_and_is_independent_of_context_and_columns() {
     .unwrap();
     assert_eq!(
         observed,
-        Some((
-            ("Single file".to_owned(), "All files".to_owned(), true),
-            (true, true, true),
-            true
-        )),
-        "file scope is an independent native command, with Single file as the default"
+        Some(vec![
+            "Changes".to_owned(),
+            "All lines".to_owned(),
+            "Unified".to_owned(),
+            "Split".to_owned(),
+            "Split / Unified\tCtrl+\\".to_owned(),
+            "Switch theme\tCtrl+Shift+L".to_owned(),
+        ]),
+        "the selected-file viewer keeps the context, column, and theme controls"
     );
 }

@@ -1317,57 +1317,6 @@ impl NativeReviewSession {
         Ok(file_record(&self.records, path, cl).cloned())
     }
 
-    pub fn hydrate_file_with_identity(
-        &self,
-        path: &str,
-        cl: &str,
-        source_identity: &SourceIdentity,
-        binding_revision: u64,
-        inventory_revision: u64,
-        expected_content_generation: Option<u64>,
-    ) -> Result<(u64, Value), NativeReviewSessionError> {
-        let live = self.live.snapshot();
-        if self.loading
-            || self.error.is_some()
-            || live.error.is_some()
-            || matches!(
-                live.state,
-                crate::review_live_watch::ReviewLiveState::Refreshing
-                    | crate::review_live_watch::ReviewLiveState::Stale
-                    | crate::review_live_watch::ReviewLiveState::Error
-            )
-        {
-            return Err(NativeReviewSessionError::new(
-                "soda: native vdiff file body source is unavailable.",
-            ));
-        }
-        if !self.source_owner_matches(source_identity, binding_revision, inventory_revision) {
-            return Err(NativeReviewSessionError::new(
-                "soda: native vdiff file body source owner is stale.",
-            ));
-        }
-        if !self
-            .files
-            .iter()
-            .any(|file| file.path == path && file.cl == cl)
-        {
-            return Err(NativeReviewSessionError::new(format!(
-                "soda: native vdiff file body identity is missing from the current inventory: {path} [{cl}]."
-            )));
-        }
-        if expected_content_generation.is_some_and(|expected| expected != live.generation) {
-            return Err(NativeReviewSessionError::new(
-                "soda: native vdiff file body content generation is stale.",
-            ));
-        }
-        let record = self.read_file_body(path, cl)?.ok_or_else(|| {
-            NativeReviewSessionError::new(format!(
-                "soda: native vdiff file body is unavailable: {path} [{cl}]."
-            ))
-        })?;
-        Ok((live.generation, record))
-    }
-
     pub fn select_file(&mut self, path: &str, cl: Option<&str>) -> bool {
         let selected = self
             .files

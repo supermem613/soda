@@ -471,7 +471,6 @@ pub(crate) fn tokens(path: &str, text: &str) -> Vec<Token> {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ChangeBand {
-    pub file: usize,
     pub row: usize,
     pub top: f32,
     pub bottom: f32,
@@ -775,14 +774,12 @@ mod tests {
             document_height: 1000.0,
             bands: vec![
                 ChangeBand {
-                    file: 0,
                     row: 7,
                     top: 200.0,
                     bottom: 220.0,
                     kind: RowKind::Delete,
                 },
                 ChangeBand {
-                    file: 0,
                     row: 91,
                     top: 900.0,
                     bottom: 960.0,
