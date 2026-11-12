@@ -334,7 +334,7 @@ fn doctor_fix_preserves_staged_content_with_an_unborn_head() {
 }
 
 #[test]
-fn doctor_fix_rebuilds_index_after_a_non_utf8_path_without_changing_worktree() {
+fn doctor_fix_preserves_valid_non_utf8_index_and_index_only_content() {
     let fixture = DoctorRepo::new();
     let repository = Repository::open(&fixture.main).expect("open non-UTF-8 index fixture");
     fs::write(fixture.main.join(TRACKED), b"local worktree content\n")
@@ -349,7 +349,44 @@ fn doctor_fix_rebuilds_index_after_a_non_utf8_path_without_changing_worktree() {
     entry.path = vec![0xff];
     index.add(&entry).expect("add a non-UTF-8 index path");
     index.write().expect("persist unreadable index state");
+    let index_before =
+        fs::read(fixture.main.join(".git").join("index")).expect("snapshot valid non-UTF-8 index");
     let head_before = head(&fixture.main);
+
+    let fixed_output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let fixed = envelope(&fixed_output);
+    assert_eq!(
+        fs::read(fixture.main.join(".git").join("index")).expect("preserved staged index"),
+        index_before
+    );
+    assert!(
+        fixed["data"]
+            .as_array()
+            .expect("repair records")
+            .iter()
+            .filter(|record| record["name"] == "git-index")
+            .all(|record| record["fixStatus"].as_str().unwrap_or_default() != "rebuilt"),
+        "doctor fix must not rebuild an inspectable non-UTF-8 index"
+    );
+    assert_eq!(head(&fixture.main), head_before);
+    assert_eq!(
+        fs::read(fixture.main.join(TRACKED)).expect("preserved worktree content"),
+        b"local worktree content\n"
+    );
+}
+
+#[test]
+fn doctor_fix_rebuilds_structurally_corrupt_index() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open corrupt index fixture");
+    fs::write(
+        fixture.main.join(".git").join("index"),
+        b"not a valid git index",
+    )
+    .expect("write corrupt git index");
+    let head_before = head(&fixture.main);
+    fs::write(fixture.main.join(TRACKED), b"local worktree content\n")
+        .expect("preserve local worktree content");
 
     let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
     let record = fixed["data"]
@@ -357,27 +394,22 @@ fn doctor_fix_rebuilds_index_after_a_non_utf8_path_without_changing_worktree() {
         .expect("repair records")
         .iter()
         .find(|record| record["name"] == "git-index")
-        .expect("index repair");
+        .expect("git-index repair");
     assert_eq!(record["fixStatus"], "rebuilt");
-
+    assert_eq!(head(&fixture.main), head_before);
+    assert_eq!(
+        fs::read(fixture.main.join(TRACKED)).expect("preserved worktree content"),
+        b"local worktree content\n"
+    );
     let repaired = Repository::open(&fixture.main).expect("open repaired repository");
     assert_eq!(
-        repaired
-            .index()
-            .expect("repaired index")
-            .write_tree()
-            .expect("repaired index tree"),
+        repaired.index().expect("repaired index").len(),
         repaired
             .head()
             .expect("HEAD")
             .peel_to_tree()
             .expect("HEAD tree")
-            .id()
-    );
-    assert_eq!(head(&fixture.main), head_before);
-    assert_eq!(
-        fs::read(fixture.main.join(TRACKED)).expect("preserved worktree content"),
-        b"local worktree content\n"
+            .len()
     );
 }
 

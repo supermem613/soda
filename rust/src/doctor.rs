@@ -2716,34 +2716,59 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     if !index_path.exists() {
         return Check::ok("git-index", "no git index; skipped");
     }
-    if context.repository.list_index_entries().is_ok() {
-        let issues = match context.repository.staged_index_issues() {
-            Ok(issues) => issues,
-            Err(error) => return error_check("git-index-staged", error),
-        };
-        if issues.is_empty() {
-            return Check::ok("git-index", "git index is readable");
+    let unreadable = match context.repository.list_index_entries() {
+        Ok(_) => {
+            let issues = match context.repository.staged_index_issues() {
+                Ok(issues) => issues,
+                Err(error) => return error_check("git-index-staged", error),
+            };
+            if issues.is_empty() {
+                return Check::ok("git-index", "git index is readable");
+            }
+            return Check {
+                name: "git-index-staged",
+                ok: false,
+                detail: format!(
+                    "{} path(s) have staged or conflicted index content",
+                    issues.len()
+                ),
+                hint: None,
+                records: issues
+                    .into_iter()
+                    .map(|(path, issue)| {
+                        record(
+                            "issue",
+                            "git-index-staged",
+                            false,
+                            Some(issue),
+                            &crate::git_engine::staged_index_detail(&path, issue),
+                            "inspect staged content before changing the index; sd doctor fix preserves staged changes",
+                            Some(&repo_root.join(&path)),
+                        )
+                    })
+                    .collect(),
+            };
         }
-        return Check {
-            name: "git-index-staged",
-            ok: false,
-            detail: format!("{} path(s) have staged or conflicted index content", issues.len()),
-            hint: None,
-            records: issues
-                .into_iter()
-                .map(|(path, issue)| {
-                    record(
-                        "issue",
-                        "git-index-staged",
-                        false,
-                        Some(issue),
-                        &crate::git_engine::staged_index_detail(&path, issue),
-                        "inspect staged content before changing the index; sd doctor fix preserves staged changes",
-                        Some(&repo_root.join(&path)),
-                    )
-                })
-                .collect(),
-        };
+        Err(crate::git_engine::GitRepositoryError::NonUtf8Path) => {
+            return Check::issue(
+                "git-index",
+                "git index contains a valid non-UTF-8 path",
+                "inspect staged content and repair it explicitly; sd doctor fix does not rebuild this index",
+                record(
+                    "issue",
+                    "git-index",
+                    false,
+                    Some("git-index-non-utf8"),
+                    "the git index is readable but contains a non-UTF-8 path",
+                    "sd doctor fix preserves valid non-UTF-8 index content",
+                    Some(&index_path),
+                ),
+            );
+        }
+        Err(_) => true,
+    };
+    if !unreadable {
+        return Check::ok("git-index", "git index is readable");
     }
     if !fix {
         return Check::issue(
@@ -2771,6 +2796,14 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         Ok(tree) => tree,
         Err(error) => return error_check("git-index", error),
     };
+    if let Err(error) = fs::remove_file(&index_path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return error_check(
+                "git-index",
+                format!("could not remove corrupt git index: {error}"),
+            );
+        }
+    }
     match context.repository.read_tree(tree) {
         Ok(()) if context.repository.list_index_entries().is_ok() => Check {
             name: "git-index",

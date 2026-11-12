@@ -371,16 +371,6 @@ fn stale_checkout_mismatches(
     from: Oid,
     to: Oid,
 ) -> Result<Vec<String>, ReconcileError> {
-    let mut paths = BTreeSet::new();
-    for commit in [from, to] {
-        for entry in repository.list_tree(commit)? {
-            if entry.kind == Some(ObjectType::Blob) {
-                paths.insert(entry.path);
-            }
-        }
-    }
-
-    let from_entries = tree_entries(repository, from)?;
     let index_entries = repository.list_index_entries()?;
     let mut index_by_path = BTreeMap::<String, Vec<&GitIndexEntry>>::new();
     for entry in &index_entries {
@@ -390,11 +380,25 @@ fn stale_checkout_mismatches(
             .push(entry);
     }
 
+    let mut paths = BTreeSet::new();
+    for commit in [from, to] {
+        for entry in repository.list_tree(commit)? {
+            if entry.kind == Some(ObjectType::Blob) {
+                paths.insert(entry.path);
+            }
+        }
+    }
+    paths.extend(index_by_path.keys().cloned());
+
+    let from_entries = tree_entries(repository, from)?;
+    let to_entries = tree_entries(repository, to)?;
     let mut mismatches = Vec::new();
     for path in paths {
         let from_entry = from_entries.get(&path);
+        let to_entry = to_entries.get(&path);
         let from_index = index_by_path.get(&path);
-        if !index_matches_tree(from_entry, from_index) {
+        if !index_matches_tree(from_entry, from_index) && !index_matches_tree(to_entry, from_index)
+        {
             mismatches.push(path.clone());
             continue;
         }
@@ -409,9 +413,11 @@ fn stale_checkout_mismatches(
             continue;
         }
 
-        let expected_mode = from_entry.map(|entry| file_mode_from_tree(entry.mode));
+        let expected_mode = from_entry
+            .map(|entry| file_mode_from_tree(entry.mode))
+            .unwrap_or(GitFileMode::Missing);
         let actual_mode = repository.read_worktree_file_mode(Path::new(&path))?;
-        if expected_mode != Some(actual_mode) {
+        if expected_mode != actual_mode {
             mismatches.push(path);
         }
     }
@@ -797,6 +803,113 @@ mod tests {
             .required_err("malformed stale checkout must fail");
         assert!(matches!(error, ReconcileError::InvalidEvidence(_)));
         fs::remove_dir_all(root).required("remove malformed stale fixture");
+    }
+
+    #[test]
+    fn stale_refresh_preserves_index_only_addition() {
+        let (root, from, _repository) = fixture("index-only-stale");
+        let raw = Repository::open(&root).required("open index-only stale repository");
+        let to = commit_file(
+            &raw,
+            "tracked.txt",
+            b"second head\n",
+            "second head",
+            Some(from),
+        );
+        fs::write(root.join("index-only.txt"), b"unique staged bytes")
+            .required("write index-only stale file");
+        let mut index = raw.index().required("open index-only stale index");
+        index
+            .add_path(Path::new("index-only.txt"))
+            .required("stage index-only stale file");
+        index.write().required("write index-only stale index");
+        fs::remove_file(root.join("index-only.txt"))
+            .required("remove index-only stale worktree copy");
+        let index_bytes =
+            fs::read(root.join(".git").join("index")).required("snapshot index-only stale index");
+        drop(index);
+        drop(raw);
+
+        let repository =
+            GitRepository::discover(&root).required("discover index-only stale repository");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+        state.stale_checkout = Some(crate::sidecar::StaleCheckout {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+        let error = reconcile(&repository, &mut pending, &mut state, "stale")
+            .required_err("index-only stale refresh must refuse");
+        let ReconcileError::StaleCheckout { paths } = error else {
+            panic!("index-only stale refresh returned wrong error");
+        };
+        assert!(paths.iter().any(|path| path == "index-only.txt"));
+        assert_eq!(
+            fs::read(root.join(".git").join("index")).required("read preserved stale index"),
+            index_bytes
+        );
+        assert!(!root.join("index-only.txt").exists());
+        fs::remove_dir_all(root).required("remove index-only stale fixture");
+    }
+
+    #[test]
+    fn stale_refresh_materializes_newly_added_path() {
+        let (root, from, _repository) = fixture("incoming-stale");
+        let raw = Repository::open(&root).required("open incoming stale repository");
+        let second = commit_file(
+            &raw,
+            "tracked.txt",
+            b"second head\n",
+            "second head",
+            Some(from),
+        );
+        let mut second_index = raw.index().required("open incoming stale second index");
+        second_index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage incoming stale tracked file");
+        second_index
+            .write()
+            .required("write incoming stale second index");
+        drop(second_index);
+        let to = commit_file(
+            &raw,
+            "incoming.txt",
+            b"incoming exact bytes\n",
+            "incoming file",
+            Some(second),
+        );
+        let mut to_index = raw.index().required("open incoming stale target index");
+        to_index
+            .add_path(Path::new("incoming.txt"))
+            .required("stage incoming stale target file");
+        to_index
+            .write()
+            .required("write incoming stale target index");
+        drop(to_index);
+        fs::remove_file(root.join("incoming.txt")).required("remove incoming stale worktree copy");
+        drop(raw);
+
+        let repository =
+            GitRepository::discover(&root).required("discover incoming stale repository");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+        state.stale_checkout = Some(crate::sidecar::StaleCheckout {
+            from: second.to_string(),
+            to: to.to_string(),
+        });
+        let report = reconcile(&repository, &mut pending, &mut state, "stale")
+            .required("refresh stale checkout");
+        assert!(report.stale_checkout_refreshed);
+        #[cfg(windows)]
+        let expected = b"incoming exact bytes\r\n";
+        #[cfg(not(windows))]
+        let expected = b"incoming exact bytes\n";
+        assert_eq!(
+            fs::read(root.join("incoming.txt")).required("read materialized incoming file"),
+            expected
+        );
+        assert!(state.stale_checkout.is_none());
+        fs::remove_dir_all(root).required("remove incoming stale fixture");
     }
 
     #[test]
