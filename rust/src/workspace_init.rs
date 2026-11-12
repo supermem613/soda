@@ -3,6 +3,12 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_METADATA_RENAME_FOR_TEST: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -1223,6 +1229,17 @@ fn read_meta_at(paths: &WorkspacePaths) -> Result<Option<RepoMeta>, WorkspaceIni
     Ok(Some(metadata))
 }
 
+fn replace_metadata_document(temporary_path: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_METADATA_RENAME_FOR_TEST.with(|failed| failed.get()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "test metadata rename failure",
+        ));
+    }
+    fs::rename(temporary_path, path)
+}
+
 fn write_meta_at(paths: &WorkspacePaths, metadata: &RepoMeta) -> Result<(), WorkspaceInitError> {
     let path = paths.meta_path();
     let mut contents = serde_json::to_vec_pretty(metadata).map_err(|source| {
@@ -1251,16 +1268,8 @@ fn write_meta_at(paths: &WorkspacePaths, metadata: &RepoMeta) -> Result<(), Work
         }));
     }
 
-    if path.exists() {
-        fs::remove_file(&path).map_err(|source| {
-            WorkspaceInitError::Metadata(MetadataError::Rename {
-                path: path.clone(),
-                temporary_path: temporary_path.clone(),
-                source,
-            })
-        })?;
-    }
-    fs::rename(&temporary_path, &path).map_err(|source| {
+    replace_metadata_document(&temporary_path, &path).map_err(|source| {
+        let _ = fs::remove_file(&temporary_path);
         WorkspaceInitError::Metadata(MetadataError::Rename {
             path,
             temporary_path,
@@ -1287,10 +1296,11 @@ fn clone_prefix(first_commit: Option<git2::Oid>, repo_root: &Path) -> String {
 mod tests {
     use super::{
         cli_workspace, initialize, initialize_or_adopt, read_profile_dir, read_repo_identity,
-        read_repo_meta, try_repo_identity, RepoMeta, SidequestRegistryError, WorkspaceConfigError,
-        WorkspaceInitError,
+        read_repo_meta, try_repo_identity, write_meta_at, RepoMeta, SidequestRegistryError,
+        WorkspaceConfigError, WorkspaceInitError, FAIL_METADATA_RENAME_FOR_TEST,
     };
     use crate::test_support::{Required, RequiredErr};
+    use crate::workspace_paths::WorkspacePaths;
     use git2::{Repository, Signature};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1561,6 +1571,39 @@ mod tests {
         assert!(serde_json::to_string(&read)
             .required("serialize metadata")
             .contains("\"firstCommitSha\""));
+    }
+
+    #[test]
+    fn metadata_publication_failure_preserves_previous_document() {
+        let repository = TestRepository::new("metadata-publication");
+        let metadata = initialize(repository.path(), "2026-01-02T03:04:05.000Z")
+            .required("initialize publication metadata");
+        let meta_path = repository.workspace().join("meta.json");
+        let previous = fs::read(&meta_path).required("read previous metadata");
+        let paths = WorkspacePaths::new(repository.workspace());
+        let mut replacement = metadata.clone();
+        replacement.last_used = "2026-01-02T04:05:06.000Z".to_owned();
+
+        FAIL_METADATA_RENAME_FOR_TEST.with(|failed| failed.set(true));
+        let error = write_meta_at(&paths, &replacement)
+            .required_err("metadata rename failure must be returned");
+        assert!(matches!(error, WorkspaceInitError::Metadata(_)));
+        assert_eq!(
+            fs::read(&meta_path).required("read preserved metadata"),
+            previous
+        );
+        assert!(fs::read_dir(repository.workspace())
+            .required("read metadata workspace")
+            .filter_map(|entry| entry.ok())
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".json.tmp-")));
+        FAIL_METADATA_RENAME_FOR_TEST.with(|failed| failed.set(false));
+
+        write_meta_at(&paths, &replacement).required("publish replacement metadata");
+        assert_ne!(
+            fs::read(&meta_path).required("read replacement metadata"),
+            previous
+        );
+        FAIL_METADATA_RENAME_FOR_TEST.with(|failed| failed.set(false));
     }
 
     #[test]
