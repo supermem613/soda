@@ -505,6 +505,32 @@ fn start_locked(
         ));
     }
     assert_no_active_merge(context)?;
+    if !force {
+        let timestamp = timestamp_now()?;
+        let pending = context
+            .store
+            .read(timestamp)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        let opened = pending
+            .changelists
+            .values()
+            .map(|changelist| changelist.files.len())
+            .sum::<usize>();
+        if opened > 0 {
+            return Err(MergeError::Failed(format!(
+                "{opened} opened file(s) block named stream merge"
+            )));
+        }
+        let status = context
+            .repository
+            .worktree_status()
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+        if !status.is_empty() {
+            return Err(MergeError::Failed(
+                "dirty worktree blocks named stream merge".to_owned(),
+            ));
+        }
+    }
 
     let streams = read_streams(&paths)?;
     let current = streams
@@ -767,7 +793,7 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
     replay_clean_transaction(context, &transaction)?;
     if matches!(
         transaction.origin.as_str(),
-        "remote-pull" | "sidequest-refresh"
+        "remote-pull" | "sidequest-refresh" | "stream-merge"
     ) {
         stage_resolved_transaction(context, &transaction)?;
     }

@@ -1705,6 +1705,22 @@ impl GitRepository {
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
                 }
             }
+            for path in &touched_paths {
+                if conflict_paths.contains(path) {
+                    continue;
+                }
+                let has_stage_zero = merge_index.iter().any(|entry| {
+                    let stage = ((entry.flags >> 12) & 0x3) as i32;
+                    stage == 0
+                        && std::str::from_utf8(&entry.path)
+                            .is_ok_and(|entry_path| entry_path == path)
+                });
+                if !has_stage_zero {
+                    partial_index
+                        .remove_path(Path::new(path))
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+            }
             for conflict in &conflicts {
                 if conflict.theirs.oid.is_none() {
                     partial_index
@@ -19171,6 +19187,86 @@ mod tests {
             .writes
             .iter()
             .any(|write| write.path == "note.txt" && write.bytes.as_deref() == Some(b"theirs\n")));
+        drop(repository);
+    }
+
+    #[test]
+    fn merge_commits_preserves_clean_deletion_with_other_conflict() {
+        let (test_repository, repository) =
+            committed_test_repository("merge-clean-deletion-conflict");
+        commit_file(&repository, "clean.txt", "base clean\n");
+        commit_file(&repository, "conflict.txt", "base conflict\n");
+        let base = repository
+            .head()
+            .required("read clean-deletion merge base")
+            .peel_to_commit()
+            .required("find clean-deletion merge base")
+            .id();
+        repository
+            .branch(
+                "incoming",
+                &repository
+                    .head()
+                    .required("read clean-deletion incoming HEAD")
+                    .peel_to_commit()
+                    .required("find clean-deletion incoming commit"),
+                false,
+            )
+            .required("create clean-deletion incoming branch");
+
+        fs::remove_file(
+            repository
+                .workdir()
+                .required("clean-deletion test worktree")
+                .join("clean.txt"),
+        )
+        .required("remove clean-deletion test file");
+        let mut index = repository
+            .index()
+            .required("open clean-deletion ours index");
+        index
+            .remove_path(Path::new("clean.txt"))
+            .required("stage clean-deletion ours remove");
+        index.write().required("write clean-deletion ours index");
+        commit_file(&repository, "conflict.txt", "ours conflict\n");
+        let ours = repository
+            .head()
+            .required("read clean-deletion ours HEAD")
+            .peel_to_commit()
+            .required("find clean-deletion ours commit")
+            .id();
+
+        repository
+            .set_head("refs/heads/incoming")
+            .required("switch clean-deletion to incoming");
+        repository
+            .checkout_head(Some(CheckoutBuilder::default().force()))
+            .required("checkout clean-deletion incoming");
+        commit_file(&repository, "conflict.txt", "theirs conflict\n");
+        let theirs = repository
+            .head()
+            .required("read clean-deletion theirs HEAD")
+            .peel_to_commit()
+            .required("find clean-deletion theirs commit")
+            .id();
+        let discovered = GitRepository::discover(test_repository.path())
+            .required("discover clean-deletion merge repository");
+
+        let result = discovered
+            .merge_commits(base, ours, theirs)
+            .required("merge clean deletion with conflict");
+        let partial = repository
+            .find_tree(result.partial_tree)
+            .required("read clean-deletion partial tree");
+        assert!(partial.get_path(Path::new("clean.txt")).is_err());
+        assert!(result
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.path == "conflict.txt"));
+        assert!(result.writes.iter().any(|write| write.path == "clean.txt"
+            && write.bytes.is_none()
+            && write.mode.is_none()));
+        drop(partial);
         drop(repository);
     }
 }
