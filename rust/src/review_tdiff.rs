@@ -112,6 +112,15 @@ pub(crate) fn parse_request(args: &[String]) -> Result<ReviewTdiffRequest, Revie
     })
 }
 
+pub fn stdin_mode_requested(args: &[String]) -> bool {
+    let option_args = args
+        .iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .cloned()
+        .collect::<Vec<_>>();
+    parse_request(&option_args).is_ok_and(|request| request.source.stdin)
+}
+
 pub(crate) fn provider_options_for_request(
     working_dir: &Path,
     request: &ReviewTdiffRequest,
@@ -390,4 +399,21 @@ fn required_string<'a>(record: &'a Value, key: &str) -> Result<&'a str, ReviewTd
     record.get(key).and_then(Value::as_str).ok_or_else(|| {
         ReviewTdiffError::Invalid(format!("soda: tdiff file record requires '{key}'."))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn quality_stdin_mode_respects_option_values() {
+        assert!(stdin_mode_requested(&args(&["-i"])));
+        assert!(!stdin_mode_requested(&args(&["-p", "-i"])));
+        assert!(!stdin_mode_requested(&args(&["--", "-i"])));
+        assert!(!stdin_mode_requested(&args(&["-p"])));
+    }
 }

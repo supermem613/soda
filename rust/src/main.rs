@@ -79,7 +79,7 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|command| command == "vdiff")
         && !soda_rs::review_vdiff::is_static_export_request(&args[1..])
-        && args[1..].iter().any(|argument| argument == "-i")
+        && soda_rs::review_tdiff::stdin_mode_requested(&args[1..])
     {
         return run_vdiff_stdin(&args[1..]);
     }
@@ -127,7 +127,7 @@ fn run_tdiff(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let stdin_text = if args.iter().any(|argument| argument == "-i") {
+        let stdin_text = if soda_rs::review_tdiff::stdin_mode_requested(args) {
             let mut text = String::new();
             if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
                 eprintln!("sd tdiff: cannot read stdin: {error}");
@@ -161,7 +161,7 @@ fn run_tdiff(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let stdin_text = if args.iter().any(|argument| argument == "-i") {
+    let stdin_text = if soda_rs::review_tdiff::stdin_mode_requested(args) {
         let mut text = String::new();
         if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
             eprintln!("sd tdiff: cannot read stdin: {error}");

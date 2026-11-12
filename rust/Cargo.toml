@@ -58,6 +58,7 @@ windows-spawn = "=0.1.0"
 soda-native-test-support = { path = "windows-ui/tests/support" }
 
 [target."cfg(unix)".dependencies]
+rustix = { version = "=1.1.5", features = ["process"] }
 signal-hook = { version = "=0.3.18", default-features = false }
 
 [lints.rust]
