@@ -8,9 +8,9 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::review_sessions::{
-    classify_native_ownership, current_timestamp, list_review_sessions, read_review_session,
-    read_review_session_structure, repo_workspace_dir, NativeOwnership, ReviewSessionError,
-    ReviewSessionSnapshot, ReviewSessionStatus,
+    acquire_review_writer_guard, classify_native_ownership, current_timestamp,
+    list_review_sessions, read_review_session, read_review_session_structure, repo_workspace_dir,
+    NativeOwnership, ReviewSessionError, ReviewSessionSnapshot, ReviewSessionStatus,
 };
 use crate::task_journal::threads::{
     abandon_review_task, claim_review_task, list_review_tasks, normalize_review_task_anchor,
@@ -478,6 +478,8 @@ fn run_navigate(
     session_id: &str,
     options: ReviewOptions,
 ) -> Result<Value, ReviewCommandError> {
+    let _writer =
+        acquire_review_writer_guard(workspace_dir, session_id).map_err(session_failure)?;
     let session = require_session(workspace_dir, session_id)?;
     let file = options
         .file
@@ -499,6 +501,7 @@ fn run_navigate(
             .is_some_and(|hunk| hunk.starts_with("sdh1:"))
     {
         let command_id = format!("nav-{}", Uuid::new_v4().simple());
+        drop(_writer);
         return native_control_request(
             &session,
             "/navigate",
@@ -633,18 +636,52 @@ fn run_navigate(
             "actor": command["actor"],
         }),
     )?;
+    drop(_writer);
     let notified_worker = runtime
         .and_then(|runtime| runtime.url.as_deref())
         .is_some_and(|url| notify_navigation_worker(url, &command));
-    let mut accepted = command;
-    accepted["status"] = Value::String("accepted".to_owned());
-    write_navigation_command(&command_path, &accepted)?;
+    let accepted_writer =
+        acquire_review_writer_guard(workspace_dir, session_id).map_err(session_failure)?;
+    let mut accepted = match fs::read_to_string(&command_path) {
+        Ok(contents) => serde_json::from_str::<Value>(&contents).map_err(|source| {
+            ReviewCommandError::Failed(format!(
+                "could not parse navigation command {}: {source}",
+                command_path.display()
+            ))
+        })?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
+        Err(source) => {
+            return Err(ReviewCommandError::Failed(format!(
+                "could not reread navigation command {}: {source}",
+                command_path.display()
+            )))
+        }
+    };
+    let can_accept = accepted.get("id").and_then(Value::as_str) == Some(command_id.as_str())
+        && !matches!(
+            accepted.get("status").and_then(Value::as_str),
+            Some("applied") | Some("failed")
+        );
+    if can_accept {
+        accepted["status"] = Value::String("accepted".to_owned());
+        write_navigation_command(&command_path, &accepted)?;
+    }
+    drop(accepted_writer);
+    let accepted_target = if accepted.get("id").and_then(Value::as_str) == Some(command_id.as_str())
+    {
+        accepted
+            .get("target")
+            .cloned()
+            .unwrap_or_else(|| command["target"].clone())
+    } else {
+        command["target"].clone()
+    };
     Ok(navigate_value(
         "accepted",
         true,
         &session,
         Some(command_id),
-        accepted["target"].clone(),
+        accepted_target,
         "",
         notified_worker,
     ))

@@ -6,6 +6,7 @@ use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha1::{Digest, Sha1};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::git_engine::GitRepository;
@@ -339,6 +340,13 @@ pub enum ReviewSessionError {
         path: PathBuf,
         source: io::Error,
     },
+    WriterBusy {
+        path: PathBuf,
+    },
+    WriterIo {
+        path: PathBuf,
+        source: io::Error,
+    },
     Json {
         path: PathBuf,
         source: serde_json::Error,
@@ -365,6 +373,16 @@ impl fmt::Display for ReviewSessionError {
                 "could not {operation} {}: {source}",
                 path.display()
             ),
+            Self::WriterBusy { path } => {
+                write!(formatter, "review writer is busy at {}", path.display())
+            }
+            Self::WriterIo { path, source } => {
+                write!(
+                    formatter,
+                    "could not lock review writer at {}: {source}",
+                    path.display()
+                )
+            }
             Self::Json { path, source } => {
                 write!(formatter, "could not parse {}: {source}", path.display())
             }
@@ -390,14 +408,115 @@ impl std::error::Error for ReviewSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
+            Self::WriterIo { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
             Self::Clock { source } => Some(source),
-            Self::InvalidSessionId(_) | Self::InvalidData { .. } => None,
+            Self::InvalidSessionId(_) | Self::InvalidData { .. } | Self::WriterBusy { .. } => None,
         }
     }
 }
 
 type Result<T> = std::result::Result<T, ReviewSessionError>;
+
+#[derive(Debug)]
+pub struct ReviewWriterGuard {
+    file: fs::File,
+}
+
+impl ReviewWriterGuard {
+    fn new(file: fs::File) -> Self {
+        Self { file }
+    }
+}
+
+impl Drop for ReviewWriterGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn sha1_hex(parts: &[&str]) -> String {
+    let mut hasher = Sha1::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            hasher.update(b"\0");
+        }
+        hasher.update(part.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn canonical_repo_identity(repo_root: &Path) -> String {
+    fs::canonicalize(repo_root)
+        .unwrap_or_else(|_| repo_root.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn canonical_session_lock_id(session_id: &str) -> String {
+    #[cfg(windows)]
+    {
+        session_id
+            .to_ascii_lowercase()
+            .trim_end_matches(|character| character == '.' || character == ' ')
+            .to_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        session_id.to_owned()
+    }
+}
+
+pub fn acquire_review_writer_guard(
+    workspace_dir: impl AsRef<Path>,
+    session_id: &str,
+) -> Result<ReviewWriterGuard> {
+    let session_id = checked_session_id(session_id)?;
+    let workspace_dir = workspace_dir.as_ref();
+    let repository = GitRepository::discover(workspace_dir).map_err(|error| {
+        ReviewSessionError::InvalidData {
+            path: workspace_dir.to_path_buf(),
+            reason: format!("could not discover review writer repository: {error}"),
+        }
+    })?;
+    let common_git_dir = repository.info().common_git_dir.clone();
+    let worktree = repository
+        .info()
+        .worktree
+        .clone()
+        .unwrap_or_else(|| workspace_dir.to_path_buf());
+    let owner = common_git_dir.parent().unwrap_or(worktree.as_path());
+    let identity = canonical_repo_identity(owner);
+    let lock_session_id = canonical_session_lock_id(&session_id);
+    let key = sha1_hex(&[identity.as_str(), lock_session_id.as_str()]);
+    let lock_dir = common_git_dir.join("soda-review-writer-locks");
+    fs::create_dir_all(&lock_dir).map_err(|source| ReviewSessionError::Io {
+        operation: "create review writer lock directory",
+        path: lock_dir.clone(),
+        source,
+    })?;
+    let path = lock_dir.join(format!("{key}.lock"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|source| ReviewSessionError::WriterIo {
+            path: path.clone(),
+            source,
+        })?;
+    match file.try_lock() {
+        Ok(()) => Ok(ReviewWriterGuard::new(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ReviewSessionError::WriterBusy { path }),
+        Err(std::fs::TryLockError::Error(source)) => {
+            Err(ReviewSessionError::WriterIo { path, source })
+        }
+    }
+}
 
 pub fn review_sessions_root(workspace_dir: impl AsRef<Path>) -> PathBuf {
     workspace_dir.as_ref().join("review").join("sessions")
@@ -467,6 +586,14 @@ fn is_workspace_initialized_at(workspace_dir: &Path) -> Result<bool> {
 
 pub fn create_review_session(input: CreateReviewSessionInput) -> Result<CreateReviewSessionResult> {
     let session_id = checked_session_id(&input.session_id)?;
+    let _writer = acquire_review_writer_guard(&input.repo_root, &session_id)?;
+    create_review_session_inner(input, session_id)
+}
+
+fn create_review_session_inner(
+    input: CreateReviewSessionInput,
+    session_id: String,
+) -> Result<CreateReviewSessionResult> {
     let dir = checked_session_dir(&input.workspace_dir, &session_id)?;
     fs::create_dir_all(dir.join("runtime")).map_err(|source| ReviewSessionError::Io {
         operation: "create review session runtime directory",
@@ -506,6 +633,14 @@ pub fn create_review_session(input: CreateReviewSessionInput) -> Result<CreateRe
 
 pub fn update_review_session_runtime(input: UpdateReviewSessionRuntimeInput) -> Result<()> {
     let session_id = checked_session_id(&input.session_id)?;
+    let _writer = acquire_review_writer_guard(&input.workspace_dir, &session_id)?;
+    update_review_session_runtime_inner(input, &session_id)
+}
+
+fn update_review_session_runtime_inner(
+    input: UpdateReviewSessionRuntimeInput,
+    session_id: &str,
+) -> Result<()> {
     let dir = require_session_dir(&input.workspace_dir, &session_id)?;
     let mut manifest = read_manifest(&manifest_path(&dir))?;
     let runtime = ReviewSessionRuntime {
@@ -536,6 +671,8 @@ pub fn clear_review_session_runtime(
     session_id: &str,
 ) -> Result<()> {
     let session_id = checked_session_id(session_id)?;
+    let workspace_dir = workspace_dir.as_ref();
+    let _writer = acquire_review_writer_guard(workspace_dir, &session_id)?;
     let dir = checked_session_dir(workspace_dir, &session_id)?;
     let path = runtime_path(&dir);
     match fs::remove_file(&path) {
@@ -555,6 +692,16 @@ pub fn write_review_session_structure(
     structure: &ReviewSessionStructure,
 ) -> Result<()> {
     let session_id = checked_session_id(session_id)?;
+    let workspace_dir = workspace_dir.as_ref();
+    let _writer = acquire_review_writer_guard(workspace_dir, &session_id)?;
+    write_review_session_structure_inner(workspace_dir, &session_id, structure)
+}
+
+fn write_review_session_structure_inner(
+    workspace_dir: &Path,
+    session_id: &str,
+    structure: &ReviewSessionStructure,
+) -> Result<()> {
     let dir = require_session_dir(workspace_dir, &session_id)?;
     let path = structure_path(&dir);
     validate_structure(structure, &path)?;
@@ -578,6 +725,7 @@ pub fn commit_bound_review_structure(
     records: &[Value],
     generated_at: String,
 ) -> Result<ReviewSessionStructure> {
+    let _writer = acquire_review_writer_guard(&bound.workspace_dir, &bound.session_id)?;
     let structure =
         build_review_session_structure(bound.session_id.clone(), records, Some(generated_at))?;
     let session_dir = require_session_dir(&bound.workspace_dir, &bound.session_id)?;
@@ -709,6 +857,8 @@ pub fn dispose_review_session(
     session_id: &str,
 ) -> Result<DisposeReviewSessionOutcome> {
     let session_id = checked_session_id(session_id)?;
+    let workspace_dir = workspace_dir.as_ref();
+    let _writer = acquire_review_writer_guard(workspace_dir, &session_id)?;
     let dir = checked_session_dir(workspace_dir, &session_id)?;
     let manifest_file = manifest_path(&dir);
     if !manifest_file.exists() {
@@ -829,9 +979,10 @@ pub fn reclaim_review_sessions_with_liveness(
     fix: bool,
     is_process_alive: impl Fn(u32) -> bool + Copy,
 ) -> Result<ReviewSessionReclaimResult> {
-    let scan = scan_review_sessions_for_reclaim_with_liveness(&workspace_dir, is_process_alive)?;
+    let workspace_dir = workspace_dir.as_ref();
+    let scan = scan_review_sessions_for_reclaim_with_liveness(workspace_dir, is_process_alive)?;
     let mut removed = Vec::new();
-    let failed = Vec::new();
+    let mut failed = Vec::new();
     if !fix {
         return Ok(ReviewSessionReclaimResult {
             scan,
@@ -840,21 +991,36 @@ pub fn reclaim_review_sessions_with_liveness(
         });
     }
     for item in &scan.items {
-        if item.action == ReviewSessionReclaimAction::KeepLive {
-            continue;
-        }
-        if item.action == ReviewSessionReclaimAction::RemoveMalformed {
-            fs::remove_dir_all(&item.path).map_err(|source| ReviewSessionError::Io {
-                operation: "remove malformed review session",
-                path: item.path.clone(),
-                source,
-            })?;
-            removed.push(item.session_id.clone());
-            continue;
-        }
-        match dispose_review_session(&workspace_dir, &item.session_id)? {
-            DisposeReviewSessionOutcome::Deleted { session_id }
-            | DisposeReviewSessionOutcome::Missing { session_id } => removed.push(session_id),
+        let _writer = match acquire_review_writer_guard(workspace_dir, &item.session_id) {
+            Ok(writer) => writer,
+            Err(ReviewSessionError::WriterBusy { .. }) => {
+                failed.push(item.session_id.clone());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match read_review_session_with_liveness(workspace_dir, &item.session_id, is_process_alive) {
+            Ok(Some(snapshot)) if snapshot.alive => continue,
+            Ok(Some(snapshot)) => {
+                fs::remove_dir_all(&snapshot.dir).map_err(|source| ReviewSessionError::Io {
+                    operation: "remove dead review session",
+                    path: snapshot.dir.clone(),
+                    source,
+                })?;
+                removed.push(item.session_id.clone());
+            }
+            Ok(None)
+            | Err(ReviewSessionError::Json { .. } | ReviewSessionError::InvalidData { .. }) => {
+                if item.path.exists() {
+                    fs::remove_dir_all(&item.path).map_err(|source| ReviewSessionError::Io {
+                        operation: "remove malformed review session",
+                        path: item.path.clone(),
+                        source,
+                    })?;
+                }
+                removed.push(item.session_id.clone());
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(ReviewSessionReclaimResult {
@@ -941,31 +1107,38 @@ pub fn try_bind_review_session(
     if !is_workspace_initialized_at(&workspace_dir)? {
         return Ok(None);
     }
-    create_review_session(CreateReviewSessionInput {
-        workspace_dir: workspace_dir.clone(),
-        repo_root,
-        session_id: input.session_id.clone(),
-        surface: input.surface,
-        cwd: input.cwd,
-        open_task_count: input.open_task_count,
-        title: input.title,
-        now: input.now.clone(),
-    })?;
-    update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-        workspace_dir: workspace_dir.clone(),
-        session_id: input.session_id.clone(),
-        runtime: input.runtime,
-        now: input.now.clone(),
-    })?;
+    let session_id = checked_session_id(&input.session_id)?;
+    let _writer = acquire_review_writer_guard(&repo_root, &session_id)?;
+    create_review_session_inner(
+        CreateReviewSessionInput {
+            workspace_dir: workspace_dir.clone(),
+            repo_root: repo_root.clone(),
+            session_id: session_id.clone(),
+            surface: input.surface,
+            cwd: input.cwd,
+            open_task_count: input.open_task_count,
+            title: input.title,
+            now: input.now.clone(),
+        },
+        session_id.clone(),
+    )?;
+    update_review_session_runtime_inner(
+        UpdateReviewSessionRuntimeInput {
+            workspace_dir: workspace_dir.clone(),
+            session_id: session_id.clone(),
+            runtime: input.runtime,
+            now: input.now.clone(),
+        },
+        &session_id,
+    )?;
     if let Some(records) = input.records {
         let structure = build_review_session_structure(
-            input.session_id.clone(),
+            session_id.clone(),
             &records,
             input.generated_at.or(input.now),
         )?;
-        write_review_session_structure(&workspace_dir, &input.session_id, &structure)?;
+        write_review_session_structure_inner(&workspace_dir, &session_id, &structure)?;
     }
-    let session_id = checked_session_id(&input.session_id)?;
     Ok(Some(BoundReviewSession {
         workspace_dir: workspace_dir.clone(),
         session_id,
@@ -1152,6 +1325,9 @@ fn exists(path: &Path) -> Result<bool> {
 }
 
 fn resolve_repo_root(cwd: &Path, hint: Option<&Path>) -> Result<Option<PathBuf>> {
+    if let Some(root) = find_repo_root(cwd)? {
+        return Ok(Some(root));
+    }
     if let Some(hint) = hint {
         if let Some(root) = find_repo_root(hint)? {
             return Ok(Some(root));
@@ -1413,6 +1589,7 @@ mod tests {
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(root.join(".sd")).expect("temporary workspace");
+        git2::Repository::init(&root).expect("initialize temporary repository");
         (root.clone(), root.join(".sd"))
     }
 
@@ -1481,6 +1658,45 @@ mod tests {
             now: Some("2026-08-14T01:00:00.000Z".to_owned()),
         })
         .expect("create review session");
+    }
+
+    #[test]
+    fn quality_review_writer_guard_excludes_concurrent_holder() {
+        let (root, workspace_dir) = initialized_repo("writer-guard");
+        let first = acquire_review_writer_guard(&workspace_dir, "sess-a")
+            .expect("acquire first review writer guard");
+        let second = acquire_review_writer_guard(&workspace_dir, "sess-a")
+            .expect_err("second review writer guard must be busy");
+        assert!(matches!(second, ReviewSessionError::WriterBusy { .. }));
+        drop(first);
+        acquire_review_writer_guard(&workspace_dir, "sess-a")
+            .expect("acquire review writer guard after release");
+        cleanup(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quality_review_writer_guard_canonicalizes_windows_session_aliases() {
+        let (root, workspace_dir) = initialized_repo("writer-guard-alias");
+        let first = acquire_review_writer_guard(&workspace_dir, "sess")
+            .expect("acquire first review writer guard");
+        let alias = acquire_review_writer_guard(&workspace_dir, "sess.")
+            .expect_err("Windows session alias must share the writer guard");
+        assert!(matches!(alias, ReviewSessionError::WriterBusy { .. }));
+        drop(first);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn quality_review_writer_guard_shares_linked_worktree_owner() {
+        let (root, workspace_dir, linked_path) = linked_initialized_repo("writer-guard-linked");
+        let first = acquire_review_writer_guard(&workspace_dir, "sess-linked")
+            .expect("acquire main review writer guard");
+        let linked = acquire_review_writer_guard(&linked_path, "sess-linked")
+            .expect_err("linked worktree must share the authoritative owner guard");
+        assert!(matches!(linked, ReviewSessionError::WriterBusy { .. }));
+        drop(first);
+        cleanup(&root);
     }
 
     #[test]

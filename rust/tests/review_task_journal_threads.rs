@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use soda_rs::review_sessions::{
-    create_review_session, read_review_session, CreateReviewSessionInput, ReviewSessionSurface,
+    acquire_review_writer_guard, create_review_session, read_review_session,
+    CreateReviewSessionInput, ReviewSessionError, ReviewSessionSurface,
 };
 use soda_rs::task_journal::threads::{
     abandon_review_task, claim_review_task, list_review_tasks, normalize_review_task_anchor,
@@ -20,7 +21,53 @@ fn temporary_workspace() -> PathBuf {
         Uuid::new_v4()
     ));
     fs::create_dir_all(&path).expect("temporary workspace should be created");
+    git2::Repository::init(&path).expect("temporary git repository should be created");
     path
+}
+
+#[test]
+fn review_thread_mutation_rejects_busy_writer_guard() {
+    let workspace_dir = temporary_workspace();
+    let session_id = "sess-lock";
+    {
+        create_review_session(CreateReviewSessionInput::new(
+            &workspace_dir,
+            &workspace_dir,
+            session_id,
+            ReviewSessionSurface::Vdiff,
+            &workspace_dir,
+        ))
+        .expect("review session should be created");
+        post_review_task(PostReviewTaskInput {
+            workspace_dir: workspace_dir.clone(),
+            session_id: session_id.to_owned(),
+            body: "lock this thread".to_owned(),
+            task_id: Some("t-lock".to_owned()),
+            actor: Some("human".to_owned()),
+            anchor: None,
+            now: Some("2026-08-14T10:00:00.000Z".to_owned()),
+        })
+        .expect("review task should be posted");
+
+        let guard = acquire_review_writer_guard(&workspace_dir, session_id)
+            .expect("review writer guard should be acquired");
+        let claimed = claim_review_task(ClaimReviewTaskInput {
+            workspace_dir: workspace_dir.clone(),
+            session_id: session_id.to_owned(),
+            task_id: Some("t-lock".to_owned()),
+            actor: Some("agent-a".to_owned()),
+            if_match_rev: None,
+            now: Some("2026-08-14T10:01:00.000Z".to_owned()),
+        });
+        assert!(matches!(
+            claimed,
+            Err(ReviewThreadError::Session(
+                ReviewSessionError::WriterBusy { .. }
+            ))
+        ));
+        drop(guard);
+    }
+    fs::remove_dir_all(&workspace_dir).expect("temporary workspace should be removed");
 }
 
 fn session_progress(workspace_dir: &PathBuf, session_id: &str) -> (u64, usize, u64) {

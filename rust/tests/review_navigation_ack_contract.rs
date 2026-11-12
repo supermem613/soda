@@ -12,6 +12,7 @@ fn temporary_directory() -> PathBuf {
         Uuid::new_v4()
     ));
     fs::create_dir_all(&path).expect("temporary directory should be created");
+    git2::Repository::init(&path).expect("temporary git repository should be created");
     path
 }
 
@@ -77,4 +78,49 @@ fn assert_invalid_navigation_fixture(schema_version: u64, command_type: &str, re
 fn navigation_acknowledgement_rejects_unsupported_schema_and_type_without_mutation() {
     assert_invalid_navigation_fixture(2, "navigate", "navigation command schemaVersion must be 1");
     assert_invalid_navigation_fixture(1, "refresh", "navigation command type must be navigate");
+}
+
+#[test]
+fn navigation_acknowledgement_cannot_downgrade_applied_to_failed() {
+    let directory = temporary_directory();
+    {
+        seed_navigation_command(&directory, 1, "navigate");
+        acknowledge_review_navigation(
+            &directory,
+            "command-invalid",
+            ReviewNavigationAckStatus::Applied,
+            "2026-09-28T23:01:00.000Z",
+            None,
+        )
+        .expect("applied navigation acknowledgement should succeed")
+        .expect("matching applied command should return an acknowledgement");
+
+        let command_before = fs::read(directory.join("runtime").join("command.json"))
+            .expect("applied command should be readable");
+        let journal_before =
+            fs::read(directory.join("journal.ndjson")).expect("applied journal should be readable");
+
+        acknowledge_review_navigation(
+            &directory,
+            "command-invalid",
+            ReviewNavigationAckStatus::Failed,
+            "2026-09-28T23:02:00.000Z",
+            Some("late failure".to_owned()),
+        )
+        .expect("failed navigation acknowledgement should be checked");
+
+        assert_eq!(
+            command_before,
+            fs::read(directory.join("runtime").join("command.json"))
+                .expect("applied command should remain readable"),
+            "applied navigation acknowledgement must not be downgraded"
+        );
+        assert_eq!(
+            journal_before,
+            fs::read(directory.join("journal.ndjson"))
+                .expect("applied journal should remain readable"),
+            "applied navigation acknowledgement must not append a downgrade"
+        );
+    }
+    fs::remove_dir_all(&directory).expect("navigation fixture should be removed");
 }

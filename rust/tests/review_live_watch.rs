@@ -15,6 +15,7 @@ use uuid::Uuid;
 fn temporary_directory() -> PathBuf {
     let path = std::env::temp_dir().join(format!("soda-review-live-watch-{}", Uuid::new_v4()));
     fs::create_dir_all(&path).expect("temporary directory should be created");
+    git2::Repository::init(&path).expect("temporary git repository should be created");
     path
 }
 

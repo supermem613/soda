@@ -26,15 +26,16 @@ use crate::review_live_watch::{
     ReviewWatchHandle, ReviewWatchReceiveError, REVIEW_WATCH_DEBOUNCE,
 };
 use crate::review_navigation::{
-    acknowledge_review_navigation, ReviewNavigationAckStatus, ReviewNavigationTarget,
+    acknowledge_review_navigation, acknowledge_review_navigation_locked, ReviewNavigationAckStatus,
+    ReviewNavigationTarget,
 };
 use crate::review_providers::{
     create_review_providers, ReviewDiffOptions, ReviewProviderOptions, VdiffSource,
 };
 use crate::review_records::normalize_vdiff_records;
 use crate::review_sessions::{
-    self, BindReviewSessionInput, BoundReviewSession, ReviewRuntimeKind, ReviewSessionRuntimeInput,
-    ReviewSessionSurface,
+    self, acquire_review_writer_guard, BindReviewSessionInput, BoundReviewSession,
+    ReviewRuntimeKind, ReviewSessionRuntimeInput, ReviewSessionSurface,
 };
 use crate::review_source::{ResolvedReviewSource, ReviewActiveSource, ReviewSourceKind};
 use crate::review_tdiff::{
@@ -1661,17 +1662,48 @@ fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigatio
 
 fn acknowledge_invalid_navigation(
     session_dir: &Path,
-    mut command: Value,
+    _command: Value,
     command_id: &str,
     error: &str,
 ) -> Result<(), String> {
+    let session_id = session_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            format!(
+                "soda: invalid terminal navigation session directory at {}",
+                session_dir.display()
+            )
+        })?;
+    let _writer = acquire_review_writer_guard(session_dir, session_id)
+        .map_err(|source| source.to_string())?;
     let command_path = session_dir.join("runtime").join("command.json");
+    let mut command: Value =
+        serde_json::from_str(&fs::read_to_string(&command_path).map_err(|source| {
+            format!(
+                "soda: could not read terminal navigation command at {}: {source}",
+                command_path.display()
+            )
+        })?)
+        .map_err(|source| {
+            format!(
+                "soda: invalid terminal navigation command at {}: {source}",
+                command_path.display()
+            )
+        })?;
     let command_object = command.as_object_mut().ok_or_else(|| {
         format!(
             "soda: invalid terminal navigation command at {}",
             command_path.display()
         )
     })?;
+    if command_object.get("id").and_then(Value::as_str) != Some(command_id) {
+        return Ok(());
+    }
+    match command_object.get("status").and_then(Value::as_str) {
+        Some("applied") | Some("failed") => return Ok(()),
+        _ => {}
+    }
     let invalid_target = command_object.remove("target").unwrap_or(Value::Null);
     command_object.insert("invalidTarget".to_owned(), invalid_target);
     command_object.insert("target".to_owned(), json!({"file": ""}));
@@ -1683,7 +1715,7 @@ fn acknowledge_invalid_navigation(
     })?;
 
     let timestamp = review_sessions::current_timestamp().map_err(|error| error.to_string())?;
-    acknowledge_review_navigation(
+    acknowledge_review_navigation_locked(
         session_dir,
         command_id,
         ReviewNavigationAckStatus::Failed,

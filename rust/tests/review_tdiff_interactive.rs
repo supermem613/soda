@@ -1053,6 +1053,7 @@ fn temp_directory(label: &str) -> std::path::PathBuf {
         std::process::id()
     ));
     fs::create_dir_all(directory.join("runtime")).unwrap();
+    git2::Repository::init(&directory).unwrap();
     directory
 }
 

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::review_sessions::{acquire_review_writer_guard, ReviewSessionError};
 use crate::sidecar::{write_json_atomic, SidecarError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -36,6 +37,7 @@ pub struct ReviewNavigationFileAcknowledgement {
 
 #[derive(Debug)]
 pub enum ReviewNavigationFileError {
+    Session(ReviewSessionError),
     Io {
         operation: &'static str,
         path: PathBuf,
@@ -58,6 +60,7 @@ pub enum ReviewNavigationFileError {
 impl fmt::Display for ReviewNavigationFileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Session(source) => source.fmt(formatter),
             Self::Io {
                 operation,
                 path,
@@ -88,9 +91,45 @@ impl fmt::Display for ReviewNavigationFileError {
     }
 }
 
-impl std::error::Error for ReviewNavigationFileError {}
+impl std::error::Error for ReviewNavigationFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Session(source) => Some(source),
+            Self::Io { source, .. } => Some(source),
+            Self::Json { source, .. } => Some(source),
+            Self::AtomicWrite { source, .. } => Some(source),
+            Self::InvalidData { .. } => None,
+        }
+    }
+}
+
+impl From<ReviewSessionError> for ReviewNavigationFileError {
+    fn from(source: ReviewSessionError) -> Self {
+        Self::Session(source)
+    }
+}
 
 pub fn acknowledge_review_navigation(
+    session_dir: impl AsRef<Path>,
+    command_id: &str,
+    status: ReviewNavigationAckStatus,
+    timestamp: impl Into<String>,
+    error: Option<String>,
+) -> Result<Option<ReviewNavigationFileAcknowledgement>, ReviewNavigationFileError> {
+    let session_dir = session_dir.as_ref();
+    let session_id = session_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| ReviewNavigationFileError::InvalidData {
+            path: session_dir.to_path_buf(),
+            reason: "review navigation session directory must have a valid name".to_owned(),
+        })?;
+    let _writer = acquire_review_writer_guard(session_dir, session_id)
+        .map_err(ReviewNavigationFileError::Session)?;
+    acknowledge_review_navigation_locked(session_dir, command_id, status, timestamp, error)
+}
+
+pub fn acknowledge_review_navigation_locked(
     session_dir: impl AsRef<Path>,
     command_id: &str,
     status: ReviewNavigationAckStatus,
@@ -131,6 +170,19 @@ pub fn acknowledge_review_navigation(
         })?
         .to_owned();
     if current_id != command_id {
+        return Ok(None);
+    }
+    let current_status_rank = match object.get("status").and_then(Value::as_str) {
+        Some("applied") => 2,
+        Some("failed") => 1,
+        Some("accepted") | Some("pending") | None => 0,
+        Some(_) => 0,
+    };
+    let next_status_rank = match status {
+        ReviewNavigationAckStatus::Applied => 2,
+        ReviewNavigationAckStatus::Failed => 1,
+    };
+    if current_status_rank > 0 && next_status_rank <= current_status_rank {
         return Ok(None);
     }
     let target_value =

@@ -19,8 +19,9 @@ use crate::review_providers::{
     create_vdiff_providers, ReviewProviderOptions, ReviewProviders, VdiffSource,
 };
 use crate::review_sessions::{
-    self, BindReviewSessionInput, BoundReviewSession, ReviewRuntimeKind, ReviewSessionRuntimeInput,
-    ReviewSessionSurface, UpdateReviewSessionRuntimeInput,
+    self, acquire_review_writer_guard, BindReviewSessionInput, BoundReviewSession,
+    ReviewRuntimeKind, ReviewSessionRuntimeInput, ReviewSessionSurface,
+    UpdateReviewSessionRuntimeInput,
 };
 use crate::review_source::ReviewActiveSource;
 use crate::review_tdiff::{self, ReviewTdiffError};
@@ -682,6 +683,23 @@ impl NativeReviewSession {
                         "sourceId": source,
                     },
                 });
+                let _writer = acquire_review_writer_guard(&bound.workspace_dir, &bound.session_id)
+                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
+                match review_sessions::read_review_session(&bound.workspace_dir, &bound.session_id)
+                {
+                    Ok(Some(snapshot)) if snapshot.dir == bound.session_dir => {}
+                    Ok(Some(_)) => {
+                        return Err(NativeReviewSessionError::new(
+                            "native navigation session directory changed",
+                        ))
+                    }
+                    Ok(None) => {
+                        return Err(NativeReviewSessionError::new(
+                            "native navigation session was disposed",
+                        ))
+                    }
+                    Err(error) => return Err(NativeReviewSessionError::new(error.to_string())),
+                }
                 crate::sidecar::write_json_atomic(
                     &bound.session_dir.join("runtime").join("command.json"),
                     &command,

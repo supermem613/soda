@@ -7,8 +7,8 @@ use serde_json::{Map, Number, Value};
 use uuid::Uuid;
 
 use crate::review_sessions::{
-    current_timestamp, is_ecmascript_whitespace, number_value, read_review_session,
-    ReviewSessionError, ReviewSessionSnapshot,
+    acquire_review_writer_guard, current_timestamp, is_ecmascript_whitespace, number_value,
+    read_review_session, ReviewSessionError, ReviewSessionSnapshot,
 };
 
 pub use super::events::{
@@ -129,6 +129,7 @@ pub struct ListReviewTasksInput {
 }
 
 pub fn post_review_task(input: PostReviewTaskInput) -> Result<ReviewTask, ReviewThreadError> {
+    let _writer = acquire_review_writer_guard(&input.workspace_dir, &input.session_id)?;
     let session = require_session(&input.workspace_dir, &input.session_id)?;
     let timestamp = event_timestamp(input.now)?;
     let body = trim_ecmascript(&input.body).to_owned();
@@ -193,6 +194,7 @@ pub fn list_review_tasks(
 }
 
 pub fn claim_review_task(input: ClaimReviewTaskInput) -> Result<ReviewTask, ReviewThreadError> {
+    let _writer = acquire_review_writer_guard(&input.workspace_dir, &input.session_id)?;
     let session = require_session(&input.workspace_dir, &input.session_id)?;
     assert_if_match(session.manifest.rev, input.if_match_rev)?;
     let timestamp = event_timestamp(input.now)?;
@@ -289,6 +291,7 @@ fn mutate_owned_task(
     input: TaskMutationInput,
     mutation: OwnedMutation,
 ) -> Result<ReviewTask, ReviewThreadError> {
+    let _writer = acquire_review_writer_guard(&input.workspace_dir, &input.session_id)?;
     let session = require_session(&input.workspace_dir, &input.session_id)?;
     assert_if_match(session.manifest.rev, input.if_match_rev)?;
     let timestamp = event_timestamp(input.now)?;
@@ -359,6 +362,7 @@ fn mutate_terminal_task(
     input: TaskMutationInput,
     mutation: TerminalMutation,
 ) -> Result<ReviewTask, ReviewThreadError> {
+    let _writer = acquire_review_writer_guard(&input.workspace_dir, &input.session_id)?;
     let session = require_session(&input.workspace_dir, &input.session_id)?;
     assert_if_match(session.manifest.rev, input.if_match_rev)?;
     let timestamp = event_timestamp(input.now)?;
