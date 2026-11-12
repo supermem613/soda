@@ -3340,6 +3340,7 @@ fn run_submit(
     let context =
         crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp_now()?)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let repo_root = context.repo_root.as_path();
     let timestamp = timestamp_now()?;
     let merge_paths = WorkspacePaths::new(context.store.workspace_root());
     let unsubmit_path = context.store.unsubmit_transaction_path();
@@ -10678,6 +10679,71 @@ mod tests {
         assert!(!persisted.changelists.contains_key("feature"));
         assert!(persisted.changelists["default"].files.is_empty());
         assert!(!root.join("src/main.rs").exists());
+    }
+
+    #[test]
+    fn quality_submit_uses_discovered_root() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open discovered-root submit repository");
+        let mut config = git.config().required("open discovered-root submit config");
+        config
+            .set_str("user.name", "Submit Author")
+            .required("configure discovered-root submit author name");
+        config
+            .set_str("user.email", "submit-author@example.invalid")
+            .required("configure discovered-root submit author email");
+
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open discovered-root submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open discovered-root submit file");
+
+        let nested_dir = root.join("src/src");
+        fs::create_dir_all(&nested_dir).required("create discovered-root nested directory");
+        let sentinel = nested_dir.join("main.rs");
+        fs::write(&sentinel, b"unrelated sentinel").required("write discovered-root sentinel");
+
+        let invocation_dir = root.join("src");
+        let result = assert_success(
+            &render_at(
+                &invocation_dir,
+                [
+                    "submit",
+                    "-c",
+                    "feature",
+                    "-d",
+                    "Delete tracked file from subdirectory",
+                ],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("discovered-root submit output contains commit id");
+        let commit_id =
+            git2::Oid::from_str(commit_id).required("parse discovered-root submit commit id");
+        assert_eq!(submitted_paths(&git, commit_id), vec!["src/main.rs"]);
+        assert!(!root.join("src/main.rs").exists());
+        assert_eq!(
+            fs::read(&sentinel).required("read discovered-root sentinel"),
+            b"unrelated sentinel"
+        );
     }
 
     #[test]

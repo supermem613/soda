@@ -541,20 +541,14 @@ fn pending_worktree_files(
                 continue;
             }
             let source = PathBuf::from(&file.workspace_path);
-            if !source.exists() {
-                continue;
-            }
             let source = if source.is_absolute() {
                 source
             } else {
-                std::env::current_dir()
-                    .map_err(|error| {
-                        RecoveryError::Failed(format!(
-                            "soda: could not determine the current directory: {error}"
-                        ))
-                    })?
-                    .join(source)
+                repo_root.join(source)
             };
+            if !source.exists() {
+                continue;
+            }
             let Ok(relative) = source.strip_prefix(repo_root) else {
                 continue;
             };
@@ -1128,6 +1122,26 @@ mod tests {
     fn recovery_export_import_round_trip() {
         let source = test_repository("export");
         let destination = test_repository("import");
+        fs::write(source.join("relative.txt"), b"exact relative root bytes")
+            .required("write relative recovery pending payload");
+        let context = crate::workspace_init::cli_workspace(&source, "recovery-export")
+            .required("open relative recovery pending workspace");
+        context
+            .store
+            .open_file(
+                "default",
+                crate::sidecar::OpenedFile {
+                    workspace_path: "relative.txt".to_owned(),
+                    depot_path: "//depot/relative.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "recovery-export".to_owned(),
+                    auto: None,
+                },
+                "recovery-export",
+            )
+            .required("open relative recovery pending payload");
         let archive = source.join("recovery-state.zip");
         let export_args = vec![
             "export".to_owned(),
@@ -1137,6 +1151,17 @@ mod tests {
         let exported = run(&export_args, &source).required("recovery export should succeed");
         assert_eq!(exported["file"], json!(archive));
         assert!(archive.is_file());
+        let archive_file = File::open(&archive).required("open relative recovery export archive");
+        let mut archive_reader =
+            ZipArchive::new(archive_file).required("read relative recovery export archive");
+        let mut payload = archive_reader
+            .by_name("worktree/relative.txt")
+            .required("find relative recovery pending payload");
+        let mut bytes = Vec::new();
+        payload
+            .read_to_end(&mut bytes)
+            .required("read relative recovery pending payload");
+        assert_eq!(bytes, b"exact relative root bytes");
 
         let import_args = vec![
             "import".to_owned(),
