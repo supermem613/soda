@@ -447,7 +447,7 @@ fn resume_transaction(
     validate_transaction(repository, &transaction, old_tip, parent)?;
     assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
     if !phase_at_least(transaction.phase, TransactionPhase::IndexRestored) {
-        assert_index_matches_old_tip(repository, old_tip)?;
+        assert_index_matches_old_tip_or_parent(repository, old_tip, parent)?;
     }
 
     if !phase_at_least(transaction.phase, TransactionPhase::RefMoved) {
@@ -484,7 +484,7 @@ fn resume_transaction(
 
     if !phase_at_least(transaction.phase, TransactionPhase::IndexRestored) {
         assert_worktree_matches_old_tip(repository, &transaction, old_tip)?;
-        assert_index_matches_old_tip(repository, old_tip)?;
+        assert_index_matches_old_tip_or_parent(repository, old_tip, parent)?;
         let parent_tree = repository.commit_tree_id(parent).map_err(git_error)?;
         repository.read_tree(parent_tree).map_err(git_error)?;
         let index_tree = repository.write_tree().map_err(git_error)?;
@@ -811,6 +811,25 @@ fn assert_index_matches_old_tip(
         ));
     }
     Ok(())
+}
+
+fn assert_index_matches_old_tip_or_parent(
+    repository: &GitRepository,
+    old_tip: Oid,
+    parent: Oid,
+) -> Result<(), UnsubmitError> {
+    let actual_tree = repository.write_tree().map_err(git_error)?;
+    let old_tip_tree = repository.commit_tree_id(old_tip).map_err(git_error)?;
+    if actual_tree == old_tip_tree {
+        return Ok(());
+    }
+    let parent_tree = repository.commit_tree_id(parent).map_err(git_error)?;
+    if actual_tree == parent_tree {
+        return Ok(());
+    }
+    Err(UnsubmitError::Failed(
+        "index changed while recovering unsubmit transaction".to_owned(),
+    ))
 }
 
 fn assert_index_matches_parent(
@@ -1243,8 +1262,99 @@ fn is_workspace_artifact(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Required;
+    use crate::test_support::{Required, RequiredErr};
+    use git2::{Repository, Signature};
     use serde_json::json;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn resume_accepts_parent_index_after_ref_moved() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("system clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "soda-unsubmit-ref-moved-{}-{unique}",
+            std::process::id()
+        ));
+        if root.exists() {
+            fs::remove_dir_all(&root).required("remove existing ref-moved test repository");
+        }
+        fs::create_dir_all(&root).required("create ref-moved test repository");
+        let git = Repository::init(&root).required("initialize ref-moved test repository");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("create signature");
+
+        fs::write(root.join("tracked.txt"), b"parent").required("write parent file");
+        let mut index = git.index().required("open parent index");
+        index
+            .add_path(std::path::Path::new("tracked.txt"))
+            .required("stage parent file");
+        let parent_tree = index.write_tree().required("write parent tree");
+        let tree = git.find_tree(parent_tree).required("find parent tree");
+        let parent = git
+            .commit(Some("HEAD"), &signature, &signature, "parent", &tree, &[])
+            .required("create parent commit");
+
+        fs::write(root.join("tracked.txt"), b"old-tip").required("write old-tip file");
+        let mut index = git.index().required("open old-tip index");
+        index
+            .add_path(std::path::Path::new("tracked.txt"))
+            .required("stage old-tip file");
+        let old_tree = index.write_tree().required("write old-tip tree");
+        let tree = git.find_tree(old_tree).required("find old-tip tree");
+        let parent_commit = git.find_commit(parent).required("find parent commit");
+        let old_tip = git
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "old tip",
+                &tree,
+                &[&parent_commit],
+            )
+            .required("create old-tip commit");
+        fs::write(root.join("tracked.txt"), b"third").required("write third index file");
+        let mut third_index = git.index().required("open third index");
+        third_index
+            .add_path(std::path::Path::new("tracked.txt"))
+            .required("stage third file");
+        let third_tree = third_index.write_tree().required("write third tree");
+        let third_tree_object = git.find_tree(third_tree).required("find third tree");
+        let old_tip_commit = git.find_commit(old_tip).required("find old-tip commit");
+        git.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "third tree",
+            &third_tree_object,
+            &[&old_tip_commit],
+        )
+        .required("create third commit");
+
+        drop(tree);
+        drop(index);
+        let repository = crate::git_engine::GitRepository::discover(&root)
+            .required("discover ref-moved repository");
+        let parent_tree = repository
+            .commit_tree_id(parent)
+            .required("read parent tree");
+        repository
+            .read_tree(parent_tree)
+            .required("restore parent index");
+        assert_index_matches_old_tip_or_parent(&repository, old_tip, parent)
+            .required("accept parent index after ref moved");
+
+        repository
+            .read_tree(third_tree)
+            .required("restore third index");
+        let error = assert_index_matches_old_tip_or_parent(&repository, old_tip, parent)
+            .expect_err("reject a third index tree");
+        assert!(matches!(error, UnsubmitError::Failed(_)));
+
+        fs::remove_dir_all(root).required("cleanup ref-moved test repository");
+    }
 
     #[test]
     fn range_transaction_serializes_with_the_shared_recovery_schema() {

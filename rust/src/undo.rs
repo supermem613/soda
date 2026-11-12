@@ -2049,15 +2049,15 @@ fn inspect_undo_hygiene(
     let history = read_history(&history_path)?;
     let mut reachable = HashSet::new();
     for operation in history.undo.iter().chain(history.redo.iter()) {
-        add_reachable_snapshot_name(&mut reachable, &operation.before.rel);
-        add_reachable_snapshot_name(&mut reachable, &operation.after.rel);
+        add_reachable_snapshot_reference(&mut reachable, &operation.before);
+        add_reachable_snapshot_reference(&mut reachable, &operation.after);
         if let Some(stash) = &operation.stash {
-            add_reachable_snapshot_name(&mut reachable, &stash.rel);
+            add_reachable_snapshot_reference(&mut reachable, stash);
         }
     }
     if let Some(stashes) = &history.stashes {
         for entry in stashes {
-            add_reachable_snapshot_name(&mut reachable, &entry.stash.rel);
+            add_reachable_snapshot_reference(&mut reachable, &entry.stash);
         }
     }
 
@@ -2152,10 +2152,12 @@ fn inspect_undo_hygiene(
     Ok(UndoHygieneInspection { scan, candidates })
 }
 
-fn add_reachable_snapshot_name(reachable: &mut HashSet<String>, rel: &str) {
-    if let Some(name) = rel.rsplit(['/', '\\']).next() {
-        if !name.is_empty() {
-            reachable.insert(name.to_owned());
+fn add_reachable_snapshot_reference(reachable: &mut HashSet<String>, snapshot: &UndoSnapshotRef) {
+    for reference in [&snapshot.file, &snapshot.rel] {
+        if let Some(name) = reference.rsplit(['/', '\\']).next() {
+            if !name.is_empty() {
+                reachable.insert(name.to_owned());
+            }
         }
     }
 }
@@ -4796,6 +4798,46 @@ mod tests {
         assert_eq!(scan.pending_orphan_snapshot_dirs, 1);
         assert_eq!(scan.stale_temp_files, 1);
         assert_eq!(scan.pending_temp_files, 1);
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn undo_hygiene_reachability_uses_snapshot_file_identity() {
+        let root = test_root("undo-hygiene-file-identity");
+        let now_ms = 2_000_000_000_000;
+        let history_path = undo_history_path(&root);
+        let before = snapshot_root(&root).join("actual-before");
+        let after = snapshot_root(&root).join("actual-after");
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                extra: BTreeMap::new(),
+                undo: vec![UndoOperation {
+                    before: snapshot_ref_at(
+                        &before.to_string_lossy(),
+                        "undo/snapshots/legacy-before",
+                        "actual-before",
+                    ),
+                    after: snapshot_ref_at(
+                        &after.to_string_lossy(),
+                        "undo/snapshots/legacy-after",
+                        "actual-after",
+                    ),
+                    ..operation()
+                }],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write file-identity hygiene history");
+        write_hygiene_snapshot(&root, "actual-before", "1");
+        write_hygiene_snapshot(&root, "actual-after", "1");
+
+        let scan =
+            scan_undo_hygiene(&root, now_ms, 300_000).required("scan file-identity undo hygiene");
+        assert_eq!(scan.orphan_snapshot_dirs, 0);
+        assert_eq!(scan.pending_orphan_snapshot_dirs, 0);
         fs::remove_dir_all(root).required("cleanup");
     }
 
