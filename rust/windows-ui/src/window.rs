@@ -101,6 +101,8 @@ mod shell {
     const SOURCE_CAPTION: usize = 82;
     const SIDEBAR_NOTE: usize = 83;
     pub(super) const HELP: usize = 84;
+    pub(super) const IGNORE_WHITESPACE: usize = 85;
+    pub(super) const SHOW_WHITESPACE: usize = 86;
     pub(super) const SPLITTER_WIDTH: f32 = 5.0;
 
     // The approved HTML sketch is the visual contract for both native themes.
@@ -250,7 +252,7 @@ mod shell {
     }
     pub(super) struct FooterPresentation {
         pub left: [String; 3],
-        pub right: [String; 4],
+        pub right: [String; 3],
     }
 
     impl FooterPresentation {
@@ -365,10 +367,7 @@ mod shell {
                 return;
             }
             SetTextColor(item.hDC, palette.foreground);
-            let summary = format!(
-                "Status details (F8): {}",
-                message.lines().next().unwrap_or("")
-            );
+            let summary = message.lines().next().unwrap_or("");
             let mut text: Vec<_> = summary.encode_utf16().collect();
             let mut rect = item.rcItem;
             DrawTextW(
@@ -442,11 +441,16 @@ mod shell {
     }
 
     pub(super) const TOOLBAR: &[(usize, &str)] = &[
+        (REFRESH, "Refresh"),
+        (0, ""),
         (CHANGES, "Changes"),
         (ALL, "All lines"),
         (0, ""),
         (UNIFIED, "Unified"),
         (SPLIT, "Split"),
+        (0, ""),
+        (IGNORE_WHITESPACE, "Ignore whitespace"),
+        (SHOW_WHITESPACE, "Show whitespace"),
         (0, ""),
         (super::PREVIOUS_CHANGE_COMMAND, "Previous change"),
         (CHANGE_POSITION, "0 of 0"),
@@ -456,21 +460,13 @@ mod shell {
         (PREVIOUS_SOURCE, "Previous history source"),
         (NEXT_SOURCE, "Next history source"),
         (MORE_NAVIGATION, "More navigation"),
-        (REFRESH, "Refresh"),
         (LIVE, "Live"),
         (FLEX_SPACE, ""),
         (THEME, "Switch to light theme"),
     ];
 
     pub(super) const MENUS: &[(&str, &[(usize, &str)])] = &[
-        (
-            "&File",
-            &[
-                (REFRESH, "&Refresh\tF5"),
-                (super::SOURCE_DETAILS_COMMAND, "Source &details"),
-                (super::STATUS_DETAILS_COMMAND, "&Status details\tF8"),
-            ],
-        ),
+        ("&File", &[(REFRESH, "&Refresh\tF5")]),
         (
             "&Edit",
             &[
@@ -486,6 +482,8 @@ mod shell {
                 (ALL, "&All lines"),
                 (UNIFIED, "&Unified"),
                 (SPLIT, "&Split"),
+                (IGNORE_WHITESPACE, "&Ignore whitespace"),
+                (SHOW_WHITESPACE, "Show &whitespace"),
                 (super::SPLIT_COMMAND, "Split / Unified\tCtrl+\\"),
                 (THEME, "Switch &theme\tCtrl+Shift+L"),
             ],
@@ -1654,7 +1652,6 @@ mod shell {
                             | PREVIOUS_SOURCE
                             | NEXT_SOURCE
                             | MORE_NAVIGATION
-                            | REFRESH
                             | LIVE
                     ),
                 )?;
@@ -1694,6 +1691,7 @@ mod shell {
         draw: &NMCUSTOMDRAW,
         all: bool,
         split: bool,
+        (ignore_whitespace, show_whitespace): (bool, bool),
         position: &str,
         live: bool,
         theme: Theme,
@@ -1706,8 +1704,6 @@ mod shell {
                 return (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as isize;
             }
             if draw.dwDrawStage == CDDS_POSTPAINT {
-                let scale =
-                    windows::Win32::UI::HiDpi::GetDpiForWindow(draw.hdr.hwndFrom) as f32 / 96.0;
                 // Native separators bypass item custom draw and otherwise add
                 // white 3-D edges over the approved flat toolbar.
                 for (index, (command, _)) in TOOLBAR.iter().enumerate() {
@@ -1724,20 +1720,6 @@ mod shell {
                     .0 != 0
                     {
                         fill(draw.hdc, &rect, palette.surface);
-                        if index > 0 && TOOLBAR[index - 1].0 == SPLIT {
-                            let center = (rect.top + rect.bottom) / 2;
-                            let left = (rect.left + rect.right) / 2;
-                            fill(
-                                draw.hdc,
-                                &RECT {
-                                    left,
-                                    right: left + (scale.round() as i32).max(1),
-                                    top: center - (9.0 * scale).round() as i32,
-                                    bottom: center + (9.0 * scale).round() as i32,
-                                },
-                                palette.border,
-                            );
-                        }
                     }
                 }
                 let mut client = RECT::default();
@@ -1768,12 +1750,15 @@ mod shell {
                 ALL => all,
                 UNIFIED => !split,
                 SPLIT => split,
+                IGNORE_WHITESPACE => ignore_whitespace,
+                SHOW_WHITESPACE => show_whitespace,
                 LIVE => live,
                 _ => false,
             };
             let disabled = draw.uItemState.contains(CDIS_DISABLED) && command != LIVE;
             let segment = matches!(command, CHANGES | ALL | UNIFIED | SPLIT);
-            let background = if active && segment {
+            let toggle = matches!(command, IGNORE_WHITESPACE | SHOW_WHITESPACE);
+            let background = if active && (segment || toggle) {
                 palette.selected
             } else if draw.uItemState.contains(CDIS_HOT) {
                 palette.raised
@@ -1862,23 +1847,12 @@ mod shell {
                 palette.muted
             } else if command == LIVE && live {
                 rgb(46, 160, 67)
-            } else if active && segment {
+            } else if active && toggle {
                 palette.accent
             } else {
                 palette.foreground
             };
             SetTextColor(draw.hdc, foreground);
-            if is_icon(command) && command != THEME {
-                draw_icon(
-                    draw.hdc,
-                    &rect,
-                    command,
-                    foreground,
-                    theme,
-                    windows::Win32::UI::HiDpi::GetDpiForWindow(draw.hdr.hwndFrom),
-                );
-                return CDRF_SKIPDEFAULT as isize;
-            }
             if active && segment {
                 fill(
                     draw.hdc,
@@ -1890,6 +1864,21 @@ mod shell {
                     },
                     palette.accent,
                 );
+            }
+            if is_icon(command) && command != THEME {
+                let font =
+                    HFONT(SendMessageW(draw.hdr.hwndFrom, WM_GETFONT, None, None).0 as *mut _);
+                let previous = SelectObject(draw.hdc, font.into());
+                draw_icon(
+                    draw.hdc,
+                    &rect,
+                    command,
+                    foreground,
+                    theme,
+                    windows::Win32::UI::HiDpi::GetDpiForWindow(draw.hdr.hwndFrom),
+                );
+                SelectObject(draw.hdc, previous);
+                return CDRF_SKIPDEFAULT as isize;
             }
             let text = if command == THEME {
                 let mut glyph = rect;
@@ -1937,7 +1926,13 @@ mod shell {
     pub(super) fn is_icon(command: usize) -> bool {
         matches!(
             command,
-            REFRESH
+            CHANGES
+                | ALL
+                | UNIFIED
+                | SPLIT
+                | REFRESH
+                | IGNORE_WHITESPACE
+                | SHOW_WHITESPACE
                 | THEME
                 | MORE_NAVIGATION
                 | PREVIOUS_SOURCE
@@ -1996,6 +1991,10 @@ mod shell {
             };
         }
         Ok(match command {
+            CHANGES => asset!("changes"),
+            ALL => asset!("all-lines"),
+            UNIFIED => asset!("unified"),
+            SPLIT => asset!("split"),
             super::PREVIOUS_CHANGE_COMMAND => asset!("arrow-up"),
             super::NEXT_CHANGE_COMMAND => asset!("arrow-down"),
             super::PREVIOUS_FILE_COMMAND => asset!("arrow-left"),
@@ -2067,6 +2066,23 @@ mod shell {
         // SAFETY: Win32 copies the bundled image. The callback owns the HDC and releases its HICON.
         let result = unsafe {
             (|| -> windows::core::Result<()> {
+                if matches!(command, IGNORE_WHITESPACE | SHOW_WHITESPACE) {
+                    let label = if command == IGNORE_WHITESPACE {
+                        "\u{2248}"
+                    } else {
+                        "a\u{00b7}b"
+                    };
+                    SetTextColor(dc, color);
+                    let mut bounds = *rect;
+                    let mut text: Vec<_> = label.encode_utf16().collect();
+                    DrawTextW(
+                        dc,
+                        &mut text,
+                        &mut bounds,
+                        DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+                    );
+                    return Ok(());
+                }
                 // Exact reference image dimensions, scaled to the drawing DC's DPI.
                 let dips = if command == HEADER { 14 } else { 15 };
                 let size = ((dips * dpi + 48) / 96) as i32;
@@ -2111,7 +2127,6 @@ mod shell {
                 0x50 if ctrl => FIND,
                 0xdc if ctrl => super::SPLIT_COMMAND,
                 key if key == VK_F5.0 as usize => REFRESH,
-                key if key == VK_F8.0 as usize => super::STATUS_DETAILS_COMMAND,
                 key if key == VK_F7.0 as usize => {
                     if shift {
                         super::PREVIOUS_CHANGE_COMMAND
@@ -2140,15 +2155,13 @@ const PREVIOUS_FILE_COMMAND: usize = 2;
 const NEXT_FILE_COMMAND: usize = 3;
 const COPY_COMMAND: usize = 4;
 const SELECT_ALL_COMMAND: usize = 5;
-const SOURCE_DETAILS_COMMAND: usize = 6;
 const PREVIOUS_CHANGE_COMMAND: usize = 7;
 const NEXT_CHANGE_COMMAND: usize = 8;
 const ASSIGN_FILE_COMMAND: usize = 9;
 const REVERT_FILE_COMMAND: usize = 13;
 const ACTION_STATUS_CONTROL: usize = 14;
-const STATUS_DETAILS_COMMAND: usize = 77;
-// winuser.h: SS_OWNERDRAW | SS_NOPREFIX | SS_NOTIFY. These STATIC styles are not
-// exported by the pinned windows bindings.
+// winuser.h: SS_OWNERDRAW | SS_NOPREFIX | SS_NOTIFY. SS_NOTIFY lets the
+// status tooltip receive mouse events. These styles are not in the bindings.
 const STATUS_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x000d | 0x0080 | 0x0100);
 const ASSIGN_LINE_COMMAND: usize = 15;
 const ACTION_LINE_CONTROL: usize = 16;
@@ -2325,28 +2338,12 @@ pub fn request_owned_context_menu() -> Result<(), String> {
     }
 }
 
-pub fn request_owned_source_details() -> Result<(), String> {
-    unsafe {
-        let frame = FindWindowW(w!("SodaNativeReview"), w!("sd vdiff"))
-            .map_err(|error| error.to_string())?;
-        PostMessageW(
-            Some(frame),
-            WM_COMMAND,
-            WPARAM(SOURCE_DETAILS_COMMAND),
-            LPARAM(0),
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CommandAvailability {
     previous_file: bool,
     next_file: bool,
     copy: bool,
     select_all: bool,
-    source_details: bool,
     split: bool,
 }
 
@@ -2361,7 +2358,6 @@ fn command_availability(
         next_file: file_count > 0 && selected + 1 < file_count,
         copy: has_source && has_selection,
         select_all: has_source,
-        source_details: true,
         split: true,
     }
 }
@@ -2794,6 +2790,11 @@ impl Drop for Frame {
     }
 }
 
+struct ControlTooltips {
+    window: Frame,
+    text: RefCell<Vec<u16>>,
+}
+
 struct ControlFont(
     windows::Win32::Graphics::Gdi::HFONT,
     Rc<RefCell<Option<String>>>,
@@ -2960,8 +2961,12 @@ struct State {
     tree_rows: RefCell<Vec<shell::TreeRow>>,
     file_navigation: RefCell<Vec<FileNavigation>>,
     toolbar: HWND,
+    control_tooltips: RefCell<Option<ControlTooltips>>,
     chrome: shell::Chrome,
     all_lines: Cell<bool>,
+    ignore_whitespace: Cell<bool>,
+    show_whitespace: Cell<bool>,
+    original_rows: RefCell<Vec<Vec<soda_ui_contract::DisplayRow>>>,
     pending_focus: RefCell<Option<(String, String)>>,
     status_footprint: RefCell<Option<StatusFootprint>>,
     theme: Cell<shell::Theme>,
@@ -3083,6 +3088,7 @@ struct PaintKey {
     selected: usize,
     split: bool,
     all_lines: bool,
+    show_whitespace: bool,
     width: u32,
     height: u32,
     dpi: (u32, u32),
@@ -3110,6 +3116,7 @@ enum RowPaintKind {
         column_x: f32,
         column_width: f32,
         gutters: Vec<(IDWriteTextLayout, f32, windows::Win32::Foundation::COLORREF)>,
+        whitespace: Vec<(IDWriteTextLayout, Vector2)>,
     },
 }
 
@@ -3436,6 +3443,7 @@ impl State {
                         column_x,
                         column_width,
                         gutters,
+                        whitespace,
                     } => {
                         brush.SetColor(&native_color(row_color(self.theme.get(), *kind)));
                         target.FillRectangle(
@@ -3522,6 +3530,18 @@ impl State {
                                     target.FillRectangle(&rectangle, &brush);
                                 }
                             }
+                        }
+                        brush.SetColor(&native_color(palette.faint));
+                        for (layout, origin) in whitespace {
+                            target.DrawTextLayout(
+                                Vector2 {
+                                    X: origin.X,
+                                    Y: origin.Y - offset,
+                                },
+                                layout,
+                                &brush,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            );
                         }
                     }
                 }
@@ -3750,6 +3770,37 @@ impl State {
         Ok(())
     }
 
+    fn source_navigation_target(
+        &self,
+        index: usize,
+        file: &TextFile,
+        original_row: usize,
+    ) -> Option<(usize, bool)> {
+        if !self.ignore_whitespace.get() {
+            return file
+                .rows
+                .get(original_row)
+                .map(|row| (original_row, row.new.is_some()));
+        }
+        let originals = self.original_rows.borrow();
+        let row = originals.get(index)?.get(original_row)?;
+        if let Some(span) = row.new {
+            file.rows
+                .iter()
+                .position(|row| row.new == Some(span))
+                .map(|row| (row, true))
+        } else {
+            let span = row.old?;
+            file.rows
+                .iter()
+                .position(|row| row.old == Some(span))
+                .map(|row| {
+                    // Unified context publishes the new source, including ignored old-row aliases.
+                    (row, !self.split.get() && file.rows[row].new.is_some())
+                })
+        }
+    }
+
     fn visual_rows_for(&self, index: usize, file: &TextFile) -> Vec<VisualRow> {
         let mut folds = { self.folds.borrow_mut() };
         let source = self.live_source_identity.borrow();
@@ -3777,13 +3828,16 @@ impl State {
                 .as_ref()
                 .is_none_or(|identity| self.live_identities.borrow().get(index) == Some(identity))
         }) {
-            let target = pending.row.or_else(|| {
+            let target = if let Some(row) = pending.row {
+                self.source_navigation_target(index, file, row)
+                    .map(|target| target.0)
+            } else {
                 pending.line.and_then(|line| {
                     file.rows
                         .iter()
                         .position(|row| row.new.is_some_and(|span| span.number as u64 == line))
                 })
-            });
+            };
             if let Some(index) = target {
                 if !folds.expanded.iter().any(|range| range.contains(&index)) {
                     folds.expanded.push(
@@ -4330,6 +4384,7 @@ impl State {
                     selected: self.selected.get(),
                     split: self.split.get(),
                     all_lines: self.all_lines.get(),
+                    show_whitespace: self.show_whitespace.get(),
                     width,
                     height,
                     dpi: (self.dpi_x.get(), self.dpi_y.get()),
@@ -4488,6 +4543,21 @@ impl State {
                         work.token_bytes += file.old.text().len() + file.new.text().len();
                     });
                     let word_highlights = diff_layout::word_highlights(file);
+                    let mut whitespace_glyphs = Vec::new();
+                    if self.show_whitespace.get() {
+                        for glyph in ["\u{00b7}", "\u{2192}", "\u{21b5}"] {
+                            let layout = self.create_text_layout(
+                                &glyph.encode_utf16().collect::<Vec<_>>(),
+                                &self.format,
+                                f32::MAX,
+                                f32::MAX,
+                            )?;
+                            let mut metrics = DWRITE_TEXT_METRICS::default();
+                            layout.GetMetrics(&mut metrics)?;
+                            whitespace_glyphs
+                                .push((layout, metrics.widthIncludingTrailingWhitespace));
+                        }
+                    }
                     let old_tokens = diff_layout::tokens(&file.path, file.old.text());
                     let new_tokens = diff_layout::tokens(&file.path, file.new.text());
                     let largest_number = file
@@ -4724,6 +4794,7 @@ impl State {
                             }
                         }
                         for (run, row_index, kind, column_x) in prepared {
+                            let whitespace = Self::whitespace_markers(&run, &whitespace_glyphs)?;
                             if kind != RowKind::Context {
                                 changes.push(ChangeBand {
                                     row: row_index,
@@ -4784,6 +4855,7 @@ impl State {
                                     column_x,
                                     column_width,
                                     gutters,
+                                    whitespace,
                                 },
                             });
                             measured_rows.push(RowBounds {
@@ -4942,6 +5014,52 @@ impl State {
             }
             Ok(false)
         }
+    }
+
+    fn whitespace_markers(
+        run: &LayoutRun,
+        glyphs: &[(IDWriteTextLayout, f32)],
+    ) -> windows::core::Result<Vec<(IDWriteTextLayout, Vector2)>> {
+        let mut marks = Vec::new();
+        if glyphs.is_empty() {
+            return Ok(marks);
+        }
+        let mut position = 0;
+        let mut positions = Vec::new();
+        for character in run.text.text()[run.body..].chars() {
+            match character {
+                ' ' => positions.push((position, 0)),
+                '\t' => positions.push((position, 1)),
+                _ => {}
+            }
+            position += character.len_utf16();
+        }
+        if !run.terminator.is_empty() {
+            positions.push((position, 2));
+        }
+        for (position, glyph) in positions {
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            // SAFETY: Offsets count original source UTF-16 units in this retained native layout.
+            unsafe {
+                run.layout.HitTestTextPosition(
+                    u32::try_from(position).map_err(|error| invalid_text(error.to_string()))?,
+                    false,
+                    &mut x,
+                    &mut y,
+                    &mut hit,
+                )?;
+            }
+            let (layout, width) = &glyphs[glyph];
+            marks.push((
+                layout.clone(),
+                Vector2 {
+                    X: run.x + x + (hit.width - width).max(0.0) / 2.0,
+                    Y: run.y + y,
+                },
+            ));
+        }
+        Ok(marks)
     }
 
     fn max_scroll(&self) -> i32 {
@@ -5794,13 +5912,6 @@ impl State {
                 w!("Select all"),
             )
             .map_err(|e| context_error("append Select all", e))?;
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                SOURCE_DETAILS_COMMAND,
-                w!("Source details"),
-            )
-            .map_err(|e| context_error("append Source details", e))?;
             let (x, y) = if position.0 == -1 {
                 let mut rect = RECT::default();
                 GetWindowRect(self.pane, &mut rect)
@@ -5844,73 +5955,270 @@ impl State {
         match command {
             COPY_COMMAND => self.copy_selection(),
             SELECT_ALL_COMMAND => self.select_all(),
-            SOURCE_DETAILS_COMMAND => self.source_details(),
             _ => Ok(()), // Native cancellation is not an action failure.
         }
     }
 
-    fn source_details(&self) -> windows::core::Result<()> {
-        let files = self.files.borrow();
-        let Some(file) = files.get(self.selected.get()) else {
-            return Ok(());
-        };
-        let details = if let Some(notice) = &file.notice {
-            format!(
-                "{}\n\nRead-only captured input\n{}",
-                file.path,
-                shell_status_message(notice)
-            )
-        } else {
-            format!(
-                "{}\n\nRead-only captured input\nOld source: {} UTF-8 bytes\nNew source: {} UTF-8 bytes",
-                file.path,
-                file.old.text().len(),
-                file.new.text().len()
-            )
-        };
-        drop(files);
-        let details: Vec<u16> = details.encode_utf16().chain([0]).collect();
-        // No RefCell borrow or snapshot lock spans native dialog dispatch.
-        // SAFETY: Owned zero-terminated text and frame remain live through the modal loop.
-        signal_owned_modal_entered();
-        if worker_has_exited() {
-            return Ok(());
-        }
-        let result = unsafe {
-            MessageBoxW(
-                Some(self.frame),
-                PCWSTR(details.as_ptr()),
-                w!("Captured source"),
-                MB_OK | MB_ICONINFORMATION,
-            )
-        };
-        if result.0 == 0 {
-            if worker_has_exited() {
-                return Ok(());
+    fn install_tooltips(&self, cleanup: Rc<RefCell<Option<String>>>) -> windows::core::Result<()> {
+        use windows::core::PWSTR;
+        use windows::Win32::UI::Controls::*;
+        // SAFETY: This STA owns the frame, controls and tooltip. The tooltip copies
+        // each tool record. Its text callback borrows State only while State is live.
+        unsafe {
+            let window = Frame(
+                CreateWindowExW(
+                    WS_EX_TOPMOST,
+                    TOOLTIPS_CLASSW,
+                    PCWSTR::null(),
+                    WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    CW_USEDEFAULT,
+                    Some(self.frame),
+                    None,
+                    Some(GetModuleHandleW(None)?.into()),
+                    None,
+                )?,
+                cleanup,
+            );
+            let mut client = RECT::default();
+            GetClientRect(self.frame, &mut client)?;
+            SendMessageW(
+                window.0,
+                TTM_SETMAXTIPWIDTH,
+                None,
+                Some(LPARAM((client.right - client.left) as isize)),
+            );
+            for (id, control) in [
+                (HISTORY_SOURCE_CONTROL, self.source_combo),
+                (shell::SEARCH, self.chrome.search),
+                (APPLY_ACTION_COMMAND, self.action_apply),
+                (CANCEL_ACTION_COMMAND, self.action_cancel),
+                (ACTION_INPUT_CONTROL, self.action_input),
+                (ACTION_LINE_CONTROL, self.action_line),
+                (ACTION_STATUS_CONTROL, self.action_label),
+                (MERGE_REFERENCE_CONTROL, self.merge_reference),
+                (MERGE_CHUNK_CONTROL, self.merge_chunk),
+                (MERGE_PREVIEW_CONTROL, self.merge_preview),
+                (REVIEW_THREAD_CONTROL, self.review.thread),
+                (REVIEW_INPUT_CONTROL, self.review.input),
+                (REVIEW_TEXT_CONTROL, self.review.text),
+                (POST_NOTE_COMMAND, self.review.buttons[0]),
+                (REPLY_NOTE_COMMAND, self.review.buttons[1]),
+                (CLOSE_REVIEW_COMMAND, self.review.buttons[2]),
+            ] {
+                if control.is_invalid() {
+                    continue;
+                }
+                let add = |control: HWND| {
+                    let tool = TTTOOLINFOW {
+                        // The standard tooltip class accepts the TOOLINFO v2
+                        // prefix, not the reserved v3 extension in the bindings.
+                        cbSize: std::mem::offset_of!(TTTOOLINFOW, lpReserved) as u32,
+                        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+                        hwnd: self.frame,
+                        uId: control.0 as usize,
+                        lpszText: PWSTR(-1isize as *mut u16),
+                        lParam: LPARAM(id as isize),
+                        ..Default::default()
+                    };
+                    if SendMessageW(
+                        window.0,
+                        TTM_ADDTOOLW,
+                        None,
+                        Some(LPARAM(&tool as *const _ as isize)),
+                    )
+                    .0 == 0
+                    {
+                        return Err(invalid_text(format!(
+                            "native tooltip registration failed for control {id}"
+                        )));
+                    }
+                    Ok(())
+                };
+                add(control)?;
+                if matches!(
+                    id,
+                    HISTORY_SOURCE_CONTROL
+                        | MERGE_REFERENCE_CONTROL
+                        | MERGE_CHUNK_CONTROL
+                        | REVIEW_THREAD_CONTROL
+                ) {
+                    let mut combo = COMBOBOXINFO {
+                        cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+                        ..Default::default()
+                    };
+                    GetComboBoxInfo(control, &mut combo)?;
+                    if !combo.hwndItem.is_invalid() && combo.hwndItem != control {
+                        add(combo.hwndItem)?;
+                    }
+                }
             }
-            return Err(windows::core::Error::from_thread());
+            self.control_tooltips.replace(Some(ControlTooltips {
+                window,
+                text: RefCell::new(Vec::new()),
+            }));
         }
         Ok(())
     }
 
-    fn status_details(&self) -> windows::core::Result<()> {
-        let text = self.action_edit_text(self.action_label)?;
-        let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-        // No State borrow spans the native modal loop.
-        signal_owned_modal_entered();
-        if worker_has_exited() {
-            return Ok(());
-        }
-        let result = unsafe {
-            MessageBoxW(
-                Some(self.frame),
-                PCWSTR(wide.as_ptr()),
-                w!("Status details"),
-                MB_OK | MB_ICONINFORMATION,
-            )
+    fn toolbar_tooltip(&self, command: usize) -> windows::core::Result<String> {
+        use windows::Win32::UI::Controls::TB_GETBUTTONTEXTW;
+        let text = match command {
+            shell::REFRESH => {
+                "Reload all files and update the file list for the current review (F5)."
+            }
+            shell::CHANGES => "Show changes with surrounding context.",
+            shell::ALL => "Show all lines in the selected file.",
+            shell::UNIFIED => "Show old and new lines in one column.",
+            shell::SPLIT => "Show old and new source side by side.",
+            shell::IGNORE_WHITESPACE => {
+                "Compare lines without whitespace differences. Keep original source text."
+            }
+            shell::SHOW_WHITESPACE => {
+                "Show spaces, tabs, and line endings without changing source text."
+            }
+            PREVIOUS_CHANGE_COMMAND | NEXT_CHANGE_COMMAND => {
+                // SAFETY: The owned toolbar supplies its copied navigation caption.
+                let caption = unsafe {
+                    let length =
+                        SendMessageW(self.toolbar, TB_GETBUTTONTEXTW, Some(WPARAM(command)), None)
+                            .0;
+                    if length < 0 {
+                        return Err(invalid_text("native navigation tooltip text unavailable"));
+                    }
+                    let mut text = vec![0; length as usize + 1];
+                    SendMessageW(
+                        self.toolbar,
+                        TB_GETBUTTONTEXTW,
+                        Some(WPARAM(command)),
+                        Some(LPARAM(text.as_mut_ptr() as isize)),
+                    );
+                    String::from_utf16_lossy(&text[..length as usize])
+                };
+                if let Some(destination) = caption.strip_prefix("Previous file: ") {
+                    return Ok(format!("Open the previous file: {destination}"));
+                }
+                if let Some(destination) = caption.strip_prefix("Next file: ") {
+                    return Ok(format!("Open the next file: {destination}"));
+                }
+                if command == PREVIOUS_CHANGE_COMMAND {
+                    "Go to the previous change (Shift+F7)."
+                } else {
+                    "Go to the next change (F7)."
+                }
+            }
+            shell::CHANGE_POSITION => "Current change and total number of changes.",
+            PREVIOUS_FILE_COMMAND => "Open the previous file (Alt+Up).",
+            NEXT_FILE_COMMAND => "Open the next file (Alt+Down).",
+            shell::PREVIOUS_SOURCE => "Compare the previous history source (Alt+Left).",
+            shell::NEXT_SOURCE => "Compare the next history source (Alt+Right).",
+            shell::MORE_NAVIGATION => "Open additional file and history navigation commands.",
+            shell::LIVE if self.live.is_some() => "This review updates when its source changes.",
+            shell::LIVE => "Captured snapshot. Source changes are not monitored.",
+            shell::THEME if self.theme.get() == shell::Theme::Dark => {
+                "Switch to light theme (Ctrl+Shift+L)."
+            }
+            shell::THEME => "Switch to dark theme (Ctrl+Shift+L).",
+            _ => {
+                return Err(invalid_text(format!(
+                    "unknown native toolbar tooltip {command}"
+                )))
+            }
         };
-        if result.0 == 0 && !worker_has_exited() {
-            return Err(windows::core::Error::from_thread());
+        Ok(text.to_owned())
+    }
+
+    fn control_tooltip(&self, command: usize) -> windows::core::Result<String> {
+        let text = match command {
+            HISTORY_SOURCE_CONTROL => "Choose the changelist, commit, or merge source to compare.",
+            shell::SEARCH => "Filter the file list by path (Ctrl+P).",
+            APPLY_ACTION_COMMAND => match self.action_prompt.get() {
+                NativeActionPrompt::Assign => "Move the selected file to the target changelist.",
+                NativeActionPrompt::AssignLine => {
+                    "Move the specified changed line to the target changelist."
+                }
+                NativeActionPrompt::Revert => "Discard the working changes in the selected file.",
+                NativeActionPrompt::RevertChangelist => {
+                    "Discard the working changes in this changelist."
+                }
+                NativeActionPrompt::SubmitChangelist => {
+                    "Create a local commit from this changelist."
+                }
+                NativeActionPrompt::ResolveFile => {
+                    "Replace the working file with the selected conflict source."
+                }
+                NativeActionPrompt::ResolveChunk => {
+                    "Resolve the selected conflict chunk with the chosen source."
+                }
+            },
+            CANCEL_ACTION_COMMAND => {
+                "Close the action without applying it. A queued action cannot be undone."
+            }
+            ACTION_INPUT_CONTROL
+                if matches!(
+                    self.action_prompt.get(),
+                    NativeActionPrompt::RevertChangelist | NativeActionPrompt::SubmitChangelist
+                ) =>
+            {
+                "Files included in the changelist action."
+            }
+            ACTION_INPUT_CONTROL => "Enter the target changelist.",
+            ACTION_LINE_CONTROL => "Enter the working-copy line to assign.",
+            ACTION_STATUS_CONTROL => return self.action_edit_text(self.action_label),
+            MERGE_REFERENCE_CONTROL => "Choose the source whose content will resolve the conflict.",
+            MERGE_CHUNK_CONTROL => "Choose the conflict chunk to resolve.",
+            MERGE_PREVIEW_CONTROL => "Preview the content from the chosen conflict source.",
+            POST_NOTE_COMMAND => "Post a review note for the selected file and line.",
+            REPLY_NOTE_COMMAND => "Add a reply to the selected review thread.",
+            CLOSE_REVIEW_COMMAND => "Close the review panel without changing its notes.",
+            REVIEW_THREAD_CONTROL => "Choose the review thread to read or reply to.",
+            REVIEW_INPUT_CONTROL => "Enter the review note or reply text.",
+            REVIEW_TEXT_CONTROL => "Read the messages in the selected review thread.",
+            _ => {
+                return Err(invalid_text(format!(
+                    "unknown native control tooltip {command}"
+                )))
+            }
+        };
+        Ok(text.to_owned())
+    }
+
+    fn describe_tooltip(&self, lparam: LPARAM) -> windows::core::Result<()> {
+        use windows::core::PWSTR;
+        use windows::Win32::UI::Controls::*;
+        // SAFETY: WM_NOTIFY lends the matching native notification until this
+        // handler returns. Callback text stays owned until the next request.
+        unsafe {
+            let header = &*(lparam.0 as *const NMHDR);
+            if header.hwndFrom == self.toolbar {
+                let info = &mut *(lparam.0 as *mut NMTBGETINFOTIPW);
+                if info.cchTextMax <= 0 || info.pszText.is_null() {
+                    return Err(invalid_text("native toolbar tooltip buffer unavailable"));
+                }
+                let mut text: Vec<_> = self
+                    .toolbar_tooltip(info.iItem as usize)?
+                    .encode_utf16()
+                    .take(info.cchTextMax as usize - 1)
+                    .collect();
+                if text.last().is_some_and(|c| (0xd800..=0xdbff).contains(c)) {
+                    text.pop();
+                }
+                text.push(0);
+                std::ptr::copy_nonoverlapping(text.as_ptr(), info.pszText.0, text.len());
+            } else {
+                let info = &mut *(lparam.0 as *mut NMTTDISPINFOW);
+                let text = self.control_tooltip(info.lParam.0 as usize)?;
+                let tooltips = self.control_tooltips.borrow();
+                let tooltips = tooltips
+                    .as_ref()
+                    .ok_or_else(|| invalid_text("native control tooltips unavailable"))?;
+                tooltips
+                    .text
+                    .replace(text.encode_utf16().chain([0]).collect());
+                info.lpszText = PWSTR(tooltips.text.borrow_mut().as_mut_ptr());
+            }
         }
         Ok(())
     }
@@ -5975,6 +6283,43 @@ impl State {
         Ok(())
     }
 
+    fn compare_whitespace(&self, files: &mut [TextFile]) {
+        let mut originals = self.original_rows.borrow_mut();
+        originals.clear();
+        if self.ignore_whitespace.get() {
+            for file in files {
+                let rows = diff_layout::whitespace_comparison(file);
+                originals.push(std::mem::replace(&mut file.rows, rows));
+            }
+        }
+    }
+
+    fn toggle_ignore_whitespace(&self) -> windows::core::Result<()> {
+        {
+            let mut files = self.files.borrow_mut();
+            if self
+                .ignore_whitespace
+                .replace(!self.ignore_whitespace.get())
+            {
+                let originals = self.original_rows.take();
+                if originals.len() != files.len() {
+                    return Err(invalid_text(
+                        "native whitespace comparison lost its source rows",
+                    ));
+                }
+                for (file, rows) in files.iter_mut().zip(originals) {
+                    file.rows = rows;
+                }
+            } else {
+                self.compare_whitespace(&mut files);
+            }
+        }
+        self.pending_change_edge.replace(None);
+        self.folds.replace(FoldState::default());
+        self.rebuild_file_tree()?;
+        self.replace_presentation()
+    }
+
     fn replace_presentation(&self) -> windows::core::Result<()> {
         self.sync_file_header()?;
         let generation = self
@@ -5986,6 +6331,7 @@ impl State {
         {
             self.measured_paint.replace(None);
         }
+
         self.selected_change.set(None);
         {
             self.anchor.set(None);
@@ -6588,7 +6934,9 @@ impl State {
                 self.applying_adopt.set(false);
                 synced?;
             }
-            *self.files.borrow_mut() = adopt.files;
+            let mut files = adopt.files;
+            self.compare_whitespace(&mut files);
+            *self.files.borrow_mut() = files;
             self.live_loading.set(adopt.loading);
             self.live_source_error.replace(adopt.error.clone());
             self.pending_focus.replace(None);
@@ -6965,13 +7313,17 @@ impl State {
                 Some(format!("soda: native vdiff has no source line {line}.")),
             );
         }
+        let target = pending
+            .row
+            .and_then(|row| self.source_navigation_target(self.selected.get(), file, row));
         let Some((target_index, target_side, label)) =
             file.rows.iter().enumerate().find_map(|(index, row)| {
-                if pending.row.is_some_and(|expected| expected != index) {
+                if pending.row.is_some() && target.map(|target| target.0) != Some(index) {
                     return None;
                 }
                 let (source, span, side) = if let Some(span) = row
                     .new
+                    .filter(|_| target.is_none_or(|target| target.1))
                     .filter(|span| pending.row.is_some() || span.number == number)
                 {
                     (&file.new, span, true)
@@ -7169,7 +7521,6 @@ impl State {
             (NEXT_FILE_COMMAND, next_file),
             (COPY_COMMAND, flags.copy),
             (SELECT_ALL_COMMAND, flags.select_all),
-            (SOURCE_DETAILS_COMMAND, flags.source_details),
             (SPLIT_COMMAND, flags.split),
             (PREVIOUS_CHANGE_COMMAND, previous_change.is_some()),
             (NEXT_CHANGE_COMMAND, next_change.is_some()),
@@ -7296,6 +7647,16 @@ impl State {
                     (shell::ALL, self.all_lines.get(), has_source),
                     (shell::UNIFIED, !self.split.get(), has_source),
                     (shell::SPLIT, self.split.get(), has_source),
+                    (
+                        shell::IGNORE_WHITESPACE,
+                        self.ignore_whitespace.get(),
+                        has_source,
+                    ),
+                    (
+                        shell::SHOW_WHITESPACE,
+                        self.show_whitespace.get(),
+                        has_source,
+                    ),
                     (
                         shell::REFRESH,
                         false,
@@ -7673,7 +8034,6 @@ impl State {
                     line.map_or_else(|| "-".to_owned(), |line| line.to_string())
                 ),
                 "UTF-8".to_owned(),
-                "F8 Details".to_owned(),
             ],
         })
     }
@@ -9301,6 +9661,7 @@ unsafe extern "system" fn procedure(
                                 &*(lparam.0 as *const NMCUSTOMDRAW),
                                 state.all_lines.get(),
                                 state.split.get(),
+                                (state.ignore_whitespace.get(), state.show_whitespace.get()),
                                 &state.change_position(),
                                 state.live.is_some(),
                                 state.theme.get(),
@@ -9504,20 +9865,13 @@ unsafe extern "system" fn procedure(
                     }
                     WM_COMMAND if wparam.0 & 0xffff == shell::HELP => {
                         let result = MessageBoxW(Some(state.frame),
-                            w!("Ctrl+P  Find file\nCtrl+C  Copy source\nCtrl+A  Select all source\nCtrl+\\  Unified / Split\nF7 / Shift+F7  Next / previous change\nAlt+Down / Alt+Up  Next / previous file\nAlt+Right / Alt+Left  Next / previous history source\nF5  Refresh\nF8  Status details\nCtrl+Shift+L  Light / dark theme\nEnter  Expand focused context\nEsc  Cancel"),
+                            w!("Ctrl+P  Find file\nCtrl+C  Copy source\nCtrl+A  Select all source\nCtrl+\\  Unified / Split\nF7 / Shift+F7  Next / previous change\nAlt+Down / Alt+Up  Next / previous file\nAlt+Right / Alt+Left  Next / previous history source\nF5  Refresh\nCtrl+Shift+L  Light / dark theme\nEnter  Expand focused context\nEsc  Cancel"),
                             w!("sd vdiff - Keyboard shortcuts"), MB_OK | MB_ICONINFORMATION);
                         if result.0 == 0 {
                             Err(windows::core::Error::from_thread())
                         } else {
                             Ok(())
                         }
-                    }
-                    WM_COMMAND
-                        if wparam.0 & 0xffff == STATUS_DETAILS_COMMAND
-                            || (wparam.0 & 0xffff == ACTION_STATUS_CONTROL
-                                && (wparam.0 >> 16) as u32 == STN_CLICKED) =>
-                    {
-                        state.status_details()
                     }
                     WM_COMMAND if !state.source_command_enabled(wparam.0 & 0xffff) => Ok(()),
                     WM_COMMAND if wparam.0 & 0xffff == SPLIT_COMMAND => {
@@ -9607,6 +9961,15 @@ unsafe extern "system" fn procedure(
                         let _ = SetFocus(Some(state.chrome.search));
                         Ok(())
                     }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::IGNORE_WHITESPACE => {
+                        state.toggle_ignore_whitespace()
+                    }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::SHOW_WHITESPACE => {
+                        state.show_whitespace.set(!state.show_whitespace.get());
+                        InvalidateRect(Some(state.pane), None, false)
+                            .ok()
+                            .and_then(|()| state.publish_command_state())
+                    }
                     WM_COMMAND if wparam.0 & 0xffff == shell::REFRESH => {
                         state.publish_command_state().and_then(|()| {
                             if let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() {
@@ -9641,9 +10004,6 @@ unsafe extern "system" fn procedure(
                     }
                     WM_COMMAND if wparam.0 & 0xffff == COPY_COMMAND => state.copy_selection(),
                     WM_COMMAND if wparam.0 & 0xffff == SELECT_ALL_COMMAND => state.select_all(),
-                    WM_COMMAND if wparam.0 & 0xffff == SOURCE_DETAILS_COMMAND => {
-                        state.source_details()
-                    }
                     WM_COMMAND if wparam.0 & 0xffff == REVIEW_NOTES_COMMAND => {
                         state.open_review_context(soda_ui_contract::NativeContextAction::Notes)
                     }
@@ -9712,7 +10072,17 @@ unsafe extern "system" fn procedure(
                     }
                     WM_NOTIFY => {
                         let header = &*(lparam.0 as *const NMHDR);
-                        if header.hwndFrom == state.tree && header.code == TVN_SELCHANGEDW {
+                        if (header.hwndFrom == state.toolbar
+                            && header.code == windows::Win32::UI::Controls::TBN_GETINFOTIPW)
+                            || (header.code == windows::Win32::UI::Controls::TTN_GETDISPINFOW
+                                && state
+                                    .control_tooltips
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|tips| header.hwndFrom == tips.window.0))
+                        {
+                            state.describe_tooltip(lparam)
+                        } else if header.hwndFrom == state.tree && header.code == TVN_SELCHANGEDW {
                             let notification = &*(lparam.0 as *const NMTREEVIEWW);
                             if notification.itemNew.lParam.0 < 0 {
                                 return LRESULT(0);
@@ -10120,8 +10490,7 @@ fn run_inner(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
             w!("Loading..."),
-            // Paint one native row. Full text stays in the accessible
-            // control and in Status details, reached by click or the F8 menu item.
+            // Paint one native row. The accessible control and tooltip retain the full text.
             WS_CHILD | STATUS_STYLE,
             0,
             0,
@@ -10410,8 +10779,12 @@ fn run_inner(
             tree_rows: RefCell::new(Vec::new()),
             file_navigation: RefCell::new(Vec::new()),
             toolbar,
+            control_tooltips: RefCell::new(None),
             chrome,
             all_lines: Cell::new(false),
+            ignore_whitespace: Cell::new(false),
+            show_whitespace: Cell::new(false),
+            original_rows: RefCell::new(Vec::new()),
 
             pending_focus: RefCell::new(None),
             status_footprint: RefCell::new(None),
@@ -10499,6 +10872,9 @@ fn run_inner(
         SetWindowLongPtrW(frame.0, GWLP_USERDATA, pointer);
         SetWindowLongPtrW(pane, GWLP_USERDATA, pointer);
         let outcome = (|| -> Result<(), String> {
+            state
+                .install_tooltips(cleanup.clone())
+                .map_err(|error| error.to_string())?;
             state
                 .update_control_font(cleanup.clone())
                 .map_err(|error| error.to_string())?;
@@ -10630,6 +11006,8 @@ fn run_inner(
                 }
             }
         })();
+        let tooltips = state.control_tooltips.borrow_mut().take();
+        drop(tooltips);
         drop(state);
         drop(frame);
         outcome.map_err(|error| {
@@ -10641,6 +11019,169 @@ fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn whitespace_file(old: &str, new: &str) -> TextFile {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+        let source_rows = |text: &str, old: bool| {
+            let mut offset = 0;
+            text.split_inclusive('\n')
+                .enumerate()
+                .map(|(index, text)| {
+                    let line = SourceLine {
+                        number: index + 1,
+                        start: Utf8Offset(offset),
+                        end: Utf8Offset(offset + text.len()),
+                    };
+                    offset += text.len();
+                    DisplayRow {
+                        kind: if old {
+                            RowKind::Delete
+                        } else {
+                            RowKind::Insert
+                        },
+                        old: old.then_some(line),
+                        new: (!old).then_some(line),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        TextFile {
+            path: "unicode.rs".into(),
+            notice: None,
+            old: TextSnapshot::new(old.into()),
+            new: TextSnapshot::new(new.into()),
+            rows: source_rows(old, true)
+                .into_iter()
+                .chain(source_rows(new, false))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn whitespace_toggle_keeps_real_changes_and_restores_original_rows() -> windows::core::Result<()>
+    {
+        let fixture = status_closure_fixture(w!("SodaWhitespaceComparison"))?;
+        let state = &fixture.state;
+        let old = "let café = 1;\r\n\tkeep();\r\nold();\r\n";
+        let new = "let café=1;\n    keep();\nnew();\n";
+        let file = whitespace_file(old, new);
+        *state.files.borrow_mut() = vec![file.clone()];
+        state.selected.set(0);
+        state.resize(state.frame)?;
+        // SAFETY: Dispatch only to this fixture's owned frame on its UI thread.
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::IGNORE_WHITESPACE)),
+                None,
+            );
+        }
+        state.draw_rows()?;
+        assert_eq!(
+            state.files.borrow()[0]
+                .rows
+                .iter()
+                .map(|row| row.kind)
+                .collect::<Vec<_>>(),
+            [
+                RowKind::Context,
+                RowKind::Context,
+                RowKind::Delete,
+                RowKind::Insert
+            ],
+            "spacing-only lines become context while the real replacement remains"
+        );
+        assert_eq!(
+            state.files.borrow()[0].change_rows().collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(state.files.borrow()[0].old.text(), old);
+        assert_eq!(state.files.borrow()[0].new.text(), new);
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::IGNORE_WHITESPACE)),
+                None,
+            );
+        }
+        assert_eq!(state.files.borrow()[0], file);
+        Ok(())
+    }
+
+    #[test]
+    fn whitespace_live_adoption_maps_original_navigation_rows() -> windows::core::Result<()> {
+        for (class, display, row, line) in [
+            (w!("SodaWhitespaceSplitNew"), shell::SPLIT, 5, 3),
+            (w!("SodaWhitespaceSplitOld"), shell::SPLIT, 1, 2),
+            (w!("SodaWhitespaceUnifiedContext"), shell::UNIFIED, 1, 2),
+            (w!("SodaWhitespaceUnifiedDelete"), shell::UNIFIED, 2, 3),
+        ] {
+            let mut fixture = status_closure_fixture(class)?;
+            let state = &mut fixture.state;
+            *state.files.borrow_mut() = vec![whitespace_file("start ();\n", "start();\n")];
+            let requests = source_runtime_for_state(state);
+            state.resize(state.frame)?;
+            unsafe {
+                for command in [display, shell::IGNORE_WHITESPACE] {
+                    SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(command)), None);
+                }
+            }
+            let incoming = whitespace_file(
+                "alpha();\n\tkeep();\nold();\n",
+                "prefix();\nalpha ();\n keep( );\nnew();\n",
+            );
+            let mut adopt = scroll_reset_rca_adopt(
+                state,
+                SourceLiveCommand::Select {
+                    index: 0,
+                    generation: 2,
+                    file_identity: state.live_active.borrow().clone(),
+                    source_identity: state.live_source_identity.borrow().clone(),
+                    binding_revision: 1,
+                    inventory_revision: 1,
+                },
+                std::slice::from_ref(&incoming),
+            );
+            adopt.navigation_row = Some(row);
+            adopt.adopt.destination_line = Some(line);
+            adopt.adopt.navigation_command_id = Some("whitespace-navigation".into());
+            scroll_reset_rca_queue(state, adopt);
+            state.apply_live_adopt()?;
+            state.draw_rows()?;
+            state.complete_pending_navigation()?;
+            assert_eq!(
+                state.files.borrow()[0]
+                    .rows
+                    .iter()
+                    .map(|row| row.kind)
+                    .collect::<Vec<_>>(),
+                [
+                    RowKind::Insert,
+                    RowKind::Context,
+                    RowKind::Context,
+                    RowKind::Delete,
+                    RowKind::Insert
+                ]
+            );
+            assert!(requests.try_iter().any(|command| matches!(
+            command,
+            SourceLiveCommand::AcknowledgeNavigation { applied: true, error: None, command_id, .. }
+                if command_id == "whitespace-navigation"
+        )), "destination row {row} must apply in display mode {display}");
+            unsafe {
+                SendMessageW(
+                    state.frame,
+                    WM_COMMAND,
+                    Some(WPARAM(shell::IGNORE_WHITESPACE)),
+                    None,
+                );
+            }
+            assert_eq!(state.files.borrow()[0], incoming);
+        }
+        Ok(())
+    }
 
     #[test]
     fn idle_source_ticks_preserve_rendered_chrome() {
@@ -10980,8 +11521,12 @@ mod tests {
                 tree_rows: RefCell::new(Vec::new()),
                 file_navigation: RefCell::new(Vec::new()),
                 toolbar: HWND::default(),
+                control_tooltips: RefCell::new(None),
                 chrome: shell::Chrome::default(),
                 all_lines: Cell::new(true),
+                ignore_whitespace: Cell::new(false),
+                show_whitespace: Cell::new(false),
+                original_rows: RefCell::new(Vec::new()),
 
                 pending_focus: RefCell::new(None),
                 status_footprint: RefCell::new(None),
@@ -11421,122 +11966,6 @@ mod tests {
         Ok(())
     }
 
-    thread_local! {
-        static STATUS_DETAILS_CAPTURE: RefCell<Option<(HWND, Vec<String>)>> = const { RefCell::new(None) };
-    }
-
-    unsafe extern "system" fn status_details_capture(
-        code: i32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if code < 0 {
-            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
-        }
-        let message = unsafe { &*(lparam.0 as *const CWPRETSTRUCT) };
-        let dialog = message.hwnd;
-        let owned = STATUS_DETAILS_CAPTURE.with(|capture| {
-            capture.borrow().as_ref().is_some_and(|(frame, _)| {
-                unsafe { GetWindow(dialog, GW_OWNER) }.ok() == Some(*frame)
-            })
-        });
-        if message.message == WM_INITDIALOG && owned {
-            let text = unsafe { GetDlgItem(Some(dialog), 0xffff) }
-                .map(|control| {
-                    let mut text = vec![0; unsafe { GetWindowTextLengthW(control) } as usize + 1];
-                    let count = unsafe { GetWindowTextW(control, &mut text) } as usize;
-                    String::from_utf16_lossy(&text[..count])
-                })
-                .unwrap_or_else(|error| format!("popup text read failed: {error}"));
-            STATUS_DETAILS_CAPTURE.with(|capture| {
-                if let Some((_, messages)) = capture.borrow_mut().as_mut() {
-                    messages.push(text);
-                }
-            });
-            // Close only this fixture's initialized native dialog. Hidden
-            // owners need not activate, so an activation hook cannot prove this.
-            unsafe {
-                let _ = ShowWindow(dialog, SW_HIDE);
-                if let Err(error) = PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0)) {
-                    STATUS_DETAILS_CAPTURE.with(|capture| {
-                        if let Some((_, messages)) = capture.borrow_mut().as_mut() {
-                            messages.push(format!("popup close failed: {error}"));
-                        }
-                    });
-                }
-            }
-        }
-        unsafe { CallNextHookEx(None, code, wparam, lparam) }
-    }
-
-    #[test]
-    fn status_closure_click_and_f8_open_complete_native_details() -> windows::core::Result<()> {
-        let mut fixture = status_closure_fixture(w!("SodaHiddenStatusDetails"))?;
-        let state = &mut fixture.state;
-        let _requests = source_runtime_for_state(state);
-
-        state
-            .live_source_error
-            .replace(Some("provider refused β.txt".into()));
-        state
-            .action_status_message
-            .replace(Some("Action refused: source changed.".into()));
-        state.pending_focus.replace(state.document_identity(0));
-        state.publish_command_state()?;
-        state.resize(state.frame)?;
-        let expected = "Source error: provider refused β.txt\nAction refused: source changed.";
-        let caption = state.action_edit_text(state.action_label)?;
-        assert_eq!(caption.rsplit_once('\n').unwrap().0, expected);
-        let expected = caption.as_str();
-        let geometry = status_closure_geometry(state)?;
-        STATUS_DETAILS_CAPTURE.with(|capture| capture.replace(Some((state.frame, Vec::new()))));
-        let hook = unsafe {
-            SetWindowsHookExW(
-                WH_CALLWNDPROCRET,
-                Some(status_details_capture),
-                None,
-                GetCurrentThreadId(),
-            )?
-        };
-        unsafe {
-            SendMessageW(
-                state.action_label,
-                WM_LBUTTONDOWN,
-                Some(WPARAM(MK_LBUTTON.0 as usize)),
-                Some(LPARAM(0)),
-            );
-            SendMessageW(
-                state.action_label,
-                WM_LBUTTONUP,
-                Some(WPARAM(0)),
-                Some(LPARAM(0)),
-            );
-            let key = MSG {
-                hwnd: state.action_label,
-                message: WM_KEYDOWN,
-                wParam: WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F8.0 as usize),
-                ..Default::default()
-            };
-            assert!(shell::shortcut(&key, state.frame));
-            UnhookWindowsHookEx(hook)?;
-        }
-        let (_, messages) = STATUS_DETAILS_CAPTURE
-            .with(|capture| capture.take())
-            .unwrap();
-        assert_eq!(
-            messages,
-            [expected, expected],
-            "click and keyboard each expose the complete current native dialog text"
-        );
-        assert_eq!(status_closure_geometry(state)?, geometry);
-        assert!(shell::MENUS
-            .iter()
-            .flat_map(|(_, items)| *items)
-            .any(|(command, title)| *command == STATUS_DETAILS_COMMAND
-                && *title == "&Status details\tF8"));
-        Ok(())
-    }
-
     fn status_closure_fixture(name: PCWSTR) -> windows::core::Result<RecoveryFixture> {
         let mut fixture = source_fixture(name)?;
         let state = &mut fixture.state;
@@ -11706,7 +12135,7 @@ mod tests {
             let text = state.action_edit_text(state.action_label)?;
             assert!(
                 text.starts_with("Ready\n2 files | Working changes | a.txt |")
-                    && text.contains("F8 Details")
+                    && text.ends_with("UTF-8")
             );
             let geometry = status_closure_geometry(state)?;
             println!("status-closure-visible width={width} dpi={dpi} geometry={geometry:?} text={text:?}");
@@ -11838,7 +12267,7 @@ mod tests {
         );
         assert!(
             text.starts_with("Ready\n2 files | Working changes | a.txt |")
-                && text.contains("F8 Details")
+                && text.ends_with("UTF-8")
         );
         Ok(())
     }
@@ -12387,40 +12816,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib() -> windows::core::Result<()> {
-        use soda_ui_contract::{DisplayRow, SourceLine};
-
-        let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
-        let state = &fixture.state;
-        {
-            let mut files = state.files.borrow_mut();
-            let file = &mut files[1];
-            file.old = TextSnapshot::new("version = \"1.0.17\"\n".into());
-            file.new = TextSnapshot::new("version = \"1.0.12\"\n".into());
-            file.rows = vec![
-                DisplayRow {
-                    kind: RowKind::Delete,
-                    old: Some(SourceLine {
-                        number: 1,
-                        start: Utf8Offset(0),
-                        end: Utf8Offset(file.old.text().len()),
-                    }),
-                    new: None,
-                },
-                DisplayRow {
-                    kind: RowKind::Insert,
-                    old: None,
-                    new: Some(SourceLine {
-                        number: 1,
-                        start: Utf8Offset(0),
-                        end: Utf8Offset(file.new.text().len()),
-                    }),
-                },
-            ];
-        }
-        state.scroll_y.set(0);
-        state.presentation.set(state.presentation.get() + 1);
+    fn software_pixels(state: &State) -> windows::core::Result<Vec<u32>> {
         let mut rect = RECT::default();
         unsafe {
             GetClientRect(state.pane, &mut rect)?;
@@ -12490,6 +12886,7 @@ mod tests {
             state
                 .test_render_target
                 .replace(Some(target.cast::<ID2D1RenderTarget>()?));
+            state.measured_paint.replace(None);
             state.draw_rows()?;
             // SAFETY: The DIB section owns this width*height*32 buffer until bitmap deletion.
             Ok(unsafe {
@@ -12515,6 +12912,190 @@ mod tests {
         };
         let pixels = render_result?;
         cleanup?;
+        Ok(pixels)
+    }
+
+    #[test]
+    fn show_whitespace_paints_source_markers_to_a_d2d_dib() -> windows::core::Result<()> {
+        let fixture = status_closure_fixture(w!("SodaWhitespacePixels"))?;
+        let state = &fixture.state;
+        *state.files.borrow_mut() = vec![whitespace_file("α😀\tb c\r\n\n", "α😀\tb c\r\n\n")];
+        state.visible.lock().unwrap().selection = None;
+        state.resize(state.frame)?;
+        state.draw_rows()?;
+        let plain = software_pixels(state)?;
+        assert!(
+            plain == software_pixels(state)?,
+            "unchanged software source paint is deterministic"
+        );
+        // SAFETY: Only this fixture's owned frame receives the command.
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::SHOW_WHITESPACE)),
+                None,
+            );
+        }
+        let marked = software_pixels(state)?;
+        let layouts = state.layouts.borrow();
+        let run = layouts
+            .iter()
+            .find(|run| run.side && run.terminator == "\r\n")
+            .unwrap();
+        let scale_x = state.dpi_x.get() as f32 / 96.0;
+        let scale_y = state.dpi_y.get() as f32 / 96.0;
+        let mut pane = RECT::default();
+        unsafe { GetClientRect(state.pane, &mut pane)? };
+        // The fixture's tab and space follow three and five original UTF-16 units.
+        let mut regions = Vec::new();
+        for position in [3, 5] {
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            unsafe {
+                run.layout
+                    .HitTestTextPosition(position, false, &mut x, &mut y, &mut hit)?;
+            }
+            regions.push((run.x + x, run.y + y, hit.width, hit.height));
+        }
+        for run in layouts.iter().filter(|run| run.side) {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { run.layout.GetMetrics(&mut metrics)? };
+            regions.push((
+                run.x + metrics.widthIncludingTrailingWhitespace,
+                run.y,
+                run.height,
+                run.height,
+            ));
+        }
+        for (x, y, width, height) in regions {
+            let left = (x * scale_x).floor() as usize;
+            let right = ((x + width) * scale_x).ceil() as usize;
+            let top = (y * scale_y).floor() as usize;
+            let bottom = ((y + height) * scale_y).ceil() as usize;
+            assert!(
+                (top..bottom).any(|y| (left..right).any(|x| {
+                    let offset = y * pane.right as usize + x;
+                    plain[offset] != marked[offset]
+                })),
+                "each tab, space and line ending, including the empty line, has visible marker ink"
+            );
+        }
+        drop(layouts);
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::SHOW_WHITESPACE)),
+                None,
+            );
+        }
+        assert!(
+            software_pixels(state)? == plain,
+            "turning Show whitespace off restores the original paint"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn whitespace_controls_copy_exact_original_sources() -> Result<(), String> {
+        with_renderer(|state| {
+            let old = "let café = \"😀\";\r\n\tkeep();\r\n";
+            let new = "let café=\"😀\";\n    keep();\n";
+            *state.files.borrow_mut() = vec![whitespace_file(old, new)];
+            state.selected.set(0);
+            unsafe {
+                for command in [
+                    shell::IGNORE_WHITESPACE,
+                    shell::SHOW_WHITESPACE,
+                    shell::SPLIT,
+                ] {
+                    SendMessageW(state.frame, WM_COMMAND, Some(WPARAM(command)), None);
+                }
+            }
+            state.draw_rows()?;
+            for (side, expected) in [(false, old), (true, new)] {
+                state.active_side.set(side);
+                state.select_all()?;
+                state.copy_selection()?;
+                assert_eq!(native_clipboard_text(state.pane)?, expected);
+                let selection = state.visible.lock().unwrap().selection.map(|selection| {
+                    (
+                        selection.start,
+                        selection.end,
+                        selection.side,
+                        selection.whole_source,
+                    )
+                });
+                unsafe {
+                    SendMessageW(
+                        state.frame,
+                        WM_COMMAND,
+                        Some(WPARAM(shell::SHOW_WHITESPACE)),
+                        None,
+                    );
+                }
+                state.draw_rows()?;
+                state.copy_selection()?;
+                assert_eq!(
+                    (
+                        native_clipboard_text(state.pane)?,
+                        state.visible.lock().unwrap().selection.map(|selection| {
+                            (
+                                selection.start,
+                                selection.end,
+                                selection.side,
+                                selection.whole_source,
+                            )
+                        })
+                    ),
+                    (expected.to_owned(), selection),
+                    "marker repaint preserves selection and exact source copy"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn renderer_paints_reference_insert_fill_and_text_to_a_d2d_dib() -> windows::core::Result<()> {
+        use soda_ui_contract::{DisplayRow, SourceLine};
+
+        let fixture = recovery_fixture(w!("SodaRendererPixelOutput"))?;
+        let state = &fixture.state;
+        {
+            let mut files = state.files.borrow_mut();
+            let file = &mut files[1];
+            file.old = TextSnapshot::new("version = \"1.0.17\"\n".into());
+            file.new = TextSnapshot::new("version = \"1.0.12\"\n".into());
+            file.rows = vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.old.text().len()),
+                    }),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(file.new.text().len()),
+                    }),
+                },
+            ];
+        }
+        state.scroll_y.set(0);
+        state.presentation.set(state.presentation.get() + 1);
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(state.pane, &mut rect)? };
+        let width = rect.right as u32;
+        let height = rect.bottom as u32;
+        let pixels = software_pixels(state)?;
         let paint = state
             .measured_paint
             .borrow()
@@ -14058,7 +14639,6 @@ mod tests {
                 next_file: true,
                 copy: false,
                 select_all: true,
-                source_details: true,
                 split: true,
             }
         );
@@ -14069,7 +14649,6 @@ mod tests {
                 next_file: false,
                 copy: false,
                 select_all: true,
-                source_details: true,
                 split: true,
             }
         );

@@ -630,7 +630,7 @@ fn approved_toolbar_matches_the_sketch_command_order() {
                 }
             }
             // Retained controls keep their relative order from the approved toolbar.
-            assert_eq!(visible, [62, 63, 64, 65, 7, 79, 8, 73]);
+            assert_eq!(visible, [66, 62, 63, 64, 65, 85, 86, 7, 79, 8, 73]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -853,23 +853,37 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
                     .ok()
                     .map_err(|e| e.to_string())?;
                 let dc = GetDC(Some(toolbar));
-                // Plain spacing separates the context and column groups.
-                let mut rect = RECT::default();
-                SendMessageW(
-                    toolbar,
-                    TB_GETITEMRECT,
-                    Some(WPARAM(2)),
-                    Some(LPARAM(&mut rect as *mut _ as isize)),
-                );
-                let mut colors: Vec<_> = (rect.left..rect.right)
-                    .map(|x| GetPixel(dc, x, (rect.top + rect.bottom) / 2).0)
-                    .collect();
+                let mut theme_gaps = Vec::new();
+                for (left, right) in [(66, 62), (63, 64), (65, 85)] {
+                    let mut before = RECT::default();
+                    let mut after = RECT::default();
+                    for (command, rect) in [(left, &mut before), (right, &mut after)] {
+                        if SendMessageW(
+                            toolbar,
+                            TB_GETRECT,
+                            Some(WPARAM(command)),
+                            Some(LPARAM(rect as *mut _ as isize)),
+                        )
+                        .0 == 0
+                        {
+                            return Err("cannot read toolbar group bounds".to_owned());
+                        }
+                    }
+                    let mut colors: Vec<_> = (before.right..after.left)
+                        .map(|x| GetPixel(dc, x, (before.top + before.bottom) / 2).0)
+                        .collect();
+                    colors.sort_unstable();
+                    colors.dedup();
+                    theme_gaps.push(colors);
+                }
                 ReleaseDC(Some(toolbar), dc);
-                colors.sort_unstable();
-                colors.dedup();
-                gaps.push(colors);
+                gaps.push(theme_gaps);
             }
-            assert_eq!(gaps, [vec![0x0022_1e1b], vec![0x00f8_f7f6]]);
+            assert_eq!(
+                gaps,
+                [vec![vec![0x0022_1e1b]; 3], vec![vec![0x00f8_f7f6]; 3],],
+                "Refresh, display groups and whitespace controls use plain spacing"
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -954,7 +968,7 @@ fn reference_footer_exposes_real_file_source_and_change_line() {
         let mut text=vec![0;GetWindowTextLengthW(status) as usize+1];
         let length=GetWindowTextW(status,&mut text);
         assert_eq!(String::from_utf16_lossy(&text[..length as usize]).lines().last(),
-            Some("1 file | Read-only snapshot | src/alpha.rs | F7 / Shift+F7 Change | Ln 25 | UTF-8 | F8 Details"));
+            Some("1 file | Read-only snapshot | src/alpha.rs | F7 / Shift+F7 Change | Ln 25 | UTF-8"));
         PostMessageW(Some(frame),WM_CLOSE,WPARAM(0),LPARAM(0)).map_err(|e|e.to_string())
     },|_|Ok(())).unwrap();
 }
@@ -1169,6 +1183,152 @@ fn menu_bottom_rule_matches_the_theme_after_nonclient_repaint() {
 }
 
 #[test]
+fn toolbar_view_buttons_render_named_icons_in_both_themes() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let mut observed = Vec::new();
+    soda_windows_ui::run(
+        vec![fixture("src/alpha.rs")],
+        // SAFETY: All HWNDs, drawing resources and borrowed messages belong to this ready callback.
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let toolbar = find_child(frame, w!("ToolbarWindow32"));
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(toolbar);
+            let size = ((15 * dpi + 48) / 96) as i32;
+            let screen = GetDC(Some(toolbar));
+            for (tone, background) in [("dark", 0x0058_3d26), ("light", 0x00fb_eadc)] {
+                if tone == "light" {
+                    SendMessageW(frame, WM_COMMAND, Some(WPARAM(73)), None);
+                }
+                for (command, label, asset) in [
+                    (62, "Changes", "changes"),
+                    (63, "All lines", "all-lines"),
+                    (64, "Unified", "unified"),
+                    (65, "Split", "split"),
+                ] {
+                    SendMessageW(frame, WM_COMMAND, Some(WPARAM(command)), None);
+                    let length =
+                        SendMessageW(toolbar, TB_GETBUTTONTEXTW, Some(WPARAM(command)), None).0;
+                    if length < 0 {
+                        return Err("cannot read the toolbar button name".to_owned());
+                    }
+                    let mut name = vec![0; length as usize + 1];
+                    SendMessageW(
+                        toolbar,
+                        TB_GETBUTTONTEXTW,
+                        Some(WPARAM(command)),
+                        Some(LPARAM(name.as_mut_ptr() as isize)),
+                    );
+                    let mut bounds = RECT::default();
+                    if SendMessageW(
+                        toolbar,
+                        TB_GETRECT,
+                        Some(WPARAM(command)),
+                        Some(LPARAM(&mut bounds as *mut _ as isize)),
+                    )
+                    .0 == 0
+                    {
+                        return Err("cannot read the toolbar button rectangle".to_owned());
+                    }
+                    let actual = CreateCompatibleDC(Some(screen));
+                    let expected = CreateCompatibleDC(Some(screen));
+                    let actual_bitmap = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
+                    let expected_bitmap =
+                        CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
+                    let old_actual = SelectObject(actual, actual_bitmap.into());
+                    let old_expected = SelectObject(expected, expected_bitmap.into());
+                    let draw = NMCUSTOMDRAW {
+                        hdr: NMHDR {
+                            hwndFrom: toolbar,
+                            code: NM_CUSTOMDRAW,
+                            ..Default::default()
+                        },
+                        dwDrawStage: CDDS_ITEMPREPAINT,
+                        hdc: actual,
+                        rc: bounds,
+                        dwItemSpec: command,
+                        ..Default::default()
+                    };
+                    SendMessageW(
+                        frame,
+                        WM_NOTIFY,
+                        None,
+                        Some(LPARAM(&draw as *const _ as isize)),
+                    );
+                    SetDCBrushColor(expected, COLORREF(background));
+                    FillRect(expected, &bounds, HBRUSH(GetStockObject(DC_BRUSH).0));
+                    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("assets")
+                        .join(format!("{asset}-{tone}.ico"));
+                    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+                    let icon = HICON(
+                        LoadImageW(
+                            None,
+                            PCWSTR(path.as_ptr()),
+                            IMAGE_ICON,
+                            size,
+                            size,
+                            LR_LOADFROMFILE,
+                        )
+                        .map_err(|e| e.to_string())?
+                        .0,
+                    );
+                    let left = (bounds.left + bounds.right - size) / 2;
+                    let top = (bounds.top + bounds.bottom - size) / 2;
+                    DrawIconEx(expected, left, top, icon, size, size, 0, None, DI_NORMAL)
+                        .map_err(|e| e.to_string())?;
+                    let pixels = |dc| {
+                        (top..top + size)
+                            .flat_map(|y| (left..left + size).map(move |x| GetPixel(dc, x, y).0))
+                            .collect::<Vec<_>>()
+                    };
+                    observed.push((
+                        tone,
+                        label,
+                        String::from_utf16_lossy(&name[..length as usize]) == label,
+                        pixels(actual) == pixels(expected),
+                    ));
+                    DestroyIcon(icon).map_err(|e| e.to_string())?;
+                    SelectObject(actual, old_actual);
+                    SelectObject(expected, old_expected);
+                    DeleteObject(actual_bitmap.into())
+                        .ok()
+                        .map_err(|e| e.to_string())?;
+                    DeleteObject(expected_bitmap.into())
+                        .ok()
+                        .map_err(|e| e.to_string())?;
+                    DeleteDC(actual).ok().map_err(|e| e.to_string())?;
+                    DeleteDC(expected).ok().map_err(|e| e.to_string())?;
+                }
+            }
+            ReleaseDC(Some(toolbar), screen);
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        observed,
+        [
+            ("dark", "Changes", true, true),
+            ("dark", "All lines", true, true),
+            ("dark", "Unified", true, true),
+            ("dark", "Split", true, true),
+            ("light", "Changes", true, true),
+            ("light", "All lines", true, true),
+            ("light", "Unified", true, true),
+            ("light", "Split", true, true),
+        ],
+        "view buttons must paint their reference icons and retain their names"
+    );
+}
+
+#[test]
 fn toolbar_labels_render_with_the_assigned_ui_font() {
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::*;
@@ -1184,10 +1344,9 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
             let font = SendMessageW(toolbar, WM_GETFONT, None, None);
             let screen = GetDC(Some(toolbar));
             let mut mismatches = Vec::new();
-            for (command, label, background, foreground) in [
-                (62, "Changes", 0x0058_3d26, 0x00ff_ba89),
-                (73, "Light mode", 0x0022_1e1b, 0x00e8_e4e1),
-            ] {
+            {
+                let (command, label, background, foreground) =
+                    (73, "Light mode", 0x0022_1e1b, 0x00e8_e4e1);
                 let mut bounds = RECT::default();
                 assert_ne!(
                     SendMessageW(
@@ -1225,13 +1384,11 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
                     None,
                     Some(LPARAM(&draw as *const _ as isize)),
                 );
-                let height = (((if command == 62 { 27 } else { 26 }) * dpi + 48) / 96) as i32;
+                let height = ((26 * dpi + 48) / 96) as i32;
                 let mut text = bounds;
                 text.top += ((text.bottom - text.top - height) / 2).max(0);
                 text.bottom = (text.top + height).min(bounds.bottom);
-                if command == 73 {
-                    text.left += text.bottom - text.top;
-                }
+                text.left += text.bottom - text.top;
                 SetDCBrushColor(expected, COLORREF(background));
                 FillRect(expected, &bounds, HBRUSH(GetStockObject(DC_BRUSH).0));
                 let old_font = SelectObject(expected, HGDIOBJ(font.0 as *mut _));
@@ -1267,7 +1424,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
                 DeleteDC(expected).ok().map_err(|e| e.to_string())?;
             }
             ReleaseDC(Some(toolbar), screen);
-            assert_eq!(mismatches, [("Changes", 0), ("Light mode", 0)]);
+            assert_eq!(mismatches, [("Light mode", 0)]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),

@@ -66,6 +66,21 @@ navigation select the file. Scrolling keeps that selection. The header and file
 actions use the selected path and changelist. Changes / All lines and
 Split / Unified control the selected file's presentation.
 
+Refresh is available on the toolbar and through F5 for a live review. It reloads
+all files in the bound changelist, including files that are not selected, and
+updates changelist membership. The pane keeps the selected file. Captured
+offline reviews show Refresh disabled.
+
+Refresh is the first toolbar button. Changes / All lines and Split / Unified use
+icons with named tooltips. Their menu labels and keyboard controls stay the same.
+
+Ignore whitespace compares changed lines without ASCII whitespace. It keeps
+real changes and the exact old and new source text. Turning it off restores the
+original diff rows. Show whitespace draws space, tab and line-ending markers
+without changing source text, selection offsets or copied text. Both controls
+are available on the toolbar and View menu, start off and apply only to the
+current viewer. Live updates retain these choices.
+
 Scroll-only paints reuse the selected file's measured source layouts, gutters
 and complete accessibility document. Only intersecting rows are drawn. The
 overview reuses a viewport-sized native bitmap. Content, source, selected file,
@@ -80,10 +95,11 @@ retarget file actions or complete a newer navigation request. Provider failures
 remain explicit notices. File actions and review commands require fresh
 selected-file context. Drafts and pending actions keep their original owner.
 
-Status uses one stable row measured from the native control font and DPI, not
-from notice length. Click it or choose Status details (F8) to read the complete
-current notices and errors in a native dialog. Notice changes do not resize the
-diff or sidebar.
+Every toolbar button, source selector, action/review button and selector has an
+action tooltip. Tooltips include shortcuts where available. Status uses one
+stable row measured from the native control font and DPI, not from notice
+length. Hover over it to read the complete current notices and errors. The full
+text also remains accessible. Notice changes do not resize the diff or sidebar.
 
 Selection stays on one source side of the selected file. Ctrl+A selects that
 file's complete active source side, including hidden context. Ordinary copy
@@ -248,9 +264,8 @@ scale from the reference-matched 38-DIP toolbar, including its native border
 and drawn control padding. The toolbar opts out of automatic parent
 alignment/resizing so that the frame owns its layout. Tree and toolbar use
 the system DPI-specific message font; replacement installs the new owned font
-before deleting the old one. Source details opens an owned native modal dialog
-showing read-only status and exact UTF-8 source sizes, and returns to the same
-source/view. This does not implement merge editing.
+before deleting the old one. The selected-file header and footer retain source
+and read-only status. This does not implement merge editing.
 
 For a live working-set file, **Assign file** opens a native input in the
 current frame. Enter a target changelist, then select **Apply action**, or
@@ -380,7 +395,7 @@ disables refresh. Live is a status badge, not an unsupported pause command.
 Previous file is enabled after the first file.
 Next file is enabled before the last file. Copy is enabled only when
 source text has a non-empty selection. Select all is enabled only when
-source text is available. Source details and split/unified stay enabled.
+source text is available. Split/unified stays enabled.
 Previous/next change moves to the start of a changed row group. Adjacent deleted
 and inserted rows form one change. After the last change, Next opens the next
 changed file at its first change. Before the first change, Previous opens the
@@ -403,7 +418,7 @@ header and checked-menu icons use bundled alpha images, not text glyphs.
 The refresh and lock artwork is bundled with the native viewer. Other symbols
 use MIT-licensed Octicons. `rust/windows-ui/assets/README.md` records provenance
 and the optional SVG-to-ICO conversion. Normal builds need no image converter.
-Copy, Select all, Source details, blame, review and supported mutation commands
+Copy, Select all, blame, review and supported mutation commands
 remain in those groups and use the existing source/selection ownership guards.
 Ctrl+P focuses file search, Ctrl+Shift+L changes theme, Ctrl+backslash switches
 split/unified, F5 refreshes the bound source, F7/Shift+F7 moves between changes,
@@ -426,9 +441,9 @@ path/read-only state and draws a lock, basename and muted directory.
 
 The bottom status uses the control font's measured text height and native edge
 spacing. It reports Ready, Read-only or Loading for the current source.
-The one-row summary links to complete source errors, file notices and action
-results through Status details. Existing action prompts retain their controls
-and guards.
+The one-row summary exposes complete source errors, file notices and action
+results through its tooltip and accessible text. Existing action prompts retain
+their controls and guards.
 
 Changes shows the actual changed rows with ten source rows of surrounding
 context. Counted bars replace omitted ranges.

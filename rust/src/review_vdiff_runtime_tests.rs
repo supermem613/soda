@@ -33,11 +33,11 @@ mod tests {
             std::env::temp_dir().join(format!("soda-native-refresh-chain-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).expect("create live fixture");
         let repository = Repository::init(&root).expect("initialize git repository");
-        fs::write(root.join("tracked.txt"), "before\n").expect("write committed content");
         let mut index = repository.index().expect("read index");
-        index
-            .add_path(Path::new("tracked.txt"))
-            .expect("add fixture");
+        for path in ["tracked.txt", "unselected.txt", "new-file.txt"] {
+            fs::write(root.join(path), "before\n").expect("write committed content");
+            index.add_path(Path::new(path)).expect("add fixture");
+        }
         index.write().expect("persist index");
         let tree = repository
             .find_tree(index.write_tree().expect("write tree"))
@@ -222,6 +222,110 @@ mod tests {
             })
             .map_err(|error| format!("cannot spawn native viewer STA: {error}"))?;
         Ok(viewer)
+    }
+
+    #[test]
+    fn explicit_refresh_reloads_the_whole_changelist_and_preserves_selection() {
+        let fixture = live_repo();
+        let repository = Repository::open(&fixture.0).expect("open fixture repository");
+        let tree = repository
+            .head()
+            .expect("read fixture HEAD")
+            .peel_to_tree()
+            .expect("read committed fixture tree");
+        let status =
+            crate::status::run(&["--summary".to_owned()], &fixture.0).expect("read worktree");
+        let worktree = status["summary"]["worktree"]
+            .as_str()
+            .expect("fixture worktree name");
+        let store = WorkspaceStore::new(WorkspacePaths::new(fixture.0.join(".sd")), worktree);
+        let open_file = |path: &str| {
+            store
+                .open_file(
+                    "default",
+                    OpenedFile {
+                        workspace_path: path.to_owned(),
+                        depot_path: format!("//depot/{path}"),
+                        action: "edit".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: tree
+                            .get_path(Path::new(path))
+                            .expect("read committed fixture file")
+                            .id()
+                            .to_string(),
+                        opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        auto: None,
+                    },
+                    "2026-01-01T00:00:00.000Z",
+                )
+                .expect("open changelist file");
+        };
+        fs::write(fixture.0.join("unselected.txt"), "unselected v1\n")
+            .expect("write initial unselected content");
+        open_file("unselected.txt");
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
+                .expect("open live changelist");
+        native_source_adopt(&mut session).expect("load the initial changelist");
+
+        fs::write(fixture.0.join("unselected.txt"), "unselected v2\n")
+            .expect("edit the unselected file");
+        fs::write(fixture.0.join("new-file.txt"), "new changelist file\n")
+            .expect("write newly opened file");
+        open_file("new-file.txt");
+
+        // Edits precede watcher startup so only the explicit request can reload them.
+        let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (commands, worker) =
+            spawn_native_source_runtime(session, pending.clone()).expect("start source runtime");
+        commands
+            .send(soda_windows_ui::SourceLiveCommand::Refresh)
+            .expect("request toolbar refresh");
+        let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
+        let refreshed = loop {
+            if let Some(adopt) = pending.lock().expect("native adopt queue").pop_front() {
+                break Some(adopt);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            thread::yield_now();
+        };
+        commands
+            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .expect("stop source runtime");
+        worker
+            .join()
+            .expect("join source runtime")
+            .expect("source runtime succeeds");
+        let refreshed = refreshed.expect("explicit Refresh must publish the full changelist");
+        let mut contents = refreshed
+            .adopt
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.new.text()))
+            .collect::<Vec<_>>();
+        contents.sort_unstable_by_key(|(path, _)| *path);
+        assert_eq!(
+            contents,
+            [
+                ("new-file.txt", "new changelist file\n"),
+                ("tracked.txt", "initial worktree body\n"),
+                ("unselected.txt", "unselected v2\n"),
+            ]
+        );
+        assert_eq!(
+            refreshed.adopt.active_file_identity,
+            Some(("tracked.txt".to_owned(), "default".to_owned()))
+        );
+        assert_eq!(
+            refreshed
+                .adopt
+                .files
+                .get(refreshed.adopt.selected)
+                .map(|file| file.path.as_str()),
+            Some("tracked.txt")
+        );
     }
 
     #[test]

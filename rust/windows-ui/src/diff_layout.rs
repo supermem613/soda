@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use soda_ui_contract::{RowKind, SourceLine, TextFile};
+use soda_ui_contract::{DisplayRow, RowKind, SourceLine, TextFile};
 
 // Context behavior stays unchanged. Chrome dimensions come from the approved layout sketch.
 pub(crate) const CONTEXT_RADIUS: usize = 10;
@@ -132,6 +132,94 @@ pub(crate) fn rows(
                     .map(|span| (index, span)),
             });
             index += 1;
+        }
+    }
+    result
+}
+
+pub(crate) fn whitespace_comparison(file: &TextFile) -> Vec<DisplayRow> {
+    if file.notice.is_some() {
+        return file.rows.clone();
+    }
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < file.rows.len() {
+        if file.rows[index].kind == RowKind::Context {
+            result.push(file.rows[index]);
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < file.rows.len() && file.rows[index].kind != RowKind::Context {
+            index += 1;
+        }
+        let old: Vec<_> = file.rows[start..index]
+            .iter()
+            .filter(|row| row.kind == RowKind::Delete)
+            .filter_map(|row| row.old)
+            .collect();
+        let new: Vec<_> = file.rows[start..index]
+            .iter()
+            .filter(|row| row.kind == RowKind::Insert)
+            .filter_map(|row| row.new)
+            .collect();
+        let keys = |text: &str, lines: &[SourceLine]| {
+            lines
+                .iter()
+                .map(|line| {
+                    text[line.start.0..line.end.0]
+                        .chars()
+                        .filter(|character| !character.is_ascii_whitespace())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let old_keys = keys(file.old.text(), &old);
+        let new_keys = keys(file.new.text(), &new);
+        let old_words: Vec<_> = old_keys.iter().map(String::as_str).collect();
+        let new_words: Vec<_> = new_keys.iter().map(String::as_str).collect();
+        let prefix = old_words
+            .iter()
+            .zip(&new_words)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = old_words[prefix..]
+            .iter()
+            .rev()
+            .zip(new_words[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut common: Vec<_> = (0..prefix).map(|index| (index, index)).collect();
+        let left = &old_words[prefix..old.len() - suffix];
+        let right = &new_words[prefix..new.len() - suffix];
+        let shared: std::collections::HashSet<_> = left.iter().copied().collect();
+        if right.iter().any(|key| shared.contains(key)) {
+            common_words(left, right, (prefix, prefix), &mut common);
+        }
+        common.extend(
+            (0..suffix).map(|index| (old.len() - suffix + index, new.len() - suffix + index)),
+        );
+        let (mut old_start, mut new_start) = (0, 0);
+        for (old_end, new_end) in common.into_iter().chain([(old.len(), new.len())]) {
+            result.extend(old[old_start..old_end].iter().map(|line| DisplayRow {
+                kind: RowKind::Delete,
+                old: Some(*line),
+                new: None,
+            }));
+            result.extend(new[new_start..new_end].iter().map(|line| DisplayRow {
+                kind: RowKind::Insert,
+                old: None,
+                new: Some(*line),
+            }));
+            if old_end < old.len() && new_end < new.len() {
+                result.push(DisplayRow {
+                    kind: RowKind::Context,
+                    old: Some(old[old_end]),
+                    new: Some(new[new_end]),
+                });
+            }
+            old_start = old_end + 1;
+            new_start = new_end + 1;
         }
     }
     result
