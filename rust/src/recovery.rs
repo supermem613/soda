@@ -21,6 +21,16 @@ pub enum RecoveryError {
     Failed(String),
 }
 
+impl std::fmt::Display for RecoveryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RecoveryError {}
+
 pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RecoveryError> {
     let operation = args.first().map(String::as_str).unwrap_or("scan");
     match operation {
@@ -577,9 +587,168 @@ fn write_archive(output: &Path, entries: &[(String, Vec<u8>, bool)]) -> Result<(
             RecoveryError::Failed(format!("soda: cannot write {name}: {error}"))
         })?;
     }
-    archive.finish().map_err(|error| {
+    let file = archive.finish().map_err(|error| {
         RecoveryError::Failed(format!("soda: cannot write {}: {error}", output.display()))
     })?;
+    file.sync_all()
+        .map_err(|error| failed_write(output, error))?;
+    Ok(())
+}
+
+fn failed_git(error: GitRepositoryError) -> RecoveryError {
+    RecoveryError::Failed(error.to_string())
+}
+
+pub(crate) fn backup_force_pull(
+    context: &crate::workspace_init::WorkspaceContext,
+    id: &str,
+    head_ref: &str,
+    stash_ref: &str,
+    replacement: Oid,
+) -> Result<PathBuf, RecoveryError> {
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let directory = paths.root().join("recovery").join("force-pull");
+    fs::create_dir_all(&directory).map_err(|error| failed_write(&directory, error))?;
+    let output = directory.join(format!("{id}.zip"));
+    let manifest = json!({
+        "kind": "soda-force-pull",
+        "version": 1,
+        "repoRoot": context.repo_root,
+        "worktree": context.worktree,
+        "stream": crate::stream::current_stream_name(context, &export_timestamp())
+            .map_err(|error| RecoveryError::Failed(error.to_string()))?,
+        "headRef": head_ref,
+        "stashRef": stash_ref,
+        "replacementTip": replacement.to_string(),
+        "stashMessage": format!("sd pull -f backup {id}"),
+        "hadChanges": context.repository.worktree_status().map_err(failed_git)?
+            .iter().any(|entry| !entry.ignored),
+    });
+    let mut entries = vec![(
+        "manifest.json".to_owned(),
+        serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| RecoveryError::Failed(error.to_string()))?,
+        false,
+    )];
+    for path in [
+        context.store.pending_path(),
+        paths.streams_path(),
+        paths.state_path(&context.worktree),
+    ] {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed_read(&path, error)),
+        };
+        let relative = path.strip_prefix(paths.root()).map_err(|error| {
+            RecoveryError::Failed(format!("cannot locate force-pull metadata: {error}"))
+        })?;
+        entries.push((
+            format!("workspace/{}", path_to_archive_name(relative)),
+            bytes,
+            true,
+        ));
+    }
+    write_archive(&output, &entries)?;
+    Ok(output)
+}
+
+fn restore_force_pull(repo_root: &Path, manifest: &Value) -> Result<(), RecoveryError> {
+    if manifest["version"] != 1 {
+        return Err(RecoveryError::Failed(
+            "unsupported force-pull backup version".to_owned(),
+        ));
+    }
+    let timestamp = export_timestamp();
+    let context =
+        crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp.clone())
+            .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+    if manifest["repoRoot"] != json!(context.repo_root) || manifest["worktree"] != context.worktree
+    {
+        return Err(RecoveryError::Failed(
+            "force-pull backup belongs to a different repository or worktree".to_owned(),
+        ));
+    }
+    let repository = &context.repository;
+    if manifest["stream"]
+        != crate::stream::current_stream_name(&context, &timestamp)
+            .map_err(|error| RecoveryError::Failed(error.to_string()))?
+    {
+        return Err(RecoveryError::Failed(
+            "switch to the backed-up stream before importing a force-pull backup".to_owned(),
+        ));
+    }
+    let pending = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+    if pending
+        .changelists
+        .values()
+        .any(|entry| !entry.files.is_empty())
+        || repository
+            .worktree_status()
+            .map_err(failed_git)?
+            .iter()
+            .any(|entry| !entry.ignored)
+    {
+        return Err(RecoveryError::Failed(
+            "save current local changes before importing a force-pull backup".to_owned(),
+        ));
+    }
+    let head_ref = manifest["headRef"].as_str().ok_or_else(|| {
+        RecoveryError::Failed("force-pull backup is missing its recovery head".to_owned())
+    })?;
+    let stash_ref = manifest["stashRef"].as_str().ok_or_else(|| {
+        RecoveryError::Failed("force-pull backup is missing its recovery stash".to_owned())
+    })?;
+    let head = repository
+        .resolve_reference(head_ref)
+        .map_err(failed_git)?
+        .target
+        .ok_or_else(|| RecoveryError::Failed("invalid recovery head".to_owned()))?;
+    let stash = match repository.resolve_reference(stash_ref) {
+        Ok(reference) => reference.target,
+        Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => {
+            let message = manifest["stashMessage"].as_str().ok_or_else(|| {
+                RecoveryError::Failed("force-pull backup is missing its stash identity".to_owned())
+            })?;
+            repository
+                .find_recovery_stash(message)
+                .map_err(failed_git)?
+        }
+        Err(error) => return Err(failed_git(error)),
+    };
+    if manifest["hadChanges"] == true && stash.is_none() {
+        return Err(RecoveryError::Failed(
+            "force-pull recovery stash is missing; keep the backup and inspect refs/stash"
+                .to_owned(),
+        ));
+    }
+    let target = crate::stream::submit_target(&context, &timestamp)
+        .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+    let current = repository.head_commit().map_err(failed_git)?;
+    let replacement = manifest["replacementTip"].as_str().ok_or_else(|| {
+        RecoveryError::Failed("force-pull backup is missing its replacement tip".to_owned())
+    })?;
+    let replacement = Oid::from_str(replacement)
+        .map_err(|error| RecoveryError::Failed(format!("invalid replacement tip: {error}")))?;
+    if current != head && current != replacement {
+        return Err(RecoveryError::Failed(
+            "save later commits before importing this force-pull backup".to_owned(),
+        ));
+    }
+    repository
+        .checkout_reference_cas(
+            &target.reference,
+            current,
+            head,
+            repository.info().head_name.is_some(),
+        )
+        .map_err(failed_git)?;
+    if let Some(stash) = stash {
+        repository.apply_recovery_stash(stash).map_err(failed_git)?;
+    }
     Ok(())
 }
 
@@ -609,10 +778,14 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
         })?;
         entries.insert(name, data);
     }
-    if !entries.contains_key("manifest.json") {
-        return Err(RecoveryError::Failed(
-            "soda: recovery archive is missing manifest.json.".to_owned(),
-        ));
+    let manifest_bytes = entries.get("manifest.json").ok_or_else(|| {
+        RecoveryError::Failed("soda: recovery archive is missing manifest.json.".to_owned())
+    })?;
+    let manifest: Value = serde_json::from_slice(manifest_bytes)
+        .map_err(|error| RecoveryError::Failed(format!("invalid recovery manifest: {error}")))?;
+    let force_pull = manifest["kind"] == "soda-force-pull";
+    if force_pull {
+        restore_force_pull(repo_root, &manifest)?;
     }
 
     let (_, paths, worktree, actual_repo_root) = workspace_context(repo_root)?;
@@ -622,7 +795,22 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
         if let Some(relative) = name.strip_prefix("workspace/") {
             let relative = safe_archive_path(relative)?;
             let destination = paths.root().join(relative);
-            write_imported_file(&destination, data)?;
+            if force_pull && destination == paths.streams_path() {
+                let saved: Value = serde_json::from_slice(data)
+                    .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+                let mut current: Value = serde_json::from_slice(
+                    &fs::read(&destination).map_err(|error| failed_read(&destination, error))?,
+                )
+                .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+                let stream = manifest["stream"].as_str().ok_or_else(|| {
+                    RecoveryError::Failed("force-pull backup is missing its stream".to_owned())
+                })?;
+                current["streams"][stream] = saved["streams"][stream].clone();
+                sidecar::write_json_atomic(&destination, &current)
+                    .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+            } else {
+                write_imported_file(&destination, data)?;
+            }
             workspace_files += 1;
         } else if let Some(relative) = name.strip_prefix("worktree/") {
             let relative = safe_archive_path(relative)?;
@@ -657,11 +845,15 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
         0
     };
     let _ = worktree;
-    Ok(json!({
+    let mut result = json!({
         "workspaceFiles": workspace_files,
         "worktreeFiles": worktree_files,
         "sidequests": sidequest_count,
-    }))
+    });
+    if force_pull {
+        result["forcePullRecovered"] = json!(true);
+    }
+    Ok(result)
 }
 
 fn write_imported_file(path: &Path, data: &[u8]) -> Result<(), RecoveryError> {

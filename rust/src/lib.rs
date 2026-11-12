@@ -1067,6 +1067,9 @@ fn manages_staged_index(args: &[String], read_only: bool) -> bool {
     }
     match (args[0].as_str(), args.get(1).map(String::as_str)) {
         ("submit" | "resolve" | "revert", _) | ("doctor", Some("fix")) => false,
+        ("stream", Some("bind")) => false,
+        ("recovery", Some("import")) => false,
+        ("pull", _) if args.iter().any(|arg| arg == "-f") => false,
         ("unsubmit", _) => read_only,
         ("apply", _) => read_only,
         _ => true,

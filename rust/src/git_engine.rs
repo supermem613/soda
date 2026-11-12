@@ -1023,6 +1023,14 @@ impl GitRepository {
         url: &str,
         destination: P,
     ) -> Result<Self, GitRepositoryError> {
+        Self::clone_repository_on_branch(url, destination, None)
+    }
+
+    pub(crate) fn clone_repository_on_branch<P: AsRef<Path>>(
+        url: &str,
+        destination: P,
+        branch: Option<&str>,
+    ) -> Result<Self, GitRepositoryError> {
         let provider = if is_https_remote_url(url) {
             let config = git2::Config::open_default()
                 .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
@@ -1030,13 +1038,22 @@ impl GitRepository {
         } else {
             None
         };
-        Self::clone_repository_authenticated(url, destination, provider)
+        Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
     }
 
     pub(crate) fn clone_repository_authenticated<P: AsRef<Path>>(
         url: &str,
         destination: P,
         provider: Option<GitCredentialProvider>,
+    ) -> Result<Self, GitRepositoryError> {
+        Self::clone_repository_authenticated_on_branch(url, destination, provider, None)
+    }
+
+    fn clone_repository_authenticated_on_branch<P: AsRef<Path>>(
+        url: &str,
+        destination: P,
+        provider: Option<GitCredentialProvider>,
+        branch: Option<&str>,
     ) -> Result<Self, GitRepositoryError> {
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -1055,10 +1072,12 @@ impl GitRepository {
             ));
             options
         };
-        let result = git2::build::RepoBuilder::new()
-            .fetch_options(fetch_options())
-            .clone(url, destination.as_ref())
-            .map(|_| ());
+        let mut builder = git2::build::RepoBuilder::new();
+        builder.fetch_options(fetch_options());
+        if let Some(branch) = branch {
+            builder.branch(branch);
+        }
+        let result = builder.clone(url, destination.as_ref()).map(|_| ());
         #[cfg(windows)]
         if let Some(provider) = &provider {
             if let Some(header) =
@@ -1069,11 +1088,9 @@ impl GitRepository {
                     .custom_headers(&[header.as_str()])
                     .follow_redirects(git2::RemoteRedirect::None);
                 // libgit2 removes the incomplete clone before returning a fetch error.
+                builder.fetch_options(options);
                 map_winhttp_compatibility_result(
-                    git2::build::RepoBuilder::new()
-                        .fetch_options(options)
-                        .clone(url, destination.as_ref())
-                        .map(|_| ()),
+                    builder.clone(url, destination.as_ref()).map(|_| ()),
                     failure,
                 )?;
                 return Self::discover(destination);
@@ -4755,6 +4772,17 @@ impl GitRepository {
         target: Oid,
         attached: bool,
     ) -> Result<(), GitRepositoryError> {
+        self.checkout_reference_at(reference_name, Some(expected), expected, target, attached)
+    }
+
+    pub(crate) fn checkout_reference_at(
+        &self,
+        reference_name: &str,
+        expected: Option<Oid>,
+        expected_head: Oid,
+        target: Oid,
+        attached: bool,
+    ) -> Result<(), GitRepositoryError> {
         self.with_index_transaction(|| {
             let mut transaction = self
                 ._repository
@@ -4766,25 +4794,33 @@ impl GitRepository {
             transaction
                 .lock_ref(reference_name)
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let reference = self
-                ._repository
-                .find_reference(reference_name)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            if reference.target() != Some(expected) || self.head_commit()? != expected {
+            let actual = match self._repository.find_reference(reference_name) {
+                Ok(reference) => Some(reference.target().ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidReferenceTarget".to_owned(),
+                        message: format!("{reference_name} must point directly to a commit"),
+                    })
+                })?),
+                Err(error) if error.code() == ErrorCode::NotFound => None,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
+            if actual != expected || self.head_commit()? != expected_head {
                 return Err(GitRepositoryError::Head(GitErrorDetails {
                     code: "HeadTipMismatch".to_owned(),
-                    message: format!("HEAD or {reference_name} no longer points to {expected}"),
+                    message: format!("HEAD or {reference_name} changed before checkout"),
                 }));
             }
             self.checkout_clean_admission()?;
             self.materialize_checkout(target, Path::new(""), Some(target))?;
             transaction
-                .set_target(reference_name, target, None, "pull")
+                .set_target(reference_name, target, None, "checkout")
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
             if attached {
-                transaction.set_symbolic_target("HEAD", reference_name, None, "pull")
+                transaction.set_symbolic_target("HEAD", reference_name, None, "checkout")
             } else {
-                transaction.set_target("HEAD", target, None, "pull")
+                transaction.set_target("HEAD", target, None, "checkout")
             }
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
             transaction
@@ -5781,6 +5817,147 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         index
             .write_tree()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    pub(crate) fn check_ignored_checkout_collisions(
+        &self,
+        target: Oid,
+    ) -> Result<(), GitRepositoryError> {
+        let current = self
+            ._repository
+            .head()
+            .and_then(|head| head.peel_to_tree())
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let root = self
+            ._repository
+            .workdir()
+            .ok_or_else(|| index_input_error("force pull requires a working tree"))?;
+        for entry in self.list_tree(target)? {
+            if entry.kind == Some(git2::ObjectType::Tree) {
+                continue;
+            }
+            let path = Path::new(&entry.path);
+            let absolute = root.join(path);
+            let metadata = match std::fs::symlink_metadata(&absolute) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(index_file_error(&absolute, error)),
+            };
+            match current.get_path(path) {
+                Ok(entry) if entry.kind() != Some(git2::ObjectType::Tree) && !metadata.is_dir() => {
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) if error.code() == ErrorCode::NotFound => {}
+                Err(error) => return Err(GitRepositoryError::Head(error_details(error))),
+            }
+            let mut candidates = vec![entry.path.clone()];
+            if metadata.is_dir() {
+                candidates.extend(
+                    self.untracked_paths(true)?
+                        .into_iter()
+                        .filter(|candidate| Path::new(candidate).starts_with(path)),
+                );
+            }
+            for candidate in candidates {
+                if self
+                    ._repository
+                    .status_should_ignore(Path::new(&candidate))
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?
+                {
+                    return Err(index_input_error(&format!(
+                        "ignored file blocks force pull: {candidate}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_recovery_stash(
+        &self,
+        message: &str,
+    ) -> Result<Option<Oid>, GitRepositoryError> {
+        // Native stash can clean files before it reports a locked index.
+        self.with_index_transaction(|| Ok::<_, GitRepositoryError>(()))?;
+        let mut repository = Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let signature = repository
+            .signature()
+            .or_else(|_| Signature::now("Soda recovery", "recovery@soda.invalid"))
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        match repository.stash_save(
+            &signature,
+            message,
+            Some(git2::StashFlags::INCLUDE_UNTRACKED),
+        ) {
+            Ok(stash) => Ok(Some(stash)),
+            Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+            Err(error) => Err(GitRepositoryError::Index(error_details(error))),
+        }
+    }
+
+    pub(crate) fn find_recovery_stash(
+        &self,
+        message: &str,
+    ) -> Result<Option<Oid>, GitRepositoryError> {
+        let mut repository = Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut selected = None;
+        repository
+            .stash_foreach(|_, saved_message, oid| {
+                if saved_message.ends_with(message) {
+                    selected = Some(*oid);
+                    false
+                } else {
+                    true
+                }
+            })
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(selected)
+    }
+
+    pub(crate) fn apply_recovery_stash(&self, stash: Oid) -> Result<(), GitRepositoryError> {
+        let saved = self.commit_start(stash)?;
+        if saved
+            .parent_id(0)
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+            != self.head_commit()?
+        {
+            return Err(index_input_error(
+                "recovery stash does not belong to the current HEAD",
+            ));
+        }
+        let mut transaction = self
+            ._repository
+            .transaction()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        transaction
+            .lock_ref("refs/stash")
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut repository = Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut selected = None;
+        repository
+            .stash_foreach(|index, _, oid| {
+                if *oid == stash {
+                    selected = Some(index);
+                    false
+                } else {
+                    true
+                }
+            })
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let selected = selected.ok_or_else(|| {
+            index_input_error(&format!(
+                "recovery stash {stash} is no longer listed; recover it with git stash apply --index {stash}"
+            ))
+        })?;
+        let mut options = git2::StashApplyOptions::new();
+        options.reinstantiate_index();
+        repository
+            .stash_apply(selected, Some(&mut options))
             .map_err(|error| GitRepositoryError::Index(error_details(error)))
     }
 

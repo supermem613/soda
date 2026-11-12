@@ -9,14 +9,18 @@ use serde_json::{json, Map, Value};
 use crate::conflicts::read_carried_conflicts;
 use crate::diff::chunk_record;
 use crate::dpk_diff;
-use crate::git_engine::{rel_repo_path, GitDiffEntry, GitRepository, GitRepositoryError};
+use crate::git_engine::{
+    rel_repo_path, ChangeKind, GitDiffEntry, GitRepository, GitRepositoryError,
+};
 use crate::resolution_cache::decode_base64;
 use crate::review_conflict_chunks::{chunks_of, ConflictChunk};
 use crate::review_records::VdiffRecord;
 use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use crate::sidecar::{self, OpenedFile, PendingState};
 use crate::sidequest_registry;
-use crate::workspace::{default_pending_state, DEFAULT_CHANGELIST};
+use crate::workspace::{
+    classify_workspace_file, default_pending_state, normalize_workspace_path, DEFAULT_CHANGELIST,
+};
 use crate::workspace_ops::chunks_for_file;
 use crate::workspace_paths::WorkspacePaths;
 
@@ -676,6 +680,17 @@ impl ReviewProviders {
             if is_workspace_path(path) {
                 continue;
             }
+            if manifest_only {
+                records.push(record(json!({
+                    "kind": "file",
+                    "path": path,
+                    "action": action_for(entry),
+                    "cl": changelist,
+                    "type": "unknown",
+                    "readOnly": read_only,
+                })));
+                continue;
+            }
             let old_bytes = match (revision, entry.old_path.as_deref()) {
                 (Some(_), Some(path)) => {
                     let oid = entry.old_oid.ok_or_else(|| {
@@ -705,16 +720,7 @@ impl ReviewProviders {
                     .map_err(|error| ReviewProviderError::Failed(error.to_string()))?,
                 _ => None,
             };
-            let mut file =
-                render_file_record(path, entry, old_bytes, new_bytes, changelist, read_only);
-            if manifest_only {
-                file.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "kind" | "path" | "action" | "cl" | "type" | "readOnly"
-                    )
-                });
-            }
+            let file = render_file_record(path, entry, old_bytes, new_bytes, changelist, read_only);
             records.push(file);
         }
         let head = revision.or_else(|| repository.head_commit().ok());
@@ -876,12 +882,104 @@ impl ReviewProviders {
 
     fn read_pending(&self) -> Result<PendingState, ReviewProviderError> {
         let paths = WorkspacePaths::new(&self.options.workspace_dir);
-        sidecar::read_pending(
+        let (mut pending, _) = sidecar::read_pending(
             &paths.pending_path(&self.options.wt_name),
             default_pending_state("0"),
         )
-        .map(|(pending, _)| pending)
-        .map_err(|error| ReviewProviderError::Failed(error.to_string()))
+        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        let repository = self.repository()?;
+        let entries = repository
+            .worktree_status()
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        for entry in entries {
+            let path = entry.path.replace('\\', "/");
+            let normalized_path = normalize_workspace_path(&path);
+            if is_workspace_path(&path)
+                || pending
+                    .changelists
+                    .get(DEFAULT_CHANGELIST)
+                    .is_some_and(|change| {
+                        change.files.iter().any(|file| {
+                            normalize_workspace_path(&repo_relative_opened_path(
+                                file,
+                                &self.options.repo_root,
+                            )) == normalized_path
+                        })
+                    })
+            {
+                continue;
+            }
+            let named_files = pending
+                .changelists
+                .iter()
+                .filter(|(name, _)| name.as_str() != DEFAULT_CHANGELIST)
+                .flat_map(|(_, change)| &change.files)
+                .filter(|file| {
+                    normalize_workspace_path(&repo_relative_opened_path(
+                        file,
+                        &self.options.repo_root,
+                    )) == normalized_path
+                })
+                .collect::<Vec<_>>();
+            if !named_files.is_empty() {
+                let mut visible = false;
+                for file in &named_files {
+                    if crate::workspace_ops::file_has_visible_chunks_for_changelist_from_repository(
+                        &pending,
+                        DEFAULT_CHANGELIST,
+                        file,
+                        &repository,
+                    )
+                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+                    {
+                        visible = true;
+                        break;
+                    }
+                }
+                if !visible {
+                    continue;
+                }
+            }
+            let has_change = |kind| entry.worktree.contains(&kind) || entry.staged.contains(&kind);
+            let action = if has_change(ChangeKind::Renamed) {
+                "move"
+            } else if has_change(ChangeKind::New) {
+                "add"
+            } else if has_change(ChangeKind::Deleted) {
+                "delete"
+            } else {
+                "edit"
+            };
+            let file_type = if action == "delete" {
+                "text".to_owned()
+            } else {
+                classify_workspace_file(self.options.repo_root.join(&path))
+                    .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+                    .as_str()
+                    .to_owned()
+            };
+            let depot_path = named_files
+                .first()
+                .map(|file| file.depot_path.clone())
+                .unwrap_or_else(|| format!("//depot/{path}"));
+            pending
+                .changelists
+                .get_mut(DEFAULT_CHANGELIST)
+                .ok_or_else(|| {
+                    ReviewProviderError::Failed("default changelist does not exist".to_owned())
+                })?
+                .files
+                .push(OpenedFile {
+                    workspace_path: path,
+                    depot_path,
+                    action: action.to_owned(),
+                    file_type,
+                    have_rev: if action == "add" { "0" } else { "head" }.to_owned(),
+                    opened_at: "0".to_owned(),
+                    auto: Some(true),
+                });
+        }
+        Ok(pending)
     }
 
     fn repository_relative(&self, file_path: &str) -> Result<String, ReviewProviderError> {
@@ -1024,6 +1122,33 @@ impl ReviewProviders {
             for file in change.files {
                 let path = repo_relative_opened_path(&file, &self.options.repo_root);
                 if requested_path.is_some_and(|requested| requested != path) {
+                    continue;
+                }
+                if manifest_only && base.is_none() {
+                    let exists = match fs::symlink_metadata(self.options.repo_root.join(&path)) {
+                        Ok(_) => true,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                        Err(error) => {
+                            return Err(ReviewProviderError::Failed(format!(
+                                "could not inspect worktree file {path}: {error}"
+                            )));
+                        }
+                    };
+                    if file.action == "delete" || !exists {
+                        files.remove(&path);
+                    } else {
+                        files.insert(
+                            path.clone(),
+                            record(json!({
+                                "kind": "file",
+                                "path": path,
+                                "action": if file.action == "add" { "add" } else { "edit" },
+                                "cl": changelist,
+                                "type": file.file_type,
+                                "readOnly": true,
+                            })),
+                        );
+                    }
                     continue;
                 }
                 let old_bytes = match base {

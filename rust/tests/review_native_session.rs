@@ -29,6 +29,10 @@ fn live_repo() -> (Fixture, String) {
 }
 
 fn live_repo_open(changelist: &str) -> (Fixture, String) {
+    live_repo_with_opened(Some(changelist))
+}
+
+fn live_repo_with_opened(changelist: Option<&str>) -> (Fixture, String) {
     let root = std::env::temp_dir().join(format!("soda-native-session-{}", Uuid::new_v4()));
     fs::create_dir_all(&root).expect("create fixture directory");
     let repository = Repository::init(&root).expect("initialize git repository");
@@ -60,6 +64,9 @@ fn live_repo_open(changelist: &str) -> (Fixture, String) {
     let worktree = status["summary"]["worktree"]
         .as_str()
         .expect("fixture worktree name");
+    let Some(changelist) = changelist else {
+        return (Fixture(root), head);
+    };
     let store = WorkspaceStore::new(WorkspacePaths::new(root.join(".sd")), worktree);
     if changelist != "default" {
         store
@@ -82,6 +89,109 @@ fn live_repo_open(changelist: &str) -> (Fixture, String) {
         )
         .expect("open pending working-set file");
     (Fixture(root), head)
+}
+
+#[test]
+fn live_working_set_discovers_current_edits_without_opened_records() {
+    for staged in [false, true] {
+        let (fixture, _) = live_repo_with_opened(None);
+        fs::write(fixture.0.join("added.txt"), "new file\n").expect("write added file");
+        if staged {
+            let repository = Repository::open(&fixture.0).expect("open fixture");
+            let mut index = repository.index().expect("read index");
+            for path in ["tracked.txt", "added.txt"] {
+                index.add_path(Path::new(path)).expect("stage current edit");
+            }
+            index.write().expect("persist staged edits");
+        }
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &[]).expect("open fresh working set");
+        let snapshot = session.snapshot();
+        let mut paths = snapshot
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            ["added.txt", "tracked.txt"],
+            "current changes must appear without a prior mutating command; staged={staged}"
+        );
+        for (path, expected) in [("added.txt", "new file\n"), ("tracked.txt", "after\n")] {
+            assert!(session.select_file(path, Some("default")));
+            let body = session
+                .hydrate_selected(snapshot.generation)
+                .expect("hydrate discovered file")
+                .expect("discovered file body");
+            assert_eq!(body["newContent"], expected);
+        }
+        session.close().expect("close discovered working set");
+    }
+}
+
+#[test]
+fn current_stream_inventory_is_ready_before_unselected_commit_bodies() {
+    let (fixture, _) = live_repo_with_opened(None);
+    let repository = Repository::open(&fixture.0).expect("open fixture");
+    let parent = repository
+        .head()
+        .expect("fixture HEAD")
+        .peel_to_commit()
+        .expect("fixture commit");
+    let tracked = parent
+        .tree()
+        .expect("fixture tree")
+        .get_path(Path::new("tracked.txt"))
+        .expect("tracked blob")
+        .id();
+    let unavailable = git2::Oid::hash_object(git2::ObjectType::Blob, b"unavailable base")
+        .expect("hash unavailable blob");
+    // Write the tree directly to model a blob that has not been downloaded.
+    let mut tree_bytes = Vec::new();
+    for (path, oid) in [("tracked.txt", tracked), ("z-unavailable.txt", unavailable)] {
+        tree_bytes.extend_from_slice(format!("100644 {path}\0").as_bytes());
+        tree_bytes.extend_from_slice(oid.as_bytes());
+    }
+    let tree_oid = repository
+        .odb()
+        .expect("object database")
+        .write(git2::ObjectType::Tree, &tree_bytes)
+        .expect("write advertised tree");
+    let tree = repository
+        .find_tree(tree_oid)
+        .expect("read advertised tree");
+    let signature = Signature::now("Review Test", "review@example.invalid").expect("signature");
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "advertise unavailable body",
+            &tree,
+            &[&parent],
+        )
+        .expect("commit advertised tree");
+    fs::write(fixture.0.join("z-unavailable.txt"), "current second file\n")
+        .expect("write current second file");
+
+    let mut session = NativeReviewSession::open_live(&fixture.0, &[".".to_owned()])
+        .expect("current-stream inventory must not require unrelated committed blobs");
+    let snapshot = session.snapshot();
+    assert_eq!(
+        snapshot
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["tracked.txt", "z-unavailable.txt"]
+    );
+    let selected = session
+        .hydrate_selected(snapshot.generation)
+        .expect("hydrate selected current-stream file")
+        .expect("selected current-stream body");
+    assert_eq!(selected["newContent"], "after\n");
+    session.close().expect("close current-stream session");
 }
 
 #[test]

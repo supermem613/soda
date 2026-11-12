@@ -1566,7 +1566,7 @@
         "stream",
         "bind"
       ],
-      "summary": "Persist the current stream remote bind without writing Git upstream.",
+      "summary": "Persist the current stream remote bind without changing local files or Git upstream.",
       "effect": "local",
       "input": {
         "positionals": [
@@ -1575,7 +1575,9 @@
             "required": true
           }
         ],
-        "flags": []
+        "flags": [
+          {"name": "-k", "type": "boolean", "summary": "Skip lifecycle hooks for this command."}
+        ]
       },
       "output": {
         "documented": true,
@@ -1592,24 +1594,26 @@
         }
       ],
       "aliases": [],
-      "description": "Persist the current stream remote bind without writing Git upstream.",
+      "description": "Change only the current stream remote and branch metadata. Keep HEAD, the index, local files, and unpublished commits unchanged. The remote branch can be new. Bind and then push to publish local work. To take an existing remote branch instead, bind and then run sd pull -f, which backs up local work before replacement. Git upstream is not changed.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "stream bind origin/main",
-          "explanation": "Persist the current stream remote bind without writing Git upstream."
+          "explanation": "Set origin/main as the current stream remote target without changing local files."
         },
         {
           "label": "Example 2",
           "command": "stream bind origin/user/marcusm/foo",
-          "explanation": "Persist the current stream remote bind without writing Git upstream."
+          "explanation": "Bind a slash-separated branch name without fetching or loading files."
         }
       ],
       "criticalCases": [
-        "Persist the current stream remote bind without writing Git upstream."
+        "Binding preserves pending files, staged content, and unpublished commits.",
+        "Binding a new remote branch permits later publication with sd push."
       ],
       "pitfalls": [
-        "Use `sd help` for command-specific guidance."
+        "Binding does not load remote files. Run sd pull to reconcile, or sd pull -f to back up and replace local work.",
+        "sd pull -f requires an existing bound remote branch."
       ],
       "seeAlso": [
         {
@@ -1633,7 +1637,7 @@
         "stream",
         "unbind"
       ],
-      "summary": "On default, restore remoteBranch and reattach the recorded repository default. On a named stream, clear remoteBranch.",
+      "summary": "On default, restore remoteBranch from init.defaultBranch without changing local files. On a named stream, clear remoteBranch.",
       "effect": "local",
       "input": {
         "positionals": [],
@@ -1647,16 +1651,16 @@
         "stream unbind"
       ],
       "aliases": [],
-      "description": "On default, restore remoteBranch and reattach the recorded repository default. On a named stream, clear remoteBranch.",
+      "description": "On default, restore remoteBranch from init.defaultBranch without changing HEAD or local files. On a named stream, clear remoteBranch.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "stream unbind",
-          "explanation": "On default, restore remoteBranch and reattach the recorded repository default. On a named stream, clear remoteBranch."
+          "explanation": "On default, restore remoteBranch from init.defaultBranch without changing HEAD or local files. On a named stream, clear remoteBranch."
         }
       ],
       "criticalCases": [
-        "On default, restore remoteBranch and reattach the recorded repository default. On a named stream, clear remoteBranch."
+        "On default, restore remoteBranch from init.defaultBranch without changing HEAD or local files. On a named stream, clear remoteBranch."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
@@ -2710,7 +2714,7 @@
           {
             "name": "-f",
             "type": "boolean",
-            "summary": "Force overwrite of local changes."
+            "summary": "Back up local commits, staged content, edits, and untracked files, then replace the current stream with its bound remote tip."
           },
           {
             "name": "-e",
@@ -2735,9 +2739,10 @@
         "pull -r upstream",
         "pull -n",
         "pull -e",
+        "pull -f",
         "pull -k"
       ],
-      "description": "Pull the current stream inbound without publishing. An argumentless pull on any bound named stream uses only its existing source branch, whether the stream is current in the main worktree or a sidequest. Pulling the recorded PR target is explicit: `sd pull <target>` pulls exactly that target from the bound remote and preserves the stream binding. A fast-forward may report target-contained; a clean divergence finalizes immediately as a local two-parent merge and leaves no transaction-owned files opened. Only conflicts require resolve and continue. Another branch or remote is rejected before any fetch. On the reserved default stream, omit the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`.",
+      "description": "Pull the current stream inbound without publishing. An argumentless pull on any bound named stream uses only its existing source branch, whether the stream is current in the main worktree or a sidequest. Pulling the recorded PR target is explicit: `sd pull <target>` pulls exactly that target from the bound remote and preserves the stream binding. A fast-forward may report target-contained; a clean divergence finalizes immediately as a local two-parent merge and leaves no transaction-owned files opened. Only conflicts require resolve and continue. Another branch or remote is rejected before any fetch. On the reserved default stream, omit the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`. Explicit `sd pull -f` instead replaces the current stream with its existing bound remote tip without merging. It saves local commits, distinct staged and unstaged content, untracked files, and pending metadata before replacement. Backup failure stops replacement. The replaced result includes backup and recoveryCommand. Keep the ZIP and recovery refs in this repository. Recover with `sd recovery import -i <backup>` from the same clean stream. Force pull accepts no branch override. `-n` previews and `-e` remains fetch-only. Normal pull and sync behavior is unchanged.",
       "labeledExamples": [
         {
           "label": "Bound branch",
@@ -2795,7 +2800,7 @@
       "path": [
         "push"
       ],
-      "summary": "Publish the current stream, using a protected lease when a published stream was rewritten; for sidequest streams, `sd push -t <target>` records explicit target provenance, while omitting `-t` preserves an existing recorded target or falls back to the repository default when none exists, and `sd push <branch>` explicitly establishes or changes the stream binding before argumentless `sd push` publishes from it.",
+      "summary": "Publish the current stream. Use -f for an explicit history rewrite protected by a freshly fetched remote-tip lease. Normal publication and sidequest target provenance remain unchanged.",
       "effect": "network",
       "input": {
         "positionals": [
@@ -2818,6 +2823,11 @@
             "summary": "Explicit publication target; omitting it preserves an existing recorded target, or uses the repository default with repo-default provenance when no target is recorded."
           },
           {
+            "name": "-f",
+            "type": "boolean",
+            "summary": "Permit a history rewrite with a fresh remote-tip lease. Refuse if the remote changes before publication."
+          },
+          {
             "name": "-n",
             "type": "boolean",
             "summary": "Preview."
@@ -2832,7 +2842,9 @@
         "push",
         "push review",
         "push review -t main",
-        "push -r upstream"
+        "push -r upstream",
+        "push -f -n",
+        "push -f"
       ],
       "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
       "labeledExamples": [
@@ -3481,7 +3493,9 @@
             "required": false
           }
         ],
-        "flags": []
+        "flags": [
+          {"name": "-b", "type": "string", "value": "<branch>", "summary": "Check out and bind the selected branch instead of the remote default."}
+        ]
       },
       "output": {
         "documented": true,
@@ -3489,9 +3503,10 @@
       },
       "examples": [
         "clone ./remote.git",
-        "clone ./remote.git ./repo"
+        "clone ./remote.git ./repo",
+        "clone -b feature/topic ./remote.git ./repo"
       ],
-      "usage": "clone <remote> [path]",
+      "usage": "clone [-b <branch>] <remote> [path]",
       "arguments": [
         {
           "name": "remote",

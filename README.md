@@ -67,6 +67,15 @@ sd stream create feature-x        # fork a hidden stream and switch to it
 sd history                 # smartlog: streams + their stacks
 ```
 
+Use `sd stream bind <remote>/<branch>` to change remote metadata only. It keeps
+HEAD, local files, staged content, and unpublished commits unchanged. The first
+slash separates the remote from the branch, which can be new. Then use `sd push`
+to publish local work, or explicit `sd pull -f` to back it up and take the exact
+remote tip without merging histories.
+
+Use `sd clone -b <branch> <remote> [path]` to start a new checkout on a specific
+branch. Without `-b`, clone still selects the remote default branch.
+
 See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
 
 Use `sd config set push.blocked true` to block push, sync, and publishing repair
@@ -363,19 +372,26 @@ remains blocked while that data is present.
 
 | Command | What it does |
 | --- | --- |
-| `sd stream` / `sd stream create|switch|delete <name>` / `sd stream bind <remote>/<branch>` / `sd stream unbind` / `sd stream compact` | List streams, or manage them with explicit verbs (the `default` stream is the base stream; `bind`/`unbind` write the soda remote bind and do not write Git `@{u}`). |
+| `sd stream` / `sd stream create|switch|delete <name>` / `sd stream bind <remote>/<branch>` / `sd stream unbind` / `sd stream compact` | List or manage streams. `bind` changes remote metadata only. It preserves local files, staged content, and commits, and permits a new remote branch. It does not write Git `@{u}`. |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
 | `sd status` | Unified working-tree view: current stream identity; on `default`, attached git `branch`, soda `remote`/`remoteBranch` bind, and Git `upstream` as three identities; opened files grouped by CL; and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. `sd status -s` (alias `sd status -s`) returns only the `data.summary` object without the per-file arrays, for cheap prompt/scripting use. |
-| `sd pull [<remote-branch>] [-r <remote>] [-n] [-f]` | Reconcile inbound from the current stream without publishing. On `default`, omit the branch: argumentless `sd pull` uses the soda bind, and `sd pull <branch>` refuses and points at `sd stream bind`. An unbound named stream advances its default base then rebases, **carrying your uncommitted CLs across**. A bound named stream also reconciles its remote branch and records a union merge on true divergence rather than refusing. `-n` previews without mutating. |
+| `sd pull [<remote-branch>] [-r <remote>] [-n] [-f]` | Reconcile inbound without publishing. On `default`, omit the branch and use the Soda bind. Normal pull can merge or report conflicts. Explicit `-f` instead backs up local commits, staged and unstaged content, untracked files, and pending metadata, then replaces the current stream with its bound remote tip without a merge. Backup failure stops replacement. `-n` previews and `-e` only fetches. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. Use `sd merge abort` / `sd merge continue` for an in-flight merge. |
 | `sd conflicts [-c]` | List carried conflicts as data. `-c` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |
 | `sd resolve <file> [-a <ref>] [-c <id>] [-u\|-i\|-b]` | Clear a carried conflict for one concrete file. Bare form accepts the reconciled worktree (refuses while markers remain); role flags accept stable conflict sides; `-c <id>` accepts one chunk. |
 | `sd continue` | Continue the active conflict transaction after every recorded conflict is resolved. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
-| `sd push [<remote-branch>] [-r <remote>] [-n]` | Publish the current stream. On `default`, omit the branch: argumentless `sd push` publishes the soda bind, and `sd push <branch>` refuses and points at `sd stream bind`. On named streams `<remote-branch>` creates or retargets the bound remote branch. A rewritten published stream uses a protected `--force-with-lease` update rather than overwriting a moved remote. |
+| `sd push [<remote-branch>] [-r <remote>] [-n] [-f]` | Publish the current stream. On `default`, bind first and omit the branch. Named streams can bind through `<remote-branch>`. Normal publication retains its existing safeguards. Explicit `-f` permits a history rewrite with a fresh remote-tip lease, not a blind force. A changed remote tip stops publication. |
 | `sd sync` | Reconcile inbound and publish the current stream in one step. On `default` it uses the soda bind, not a positional branch name. Named streams use `sd pull` unless already bound; a PR-backed sidequest uses ordinary bound `sd sync` on its bound source and review branches. |
 | `sd rewind <pathspec>[@<rev>]` | Restore one or more tracked paths to the current worktree from HEAD or a past revision. `pathspec` may be a file, `.`, `...`, `dir/...`, or a glob; `@<rev>` defaults to `HEAD`. |
 | `sd revert <pathspec|change>` | Revert an open file or a submitted change. Use a pathspec for files, or a submitted change identifier to reverse a prior change. |
+
+To take remote files, run `sd stream bind origin/<branch>` and then `sd pull -f`.
+Use the returned `backup` with `sd recovery import -i <backup>` from the same
+clean stream and worktree to restore the saved work. Save new edits and later
+commits before recovery. Keep the ZIP and its Git
+recovery refs in this repository. Ignored files stay local. An ignored file that
+would be replaced stops the operation.
 
 ### Sidequests
 

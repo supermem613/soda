@@ -128,6 +128,7 @@ workspace.
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
 | `git clone <url>` | `sd clone <url>` | ✅ `sd clone` uses the remote's humanish repository name when you omit a target directory, then adopts the fresh clone as its final step so the new checkout is immediately soda-ready. |
+| `git clone -b <branch> <url>` | `sd clone -b <branch> <url>` | ✅ Starts on the selected branch and binds the default stream to it. Omitting `-b` keeps the remote-default behavior. |
 | `git init` | `sd init [path]` | ✅ soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files. Existing raw-Git repos are bootstrapped on first `sd` use. |
 | `git config user.email …` | `git config …` | 🔁 raw git. `sd` reads your local git identity. |
 | `git remote add …` | `git remote add …` | 🔁 raw git. |
@@ -203,7 +204,9 @@ working-tree merge cannot express without false conflicts.
 | --- | --- | --- |
 | `git fetch` | `sd pull -e` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
+| `git fetch` then `git reset --hard @{u}` | `sd pull -f` | ✅ Backs up local commits, staged and unstaged content, untracked files, and pending metadata before taking the exact bound remote tip. Recover with the returned `sd recovery import -i <backup>` command in the same repository and worktree. |
 | `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream, or protected `--force-with-lease` publish after a published named stream is rewritten. Fails loudly when the upstream advanced. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
+| `git push --force-with-lease` | `sd push -f` | ✅ Permits a deliberate history rewrite with a freshly fetched remote-tip lease. Remote movement or concurrent branch creation stops publication. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ Reconciles and publishes the attached default stream in one step, with a contention-retried compare-and-swap. |
 
 The union is the point. When several agents or machines append to the same file

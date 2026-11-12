@@ -3,6 +3,7 @@ mod tests {
     use super::super::{native_source_adopt, spawn_native_source_runtime};
     use crate::review_native_session::NativeReviewSession;
     use crate::sidecar::OpenedFile;
+    use crate::test_support::Required;
     use crate::workspace_paths::WorkspacePaths;
     use crate::workspace_store::WorkspaceStore;
     use git2::{Repository, Signature};
@@ -35,8 +36,8 @@ mod tests {
         let repository = Repository::init(&root).expect("initialize git repository");
         let mut index = repository.index().expect("read index");
         for path in ["tracked.txt", "unselected.txt", "new-file.txt"] {
-            fs::write(root.join(path), "before\n").expect("write committed content");
-            index.add_path(Path::new(path)).expect("add fixture");
+            fs::write(root.join(path), "before\n").required("write committed content");
+            index.add_path(Path::new(path)).required("add fixture");
         }
         index.write().expect("persist index");
         let tree = repository
@@ -225,19 +226,88 @@ mod tests {
     }
 
     #[test]
-    fn explicit_refresh_reloads_the_whole_changelist_and_preserves_selection() {
+    fn selected_file_is_ready_before_unrelated_bodies_are_available() {
         let fixture = live_repo();
-        let repository = Repository::open(&fixture.0).expect("open fixture repository");
-        let tree = repository
+        let repository = Repository::open(&fixture.0).required("open fixture");
+        let have_rev = repository
             .head()
-            .expect("read fixture HEAD")
+            .required("fixture HEAD")
             .peel_to_tree()
-            .expect("read committed fixture tree");
+            .required("fixture tree")
+            .get_path(Path::new("new-file.txt"))
+            .required("healthy second file")
+            .id();
         let status =
-            crate::status::run(&["--summary".to_owned()], &fixture.0).expect("read worktree");
+            crate::status::run(&["--summary".to_owned()], &fixture.0).required("read worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
-            .expect("fixture worktree name");
+            .required("worktree name");
+        let store = WorkspaceStore::new(WorkspacePaths::new(fixture.0.join(".sd")), worktree);
+        for (path, revision) in [
+            ("unselected.txt", git2::Oid::zero()),
+            ("new-file.txt", have_rev),
+        ] {
+            store
+                .open_file(
+                    "default",
+                    OpenedFile {
+                        workspace_path: path.to_owned(),
+                        depot_path: format!("//depot/{path}"),
+                        action: "edit".to_owned(),
+                        file_type: "text".to_owned(),
+                        have_rev: revision.to_string(),
+                        opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        auto: None,
+                    },
+                    "2026-01-01T00:00:00.000Z",
+                )
+                .required("advertise pending file");
+        }
+        fs::write(fixture.0.join("new-file.txt"), "healthy second body\n")
+            .required("write healthy second file");
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &[]).required("open source inventory");
+        session.select_file("tracked.txt", Some("default"));
+
+        let first = native_source_adopt(&mut session).required(
+            "selected content must be ready even if an unrelated base blob is unavailable",
+        );
+        assert_eq!(
+            first.adopt.files[first.adopt.selected].new.text(),
+            "initial worktree body\n"
+        );
+        assert_eq!(
+            first.adopt.file_identities,
+            [
+                ("new-file.txt".to_owned(), "default".to_owned()),
+                ("tracked.txt".to_owned(), "default".to_owned()),
+                ("unselected.txt".to_owned(), "default".to_owned()),
+            ]
+        );
+
+        session.select_file("new-file.txt", Some("default"));
+        let second = native_source_adopt(&mut session).required("load the newly selected file");
+        assert_eq!(
+            second.adopt.files[second.adopt.selected].new.text(),
+            "healthy second body\n"
+        );
+        session.close().required("close source inventory");
+    }
+
+    #[test]
+    fn explicit_refresh_reloads_the_whole_changelist_and_preserves_selection() {
+        let fixture = live_repo();
+        let repository = Repository::open(&fixture.0).required("open fixture repository");
+        let tree = repository
+            .head()
+            .required("read fixture HEAD")
+            .peel_to_tree()
+            .required("read committed fixture tree");
+        let status =
+            crate::status::run(&["--summary".to_owned()], &fixture.0).required("read worktree");
+        let worktree = status["summary"]["worktree"]
+            .as_str()
+            .required("fixture worktree name");
         let store = WorkspaceStore::new(WorkspacePaths::new(fixture.0.join(".sd")), worktree);
         let open_file = |path: &str| {
             store
@@ -250,7 +320,7 @@ mod tests {
                         file_type: "text".to_owned(),
                         have_rev: tree
                             .get_path(Path::new(path))
-                            .expect("read committed fixture file")
+                            .required("read committed fixture file")
                             .id()
                             .to_string(),
                         opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
@@ -258,62 +328,43 @@ mod tests {
                     },
                     "2026-01-01T00:00:00.000Z",
                 )
-                .expect("open changelist file");
+                .required("open changelist file");
         };
         fs::write(fixture.0.join("unselected.txt"), "unselected v1\n")
-            .expect("write initial unselected content");
+            .required("write initial unselected content");
         open_file("unselected.txt");
         let mut session =
             NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
-                .expect("open live changelist");
-        native_source_adopt(&mut session).expect("load the initial changelist");
+                .required("open live changelist");
+        native_source_adopt(&mut session).required("load the initial changelist");
 
         fs::write(fixture.0.join("unselected.txt"), "unselected v2\n")
-            .expect("edit the unselected file");
+            .required("edit the unselected file");
         fs::write(fixture.0.join("new-file.txt"), "new changelist file\n")
-            .expect("write newly opened file");
+            .required("write newly opened file");
         open_file("new-file.txt");
 
         // Edits precede watcher startup so only the explicit request can reload them.
         let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let (commands, worker) =
-            spawn_native_source_runtime(session, pending.clone()).expect("start source runtime");
+            spawn_native_source_runtime(session, pending.clone()).required("start source runtime");
         commands
             .send(soda_windows_ui::SourceLiveCommand::Refresh)
-            .expect("request toolbar refresh");
-        let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
-        let refreshed = loop {
-            if let Some(adopt) = pending.lock().expect("native adopt queue").pop_front() {
-                break Some(adopt);
+            .required("request toolbar refresh");
+        let next_adopt = || {
+            let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
+            loop {
+                if let Some(adopt) = pending.lock().required("native adopt queue").pop_front() {
+                    break adopt;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "source request must publish content"
+                );
+                thread::yield_now();
             }
-            if Instant::now() >= deadline {
-                break None;
-            }
-            thread::yield_now();
         };
-        commands
-            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
-            .expect("stop source runtime");
-        worker
-            .join()
-            .expect("join source runtime")
-            .expect("source runtime succeeds");
-        let refreshed = refreshed.expect("explicit Refresh must publish the full changelist");
-        let mut contents = refreshed
-            .adopt
-            .files
-            .iter()
-            .map(|file| (file.path.as_str(), file.new.text()))
-            .collect::<Vec<_>>();
-        contents.sort_unstable_by_key(|(path, _)| *path);
-        assert_eq!(
-            contents,
-            [
-                ("new-file.txt", "new changelist file\n"),
-                ("tracked.txt", "initial worktree body\n"),
-                ("unselected.txt", "unselected v2\n"),
-            ]
-        );
+        let mut refreshed = next_adopt();
         assert_eq!(
             refreshed.adopt.active_file_identity,
             Some(("tracked.txt".to_owned(), "default".to_owned()))
@@ -325,6 +376,42 @@ mod tests {
                 .get(refreshed.adopt.selected)
                 .map(|file| file.path.as_str()),
             Some("tracked.txt")
+        );
+        let identities = refreshed.adopt.file_identities.clone();
+        let mut contents = Vec::new();
+        for (index, identity) in identities.into_iter().enumerate() {
+            commands
+                .send(soda_windows_ui::SourceLiveCommand::Select {
+                    index,
+                    generation: refreshed.adopt.generation,
+                    source_identity: refreshed.source_identity.clone(),
+                    file_identity: Some(identity),
+                    binding_revision: refreshed.binding_revision,
+                    inventory_revision: refreshed.inventory_revision,
+                })
+                .required("select a refreshed file");
+            refreshed = next_adopt();
+            let file = &refreshed.adopt.files[refreshed.adopt.selected];
+            contents.push((file.path.clone(), file.new.text().to_owned()));
+        }
+        commands
+            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .required("stop source runtime");
+        worker
+            .join()
+            .required("join source runtime")
+            .required("source runtime succeeds");
+        contents.sort_unstable();
+        assert_eq!(
+            contents
+                .iter()
+                .map(|(path, body)| (path.as_str(), body.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("new-file.txt", "new changelist file\n"),
+                ("tracked.txt", "initial worktree body\n"),
+                ("unselected.txt", "unselected v2\n"),
+            ]
         );
     }
 

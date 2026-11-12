@@ -210,11 +210,12 @@ layering unrelated attempts into `default` after a verified state exists.
 | `git switch -c <b>` (create line of work) | `sd stream create <name>` (fails if the stream already exists) |
 | `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream switch <name>` (fails if the stream is absent); reach for raw git only for genuine git-branch interop |
 | `git branch -d <b>` (delete a line of work) | `sd stream delete <name>` |
-| `git branch -u origin/<branch>` (set upstream) | `sd stream bind origin/<branch>` (soda bind; does not write Git `@{u}`) |
-| `git branch --unset-upstream` | `sd stream unbind` (on `default`, restores `remoteBranch` and reattaches the recorded repository default) |
+| `git switch <remote-branch>` (load a remote branch) | `sd stream bind origin/<branch>` then `sd pull -f` (backup first, then take the remote tip in the current stream) |
+| `git branch --unset-upstream` | `sd stream unbind` (on `default`, restores remote metadata from `init.defaultBranch` without changing local files) |
 | `git pull` (catch up / reconcile) | `sd pull` |
 | `git fetch` (update remote-tracking refs only) | `sd pull -e` |
 | `git push` (publish) | `sd push` |
+| `git push --force-with-lease` (deliberate rewrite) | `sd push -f` (fresh remote-tip lease, never blind force) |
 | `git pull && git push` (sync a shared branch) | `sd sync` |
 | `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
 | `git clean -fd` (remove untracked files) | `sd clean` (recovery `.dpk` written first; run `sd clean -n` to preview) |
@@ -272,6 +273,27 @@ blocked, and actual unsubmit remains blocked.
 
 ## Stream binding for pull and push
 
+`sd stream bind <remote>/<branch>` changes remote metadata only. It does not
+fetch or change HEAD, staged content, files, or unpublished commits. The branch
+can be new. Bind and then run `sd push` to publish local work. Bind and then run
+`sd pull` to reconcile with remote work, which can merge or report conflicts.
+
+Use explicit `sd pull -f` only to replace local state with the bound remote tip.
+It backs up local commits, distinct staged and unstaged content, untracked
+files, and pending metadata before replacement. Backup failure stops the
+operation. The result includes `backup` and `recoveryCommand`. Recover with
+`sd recovery import -i <backup>` from the same clean stream and worktree.
+Save new edits and later commits before recovery. Keep the ZIP and its Git
+recovery refs in this repository. The ZIP alone is not portable. Other streams remain intact.
+`-n` previews without a backup or replacement. `-e` remains fetch-only.
+There is no bind load flag, and force pull accepts no branch override.
+
+Use explicit `sd push -f` for a remote history rewrite. Every update uses a
+fresh remote-tip lease, including creation of a new branch. A changed remote
+tip stops publication. It is never a blind force. Push policy and hooks still
+apply. `-k` does not bypass backups or lease checks. Normal pull, push, and sync
+keep their existing behavior.
+
 `sd pull`, `sd push`, and `sd sync` operate on the current soda stream. The
 push/pull pair is stream-bound, not checkout-bound. Before using one, run `sd status`
 and confirm that the current stream is the intended bound stream. On `default`,
@@ -280,8 +302,8 @@ is the soda bind, and `upstream` is Git `@{u}`. Do not pass a branch to
 `sd push` or `sd pull` on `default`; those positionals refuse. Persist the soda
 bind with `sd stream bind origin/<branch>` (first slash splits remote from
 branch), then run argumentless `sd pull` then `sd push`. `sd stream unbind` on
-`default` restores `remoteBranch`, reattaches the recorded repository default, and keeps `remote`.
-Repositories without a recorded default fall back to git `init.defaultBranch`.
+`default` restores `remoteBranch` from git `init.defaultBranch` and keeps `remote`,
+HEAD, and local files.
 It refuses when that config key is missing. `sd doctor` does not retarget
 a valid mismatched bind. For PR target reconciliation, read the target from the
 recorded PR target metadata and name that stream explicitly; `main` is only a

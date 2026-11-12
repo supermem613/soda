@@ -58,6 +58,7 @@ struct PullOptions {
 struct PushOptions {
     remote: Option<String>,
     preview: bool,
+    force: bool,
     branch: Option<String>,
     target: Option<String>,
 }
@@ -260,6 +261,9 @@ fn run_pull(
     timestamp: &str,
     options: PullOptions,
 ) -> Result<Value, RemoteSyncError> {
+    if options.force && !options.fetch_only {
+        return force_pull(context, timestamp, &options);
+    }
     pull_core(context, timestamp, &options).map(|outcome| {
         if options.preview {
             let status = match outcome.action.as_deref() {
@@ -282,10 +286,160 @@ fn run_push(
 ) -> Result<Value, RemoteSyncError> {
     push_core(context, timestamp, &options, hook_journal).map(|outcome| {
         if options.preview {
-            outcome.preview_value(true, &outcome.status)
+            let mut value = outcome.preview_value(true, &outcome.status);
+            if options.force {
+                value[0]["action"] = json!(outcome.action);
+            }
+            value
         } else {
             outcome.push_value()
         }
+    })
+}
+
+fn force_pull(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    options: &PullOptions,
+) -> Result<Value, RemoteSyncError> {
+    let binding = stream::current_binding(context, timestamp)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if binding.remote.is_none() || binding.remote_branch.is_none() {
+        return Err(RemoteSyncError::Failed(
+            "force pull requires a bound stream; run sd stream bind <remote>/<branch> first"
+                .to_owned(),
+        ));
+    }
+    if options.branch.is_some()
+        || options
+            .remote
+            .as_ref()
+            .is_some_and(|remote| Some(remote) != binding.remote.as_ref())
+    {
+        return Err(RemoteSyncError::Invalid(
+            "force pull uses the bound remote branch; use sd stream bind to change it".to_owned(),
+        ));
+    }
+    ensure_no_pending_merge(context, options.preview)?;
+    stream::submit_target(context, timestamp)
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if context.repository.info().state != crate::git_engine::RepositoryState::Clean {
+        return Err(RemoteSyncError::Failed(
+            "a repository operation blocks force pull".to_owned(),
+        ));
+    }
+    let target = resolve_target(context, timestamp, None, None, false, true)?;
+    let theirs =
+        fetch_branch(&context.repository, &target.remote, &target.branch)?.ok_or_else(|| {
+            RemoteSyncError::Failed(format!(
+                "remote branch {}/{} does not exist",
+                target.remote, target.branch
+            ))
+        })?;
+    context
+        .repository
+        .check_ignored_checkout_collisions(theirs)
+        .map_err(git_error)?;
+    if options.preview {
+        return Ok(json!([{
+            "status": "preview",
+            "action": "replace",
+            "stream": target.stream,
+            "remote": target.remote,
+            "branch": target.branch,
+            "tip": target.ours.to_string(),
+            "remoteTip": theirs.to_string(),
+        }]));
+    }
+    crate::locks::run_guarded(
+        context.store.lock_path(),
+        crate::locks::LockOptions::default(),
+        || {
+            force_pull_locked(context, timestamp, &target, theirs)
+                .map_err(|error| error.to_string())
+        },
+    )
+    .map_err(|error| RemoteSyncError::Failed(error.to_string()))
+}
+
+fn force_pull_locked(
+    context: &WorkspaceContext,
+    timestamp: &str,
+    target: &StreamTarget,
+    theirs: Oid,
+) -> Result<Value, RemoteSyncError> {
+    let id = Uuid::new_v4().to_string();
+    let head_ref = format!("refs/sd/recovery/force-pull/{id}/head");
+    let stash_ref = format!("refs/sd/recovery/force-pull/{id}/stash");
+    crate::progress::phase("Backing up local work");
+    let backup = crate::recovery::backup_force_pull(context, &id, &head_ref, &stash_ref, theirs)
+        .map_err(|error| RemoteSyncError::Failed(format!("force-pull backup failed: {error}")))?;
+    let repository = &context.repository;
+    repository
+        .update_reference_no_deref(&head_ref, target.ours, None)
+        .map_err(git_error)?;
+    let mut backup_complete = false;
+    let result = (|| {
+        if repository.head_commit().map_err(git_error)? != target.ours {
+            return Err(RemoteSyncError::Failed(
+                "HEAD changed before force pull".to_owned(),
+            ));
+        }
+        if let Some(stash) = repository
+            .save_recovery_stash(&format!("sd pull -f backup {id}"))
+            .map_err(git_error)?
+        {
+            repository
+                .update_reference_no_deref(&stash_ref, stash, None)
+                .map_err(git_error)?;
+        }
+        if repository
+            .worktree_status()
+            .map_err(git_error)?
+            .iter()
+            .any(|entry| !entry.ignored)
+        {
+            return Err(RemoteSyncError::Failed(
+                "local work remains after backup; force pull stopped before replacement".to_owned(),
+            ));
+        }
+        backup_complete = true;
+        update_target(context, target, theirs)?;
+        if target.stream != DEFAULT_STREAM {
+            stream::record_rebased_head(context, timestamp, &target.stream, target.ours, theirs)
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        }
+        let mut pending = context
+            .store
+            .read(timestamp.to_owned())
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        for changelist in pending.changelists.values_mut() {
+            changelist.files.clear();
+        }
+        pending.chunk_ownership = None;
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        Ok(json!([{
+            "status": "replaced",
+            "stream": target.stream,
+            "remote": target.remote,
+            "branch": target.branch,
+            "commit": theirs.to_string(),
+            "backup": backup,
+            "recoveryHead": head_ref,
+            "recoveryStash": stash_ref,
+            "recoveryCommand": format!("sd recovery import -i \"{}\"", backup.display()),
+        }]))
+    })();
+    result.map_err(|error| {
+        let recovery = if backup_complete {
+            format!("local work is saved; recover with sd recovery import -i \"{}\"", backup.display())
+        } else {
+            "backup did not finish; local state may be partially saved in refs/stash; inspect the retained recovery metadata before retrying".to_owned()
+        };
+        RemoteSyncError::Failed(format!(
+            "{error}; force-pull backup: {}; {recovery}", backup.display()
+        ))
     })
 }
 
@@ -309,6 +463,7 @@ fn run_sync(
     let push_options = PushOptions {
         remote: options.remote,
         preview: options.preview,
+        force: false,
         branch: None,
         target: None,
     };
@@ -1361,11 +1516,18 @@ fn push_core(
                 pulled: 0,
                 pushed: 0,
                 conflicts: 0,
-                action: Some("create".to_owned()),
+                action: Some(
+                    if options.force {
+                        "force-with-lease"
+                    } else {
+                        "create"
+                    }
+                    .to_owned(),
+                ),
             });
         }
         run_pre_push_guard(context, &target, None, hook_journal)?;
-        push_ref(context, &target, None)?;
+        push_ref(context, &target, options.force.then_some(Oid::zero()))?;
         stream::record_published(
             context,
             timestamp,
@@ -1407,6 +1569,8 @@ fn push_core(
             .unwrap_or(false);
     let action = if remote_tip == target.ours {
         "up-to-date"
+    } else if options.force {
+        "force-with-lease"
     } else if repository
         .is_ancestor(remote_tip, target.ours)
         .map_err(git_error)?
@@ -1586,7 +1750,8 @@ pub(crate) fn fetch_branch(
     crate::progress::phase("Fetching remote changes");
     let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
     match repository.fetch_remote(remote, &[refspec.as_str()]) {
-        Ok(_) => {}
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(None),
         Err(error) if missing_remote_branch(&error) => return Ok(None),
         Err(error) => return Err(git_error(error)),
     }
@@ -1992,6 +2157,7 @@ fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError> {
                         .to_owned(),
                 );
             }
+            "-f" => options.force = true,
             value if value.starts_with('-') => return Err(unknown_option(value)),
             value => {
                 if options.branch.replace(value.to_owned()).is_some() {
@@ -2654,7 +2820,7 @@ mod tests {
             .join("topic.lock");
         fs::write(&reference_lease, b"foreign reference lease")?;
 
-        let output = crate::render_at(&root, ["pull", "-f"]);
+        let output = crate::render_at(&root, ["pull"]);
         assert_eq!(
             output.exit_code,
             crate::COMMAND_ERROR_EXIT_CODE,

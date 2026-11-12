@@ -143,6 +143,39 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StreamError>
     }
 }
 
+fn bind_stream(
+    loaded: &mut LoadedState,
+    context: &WorkspaceContext,
+    target: &str,
+    _timestamp: &str,
+) -> Result<Value, StreamError> {
+    let (remote, remote_branch) = parse_bind_target(target)?;
+    let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
+    let entry = loaded
+        .state
+        .streams
+        .get_mut(&name)
+        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
+    if entry.remote.as_deref() != Some(remote)
+        || entry.remote_branch.as_deref() != Some(remote_branch)
+    {
+        entry.extra.remove("lastPushedTip");
+    }
+    entry.remote = Some(remote.to_owned());
+    entry.remote_branch = Some(remote_branch.to_owned());
+    if name == DEFAULT_STREAM && loaded.state.default_branch.is_none() {
+        loaded.state.default_branch = current_branch(context.repository.info());
+    }
+    write_state(loaded)?;
+    loaded.changed = false;
+    Ok(json!([{
+        "action": "bound",
+        "name": name,
+        "remote": remote,
+        "remoteBranch": remote_branch,
+    }]))
+}
+
 fn parse_request(args: &[String]) -> Result<Request<'_>, StreamError> {
     match args {
         [] => Ok(Request::List),
@@ -1054,7 +1087,7 @@ fn switch_stream(
     }
 
     let old_state = loaded.state.clone();
-    if name == DEFAULT_STREAM {
+    if name == DEFAULT_STREAM && loaded.state.default_branch.is_none() {
         loaded.state.default_branch = Some(default_branch(&old_state, &context.repository)?);
     }
     loaded
@@ -1152,34 +1185,6 @@ fn delete_stream(
     Ok(json!([{
         "name": name,
         "action": "deleted",
-    }]))
-}
-
-fn bind_stream(
-    loaded: &mut LoadedState,
-    context: &WorkspaceContext,
-    target: &str,
-    _timestamp: &str,
-) -> Result<Value, StreamError> {
-    let (remote, remote_branch) = parse_bind_target(target)?;
-    let name = current_stream(&loaded.state, &context.worktree)?.to_owned();
-    let entry = loaded
-        .state
-        .streams
-        .get_mut(&name)
-        .ok_or_else(|| StreamError::Failed(format!("no such current stream {name}")))?;
-    entry.remote = Some(remote.to_owned());
-    entry.remote_branch = Some(remote_branch.to_owned());
-    if name == DEFAULT_STREAM && loaded.state.default_branch.is_none() {
-        loaded.state.default_branch = current_branch(context.repository.info());
-    }
-    write_state(loaded)?;
-    loaded.changed = false;
-    Ok(json!([{
-        "name": name,
-        "action": "bound",
-        "remote": remote,
-        "remoteBranch": remote_branch,
     }]))
 }
 
@@ -1319,6 +1324,23 @@ mod tests {
         fn run(&self, args: &[&str]) -> Value {
             let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
             run(&args, &self.path).required("run stream command")
+        }
+
+        fn remote(&self, name: &str, branch: &str) {
+            let path = self.path.join(".git").join(format!("{name}.git"));
+            let remote = git2::build::RepoBuilder::new()
+                .bare(true)
+                .clone(self.path.to_str().required("fixture path"), &path)
+                .required("create fixture remote");
+            let tip = remote
+                .head()
+                .required("remote HEAD")
+                .peel_to_commit()
+                .required("remote commit");
+            remote.branch(branch, &tip, false).required("remote branch");
+            repository(&self.path)
+                .remote(name, path.to_str().required("remote path"))
+                .required("register fixture remote");
         }
 
         fn sidequest(&self, name: &str) -> PathBuf {
@@ -1724,6 +1746,7 @@ mod tests {
     #[test]
     fn stream_bind_and_unbind_cover_default_and_named_branch_bindings() {
         let fixture = TestRepository::new();
+        fixture.remote("origin", "user/marcusm/foo");
         repository(&fixture.path)
             .config()
             .required("read stream test config")
@@ -1743,6 +1766,7 @@ mod tests {
         assert_eq!(state["streams"]["default"]["remoteBranch"], "main");
 
         fixture.run(&["create", "feature"]);
+        fixture.remote("upstream", "topic");
         fixture.run(&["bind", "upstream/topic"]);
         fixture.run(&["unbind"]);
         let state = stream_file(&fixture.path);
@@ -1777,6 +1801,7 @@ mod tests {
     #[test]
     fn stream_unbind_default_requires_config_before_metadata_mutation() {
         let fixture = TestRepository::new();
+        fixture.remote("origin", "topic");
         fixture.run(&["bind", "origin/topic"]);
         let before = stream_file(&fixture.path);
         let error = run(&["unbind".to_owned()], &fixture.path)

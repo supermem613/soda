@@ -87,7 +87,34 @@ pub fn connect(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecyc
 }
 
 pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleError> {
-    let (source, destination) = match args {
+    let mut branch = None;
+    let mut positionals = Vec::new();
+    let mut arguments = args.iter();
+    let mut literal = false;
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--" if !literal => literal = true,
+            "-b" if !literal => {
+                if branch.is_some() {
+                    return Err(invalid("clone accepts -b only once"));
+                }
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| invalid("clone -b requires a branch"))?;
+                if !git2::Reference::is_valid_name(&format!("refs/heads/{value}"))
+                    || value.starts_with('-')
+                {
+                    return Err(invalid(format!("invalid clone branch '{value}'")));
+                }
+                branch = Some(value.as_str());
+            }
+            flag if !literal && flag.starts_with('-') => {
+                return Err(invalid(format!("unknown clone flag '{flag}'")));
+            }
+            _ => positionals.push(argument),
+        }
+    }
+    let (source, destination) = match positionals.as_slice() {
         [source] => {
             let url = resolve_clone_source(invocation_root, source)?;
             let destination = invocation_root.join(clone_name(&url).ok_or_else(|| {
@@ -99,13 +126,18 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
             resolve_clone_source(invocation_root, source)?,
             resolve_destination(invocation_root, destination)?,
         ),
-        _ => return Err(usage("clone <repository-or-url> [destination]")),
+        _ => {
+            return Err(usage(
+                "clone [-b <branch>] <repository-or-url> [destination]",
+            ))
+        }
     };
     validate_clone_destination(&destination)?;
     let destination_was_present = destination.exists();
 
     crate::progress::phase("Cloning repository");
-    let repository = match GitRepository::clone_repository(&source, &destination) {
+    let repository = match GitRepository::clone_repository_on_branch(&source, &destination, branch)
+    {
         Ok(repository) => repository,
         Err(error) => {
             cleanup_created_destination(&destination, destination_was_present);
@@ -125,6 +157,15 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
             return Err(error);
         }
     };
+    if let Some(branch) = branch {
+        if let Err(error) = crate::stream::run(
+            &["bind".to_owned(), format!("origin/{branch}")],
+            &repository_root,
+        ) {
+            cleanup_created_destination(&destination, destination_was_present);
+            return Err(failed(format!("could not bind cloned branch: {error}")));
+        }
+    }
 
     Ok(json!([{
         "action": "cloned",

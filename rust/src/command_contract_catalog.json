@@ -186,7 +186,7 @@
       "path": [
         "stream"
       ],
-      "help": "Usage: sd stream [options] [command]\n\nList streams, or manage them with create/switch/delete/bind/unbind/compact\n\nOptions:\n  -h                       display help for command\n\nCommands:\n  create [options] <name>  Create a named stream and switch onto it (fails if\n                           the stream already exists)\n  switch [options] <name>  Switch onto an existing named stream (fails if the\n                           stream is absent)\n  delete [options] <name>  Delete the named stream, switching to default first\n                           when needed\n  bind <target>            Persist the current stream remote bind without\n                           writing Git upstream\n  unbind                   Restore and reattach the default stream to the\n                           recorded repository default\n  compact [options]        Collapse unpushed commits on the current stream onto\n                           a verified base tip while keeping the tip tree\n",
+      "help": "Usage: sd stream [options] [command]\n\nList streams, or manage them with create/switch/delete/bind/unbind/compact\n\nOptions:\n  -h                       display help for command\n\nCommands:\n  create [options] <name>  Create a named stream and switch onto it (fails if\n                           the stream already exists)\n  switch [options] <name>  Switch onto an existing named stream (fails if the\n                           stream is absent)\n  delete [options] <name>  Delete the named stream, switching to default first\n                           when needed\n  bind <target>            Change remote metadata without changing local files\n  unbind                   Restore the default remote branch metadata\n  compact [options]        Collapse unpushed commits on the current stream onto\n                           a verified base tip while keeping the tip tree\n",
       "arguments": []
     },
     {
@@ -236,7 +236,7 @@
         "stream",
         "bind"
       ],
-      "help": "Usage: sd stream bind [options] <target>\n\nPersist the current stream remote bind without writing Git upstream\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd stream bind [options] <target>\n\nSet <remote>/<branch> as the current stream target without fetching or changing\nHEAD, staged content, local files, or unpublished commits. The branch can be new.\nRun sd push to publish local work, sd pull to reconcile, or sd pull -f to back up\nlocal work and replace it with the bound remote tip. Git upstream is unchanged.\n\nOptions:\n  -k  skip lifecycle hooks for this command\n  -h  display help for command\n",
       "arguments": [
         {
           "name": "target",
@@ -250,7 +250,7 @@
         "stream",
         "unbind"
       ],
-      "help": "Usage: sd stream unbind [options]\n\nRestore and reattach the default stream to the recorded repository default\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd stream unbind [options]\n\nRestore default remote metadata from init.defaultBranch without changing HEAD\nor files. On a named stream, clear remoteBranch.\n\nOptions:\n  -h  display help for command\n",
       "arguments": []
     },
     {
@@ -375,7 +375,7 @@
       "path": [
         "pull"
       ],
-      "help": "Usage: sd pull [options] [branch]\n\nReconcile inbound: the current branch, or adopt/integrate a remote branch into\nthe current stream\n\nOptions:\n  -r <remote>  remote to reconcile against (default: 'origin')\n  -n           preview without applying\n  -f           force overwrite of local changes\n  -e           fetch remote-tracking refs only; leave HEAD and the working tree\n               unchanged\n  -k           skip lifecycle hooks for this command (default: false)\n  -h           display help for command\n",
+      "help": "Usage: sd pull [options] [branch]\n\nReconcile inbound without publishing. With -f, back up local commits, staged and\nunstaged content, untracked files, and pending metadata, then take the bound\nremote tip without merging. Backup failure stops replacement. Force pull uses\nonly the existing bind. Recover from the returned backup in the same repository\nwith sd recovery import -i <backup> from the same clean stream.\n\nOptions:\n  -r <remote>  remote to reconcile against (default: 'origin')\n  -n           preview without applying or creating a backup\n  -f           back up local work, then replace it with the bound remote tip\n  -e           fetch remote-tracking refs only; leave HEAD and the working tree\n               unchanged\n  -k           skip lifecycle hooks, not backups or safety checks\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "branch",
@@ -388,7 +388,7 @@
       "path": [
         "push"
       ],
-      "help": "Usage: sd push [options] [branch]\n\nPublish the current branch, or publish/bind the current stream to a remote\nbranch\n\nOptions:\n  -r <remote>  remote to publish to (default: 'origin')\n  -n           preview without pushing\n  -t <branch>  explicit integration target branch for a named stream\n  -h           display help for command\n",
+      "help": "Usage: sd push [options] [branch]\n\nPublish the current stream. With -f, permit a history rewrite using a freshly\nfetched remote-tip lease. A changed remote tip stops publication. This is not a\nblind force push. Existing publication policy and hooks still apply.\n\nOptions:\n  -r <remote>  remote to publish to (default: 'origin')\n  -n           preview without pushing\n  -f           permit a rewrite with a fresh remote-tip lease\n  -t <branch>  explicit integration target branch for a named stream\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "branch",
@@ -477,7 +477,7 @@
       "path": [
         "clone"
       ],
-      "help": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -h  display help for command\n",
+      "help": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -b <branch>  check out the selected branch instead of the remote default\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "remote",

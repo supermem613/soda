@@ -20,6 +20,30 @@ worktree. `sd stream switch default` returns to the base stream.
 
 ## Stream-first command behavior
 
+- `sd stream bind <remote>/<branch>` changes remote metadata only. It does not
+  fetch or change HEAD, the index, local files, or unpublished commits. The first
+  slash separates the remote from the branch. The branch can be new. Bind and
+  then run `sd push` to publish local work. Bind and then run `sd pull` to
+  reconcile with existing remote work. Normal pull can merge or report conflicts.
+- `sd pull -f` backs up local commits, distinct staged and unstaged content,
+  untracked files, and pending metadata, then replaces the current stream with
+  its bound remote tip without merging. Backup failure stops replacement.
+  The current local branch stays attached on `default`. Named streams stay
+  detached. No other local branch is moved. `-n` previews without a backup or
+  local replacement. `-e` remains fetch-only. Force pull accepts no branch
+  override and requires an existing bound branch.
+- The force-pull result includes `backup` and `recoveryCommand`. To restore the
+  saved work, use `sd recovery import -i <backup>` from the same clean stream
+  and worktree. Save new edits and later commits before recovery. Keep the ZIP
+  and its Git
+  recovery refs in this repository. The ZIP is not a portable copy of Git
+  objects. Recovery keeps other streams created after the backup.
+- `sd push -f` permits a history rewrite with a freshly fetched remote-tip lease.
+  It refuses if the remote tip changes before publication. This is not a blind
+  force push. Existing push policy and hooks still apply. Normal pull, push, and
+  sync keep their existing behavior.
+- `sd clone -b <branch> <remote> [path]` starts on the selected branch and binds
+  the default stream to it. Omit `-b` to retain remote-default clone behavior.
 - `sd status` and `sd history` always report the current stream identity first.
   On `default`, `sd status` shows three identities: `branch` (attached git
   branch), `remote`/`remoteBranch` (soda bind), and `upstream` (Git `@{u}`).
@@ -27,8 +51,8 @@ worktree. `sd stream switch default` returns to the base stream.
   reserved `default` stream they stay argumentless and use the soda remote bind.
   Change that bind with `sd stream bind <remote>/<branch>` (first slash splits
   remote from branch). `sd stream unbind` on `default` sets `remoteBranch` from
-  the recorded repository default branch, reattaches that branch, and keeps `remote`. Repositories
-  without a recorded default fall back to git `init.defaultBranch`. Named streams
+  git `init.defaultBranch` setting and keeps `remote`. It changes metadata only.
+  Named streams
   still clear `remoteBranch`. Neither writes Git
   `@{u}`. `sd push <branch>`
   and `sd pull <branch>` on `default` refuse and point at bind.
@@ -328,10 +352,12 @@ foo on a named stream; the current stream is the implicit context for push/pull.
 | --- | --- |
 | `sd push <branch> [-t <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
+| `sd push -f` | publish a deliberate history rewrite with a fresh remote-tip lease. Refuse if the remote changes during publication. |
 | `sd pull <branch>` | on a named stream: integrate `<branch>` into the **current** stream, and bind/retarget to it. On `default`: refuse and point at `sd stream bind`. |
 | `sd pull` | integrate the already-bound branch into the current stream. |
+| `sd pull -f` | back up local commits and edits, then replace the current stream with the exact bound remote tip. |
 | `sd stream bind <remote>/<branch>` | persist the current stream soda bind. First slash splits remote from branch. Does not write Git `@{u}`. |
-| `sd stream unbind` | on `default`, restore `remoteBranch`, reattach the recorded repository default, and keep `remote`; fall back to git `init.defaultBranch` when no default is recorded. Named streams clear `remoteBranch`. |
+| `sd stream unbind` | on `default`, restore `remoteBranch` from git `init.defaultBranch` and keep `remote`, HEAD, and files unchanged. Named streams clear `remoteBranch`. |
 
 On the `default` stream, bind is the only writer. Recovery from a wrong remote
 name is bind, then bare pull, then bare push:
@@ -391,9 +417,10 @@ the remote branch or an explicit retarget.
 `sd pull` fast-forwards when the remote advanced and the stream did not. A true
 divergence (both the stream and the branch moved) records a union merge as a
 pending transaction. Resolve any conflicts, then submit to finalize the
-two-parent merge. `sd pull <branch>` likewise **adopts** an existing branch into
-the current stream by fast-forward. `sd pull -f` discards conflicting local
-worktree changes.
+two-parent merge. `sd pull <branch>` integrates an existing branch into the
+current named stream. Explicit `sd pull -f` backs up local commits and edits,
+then replaces the current stream with the exact bound remote tip. It accepts
+no branch override.
 
 `sd sync` on a bound default stream goes one step further than `sd pull`. When
 the stream and its bound remote branch have diverged with a **clean**
@@ -408,7 +435,7 @@ opened.
 
 ### `sd push` on a bound stream
 
-The update policy is **auto**:
+The normal update policy is **auto**:
 
 - stream tip **descends** `origin/<remoteBranch>` → plain fast-forward push.
 - `origin/<remoteBranch>` **descends** the tip → already published / behind: run
@@ -417,6 +444,10 @@ The update policy is **auto**:
   `--force-with-lease` pinned to `lastPushedTip`. The lease refuses if the remote
   moved past `lastPushedTip` (the tagging case), so you never clobber remote work;
   the fix is to `sd pull` first, then push. This is the seamless loop.
+
+Explicit `sd push -f` permits a deliberate history rewrite with a freshly
+fetched remote-tip lease. Publication stops if that remote tip changes during
+the operation, including concurrent creation of a new branch.
 
 ### The binding picture
 

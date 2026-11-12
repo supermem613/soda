@@ -1770,6 +1770,25 @@ mod tests {
             .expect("read binding repository config")
             .set_str("init.defaultBranch", "main")
             .expect("set binding repository default branch");
+        let remote_fixture = TestRepository {
+            path: fixture.path.with_extension("remote"),
+        };
+        let remote = Repository::clone(
+            fixture.path.to_str().required("binding fixture path"),
+            &remote_fixture.path,
+        )
+        .required("clone binding remote");
+        remote
+            .reference("refs/heads/topic", fixture.head(), false, "binding fixture")
+            .required("create remote topic branch");
+        for name in ["origin", "upstream"] {
+            repository
+                .remote(
+                    name,
+                    remote_fixture.path.to_str().required("binding remote path"),
+                )
+                .required("configure binding remote");
+        }
 
         let bound = fixture
             .stream(&strings(&["bind", "origin/topic"]))

@@ -93,23 +93,25 @@ fn native_captured_files(records: &[serde_json::Value]) -> Vec<TextFile> {
 #[cfg(windows)]
 fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInventory, String> {
     let snapshot = session.snapshot();
-    let original = snapshot.selected.clone();
     let mut files = Vec::with_capacity(snapshot.files.len());
     let mut identities = Vec::with_capacity(snapshot.files.len());
     let mut selected = 0;
     for (index, file) in snapshot.files.iter().enumerate() {
-        if snapshot
+        let is_selected = snapshot
             .selected
             .as_ref()
-            .is_some_and(|(path, cl)| path == &file.path && cl == &file.cl)
-        {
+            .is_some_and(|(path, cl)| path == &file.path && cl == &file.cl);
+        if is_selected {
             selected = index;
         }
         identities.push((file.path.clone(), file.cl.clone()));
-        session.select_file(&file.path, Some(&file.cl));
-        let record = session
-            .hydrate_selected(snapshot.generation)
-            .map_err(|error| error.to_string())?;
+        let record = if is_selected {
+            session
+                .hydrate_selected(snapshot.generation)
+                .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
         let projected = match record {
             Some(record) => project_captured_file(&record)
                 .or_else(|_| {
@@ -126,9 +128,6 @@ fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInve
             .map_err(|error| error.to_string())?,
         };
         files.push(projected);
-    }
-    if let Some((path, cl)) = original {
-        session.select_file(&path, Some(&cl));
     }
     Ok((files, selected, identities))
 }

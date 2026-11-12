@@ -374,6 +374,15 @@ fn publication_metadata_uses_default_binding_and_preserves_retargeted_pr() {
             .bare(true)
             .clone(fixture.cwd.to_str().expect("fixture path"), &bare)
             .expect("owned bare remote");
+        let remote = Repository::open(&bare).expect("fixture remote");
+        let initial = remote
+            .head()
+            .expect("remote HEAD")
+            .peel_to_commit()
+            .expect("remote commit");
+        remote
+            .branch("review/default", &initial, false)
+            .expect("existing branch for bind");
         Repository::open(&fixture.cwd)
             .expect("local repository")
             .remote("origin", bare.to_str().expect("remote path"))
