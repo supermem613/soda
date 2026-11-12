@@ -71,12 +71,13 @@ unsafe extern "system" fn top(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let found = &mut *(data.0 as *mut Found);
-        if pid != found.pid {
-            return true.into();
-        }
         let mut name = [0u16; 256];
         let size = GetClassNameW(hwnd, &mut name);
-        if String::from_utf16_lossy(&name[..size.max(0) as usize]) == "SodaNativeReview" {
+        if matches!(
+            choose_frame_candidate(found.pid, pid),
+            Some(FrameCandidate::ExactPid)
+        ) && String::from_utf16_lossy(&name[..size.max(0) as usize]) == "SodaNativeReview"
+        {
             found.frame = hwnd;
             let _ = EnumChildWindows(Some(hwnd), Some(child), data);
         }
@@ -93,66 +94,13 @@ fn class_of(hwnd: HWND) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FrameCandidate {
     ExactPid,
-    UniqueFallback,
 }
 
-fn choose_frame_candidate(
-    expected_pid: u32,
-    candidate_pid: u32,
-    exact_available: bool,
-    unique_fallback_available: bool,
-) -> Option<FrameCandidate> {
-    if exact_available && candidate_pid == expected_pid {
+fn choose_frame_candidate(expected_pid: u32, candidate_pid: u32) -> Option<FrameCandidate> {
+    if candidate_pid == expected_pid {
         return Some(FrameCandidate::ExactPid);
     }
-    if !exact_available && unique_fallback_available {
-        return Some(FrameCandidate::UniqueFallback);
-    }
     None
-}
-
-struct FallbackFound {
-    pid: u32,
-    count: usize,
-    frame: HWND,
-    tree: HWND,
-    pane: HWND,
-    combo: HWND,
-}
-
-unsafe extern "system" fn fallback_top(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
-    unsafe {
-        let mut name = [0u16; 256];
-        let size = GetClassNameW(hwnd, &mut name);
-        let class = String::from_utf16_lossy(&name[..size.max(0) as usize]);
-        if class != "SodaNativeReview" {
-            return true.into();
-        }
-        let fallback = &mut *(data.0 as *mut FallbackFound);
-        fallback.count += 1;
-        if fallback.frame.is_invalid() {
-            fallback.frame = hwnd;
-            let mut pid = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            fallback.pid = pid;
-            let mut found = Found {
-                pid,
-                frame: hwnd,
-                tree: HWND::default(),
-                pane: HWND::default(),
-                combo: HWND::default(),
-            };
-            let _ = EnumChildWindows(
-                Some(hwnd),
-                Some(child),
-                LPARAM(&mut found as *mut Found as isize),
-            );
-            fallback.tree = found.tree;
-            fallback.pane = found.pane;
-            fallback.combo = found.combo;
-        }
-        true.into()
-    }
 }
 
 fn locate(pid: u32) -> Result<Found> {
@@ -169,46 +117,21 @@ fn locate(pid: u32) -> Result<Found> {
             EnumWindows(Some(top), LPARAM((&mut found as *mut Found) as isize))?;
         }
         if !found.frame.is_invalid() && !found.tree.is_invalid() && !found.pane.is_invalid() {
+            let process = OwnedProcessQuery::open(pid)?;
+            if !process.exit_code()?.0 {
+                if Instant::now() >= deadline {
+                    return Err(windows::core::Error::new(
+                        HRESULT(0x80004005u32 as i32),
+                        format!("live viewer process is no longer active pid={pid}"),
+                    ));
+                }
+                std::thread::yield_now();
+                continue;
+            }
             unsafe {
                 SendMessageW(found.frame, WM_NULL, None, None);
             }
             return Ok(found);
-        }
-        let mut fallback = FallbackFound {
-            pid,
-            count: 0,
-            frame: HWND::default(),
-            tree: HWND::default(),
-            pane: HWND::default(),
-            combo: HWND::default(),
-        };
-        unsafe {
-            EnumWindows(
-                Some(fallback_top),
-                LPARAM(&mut fallback as *mut FallbackFound as isize),
-            )?;
-        }
-        let candidate = choose_frame_candidate(
-            pid,
-            fallback.pid,
-            !found.frame.is_invalid() && !found.tree.is_invalid() && !found.pane.is_invalid(),
-            fallback.count == 1,
-        );
-        if matches!(candidate, Some(FrameCandidate::UniqueFallback))
-            && !fallback.frame.is_invalid()
-            && !fallback.tree.is_invalid()
-            && !fallback.pane.is_invalid()
-        {
-            unsafe {
-                SendMessageW(fallback.frame, WM_NULL, None, None);
-            }
-            return Ok(Found {
-                pid,
-                frame: fallback.frame,
-                tree: fallback.tree,
-                pane: fallback.pane,
-                combo: fallback.combo,
-            });
         }
         if Instant::now() >= deadline {
             return Err(windows::core::Error::new(
@@ -1038,21 +961,13 @@ mod tests {
     #[test]
     fn frame_lookup_prefers_exact_pid() {
         assert_eq!(
-            choose_frame_candidate(1234, 1234, true, true),
+            choose_frame_candidate(1234, 1234),
             Some(FrameCandidate::ExactPid)
         );
     }
 
     #[test]
-    fn frame_lookup_accepts_one_fallback_frame_when_pid_mismatch() {
-        assert_eq!(
-            choose_frame_candidate(1234, 5678, false, true),
-            Some(FrameCandidate::UniqueFallback)
-        );
-    }
-
-    #[test]
-    fn frame_lookup_rejects_ambiguous_fallback() {
-        assert_eq!(choose_frame_candidate(1234, 5678, false, false), None);
+    fn frame_lookup_rejects_one_fallback_frame_when_pid_mismatch() {
+        assert_eq!(choose_frame_candidate(1234, 5678), None);
     }
 }
