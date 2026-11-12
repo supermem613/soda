@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::fs;
+use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
@@ -20,6 +22,42 @@ const CORPUS_BYTES: &[u8] = include_bytes!("fixtures/phase22-corpus.json");
 const TRANSFORM_SCRATCH_PATH: &str = "phase22-fuzz-replay-transform.tmp.json";
 const CONTEXT: &str =
     "rust-2021;soda-rs-public-api;dpk/path_policy/dpk_transform/git_engine-reference;no-environment-input";
+
+struct TransformScratch {
+    path: PathBuf,
+    owns: bool,
+}
+
+impl TransformScratch {
+    fn new(bytes: &[u8]) -> Result<Self, String> {
+        static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "soda-phase22-transform-{}-{}.tmp.json",
+            std::process::id(),
+            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut scratch = Self { path, owns: false };
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&scratch.path)
+            .map_err(|error| format!("transform scratch create failed: {error}"))?;
+        scratch.owns = true;
+        file.write_all(bytes)
+            .map_err(|error| format!("transform scratch write failed: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("transform scratch sync failed: {error}"))?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for TransformScratch {
+    fn drop(&mut self) {
+        if self.owns {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct Corpus {
@@ -55,6 +93,7 @@ fn phase22_replays_corpus_and_seeded_properties() {
             corpus.schema_version
         );
     }
+
     if corpus.seed_provenance.is_empty() || corpus.generated_case_count == 0 {
         panic!(
             "phase22 corpus setup failure: corpus_hash={corpus_hash}; context={CONTEXT}; \
@@ -115,6 +154,74 @@ fn phase22_replays_corpus_and_seeded_properties() {
             ),
         }
     }
+}
+
+#[test]
+fn quality_replay_owns_scratch_file() {
+    let scratch = std::env::current_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(TRANSFORM_SCRATCH_PATH);
+    let previous = fs::read(&scratch).ok();
+    let sentinel = b"preexisting sentinel";
+    if previous.is_none() {
+        fs::write(&scratch, sentinel).expect("preserve preexisting scratch sentinel");
+    }
+
+    let result = read_transform_bytes(br#"{"records":[]}"#).expect("transform scratch read result");
+    assert!(result.is_ok(), "valid scratch input must decode");
+    assert_eq!(
+        fs::read(&scratch).expect("preserve scratch sentinel"),
+        previous.as_deref().unwrap_or(sentinel)
+    );
+    match previous {
+        Some(bytes) => fs::write(&scratch, bytes).expect("restore scratch sentinel"),
+        None => fs::remove_file(&scratch).expect("remove scratch sentinel"),
+    }
+}
+
+#[test]
+fn quality_fuzz_paths_cover_declared_variants() {
+    let mut variants = BTreeSet::new();
+    for seed in 0..256_u64 {
+        let mut generator = SeededGenerator::new(seed);
+        for case_index in 0..1_000 {
+            if let GeneratedCase::Path(value) = generated_case(&mut generator, case_index) {
+                let variant = if value.starts_with("src/generated-") {
+                    "forward-slash"
+                } else if value.starts_with("src\\") {
+                    "backslash"
+                } else if value.contains("/...") {
+                    "dotdot"
+                } else if value.contains("/*.rs") {
+                    "wildcard"
+                } else if value.starts_with("../") {
+                    "parent"
+                } else if value.starts_with("C:\\") {
+                    "drive"
+                } else if value.starts_with("\\\\server\\") {
+                    "unc"
+                } else if value.contains("naïve") {
+                    "unicode"
+                } else {
+                    "other"
+                };
+                variants.insert(variant);
+            }
+        }
+    }
+    assert_eq!(
+        variants,
+        BTreeSet::from([
+            "forward-slash",
+            "backslash",
+            "dotdot",
+            "wildcard",
+            "parent",
+            "drive",
+            "unc",
+            "unicode",
+        ])
+    );
 }
 
 #[test]
@@ -543,10 +650,8 @@ fn transform_input_bytes(input: &Value) -> Result<Vec<u8>, String> {
 fn read_transform_bytes(
     bytes: &[u8],
 ) -> Result<Result<soda_rs::dpk_transform::DiffBundle, String>, String> {
-    let path = Path::new(TRANSFORM_SCRATCH_PATH);
-    fs::write(path, bytes).map_err(|error| format!("transform scratch write failed: {error}"))?;
-    let result = read_diff_bundle(path).map_err(|error| error.to_string());
-    fs::remove_file(path).map_err(|error| format!("transform scratch cleanup failed: {error}"))?;
+    let scratch = TransformScratch::new(bytes)?;
+    let result = read_diff_bundle(&scratch.path).map_err(|error| error.to_string());
     Ok(result)
 }
 
@@ -684,7 +789,7 @@ fn generated_case(generator: &mut SeededGenerator, case_index: usize) -> Generat
     let draw = generator.next_u64();
     match draw % 4 {
         0 => {
-            let component = match draw % 8 {
+            let component = match generator.next_u64() % 8 {
                 0 => format!("src/generated-{case_index}.rs"),
                 1 => format!("src\\generated-{case_index}.rs"),
                 2 => format!("src/{case_index}/..."),

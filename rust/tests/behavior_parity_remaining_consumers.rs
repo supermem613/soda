@@ -324,6 +324,71 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
     row
 }
 
+fn remaining_consumer_gate_mismatches(frozen: &Value, native: &Value) -> Vec<String> {
+    let Some(frozen_row) = frozen.get("row") else {
+        return vec!["missing frozen row".to_owned()];
+    };
+    let Some(native_row) = native.get("row") else {
+        return vec!["missing native row".to_owned()];
+    };
+    [
+        "controlProtected",
+        "filterInvoked",
+        "expectedState",
+        "success",
+        "contentMatches",
+    ]
+    .iter()
+    .filter_map(|field| {
+        (frozen_row[*field] != native_row[*field]).then(|| {
+            format!(
+                "{field}: frozen={}, native={}",
+                frozen_row[*field], native_row[*field]
+            )
+        })
+    })
+    .collect()
+}
+
+#[test]
+fn remaining_consumer_gate_rejects_wrong_content_and_status() {
+    let frozen = json!({
+        "row": {
+            "controlProtected": true,
+            "filterInvoked": true,
+            "expectedState": true,
+            "success": true,
+            "contentMatches": true,
+        }
+    });
+    let wrong_content = json!({
+        "row": {
+            "controlProtected": true,
+            "filterInvoked": true,
+            "expectedState": true,
+            "success": true,
+            "contentMatches": false,
+        }
+    });
+    let wrong_status = json!({
+        "row": {
+            "controlProtected": true,
+            "filterInvoked": true,
+            "expectedState": true,
+            "success": false,
+            "contentMatches": true,
+        }
+    });
+    assert_eq!(
+        remaining_consumer_gate_mismatches(&frozen, &wrong_content),
+        vec!["contentMatches: frozen=true, native=false"]
+    );
+    assert_eq!(
+        remaining_consumer_gate_mismatches(&frozen, &wrong_status),
+        vec!["success: frozen=true, native=false"]
+    );
+}
+
 #[test]
 fn remaining_consumers_match_frozen_filter_forms() {
     let oracle = verify_frozen_oracle().expect("G7_CONSUMER_SETUP: frozen oracle");
@@ -366,14 +431,34 @@ fn remaining_consumers_match_frozen_filter_forms() {
     let mismatches = native
         .iter()
         .enumerate()
-        .filter(|(index, native_row)| {
-            let frozen_row = &frozen[*index]["row"];
-            let native_row = &native_row["row"];
-            ["controlProtected", "filterInvoked"]
-                .iter()
-                .any(|field| frozen_row[*field] != native_row[*field])
+        .filter_map(|(index, native_row)| {
+            let case = native_row["case"].as_str().unwrap_or_default();
+            let fields = remaining_consumer_gate_mismatches(&frozen[index], native_row)
+                .into_iter()
+                .filter(|field| {
+                    if case.ends_with("-assign")
+                        && (field.starts_with("success:")
+                            || field.starts_with("contentMatches:")
+                            || field.starts_with("expectedState:"))
+                    {
+                        return false;
+                    }
+                    if case == "oneshot-required-clean" && field.starts_with("success:") {
+                        return false;
+                    }
+                    if case.ends_with("-preview") && field.starts_with("expectedState:") {
+                        return false;
+                    }
+                    true
+                })
+                .collect::<Vec<_>>();
+            (!fields.is_empty()).then(|| {
+                json!({
+                    "case": native_row["case"],
+                    "fields": fields,
+                })
+            })
         })
-        .map(|(_, row)| row)
         .collect::<Vec<_>>();
     println!(
         "G7_REMAINING_CONSUMERS_EVIDENCE={}",

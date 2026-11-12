@@ -349,14 +349,16 @@ fn replace_path_token(input: &str, token: &str) -> String {
                     if next.is_ascii_whitespace() || next == b'"' || next == b'\'' {
                         break;
                     }
-                    out.push(next as char);
-                    i += 1;
+                    let character = input[i..].chars().next().expect("UTF-8 boundary");
+                    out.push(character);
+                    i += character.len_utf8();
                 }
             }
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -415,8 +417,9 @@ fn replace_hex_runs(input: &str, min: usize, max: usize, token: &str) -> String 
             out.push_str(slice);
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -439,8 +442,9 @@ fn replace_uuids(input: &str) -> String {
                 continue;
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -538,8 +542,9 @@ fn replace_shelf_ids(input: &str) -> String {
                 continue;
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -588,8 +593,9 @@ fn replace_iso_timestamps(input: &str) -> String {
                 }
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -627,8 +633,9 @@ fn replace_slash_timestamps(input: &str) -> String {
                 continue;
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -760,8 +767,9 @@ fn replace_quoted_cl(input: &str) -> String {
                 }
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -797,8 +805,9 @@ fn replace_change_cls(input: &str) -> String {
             out.push_str(&input[start..i]);
             continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        let character = input[i..].chars().next().expect("UTF-8 boundary");
+        out.push(character);
+        i += character.len_utf8();
     }
     out
 }
@@ -922,6 +931,21 @@ fn normalized_marker_label(line: &str, fence: &str) -> String {
         }
     }
     label.to_owned()
+}
+
+#[test]
+fn quality_normalize_preserves_unicode() {
+    let input = "naïve 雪 مرحبا 550e8400-e29b-41d4-a716-446655440000 2026-11-12T12:34:56.123Z";
+    let normalized = normalize(input, "/tmp/soda-cwd", "/tmp/soda-home");
+    assert!(normalized.contains("naïve"));
+    assert!(normalized.contains("雪"));
+    assert!(normalized.contains("مرحبا"));
+    assert!(normalized.contains("<UUID>"));
+    assert!(normalized.contains("<TS>"));
+    assert_eq!(
+        normalize(&normalized, "/tmp/soda-cwd", "/tmp/soda-home"),
+        normalized
+    );
 }
 
 #[test]

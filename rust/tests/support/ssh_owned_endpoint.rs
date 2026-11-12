@@ -8,13 +8,53 @@ use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
 
 pub struct Endpoint {
-    child: Child,
+    child: OwnedChild,
     drain: Option<JoinHandle<Vec<String>>>,
     active: bool,
     pub log: PathBuf,
     pub port: u16,
     pub config: PathBuf,
     pub username: String,
+}
+
+struct OwnedChild {
+    child: Option<Child>,
+    active: bool,
+}
+
+impl OwnedChild {
+    fn new(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            active: true,
+        }
+    }
+
+    fn id(&self) -> Option<u32> {
+        self.child.as_ref().map(|child| child.id())
+    }
+
+    fn stop(&mut self) -> (Result<(), String>, Result<Option<i32>, String>) {
+        let Some(child) = self.child.as_mut() else {
+            self.active = false;
+            return (Ok(()), Ok(None));
+        };
+        let kill = child.kill().map_err(|error| error.to_string());
+        let wait = child
+            .wait()
+            .map(|status| status.code())
+            .map_err(|error| error.to_string());
+        self.active = false;
+        (kill, wait)
+    }
+}
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.stop();
+        }
+    }
 }
 
 pub fn ssh_tool(name: &str) -> PathBuf {
@@ -146,7 +186,7 @@ impl Endpoint {
             .expect("start owned SSH server");
         let stderr = child.stderr.take().expect("owned server stderr");
         let mut endpoint = Self {
-            child,
+            child: OwnedChild::new(child),
             drain: None,
             active: true,
             log,
@@ -231,8 +271,7 @@ impl Endpoint {
     }
 
     pub fn stop(&mut self) -> Value {
-        let kill = self.child.kill().map_err(|error| error.to_string());
-        let wait = self.child.wait().map_err(|error| error.to_string());
+        let (kill, wait) = self.child.stop();
         self.active = false;
         let logs = self
             .drain
@@ -242,17 +281,50 @@ impl Endpoint {
             kill.is_ok() && wait.is_ok(),
             "SSH_AGENT_SETUP: endpoint cleanup"
         );
-        json!({"kill": kill, "wait": wait.map(|status| status.code()), "logs": logs})
+        json!({"kill": kill, "wait": wait, "logs": logs})
     }
 }
 
 impl Drop for Endpoint {
     fn drop(&mut self) {
         if self.active {
-            let kill = self.child.kill();
-            let wait = self.child.wait();
+            let (kill, wait) = self.child.stop();
             let logs = self.drain.take().map(|drain| drain.join());
             eprintln!("SSH_AGENT_SETUP: unwind cleanup: {kill:?} {wait:?} {logs:?}");
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn owned_endpoint_setup_failure_reaps_child() {
+        let pid = AtomicU32::new(0);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let owner = OwnedChild::new(
+                Command::new("node")
+                    .args(["-e", "setInterval(() => {}, 1000)"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("start setup-failure child"),
+            );
+            pid.store(owner.id().expect("owned setup child pid"), Ordering::SeqCst);
+            panic!("simulated owned endpoint setup failure");
+        }));
+        assert!(result.is_err());
+        let pid_text = pid.load(Ordering::SeqCst).to_string();
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid_text}"), "/FO", "CSV", "/NH"])
+            .output()
+            .expect("query setup-failure child");
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains(&pid_text),
+            "owned setup child still exists after panic: pid={pid_text}"
+        );
     }
 }
