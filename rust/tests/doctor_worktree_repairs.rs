@@ -326,7 +326,7 @@ fn doctor_fix_preserves_staged_content_with_an_unborn_head() {
         repaired.head().is_err(),
         "doctor must preserve the unborn HEAD"
     );
-    assert!(repaired.index().expect("index").len() > 0);
+    assert!(!repaired.index().expect("index").is_empty());
     assert_eq!(
         fs::read(fixture.main.join(TRACKED)).expect("retained file"),
         CONTENT
@@ -378,7 +378,6 @@ fn doctor_fix_preserves_valid_non_utf8_index_and_index_only_content() {
 #[test]
 fn doctor_fix_rebuilds_structurally_corrupt_index() {
     let fixture = DoctorRepo::new();
-    let repository = Repository::open(&fixture.main).expect("open corrupt index fixture");
     fs::write(
         fixture.main.join(".git").join("index"),
         b"not a valid git index",

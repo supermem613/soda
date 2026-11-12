@@ -178,7 +178,7 @@ pub(crate) fn mutate_profile_sidequests<F>(
 where
     F: FnOnce(&mut SidequestRegistry) -> Result<(), SidequestStoreError>,
 {
-    fs::create_dir_all(&profile).map_err(|error| SidequestStoreError::Io {
+    fs::create_dir_all(profile).map_err(|error| SidequestStoreError::Io {
         path: profile.to_path_buf(),
         detail: error.to_string(),
     })?;

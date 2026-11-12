@@ -3,10 +3,9 @@ pub mod behavior_parity;
 
 use behavior_parity::{
     json_contains_canonical_path, reported_child_path, verify_frozen_oracle, ControlCommand,
-    ControlRuntime, DisposableFixture, OriginSnapshot, VerifiedOracle,
+    ControlRuntime, DisposableFixture, OriginSnapshot,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 

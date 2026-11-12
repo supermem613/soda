@@ -4,7 +4,7 @@
 mod test_resource;
 
 use soda_ui_contract::{DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset};
-use windows::core::{w, BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::{
     NMTBGETINFOTIPW, TBBUTTON, TBN_GETINFOTIPW, TB_GETBUTTON, TB_ISBUTTONCHECKED,

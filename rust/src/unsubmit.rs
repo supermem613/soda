@@ -799,20 +799,6 @@ fn assert_worktree_matches_old_tip(
     Ok(())
 }
 
-fn assert_index_matches_old_tip(
-    repository: &GitRepository,
-    old_tip: Oid,
-) -> Result<(), UnsubmitError> {
-    let expected_tree = repository.commit_tree_id(old_tip).map_err(git_error)?;
-    let actual_tree = repository.write_tree().map_err(git_error)?;
-    if actual_tree != expected_tree {
-        return Err(UnsubmitError::Failed(
-            "index changed while recovering unsubmit transaction".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 fn assert_index_matches_old_tip_or_parent(
     repository: &GitRepository,
     old_tip: Oid,
@@ -1262,7 +1248,7 @@ fn is_workspace_artifact(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Required, RequiredErr};
+    use crate::test_support::Required;
     use git2::{Repository, Signature};
     use serde_json::json;
     use std::fs;

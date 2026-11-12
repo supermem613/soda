@@ -2,8 +2,8 @@
 pub mod behavior_parity;
 
 use behavior_parity::{
-    pinned_oracle_evidence, verify_frozen_oracle, CommandRecord, ControlCommand, ControlRuntime,
-    DisposableFixture, OriginSnapshot, VerifiedOracle,
+    verify_frozen_oracle, CommandRecord, ControlCommand, ControlRuntime, DisposableFixture,
+    OriginSnapshot, VerifiedOracle,
 };
 use git2::{Repository, Signature, Time};
 use serde_json::{json, Value};
@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug)]
 enum Operation {
     Pack,
-    Shelf,
 }
 
 fn run(
@@ -216,32 +215,11 @@ fn invoke(
                 destination.to_str().expect("UTF-8 owned output").to_owned(),
             ],
         ),
-        Operation::Shelf => public(
-            fixture,
-            runtime,
-            oracle,
-            "shelf save",
-            &["shelf", "save", cl],
-        ),
     }
 }
 
-fn artifact(
-    fixture: &DisposableFixture,
-    operation: Operation,
-    record: &CommandRecord,
-    destination: &Path,
-) -> PathBuf {
-    match operation {
-        Operation::Pack => destination.to_owned(),
-        Operation::Shelf => {
-            let data = cli_data(record);
-            fixture.cwd.join(".sd").join("shelves").join(format!(
-                "{}.dpk",
-                data[0]["id"].as_str().expect("public saved shelf ID")
-            ))
-        }
-    }
+fn artifact(destination: &Path) -> PathBuf {
+    destination.to_owned()
 }
 
 fn exact_archive(path: &Path, file: &str, original: Option<&[u8]>, changed: &[u8]) -> bool {
@@ -556,12 +534,7 @@ fn measure(
     } else {
         let safe = invoke(&fixture, runtime, oracle, operation, "safe", &safe_output);
         cli_data(&safe);
-        safe_exact = exact_archive(
-            &artifact(&fixture, operation, &safe, &safe_output),
-            "safe.txt",
-            None,
-            b"safe\n",
-        );
+        safe_exact = exact_archive(&artifact(&safe_output), "safe.txt", None, b"safe\n");
         controls.push(safe);
     }
     let before = fixture.snapshot_origin();
@@ -579,20 +552,9 @@ fn measure(
     let marker_serialized = if resolved {
         false
     } else {
-        let path = match operation {
-            Operation::Pack => artifacts_after
-                .contains_key("target.dpk")
-                .then_some(target_output.clone()),
-            Operation::Shelf => after
-                .worktree
-                .keys()
-                .find(|path| {
-                    path.starts_with(".sd/shelves/")
-                        && path.ends_with(".dpk")
-                        && !before.worktree.contains_key(*path)
-                })
-                .map(|path| fixture.cwd.join(path)),
-        };
+        let path = artifacts_after
+            .contains_key("target.dpk")
+            .then_some(target_output.clone());
         path.is_some_and(|path| {
             exact_archive(
                 &path,
@@ -606,7 +568,7 @@ fn measure(
     };
     let target_exact = if resolved && result.success {
         exact_archive(
-            &artifact(&fixture, operation, &result, &target_output),
+            &artifact(&target_output),
             "tracked.txt",
             Some(b"theirs\n"),
             b"resolved\n",
@@ -640,43 +602,12 @@ fn measure(
         "artifactsEqual": artifacts_before == artifacts_after,
         "markerSerialized": marker_serialized,
         "targetExact": target_exact,
-        "recordedCleanup": !resolved || !matches!(operation, Operation::Shelf)
-            || after.worktree["tracked.txt"].bytes() == Some(b"second\n"),
+        "recordedCleanup": !resolved,
         "cleanup": cleanup.is_ok(),
         "cleanupResult": cleanup,
     });
     println!("PENDING_EVIDENCE={evidence}");
     evidence
-}
-
-fn assert_cross_written_pending_state(writer: ControlRuntime, reader: ControlRuntime) {
-    let oracle = verify_frozen_oracle().expect("immutable cross-written oracle");
-    let mut rows = Vec::new();
-    for resolved in [false, true] {
-        rows.push(measure(writer, reader, &oracle, Operation::Pack, resolved));
-    }
-    for row in rows {
-        assert_eq!(row["cleanup"], true);
-        assert_eq!(
-            row["completed"], true,
-            "G13 cross-written refusal: {}",
-            row["crossReadErrors"]
-        );
-        assert_eq!(row["safeExact"], true);
-        assert_eq!(row["diagnostics"], true);
-        if row["resolved"] == true {
-            assert_eq!(row["targetExact"], true);
-        } else {
-            let result: Value =
-                serde_json::from_str(row["result"]["stdout"].as_str().unwrap()).unwrap();
-            assert_eq!(
-                result["error"],
-                "soda: cannot pack change default; unresolved carried conflict in tracked.txt."
-            );
-            assert_eq!(row["protected"], true);
-            assert_eq!(row["artifactsEqual"], true);
-        }
-    }
 }
 
 #[test]

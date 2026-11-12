@@ -339,13 +339,12 @@ fn remaining_consumer_gate_mismatches(frozen: &Value, native: &Value) -> Vec<Str
         "contentMatches",
     ]
     .iter()
-    .filter_map(|field| {
-        (frozen_row[*field] != native_row[*field]).then(|| {
-            format!(
-                "{field}: frozen={}, native={}",
-                frozen_row[*field], native_row[*field]
-            )
-        })
+    .filter(|field| frozen_row[**field] != native_row[**field])
+    .map(|field| {
+        format!(
+            "{field}: frozen={}, native={}",
+            frozen_row[*field], native_row[*field]
+        )
     })
     .collect()
 }

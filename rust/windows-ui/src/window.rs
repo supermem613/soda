@@ -250,6 +250,18 @@ mod shell {
             Ok(rect.bottom.max(metrics.tmHeight))
         }
     }
+    fn native_text_extent(hdc: HDC, text: &[u16]) -> Option<windows::Win32::Foundation::SIZE> {
+        let mut size = windows::Win32::Foundation::SIZE::default();
+        // SAFETY: The caller owns the HDC for this synchronous custom-draw callback,
+        // and the UTF-16 slice plus output SIZE remain valid for the call.
+        if unsafe { GetTextExtentPoint32W(hdc, text, &mut size) }.as_bool() {
+            Some(size)
+        } else {
+            eprintln!("native text measurement failed");
+            None
+        }
+    }
+
     pub(super) struct FooterPresentation {
         pub left: [String; 3],
         pub right: [String; 3],
@@ -286,14 +298,12 @@ mod shell {
                 );
                 let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(item.hwndItem) as f32 / 96.0;
                 let gap = (10.0 * scale).round() as i32;
-                let measure = |text: &str| {
-                    let mut size = windows::Win32::Foundation::SIZE::default();
-                    GetTextExtentPoint32W(
-                        item.hDC,
-                        &text.encode_utf16().collect::<Vec<_>>(),
-                        &mut size,
-                    );
-                    size.cx
+                let measure = |text: &str| match native_text_extent(
+                    item.hDC,
+                    &text.encode_utf16().collect::<Vec<_>>(),
+                ) {
+                    Some(size) => size.cx,
+                    None => 0,
                 };
                 let right_width: i32 = footer.right.iter().map(|text| measure(text)).sum::<i32>()
                     + (footer.right.len() as i32 - 1) * (gap * 2 + 1);
@@ -1018,14 +1028,7 @@ mod shell {
         // SAFETY: WM_CTLCOLOR supplies this live HDC. The returned brush is a GDI stock object.
         unsafe {
             SetTextColor(dc, palette.foreground);
-            SetBkColor(
-                dc,
-                if surface {
-                    palette.surface
-                } else {
-                    palette.surface
-                },
-            );
+            SetBkColor(dc, palette.surface);
             SetDCBrushColor(
                 dc,
                 if surface {
@@ -1075,8 +1078,12 @@ mod shell {
             let mut added_size = windows::Win32::Foundation::SIZE::default();
             let mut removed_size = windows::Win32::Foundation::SIZE::default();
             SelectObject(item.hDC, counts_font.into());
-            GetTextExtentPoint32W(item.hDC, &added, &mut added_size);
-            GetTextExtentPoint32W(item.hDC, &removed, &mut removed_size);
+            if let Some(size) = native_text_extent(item.hDC, &added) {
+                added_size = size;
+            }
+            if let Some(size) = native_text_extent(item.hDC, &removed) {
+                removed_size = size;
+            }
             let counts_left =
                 (rectangle.right - added_size.cx - removed_size.cx - inset).max(rectangle.left);
             let mut counts_rect = RECT {
@@ -1114,7 +1121,9 @@ mod shell {
             if !name_font.is_invalid() {
                 SelectObject(item.hDC, name_font.into());
             }
-            GetTextExtentPoint32W(item.hDC, &name_text, &mut name_size);
+            if let Some(size) = native_text_extent(item.hDC, &name_text) {
+                name_size = size;
+            }
             SelectObject(item.hDC, font.into());
             if !directory.is_empty() {
                 let mut directory_rect = rectangle;
@@ -1128,7 +1137,9 @@ mod shell {
                     DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS | DT_NOPREFIX,
                 );
                 let mut size = windows::Win32::Foundation::SIZE::default();
-                GetTextExtentPoint32W(item.hDC, &text, &mut size);
+                if let Some(measured) = native_text_extent(item.hDC, &text) {
+                    size = measured;
+                }
                 rectangle.left = (directory_rect.left
                     + size.cx.min(directory_rect.right - directory_rect.left)
                     + inset)
@@ -1839,9 +1850,12 @@ mod shell {
                     palette.border,
                 );
             }
-            RestoreDC(draw.hdc, saved);
+            let restored = RestoreDC(draw.hdc, saved).as_bool();
             SelectObject(draw.hdc, brush);
             SelectObject(draw.hdc, pen);
+            if !restored {
+                eprintln!("native toolbar RestoreDC failed");
+            }
             SetBkMode(draw.hdc, TRANSPARENT);
             let foreground = if disabled {
                 palette.muted

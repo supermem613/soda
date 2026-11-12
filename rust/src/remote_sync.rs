@@ -1527,7 +1527,7 @@ fn push_core(
             });
         }
         run_pre_push_guard(context, &target, None, hook_journal)?;
-        push_ref(context, &target, options.force.then_some(Oid::zero()))?;
+        push_ref(context, &target, options.force.then_some(Oid::ZERO_SHA1))?;
         stream::record_published(
             context,
             timestamp,

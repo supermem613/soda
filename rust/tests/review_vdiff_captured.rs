@@ -10,33 +10,6 @@ use uuid::Uuid;
 const RETIREMENT_ERROR: &str = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
 const OUTPUT_SENTINEL: &[u8] = b"existing static output sentinel";
 
-fn captured_diff() -> Value {
-    // Windows process arguments are limited to 32,767 UTF-16 code units. This
-    // record proves the capture body is not transported on the command line.
-    let command_line_oversized_content = "x".repeat(40_000);
-    json!({
-        "ok": true,
-        "command": "diff",
-        "data": [
-            {"kind": "meta", "head": "abc123"},
-            {
-                "kind": "file",
-                "path": "tracked.txt",
-                "cl": "default",
-                "action": "edit",
-                "diff": "@@ -1,1 +1,1 @@\n-before\n+after\n"
-            },
-            {
-                "kind": "file",
-                "path": "large.txt",
-                "cl": "default",
-                "action": "add",
-                "newContent": command_line_oversized_content
-            }
-        ]
-    })
-}
-
 #[test]
 fn default_vdiff_requires_a_workspace_before_opening_a_viewer() {
     let root = std::env::temp_dir().join(format!("soda-vdiff-default-{}", Uuid::new_v4()));

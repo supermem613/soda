@@ -175,7 +175,7 @@ fn current_stream_inventory_is_ready_before_unselected_commit_bodies() {
     fs::write(fixture.0.join("z-unavailable.txt"), "current second file\n")
         .expect("write current second file");
 
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[".".to_owned()])
+    let session = NativeReviewSession::open_live(&fixture.0, &[".".to_owned()])
         .expect("current-stream inventory must not require unrelated committed blobs");
     let snapshot = session.snapshot();
     assert_eq!(

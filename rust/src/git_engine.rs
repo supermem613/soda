@@ -1041,6 +1041,7 @@ impl GitRepository {
         Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
     }
 
+    #[cfg(test)]
     pub(crate) fn clone_repository_authenticated<P: AsRef<Path>>(
         url: &str,
         destination: P,

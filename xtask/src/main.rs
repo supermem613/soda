@@ -74,7 +74,10 @@ fn ci_commands() -> Vec<Vec<String>> {
         vec!["fmt", "--all", "--", "--check"],
         vec![
             "clippy",
+            "--no-deps",
             "--workspace",
+            "--exclude",
+            "git2",
             "--all-targets",
             "--all-features",
             "--",
@@ -123,9 +126,72 @@ fn ci(root: &Path) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::process::Command;
+    use tempfile::tempdir;
+
+    #[test]
+    fn quality_ci_rejects_warning() {
+        let fixture = tempdir().expect("temporary warning fixture");
+        fs::write(
+            fixture.path().join("Cargo.toml"),
+            "[package]\nname = \"lint-warning-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .expect("write warning fixture manifest");
+        fs::create_dir(fixture.path().join("src"))
+            .expect("create warning fixture source directory");
+        fs::write(
+            fixture.path().join("src").join("lib.rs"),
+            "fn lint_probe() { let unused_probe = 1; }\n",
+        )
+        .expect("write warning fixture source");
+
+        let cargo = std::env::var_os("CARGO").expect("Cargo supplies CARGO");
+        let warning_status = Command::new(cargo)
+            .arg("clippy")
+            .arg("--manifest-path")
+            .arg(fixture.path().join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(fixture.path().join("target"))
+            .arg("--config")
+            .arg("build.rustflags=[]")
+            .arg("--")
+            .arg("-D")
+            .arg("warnings")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("CARGO_HOME", fixture.path())
+            .status()
+            .expect("run warning fixture");
+        assert!(
+            !warning_status.success(),
+            "warning fixture must fail under -D warnings"
+        );
+    }
+
     #[test]
     fn ci_covers_workspace_and_native_semantic_baseline() {
         let commands = super::ci_commands();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let cargo_config = fs::read_to_string(root.join(".cargo").join("config.toml"))
+            .expect("repository Cargo config");
+        assert!(
+            !cargo_config
+                .lines()
+                .any(|line| line.trim_start().starts_with("rustflags")),
+            "repository rustflags must not cap Clippy warnings"
+        );
+        let clippy = commands
+            .iter()
+            .find(|command| command.first().is_some_and(|arg| arg == "clippy"))
+            .expect("CI owns a Clippy command");
+        assert!(clippy.contains(&"--no-deps".to_owned()));
+        assert!(clippy.contains(&"--exclude".to_owned()));
+        assert!(clippy.contains(&"git2".to_owned()));
+        assert!(clippy.contains(&"-D".to_owned()));
+        assert!(clippy.contains(&"warnings".to_owned()));
         let cpus = std::thread::available_parallelism()
             .expect("available CPU count")
             .get();

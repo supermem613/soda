@@ -12,18 +12,6 @@ pub mod fixtures {
     use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
     const TEXT: &str = "hello \u{e9}\n";
-    const FORMS: &[&str] = &[
-        "plain",
-        "crlf",
-        "utf16le",
-        "utf16be",
-        "utf16bom",
-        "oneshot",
-        "process",
-        "required_failure",
-        "encoding_failure",
-    ];
-
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
@@ -325,55 +313,6 @@ pub mod fixtures {
             }),
         };
         println!("SDK_CHECKOUT_CHILD={receipt}");
-    }
-
-    fn run_native(fixture: &DisposableFixture, operation: &str) -> Value {
-        let binding = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(fixture.cwd.join(".git").join("sdk-checkout-dispatch.json"))
-            .expect("CHILD create owned dispatch binding");
-        serde_json::to_writer(
-            binding,
-            &json!({
-                "parentPid":std::process::id(),
-                "cwd":fs::canonicalize(&fixture.cwd).unwrap().to_string_lossy(),
-                "operation":operation,
-                "executable":fs::canonicalize(std::env::current_exe().unwrap()).unwrap().to_string_lossy(),
-            }),
-        )
-        .expect("CHILD write owned dispatch binding");
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "fixtures::sdk_checkout_child_dispatch_is_owned",
-                "--nocapture",
-            ])
-            .env("SODA_SDK_CHECKOUT_CHILD_OPERATION", operation)
-            .current_dir(&fixture.cwd)
-            .env("HOME", &fixture.home)
-            .env("USERPROFILE", &fixture.home)
-            .env("LOCALAPPDATA", &fixture.home)
-            .env("GIT_CONFIG_GLOBAL", fixture.home.join("empty.gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", fixture.home.join("empty.gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("CHILD launch");
-        assert!(
-            output.status.success(),
-            "CHILD harness failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8(output.stdout).expect("CHILD UTF8");
-        let line = stdout
-            .lines()
-            .find_map(|line| line.strip_prefix("SDK_CHECKOUT_CHILD="))
-            .expect("CHILD complete receipt");
-        let mut receipt: Value = serde_json::from_str(line).unwrap();
-        receipt["stderr"] = String::from_utf8(output.stderr)
-            .expect("CHILD stderr UTF8")
-            .into();
-        receipt
     }
 
     #[test]

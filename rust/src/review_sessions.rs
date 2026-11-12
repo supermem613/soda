@@ -462,7 +462,7 @@ fn canonical_session_lock_id(session_id: &str) -> String {
     {
         session_id
             .to_ascii_lowercase()
-            .trim_end_matches(|character| character == '.' || character == ' ')
+            .trim_end_matches(['.', ' '])
             .to_owned()
     }
     #[cfg(not(windows))]
@@ -502,6 +502,7 @@ pub fn acquire_review_writer_guard(
     let path = lock_dir.join(format!("{key}.lock"));
     let file = fs::OpenOptions::new()
         .create(true)
+        .truncate(true)
         .read(true)
         .write(true)
         .open(&path)
@@ -641,7 +642,7 @@ fn update_review_session_runtime_inner(
     input: UpdateReviewSessionRuntimeInput,
     session_id: &str,
 ) -> Result<()> {
-    let dir = require_session_dir(&input.workspace_dir, &session_id)?;
+    let dir = require_session_dir(&input.workspace_dir, session_id)?;
     let mut manifest = read_manifest(&manifest_path(&dir))?;
     let runtime = ReviewSessionRuntime {
         schema_version: REVIEW_SESSION_SCHEMA_VERSION,
@@ -702,7 +703,7 @@ fn write_review_session_structure_inner(
     session_id: &str,
     structure: &ReviewSessionStructure,
 ) -> Result<()> {
-    let dir = require_session_dir(workspace_dir, &session_id)?;
+    let dir = require_session_dir(workspace_dir, session_id)?;
     let path = structure_path(&dir);
     validate_structure(structure, &path)?;
     sidecar::write_json_atomic(&path, structure).map_err(|error| {

@@ -546,7 +546,11 @@ fn force_push_lease_refuses_remote_movement_and_concurrent_branch_creation() -> 
         repository.remote_set_url("origin", bare_path.to_str().ok_or("push remote")?)?;
         commit(&repository, "HEAD", b"local work", &[fixture.main])?;
         let moved = commit(&bare, "refs/heads/main", b"remote moved", &[fixture.main])?;
-        let expected = if existing { fixture.main } else { Oid::zero() };
+        let expected = if existing {
+            fixture.main
+        } else {
+            Oid::ZERO_SHA1
+        };
         let engine = soda_rs::git_engine::GitRepository::discover(&client)?;
         let error = engine
             .push_remote_with_lease(

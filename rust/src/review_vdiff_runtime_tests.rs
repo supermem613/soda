@@ -244,7 +244,7 @@ mod tests {
             .required("worktree name");
         let store = WorkspaceStore::new(WorkspacePaths::new(fixture.0.join(".sd")), worktree);
         for (path, revision) in [
-            ("unselected.txt", git2::Oid::zero()),
+            ("unselected.txt", git2::Oid::ZERO_SHA1),
             ("new-file.txt", have_rev),
         ] {
             store

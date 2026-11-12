@@ -174,16 +174,16 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
 }
 
 #[cfg(windows)]
+type NativeSourceRuntime = (
+    mpsc::Sender<SourceLiveCommand>,
+    std::thread::JoinHandle<Result<(), String>>,
+);
+
+#[cfg(windows)]
 fn spawn_native_source_runtime(
     mut session: NativeReviewSession,
     pending: Arc<Mutex<VecDeque<SourceViewerAdopt>>>,
-) -> Result<
-    (
-        mpsc::Sender<SourceLiveCommand>,
-        std::thread::JoinHandle<Result<(), String>>,
-    ),
-    String,
-> {
+) -> Result<NativeSourceRuntime, String> {
     let (sender, receiver) = mpsc::channel::<SourceLiveCommand>();
     let control_sender = sender.clone();
     let control = crate::review_native_control::NativeReviewControl::start(move |request| {
