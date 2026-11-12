@@ -365,6 +365,11 @@ fn spawn_native_source_runtime(
                         }
                     }
                 }
+                if let Ok(Some(_)) = session.apply_pending_navigation() {
+                    if let Ok(adopt) = native_source_adopt(&mut session) {
+                        pending.lock().expect("native adopt queue").push_back(adopt);
+                    }
+                }
             }
             // Release queued replies before the control ingress joins.
             drop(receiver);

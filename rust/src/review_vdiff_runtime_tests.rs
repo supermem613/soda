@@ -295,6 +295,75 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_durable_navigation_reaches_the_native_actor_tick() -> Result<(), String> {
+        let fixture = live_repo();
+        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
+            .required("open live navigation session");
+        native_source_adopt(&mut session).required("load initial native navigation state");
+        let session_id = session
+            .snapshot()
+            .session_id
+            .clone()
+            .expect("live navigation session id");
+        let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (commands, worker) =
+            spawn_native_source_runtime(session, pending.clone()).required("start native actor");
+
+        let args = vec![
+            "navigate".to_owned(),
+            session_id,
+            "-f".to_owned(),
+            "tracked.txt".to_owned(),
+            "-l".to_owned(),
+            "2".to_owned(),
+        ];
+        let accepted = match crate::review_command::run(&args, &fixture.0) {
+            Ok(accepted) => accepted,
+            Err(error) => return Err(format!("ordinary navigation request failed: {error:?}")),
+        };
+        assert_eq!(accepted["status"], "accepted");
+        let command_id = accepted["commandId"]
+            .as_str()
+            .expect("ordinary navigation command id")
+            .to_owned();
+
+        let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
+        let adopt = loop {
+            if let Some(adopt) = pending
+                .lock()
+                .required("native navigation adopt queue")
+                .pop_front()
+            {
+                if adopt.adopt.navigation_command_id.as_deref() == Some(command_id.as_str()) {
+                    break adopt;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "ordinary durable navigation must reach the native actor tick"
+            );
+            thread::yield_now();
+        };
+        assert_eq!(
+            adopt.adopt.navigation_command_id.as_deref(),
+            Some(command_id.as_str())
+        );
+        assert_eq!(adopt.adopt.destination_line, Some(2));
+        assert_eq!(
+            adopt.adopt.files[adopt.adopt.selected].path.as_str(),
+            "tracked.txt"
+        );
+
+        commands
+            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .required("stop native actor");
+        worker
+            .join()
+            .map_err(|_| "native actor thread panicked".to_owned())??;
+        Ok(())
+    }
+
+    #[test]
     fn explicit_refresh_reloads_the_whole_changelist_and_preserves_selection() {
         let fixture = live_repo();
         let repository = Repository::open(&fixture.0).required("open fixture repository");
