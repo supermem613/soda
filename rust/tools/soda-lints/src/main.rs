@@ -36,12 +36,92 @@ struct LintVisitor {
     process_api_aliases: HashSet<String>,
     environment_module_aliases: HashSet<String>,
     environment_function_aliases: HashSet<String>,
+    alias_scope_stack: Vec<AliasScopeSnapshot>,
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
     allow_platform_environment: bool,
     external_environment_keys: &'static [&'static str],
     in_input_type: bool,
     in_borrowed_type: bool,
+}
+
+#[derive(Debug)]
+struct AliasScopeSnapshot {
+    serde_json_value_aliases: HashSet<String>,
+    process_api_aliases: HashSet<String>,
+    environment_module_aliases: HashSet<String>,
+    environment_function_aliases: HashSet<String>,
+}
+
+impl LintVisitor {
+    fn push_alias_scope(&mut self) {
+        self.alias_scope_stack.push(AliasScopeSnapshot {
+            serde_json_value_aliases: self.serde_json_value_aliases.clone(),
+            process_api_aliases: self.process_api_aliases.clone(),
+            environment_module_aliases: self.environment_module_aliases.clone(),
+            environment_function_aliases: self.environment_function_aliases.clone(),
+        });
+    }
+
+    fn pop_alias_scope(&mut self) {
+        let snapshot = self
+            .alias_scope_stack
+            .pop()
+            .expect("alias scope stack must contain the active scope");
+        self.serde_json_value_aliases = snapshot.serde_json_value_aliases;
+        self.process_api_aliases = snapshot.process_api_aliases;
+        self.environment_module_aliases = snapshot.environment_module_aliases;
+        self.environment_function_aliases = snapshot.environment_function_aliases;
+    }
+
+    fn enter_module_scope(&mut self, items: &[syn::Item]) {
+        self.push_alias_scope();
+        self.serde_json_value_aliases.clear();
+        self.process_api_aliases.clear();
+        self.environment_module_aliases.clear();
+        self.environment_function_aliases.clear();
+        for item in items {
+            if let syn::Item::Use(node) = item {
+                self.collect_aliases_from_use(node);
+            }
+        }
+    }
+
+    fn enter_block_scope(&mut self, block: &syn::Block) {
+        self.push_alias_scope();
+        for statement in &block.stmts {
+            if let syn::Stmt::Item(syn::Item::Use(node)) = statement {
+                let mut bound_names = HashSet::new();
+                collect_use_bound_names(&node.tree, &mut Vec::new(), &mut bound_names);
+                for name in bound_names {
+                    self.serde_json_value_aliases.remove(&name);
+                    self.process_api_aliases.remove(&name);
+                    self.environment_module_aliases.remove(&name);
+                    self.environment_function_aliases.remove(&name);
+                }
+                self.collect_aliases_from_use(node);
+            }
+        }
+    }
+
+    fn collect_aliases_from_use(&mut self, node: &syn::ItemUse) {
+        collect_serde_json_value_aliases(
+            &node.tree,
+            &mut Vec::new(),
+            &mut self.serde_json_value_aliases,
+        );
+        collect_process_api_aliases(&node.tree, &mut Vec::new(), &mut self.process_api_aliases);
+        collect_environment_module_aliases(
+            &node.tree,
+            &mut Vec::new(),
+            &mut self.environment_module_aliases,
+        );
+        collect_environment_function_aliases(
+            &node.tree,
+            &mut Vec::new(),
+            &mut self.environment_function_aliases,
+        );
+    }
 }
 
 fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span) -> Diagnostic {
@@ -55,6 +135,34 @@ fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span
 }
 
 impl<'ast> Visit<'ast> for LintVisitor {
+    fn visit_file(&mut self, node: &'ast syn::File) {
+        self.enter_module_scope(&node.items);
+        visit::visit_file(self, node);
+        self.pop_alias_scope();
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if let Some((_, items)) = &node.content {
+            self.enter_module_scope(items);
+            visit::visit_item_mod(self, node);
+            self.pop_alias_scope();
+        } else {
+            self.push_alias_scope();
+            self.serde_json_value_aliases.clear();
+            self.process_api_aliases.clear();
+            self.environment_module_aliases.clear();
+            self.environment_function_aliases.clear();
+            visit::visit_item_mod(self, node);
+            self.pop_alias_scope();
+        }
+    }
+
+    fn visit_block(&mut self, node: &'ast syn::Block) {
+        self.enter_block_scope(node);
+        visit::visit_block(self, node);
+        self.pop_alias_scope();
+    }
+
     fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
         self.diagnostics.push(diagnostic(
             "no-unsafe-code",
@@ -74,22 +182,6 @@ impl<'ast> Visit<'ast> for LintVisitor {
                 node.span(),
             ));
         }
-        collect_serde_json_value_aliases(
-            &node.tree,
-            &mut Vec::new(),
-            &mut self.serde_json_value_aliases,
-        );
-        collect_process_api_aliases(&node.tree, &mut Vec::new(), &mut self.process_api_aliases);
-        collect_environment_module_aliases(
-            &node.tree,
-            &mut Vec::new(),
-            &mut self.environment_module_aliases,
-        );
-        collect_environment_function_aliases(
-            &node.tree,
-            &mut Vec::new(),
-            &mut self.environment_function_aliases,
-        );
         visit::visit_item_use(self, node);
     }
 
@@ -281,6 +373,38 @@ fn use_tree_contains_name(tree: &syn::UseTree, name: &str) -> bool {
             .iter()
             .any(|item| use_tree_contains_name(item, name)),
         syn::UseTree::Glob(_) => false,
+    }
+}
+
+fn collect_use_bound_names(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    names: &mut HashSet<String>,
+) {
+    match tree {
+        syn::UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            collect_use_bound_names(&path.tree, prefix, names);
+            prefix.pop();
+        }
+        syn::UseTree::Name(name) => {
+            if name.ident == "self" {
+                if let Some(imported_module) = prefix.last() {
+                    names.insert(imported_module.clone());
+                }
+            } else {
+                names.insert(name.ident.to_string());
+            }
+        }
+        syn::UseTree::Rename(rename) => {
+            names.insert(rename.rename.to_string());
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_use_bound_names(item, prefix, names);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
     }
 }
 
@@ -1278,6 +1402,99 @@ mod tests {
         )
         .expect("borrowed value source parses");
         assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn aliased_dynamic_value_import_after_function_is_rejected() {
+        let diagnostics = lint_source(
+            r#"
+            fn canonicalize(value: Payload) {
+                let _ = value;
+            }
+            use serde_json::Value as Payload;
+            "#,
+        )
+        .expect("source with trailing alias parses");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == "no-unvalidated-payload"),
+            "lexical module imports must apply before source traversal"
+        );
+    }
+
+    #[test]
+    fn aliased_dynamic_value_import_does_not_leak_across_modules() {
+        let diagnostics = lint_source(
+            r#"
+            mod inner {
+                use serde_json::Value as Payload;
+                fn canonicalize(value: Payload) {
+                    let _ = value;
+                }
+            }
+            fn canonicalize(value: Payload) {
+                let _ = value;
+            }
+            "#,
+        )
+        .expect("scoped alias source parses");
+        assert!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.rule == "no-unvalidated-payload")
+                .count()
+                == 1,
+            "only the inner module's owned alias should be recognized"
+        );
+    }
+
+    #[test]
+    fn block_local_import_shadows_inherited_dynamic_value_alias() {
+        let diagnostics = lint_source(
+            r#"
+            use serde_json::Value as Payload;
+            fn canonicalize() {
+                use std::string::String as Payload;
+                fn inner(value: Payload) {
+                    let _ = value;
+                }
+                let _ = inner;
+            }
+            "#,
+        )
+        .expect("shadowed alias source parses");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == "no-unvalidated-payload"),
+            "a block-local unrelated import must shadow the inherited Payload alias"
+        );
+    }
+
+    #[test]
+    fn block_local_self_import_shadows_inherited_alias() {
+        let diagnostics = lint_source(
+            r#"
+            use std::env as config;
+            mod other {
+                pub mod config {
+                    pub fn var(_: &str) {}
+                }
+            }
+            fn canonicalize() {
+                use self::other::config::{self};
+                config::var("X");
+            }
+            "#,
+        )
+        .expect("self import source parses");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == "no-environment-config"),
+            "a block-local self import must shadow the inherited environment alias"
+        );
     }
 
     #[test]
