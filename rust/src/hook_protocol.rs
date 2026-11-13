@@ -4,12 +4,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Sender};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub const HOOK_PROTOCOL_VERSION: u8 = 1;
@@ -213,19 +210,6 @@ impl HookResultV1 {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum CaptureStream {
-    Stdout,
-    Stderr,
-}
-
-#[derive(Debug)]
-enum CaptureMessage {
-    Chunk(CaptureStream, Vec<u8>),
-    Closed,
-    Error(String),
-}
-
 pub fn execute_hook(request: &HookRequestV1) -> HookResultV1 {
     match request.executor {
         HookExecutorKind::ApprovedHost => execute_approved_host(request),
@@ -317,7 +301,6 @@ pub(crate) fn format_hook_failure(result: &HookResultV1) -> String {
 }
 
 fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
-    let started = Instant::now();
     let plan = &request.plan;
     if plan.protocol_version != HOOK_PROTOCOL_VERSION
         || request.protocol_version != HOOK_PROTOCOL_VERSION
@@ -355,112 +338,32 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
         Err(error) => return HookResultV1::failed_to_start(request, error),
     };
 
-    command
-        .current_dir(&plan.cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .envs(plan.env.iter());
+    command.current_dir(&plan.cwd).envs(plan.env.iter());
 
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return HookResultV1::failed_to_start(request, error.to_string()),
+    let timeout = plan
+        .timeout
+        .unwrap_or(crate::owned_process::DEFAULT_TIMEOUT);
+    let input = (!plan.stdin.is_empty()).then(|| plan.stdin.clone());
+    let output = crate::owned_process::run_prepared(command, input, timeout);
+    let captured_stdout = output.stdout;
+    let captured_stderr = output.stderr;
+    let duration_ms = output.duration_ms;
+    let capture_limit_hit = output.capture_limit_hit
+        || captured_stdout.len().saturating_add(captured_stderr.len()) > plan.capture_limit;
+    let exit_code = if capture_limit_hit {
+        1
+    } else if output.timed_out {
+        124
+    } else if output.status == -1 {
+        1
+    } else {
+        output.status
     };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(error) = stdin.write_all(&plan.stdin) {
-            let _ = child.kill();
-            return HookResultV1::failed_to_start(request, error.to_string());
-        }
+    let mut output_preview = combine_output(&captured_stdout, &captured_stderr);
+    if capture_limit_hit {
+        output_preview = truncate_preview(output_preview, plan.capture_limit);
     }
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (sender, receiver) = mpsc::channel();
-    let mut reader_count = 0;
-    if let Some(stdout) = stdout {
-        spawn_reader(stdout, CaptureStream::Stdout, sender.clone());
-        reader_count += 1;
-    }
-    if let Some(stderr) = stderr {
-        spawn_reader(stderr, CaptureStream::Stderr, sender);
-        reader_count += 1;
-    }
-
-    let mut captured_stdout = Vec::new();
-    let mut captured_stderr = Vec::new();
-    let mut capture_error = None;
-    let mut capture_limit_hit = false;
-    let mut timed_out = false;
-    let mut closed_readers = 0;
-    let mut kill_sent = false;
-
-    while closed_readers < reader_count {
-        let message = if let Some(timeout) = plan.timeout {
-            let remaining = timeout.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                timed_out = true;
-                kill_child(&mut child, &mut kill_sent);
-                receiver.recv().ok()
-            } else {
-                match receiver.recv_timeout(remaining) {
-                    Ok(message) => Some(message),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        timed_out = true;
-                        kill_child(&mut child, &mut kill_sent);
-                        receiver.recv().ok()
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                }
-            }
-        } else {
-            receiver.recv().ok()
-        };
-
-        let Some(message) = message else {
-            break;
-        };
-        match message {
-            CaptureMessage::Chunk(stream, bytes) => {
-                if capture_limit_hit {
-                    continue;
-                }
-                let output = match stream {
-                    CaptureStream::Stdout => &mut captured_stdout,
-                    CaptureStream::Stderr => &mut captured_stderr,
-                };
-                let remaining = plan.capture_limit.saturating_sub(output.len());
-                if bytes.len() > remaining {
-                    output.extend_from_slice(&bytes[..remaining]);
-                    capture_limit_hit = true;
-                    kill_child(&mut child, &mut kill_sent);
-                } else {
-                    output.extend_from_slice(&bytes);
-                }
-            }
-            CaptureMessage::Closed => {
-                closed_readers += 1;
-            }
-            CaptureMessage::Error(error) => {
-                capture_error = Some(error);
-                kill_child(&mut child, &mut kill_sent);
-            }
-        }
-    }
-
-    let status = child.wait();
-    let duration_ms = started.elapsed().as_millis() as u64;
-    let output_preview = combine_output(&captured_stdout, &captured_stderr);
-    let exit_code = match status {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(_) => 1,
-    };
-    let (outcome, error) = if timed_out {
-        (
-            HookOutcome::Timeout,
-            Some("hook execution timed out".to_owned()),
-        )
-    } else if capture_limit_hit {
+    let (outcome, error) = if capture_limit_hit {
         (
             HookOutcome::CaptureLimit,
             Some(format!(
@@ -468,8 +371,20 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
                 plan.capture_limit
             )),
         )
-    } else if let Some(error) = capture_error {
-        (HookOutcome::Failed, Some(error))
+    } else if output.timed_out {
+        (
+            HookOutcome::Timeout,
+            Some("hook execution timed out".to_owned()),
+        )
+    } else if output.status == -1 {
+        (
+            HookOutcome::SpawnError,
+            Some(if captured_stderr.is_empty() {
+                "hook process could not start".to_owned()
+            } else {
+                String::from_utf8_lossy(&captured_stderr).trim().to_owned()
+            }),
+        )
     } else if exit_code == 0 {
         (HookOutcome::Success, None)
     } else {
@@ -786,42 +701,6 @@ fn add_shell_candidates(candidates: &mut Vec<PathBuf>, start: &Path) {
     }
 }
 
-fn spawn_reader<R>(mut reader: R, stream: CaptureStream, sender: Sender<CaptureMessage>)
-where
-    R: Read + Send + 'static,
-{
-    thread::spawn(move || {
-        let mut buffer = [0_u8; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => {
-                    let _ = sender.send(CaptureMessage::Closed);
-                    return;
-                }
-                Ok(count) => {
-                    if sender
-                        .send(CaptureMessage::Chunk(stream, buffer[..count].to_vec()))
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                Err(error) => {
-                    let _ = sender.send(CaptureMessage::Error(error.to_string()));
-                    return;
-                }
-            }
-        }
-    });
-}
-
-fn kill_child(child: &mut std::process::Child, kill_sent: &mut bool) {
-    if !*kill_sent {
-        let _ = child.kill();
-        *kill_sent = true;
-    }
-}
-
 fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
     let stdout = String::from_utf8_lossy(stdout);
     let stderr = String::from_utf8_lossy(stderr);
@@ -830,6 +709,18 @@ fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn truncate_preview(preview: String, capture_limit: usize) -> String {
+    let mut end = 0;
+    for (index, character) in preview.char_indices() {
+        let next = index + character.len_utf8();
+        if next > capture_limit {
+            break;
+        }
+        end = next;
+    }
+    preview[..end].to_owned()
 }
 
 fn digest_hook(path: &Path) -> Result<String, String> {
@@ -850,7 +741,9 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn temp_root(label: &str) -> PathBuf {
         let unique = SystemTime::now()
@@ -1028,6 +921,110 @@ mod tests {
         assert_eq!(config.skipped.as_deref(), Some("config"));
 
         fs::remove_dir_all(root).expect("remove lifecycle skip test directory");
+    }
+
+    #[test]
+    fn configured_timeout_wakes_before_descendant_keeps_stdout_open() {
+        let root = temp_root("pipe-descendant-timeout");
+        let _hook = write_hook(
+            &root,
+            "#!/bin/sh\nnode -e \\\"process.stdout.write('ready'); setTimeout(() => {}, 5000)\\\" &\nexit 0\n",
+        );
+        let hook = write_hook(
+            &root,
+            "#!/bin/sh\nnode -e 'process.stdout.write(\"ready\"); setTimeout(() => {}, 5000)' \n",
+        );
+        let plan = HookPlanV1::new(HookPhase::Lifecycle, "post-merge", hook, &root)
+            .with_timeout(Duration::from_millis(100));
+        let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+        let (sender, receiver) = mpsc::channel();
+
+        thread::spawn(move || {
+            sender
+                .send(execute_hook(&request))
+                .expect("send hook timeout result");
+        });
+
+        let result = receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("hook timeout must close before descendant-held stdout");
+        assert_eq!(
+            result.outcome,
+            HookOutcome::Timeout,
+            "pipe timeout result: {result:?}"
+        );
+        assert_eq!(result.exit_code, 124);
+
+        fs::remove_dir_all(root).expect("remove pipe descendant timeout test directory");
+    }
+
+    #[test]
+    fn timeout_kills_hook_descendants() {
+        let root = temp_root("descendant-timeout");
+        let marker = root.join("descendant-survived");
+        let script = format!(
+            "#!/bin/sh\nnode -e \\\"setTimeout(() => require('fs').writeFileSync('{}', 'survived'), 500)\\\" &\nwait\n",
+            marker.to_string_lossy().replace('\\', "/")
+        );
+        let _hook = write_hook(&root, &script);
+        let script = format!(
+            "#!/bin/sh\nnode -e 'setTimeout(() => require(\"fs\").writeFileSync(\"{}\", \"survived\"), 500)' &\nwait\n",
+            marker.to_string_lossy().replace('\\', "/")
+        );
+        let hook = write_hook(&root, &script);
+        let plan = HookPlanV1::new(HookPhase::Lifecycle, "post-merge", hook, &root)
+            .with_timeout(Duration::from_millis(100));
+        let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+
+        let result = execute_hook(&request);
+
+        assert_eq!(
+            result.outcome,
+            HookOutcome::Timeout,
+            "descendant timeout result: {result:?}"
+        );
+        assert_eq!(result.exit_code, 124);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if marker.exists() {
+                fs::remove_dir_all(root).expect("remove descendant timeout test directory");
+                panic!("timeout left a hook descendant alive");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_dir_all(root).expect("remove descendant timeout test directory");
+    }
+
+    #[test]
+    fn capture_limit_precedes_timeout_for_small_overflow() {
+        let root = temp_root("capture-before-timeout");
+        let hook = write_hook(
+            &root,
+            "#!/bin/sh\nprintf '0123456789abcdef0123456789abcdef'\nsleep 5\n",
+        );
+        let plan = HookPlanV1::new(HookPhase::Lifecycle, "post-merge", hook, &root)
+            .with_capture_limit(8)
+            .with_timeout(Duration::from_millis(100));
+        let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+
+        let result = execute_hook(&request);
+
+        assert_eq!(result.outcome, HookOutcome::CaptureLimit);
+        fs::remove_dir_all(root).expect("remove capture-before-timeout fixture");
+    }
+
+    #[test]
+    fn literal_overflow_text_does_not_fake_capture_limit() {
+        let root = temp_root("literal-overflow-text");
+        let hook = write_hook(&root, "#!/bin/sh\nprintf 'owned process output exceeded'\n");
+        let plan = HookPlanV1::new(HookPhase::Lifecycle, "post-merge", hook, &root)
+            .with_capture_limit(256);
+        let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+
+        let result = execute_hook(&request);
+
+        assert_eq!(result.outcome, HookOutcome::Success);
+        fs::remove_dir_all(root).expect("remove literal overflow text fixture");
     }
 
     #[test]

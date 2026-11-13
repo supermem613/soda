@@ -20,6 +20,7 @@ pub(crate) struct ProcessOutput {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     pub(crate) timed_out: bool,
+    pub(crate) capture_limit_hit: bool,
     pub(crate) duration_ms: u64,
 }
 
@@ -31,6 +32,7 @@ impl fmt::Debug for ProcessOutput {
             .field("stdout", &self.stdout)
             .field("stderr", &self.stderr)
             .field("timed_out", &self.timed_out)
+            .field("capture_limit_hit", &self.capture_limit_hit)
             .field("duration_ms", &self.duration_ms)
             .finish()
     }
@@ -289,6 +291,7 @@ fn run_prepared_input(
             stdout: Vec::new(),
             stderr: b"owned prepared command requires an explicit working directory".to_vec(),
             timed_out: false,
+            capture_limit_hit: false,
             duration_ms: 0,
         };
     }
@@ -316,6 +319,7 @@ fn run_command(
             stdout: Vec::new(),
             stderr: b"owned subprocesses are unsupported on this platform".to_vec(),
             timed_out: false,
+            capture_limit_hit: false,
             duration_ms: 0,
         }
     }
@@ -461,6 +465,7 @@ mod unix_process {
                     stdout: Vec::new(),
                     stderr: error.to_string().into_bytes(),
                     timed_out: false,
+                    capture_limit_hit: false,
                     duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 };
             }
@@ -474,6 +479,7 @@ mod unix_process {
                 stdout: Vec::new(),
                 stderr: b"owned process stdout pipe was not created".to_vec(),
                 timed_out: false,
+                capture_limit_hit: false,
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
         };
@@ -485,6 +491,7 @@ mod unix_process {
                 stdout: Vec::new(),
                 stderr: b"owned process stderr pipe was not created".to_vec(),
                 timed_out: false,
+                capture_limit_hit: false,
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
         };
@@ -573,6 +580,7 @@ mod unix_process {
         let mut first_error = stdin_spawn_error
             .or(reader_spawn_error)
             .or(root_spawn_error);
+        let mut capture_limit_hit = false;
         if first_error.is_some() {
             stop_group(pid, &mut child, &mut first_error);
         }
@@ -671,6 +679,7 @@ mod unix_process {
                     }
                 }
                 Ok(Event::Overflow) => {
+                    capture_limit_hit = true;
                     if first_error.is_none() {
                         first_error = Some(format!(
                             "owned process output exceeded the {MAX_OUTPUT_BYTES}-byte limit"
@@ -741,6 +750,7 @@ mod unix_process {
                 stdout,
                 stderr,
                 timed_out,
+                capture_limit_hit,
                 duration_ms,
             }
         } else {
@@ -876,6 +886,7 @@ mod windows_process {
                     stdout: Vec::new(),
                     stderr: format!("could not create owned Windows Job: {error}").into_bytes(),
                     timed_out: false,
+                    capture_limit_hit: false,
                     duration_ms: 0,
                 };
             }
@@ -886,6 +897,7 @@ mod windows_process {
                 stdout: Vec::new(),
                 stderr: format!("could not configure owned Windows Job: {error}").into_bytes(),
                 timed_out: false,
+                capture_limit_hit: false,
                 duration_ms: 0,
             };
         }
@@ -917,6 +929,7 @@ mod windows_process {
                             stdout: Vec::new(),
                             stderr: error.into_bytes(),
                             timed_out: false,
+                            capture_limit_hit: false,
                             duration_ms: 0,
                         };
                     }
@@ -949,6 +962,7 @@ mod windows_process {
                     stdout: Vec::new(),
                     stderr: error.to_string().into_bytes(),
                     timed_out: false,
+                    capture_limit_hit: false,
                     duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 };
             }
@@ -965,6 +979,7 @@ mod windows_process {
                         )
                         .into_bytes(),
                         timed_out: false,
+                        capture_limit_hit: false,
                         duration_ms: u64::try_from(started.elapsed().as_millis())
                             .unwrap_or(u64::MAX),
                     };
@@ -975,6 +990,7 @@ mod windows_process {
                     stdout: Vec::new(),
                     stderr: format!("could not retain owned process handle: {error}").into_bytes(),
                     timed_out: false,
+                    capture_limit_hit: false,
                     duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 };
             }
@@ -993,6 +1009,7 @@ mod windows_process {
                 )
                 .into_bytes(),
                 timed_out: false,
+                capture_limit_hit: false,
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
         };
@@ -1010,6 +1027,7 @@ mod windows_process {
                 )
                 .into_bytes(),
                 timed_out: false,
+                capture_limit_hit: false,
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
         };
@@ -1108,6 +1126,7 @@ mod windows_process {
                 )
                 .into_bytes(),
                 timed_out: false,
+                capture_limit_hit: false,
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
         }
@@ -1132,6 +1151,7 @@ mod windows_process {
         let mut timed_out = false;
         let mut stdin_done = !has_input;
         let mut first_error = root_spawn_error;
+        let mut capture_limit_hit = false;
         if first_error.is_some() {
             if let Some(error) = termination_error(&job) {
                 first_error = Some(format!(
@@ -1223,6 +1243,7 @@ mod windows_process {
                     }
                 }
                 Ok(Event::Overflow) => {
+                    capture_limit_hit = true;
                     if first_error.is_none() {
                         first_error = Some(format!(
                             "owned process output exceeded the {MAX_OUTPUT_BYTES}-byte limit"
@@ -1306,6 +1327,7 @@ mod windows_process {
             stdout: std::mem::take(&mut stdout),
             stderr,
             timed_out,
+            capture_limit_hit,
             duration_ms,
         }
     }
