@@ -5637,7 +5637,7 @@ impl GitRepository {
 
     pub fn worktree_remove_force<P: AsRef<Path>>(&self, path: P) -> Result<(), GitRepositoryError> {
         let path = path.as_ref();
-        let canonical_path = match path.canonicalize() {
+        let input_canonical = match path.canonicalize() {
             Ok(path) => Some(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
@@ -5647,7 +5647,7 @@ impl GitRepository {
                         "could not resolve worktree path {}: {error}",
                         path.display()
                     ),
-                }));
+                }))
             }
         };
         let worktrees = self
@@ -5668,22 +5668,7 @@ impl GitRepository {
                 ._repository
                 .find_worktree(name)
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let canonical_worktree_path = match worktree.path().canonicalize() {
-                Ok(path) => Some(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    return Err(GitRepositoryError::Reference(GitErrorDetails {
-                        code: format!("Io({:?})", error.kind()),
-                        message: format!(
-                            "could not resolve linked worktree path {}: {error}",
-                            worktree.path().display()
-                        ),
-                    }));
-                }
-            };
-            if worktree.path() != path
-                && canonical_path.as_deref() != canonical_worktree_path.as_deref()
-            {
+            if !proven_worktree_path_matches(path, worktree.path(), input_canonical.as_deref())? {
                 continue;
             }
 
@@ -6746,6 +6731,55 @@ fn missing_reference_error(name: &str) -> GitRepositoryError {
         code: "NotFound".to_owned(),
         message: format!("reference not found: {name}"),
     })
+}
+
+fn proven_worktree_path_matches(
+    input: &Path,
+    registered: &Path,
+    input_canonical: Option<&Path>,
+) -> Result<bool, GitRepositoryError> {
+    match registered.canonicalize() {
+        Ok(registered) => Ok(input_canonical.is_some_and(|input| input == registered.as_path())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if input_canonical.is_some() {
+                return Ok(false);
+            }
+            lexical_worktree_path_matches(input, registered)
+        }
+        Err(error) => worktree_path_resolution_error(input, registered, error),
+    }
+}
+
+fn lexical_worktree_path_matches(
+    input: &Path,
+    registered: &Path,
+) -> Result<bool, GitRepositoryError> {
+    match (std::path::absolute(input), std::path::absolute(registered)) {
+        (Ok(input), Ok(registered)) => Ok(input == registered),
+        (Err(error), _) | (_, Err(error)) => Err(GitRepositoryError::Reference(GitErrorDetails {
+            code: format!("Io({:?})", error.kind()),
+            message: format!(
+                "could not resolve lexical worktree paths {} and {}: {error}",
+                input.display(),
+                registered.display()
+            ),
+        })),
+    }
+}
+
+fn worktree_path_resolution_error(
+    input: &Path,
+    registered: &Path,
+    error: std::io::Error,
+) -> Result<bool, GitRepositoryError> {
+    Err(GitRepositoryError::Reference(GitErrorDetails {
+        code: format!("Io({:?})", error.kind()),
+        message: format!(
+            "could not resolve worktree paths {} and {}: {error}",
+            input.display(),
+            registered.display()
+        ),
+    }))
 }
 
 fn missing_worktree_error(path: &Path) -> GitRepositoryError {
@@ -17701,6 +17735,64 @@ mod tests {
             .worktrees()
             .required("list worktrees after populated force removal")
             .is_empty());
+    }
+
+    #[test]
+    fn worktree_remove_force_propagates_non_missing_input_resolution_error() {
+        let (test_repository, _repository) =
+            committed_test_repository("worktree-remove-force-invalid-input");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let invalid_path = Path::new("invalid\0worktree");
+
+        let error = discovered
+            .worktree_remove_force(invalid_path)
+            .required_err("reject invalid worktree path");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details)
+                if !details.code.eq_ignore_ascii_case("notfound")
+                    && details.code.starts_with("Io(")
+        ));
+    }
+
+    #[test]
+    fn unknown_missing_path_preserves_missing_registered_worktree() {
+        let (test_repository, repository) =
+            committed_test_repository("worktree-remove-force-missing-unknown");
+        let linked_path = test_repository.path().with_file_name(format!(
+            "{}-missing",
+            test_repository
+                .path()
+                .file_name()
+                .required("test repository has a directory name")
+                .to_string_lossy()
+        ));
+        let worktree = repository
+            .worktree("remove-force-missing", &linked_path, None)
+            .required("create missing registered worktree");
+        drop(worktree);
+        fs::remove_dir_all(&linked_path).required("remove registered worktree directory");
+
+        let unknown_path = linked_path.with_file_name(format!(
+            "{}-unknown",
+            linked_path
+                .file_name()
+                .required("missing worktree has a directory name")
+                .to_string_lossy()
+        ));
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let error = discovered
+            .worktree_remove_force(&unknown_path)
+            .required_err("reject unknown missing worktree path");
+
+        assert!(matches!(
+            error,
+            GitRepositoryError::Reference(details)
+                if details.code == "NotFound"
+                    && details.message.contains("worktree not found")
+        ));
+        assert!(repository.find_worktree("remove-force-missing").is_ok());
     }
 
     #[test]

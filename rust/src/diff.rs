@@ -1212,13 +1212,7 @@ fn chunk_only(raw_patch: &str) -> String {
 }
 
 fn count_line_changes(patch: &str) -> (usize, usize) {
-    let additions = patch
-        .lines()
-        .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
-        .count();
-    let deletions = patch
-        .lines()
-        .filter(|line| line.starts_with('-') && !line.starts_with("---"))
-        .count();
+    let additions = patch.lines().filter(|line| line.starts_with('+')).count();
+    let deletions = patch.lines().filter(|line| line.starts_with('-')).count();
     (additions, deletions)
 }

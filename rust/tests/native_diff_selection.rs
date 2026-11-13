@@ -389,6 +389,29 @@ fn selected_changelists_materialize_only_their_owned_chunks() -> TestResult {
 }
 
 #[test]
+fn diff_counts_header_like_content_as_hunk_changes() -> TestResult {
+    let fixture = Fixture::with_config("---old\n", "+++new\n")?;
+    let records = fixture.cli(&["diff", "-c", "named"])?;
+    let rows = records.as_array().ok_or("diff must emit a record array")?;
+    let file = rows
+        .iter()
+        .find(|row| row["kind"] == "file" && row["path"] == "docs/CONFIG.md")
+        .ok_or("diff must contain docs/CONFIG.md")?;
+
+    assert_eq!(file["additions"], 1);
+    assert_eq!(file["deletions"], 1);
+    assert!(file["diff"]
+        .as_str()
+        .ok_or("diff record must contain a patch")?
+        .contains("+++new"));
+    assert!(file["diff"]
+        .as_str()
+        .ok_or("diff record must contain a patch")?
+        .contains("---old"));
+    Ok(())
+}
+
+#[test]
 fn committed_diff_uses_parent_and_target_images_instead_of_worktree() -> TestResult {
     let fixture = Fixture::new()?;
     let commit = fixture.commit("Commit changed files")?;
