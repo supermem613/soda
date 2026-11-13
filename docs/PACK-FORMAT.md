@@ -190,7 +190,7 @@ An entry is present in the zip if and only if the corresponding OCD position is 
 Facet contents:
 
 - `orig` — exact bytes of the file at `base` revision, in git's stored blob (clean) form. No line-ending normalization is applied on top.
-- `changed` — exact bytes of the file in the change package, also in stored blob form, so both facets of a record share one form. For a text edit whose chunks are split across changelists the facet is not the working-tree file: it is rebuilt as `orig` plus only that changelist's chunks. That rebuild runs in the working tree's checkout form, because chunk ranges are recorded against that form, and the result is cleaned back to blob form for the archive.
+- `changed` — exact bytes of the file in the change package. Ordinary pending-change packs use stored blob form, so both facets share one form. For a text edit whose chunks are split across changelists, the pending-pack facet is rebuilt as `orig` plus only that changelist's chunks. That rebuild runs in checkout form and is cleaned back to blob form for the archive. Shelf archives keep raw selected checkout bytes for each changelist, including text line endings and sibling chunks excluded from the selected owner.
 - `diff` — a diff-style facet when present. soda does not generate diff facets and does not apply records that depend on them.
 
 `base` revision policy: soda emits a synthetic integer (`1` for edit and delete records, `0` for add records). The true content identity check on apply is byte-for-byte comparison of the `orig` facet against the working tree, not the integer value.
@@ -233,11 +233,13 @@ packed or shelved. An incomplete carried-worktree recovery stops both operations
 Malformed conflict state is an error, not permission to package conflict markers.
 
 After you edit the conflict and run `sd resolve <path>`, the change can be packed
-or shelved. Shelf cleanup restores whole-file tracked edits to their recorded
-opening revision, which can differ from HEAD after carried work moves to a new
-commit. When another chunk in the same file has since advanced HEAD, cleanup
-validates against the current HEAD's worktree-form bytes rather than stale
-opening bytes. A refused shelf
+or shelved. Shelf archives retain raw checkout bytes for the selected
+changelist. Cleanup removes only the selected owner's chunks and restores the
+remaining sibling ownership and bytes. Whole-file tracked edits return to their
+recorded opening revision, which can differ from HEAD after carried work moves
+to a new commit. When another chunk in the same file has since advanced HEAD,
+cleanup validates against the current HEAD's worktree-form bytes rather than
+stale opening bytes. A refused shelf
 does not publish an archive or clear the source change.
 
 ### `pack --from-diff` input

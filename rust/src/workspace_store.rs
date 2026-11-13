@@ -771,7 +771,51 @@ impl WorkspaceStore {
                         }
                     };
                     if let Some(record) = archived_record {
-                        if record.changed.as_deref() != before.as_deref() {
+                        let matches_published = if target.file.action == "edit"
+                            && target.file.file_type == "text"
+                        {
+                            let assignments = state
+                                .chunk_ownership
+                                .as_ref()
+                                .and_then(|ownership| ownership.get(&target.file.depot_path))
+                                .cloned()
+                                .unwrap_or_default();
+                            if assignments.is_empty() {
+                                record.changed.as_deref() == before.as_deref()
+                            } else {
+                                let repository = repository.as_ref().ok_or_else(|| {
+                                    MutationError::Git(
+                                        "could not verify chunked shelf edit without a repository."
+                                            .to_owned(),
+                                    )
+                                })?;
+                                let head = repository
+                                    .read_head_worktree_form(&repository_path)
+                                    .map_err(|error| {
+                                        MutationError::Git(format!(
+                                            "could not verify HEAD for chunked shelf edit of {}: {error}",
+                                            target.file.workspace_path
+                                        ))
+                                    })?
+                                    .ok_or_else(|| {
+                                        MutationError::Git(format!(
+                                            "could not verify {}: HEAD has no file content.",
+                                            target.file.workspace_path
+                                        ))
+                                    })?;
+                                let selected = crate::chunks::materialize_with_ownership(
+                                    &head,
+                                    before.as_deref().unwrap_or_default(),
+                                    &assignments,
+                                    &target.changelist,
+                                    DEFAULT_CHANGELIST,
+                                );
+                                record.changed.as_deref() == Some(selected.as_slice())
+                            }
+                        } else {
+                            record.changed.as_deref() == before.as_deref()
+                        };
+                        if !matches_published {
                             return Err(MutationError::Reconcile(format!(
                                 "opened file {} changed since shelf publication: current bytes \
                                  do not match the published archive.",

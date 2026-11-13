@@ -25,6 +25,7 @@ pub enum JournalRecord {
         v: u8,
         #[serde(rename = "eventId")]
         event_id: String,
+        #[serde(deserialize_with = "deserialize_timestamp")]
         ts: String,
         command: String,
         argv: Vec<String>,
@@ -43,6 +44,7 @@ pub enum JournalRecord {
         v: u8,
         #[serde(rename = "eventId")]
         event_id: String,
+        #[serde(deserialize_with = "deserialize_timestamp")]
         ts: String,
         status: JournalStatus,
         #[serde(rename = "exitCode")]
@@ -65,6 +67,7 @@ pub enum JournalRecord {
     #[serde(rename = "sentinel")]
     Sentinel {
         v: u8,
+        #[serde(deserialize_with = "deserialize_timestamp")]
         ts: String,
         command: String,
         argv: Vec<String>,
@@ -74,6 +77,30 @@ pub enum JournalRecord {
         event_id: String,
         reason: String,
     },
+}
+
+fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer).map_err(serde::de::Error::custom)?;
+    match value {
+        serde_json::Value::String(timestamp) => Ok(timestamp),
+        serde_json::Value::Number(timestamp) => {
+            if let Some(timestamp) = timestamp.as_u64() {
+                Ok(timestamp.to_string())
+            } else if let Some(timestamp) = timestamp.as_i64() {
+                Ok(timestamp.to_string())
+            } else {
+                Err(serde::de::Error::custom(
+                    "journal timestamp number must be an integer",
+                ))
+            }
+        }
+        _ => Err(serde::de::Error::custom(
+            "journal timestamp must be a string or integer",
+        )),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

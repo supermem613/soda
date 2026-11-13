@@ -3447,7 +3447,17 @@ fn run_submit(
                     let matches_head = match target.file.action.as_str() {
                         "delete" => head_bytes.is_none() && worktree_bytes.is_none(),
                         _ => match (&head_bytes, &worktree_bytes) {
-                            (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
+                            (Some(head_bytes), Some(worktree_bytes)) => {
+                                let head_mode = context
+                                    .repository
+                                    .read_head_file_mode(path)
+                                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                                let worktree_mode = context
+                                    .repository
+                                    .read_worktree_file_mode(path)
+                                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                                head_bytes == worktree_bytes && head_mode == worktree_mode
+                            }
                             _ => false,
                         },
                     };
@@ -4104,12 +4114,10 @@ fn run_journal(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErr
             .as_deref()
             .or(operation.started_at.as_deref());
         if let Some(since) = options.since {
-            let recorded_at = recorded_at
-                .map(|recorded| {
-                    parse_iso_timestamp(recorded).ok_or_else(|| invalid_iso_timestamp(recorded))
-                })
-                .transpose()?;
-            if recorded_at.is_none_or(|recorded| recorded < since) {
+            let Some(recorded_at) = recorded_at else {
+                continue;
+            };
+            if parse_recorded_timestamp(recorded_at).is_none_or(|recorded| recorded < since) {
                 continue;
             }
         }
@@ -4244,6 +4252,17 @@ fn parse_ascii_digits(bytes: &[u8]) -> Option<i64> {
     bytes.iter().try_fold(0_i64, |value, digit| {
         value.checked_mul(10)?.checked_add(i64::from(*digit - b'0'))
     })
+}
+
+fn parse_recorded_timestamp(value: &str) -> Option<IsoTimestamp> {
+    if let Some(timestamp) = parse_iso_timestamp(value) {
+        return Some(timestamp);
+    }
+    if value.as_bytes().iter().all(u8::is_ascii_digit) {
+        let millis = value.parse::<i64>().ok()?;
+        return Some(IsoTimestamp(millis));
+    }
+    None
 }
 
 fn is_leap_year(year: i64) -> bool {
@@ -5317,7 +5336,7 @@ fn build_shelf_archive(
                             file.depot_path
                         )
                     })?;
-                let changed = context
+                let worktree = context
                     .repository
                     .read_worktree_bytes(Path::new(&relative))
                     .map_err(|error| error.to_string())?
@@ -5327,6 +5346,33 @@ fn build_shelf_archive(
                             file.depot_path
                         )
                     })?;
+                let assignments = state
+                    .chunk_ownership
+                    .as_ref()
+                    .and_then(|ownership| ownership.get(&file.depot_path))
+                    .cloned()
+                    .unwrap_or_default();
+                let changed = if file.file_type == "text" && !assignments.is_empty() {
+                    let head = context
+                        .repository
+                        .read_head_worktree_form(Path::new(&relative))
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| {
+                            format!(
+                                "{} - cannot read HEAD checkout form for shelf chunk",
+                                file.depot_path
+                            )
+                        })?;
+                    crate::chunks::materialize_with_ownership(
+                        &head,
+                        &worktree,
+                        &assignments,
+                        source_cl,
+                        DEFAULT_CHANGELIST,
+                    )
+                } else {
+                    worktree
+                };
                 (Some(changed), Some(original))
             }
             "delete" => {
@@ -6337,6 +6383,116 @@ mod tests {
         let output = render(["sidequest"]);
         assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
         assert!(output.stdout.contains("missing sidequest verb"));
+    }
+
+    #[test]
+    fn quality_shelf_preserves_sibling_chunk_owner() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open shelf chunk repository");
+        let head_blob = git
+            .head()
+            .required("read shelf chunk HEAD")
+            .peel_to_commit()
+            .required("read shelf chunk commit")
+            .tree()
+            .required("read shelf chunk tree")
+            .get_path(Path::new("src/main.rs"))
+            .required("read shelf chunk HEAD file")
+            .id();
+        assert_success(&render_at(root, ["change", "feature"]), "change");
+        assert_success(&render_at(root, ["change", "sibling"]), "change");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open shelf chunk workspace");
+        let opened = OpenedFile {
+            workspace_path: "src/main.rs".to_owned(),
+            depot_path: "//depot/src/main.rs".to_owned(),
+            action: "edit".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: head_blob.to_string(),
+            opened_at: "seed".to_owned(),
+            auto: None,
+        };
+        context
+            .store
+            .open_file("feature", opened.clone(), "seed")
+            .required("open feature shelf chunk");
+        let mut pending = context
+            .store
+            .read("seed")
+            .required("read shelf chunk pending state");
+        pending.changelists.insert(
+            "sibling".to_owned(),
+            PendingChangelist {
+                description: "Sibling shelf work".to_owned(),
+                files: vec![opened],
+                created_at: "seed".to_owned(),
+                updated_at: "seed".to_owned(),
+                blocks: None,
+            },
+        );
+        pending.chunk_ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            vec![
+                ChunkAssignment {
+                    head_start: 0,
+                    head_lines: 1,
+                    cl: "feature".to_owned(),
+                    sig: None,
+                },
+                ChunkAssignment {
+                    head_start: 2,
+                    head_lines: 1,
+                    cl: "sibling".to_owned(),
+                    sig: None,
+                },
+            ],
+        )]));
+        sidecar::write_pending(&context.store.pending_path(), &pending)
+            .required("write shelf chunk ownership");
+        fs::write(root.join("src/main.rs"), b"A\nb\nC\n").required("write shelf chunk worktree");
+
+        let saved = assert_success(&render_at(root, ["shelf", "save", "feature"]), "shelf save");
+        let shelf_id = saved["data"][0]["id"]
+            .as_str()
+            .required("read shelf chunk id");
+        let paths = crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root());
+        let archive = crate::shelf::read_shelf_archive(&paths, shelf_id)
+            .required("read shelved chunk archive");
+        assert_eq!(
+            archive.files[0].changed.as_deref(),
+            Some(b"A\nb\nc\n".as_slice())
+        );
+        assert_eq!(
+            archive.files[0].original.as_deref(),
+            Some(b"a\nb\nc\n".as_slice())
+        );
+        assert_eq!(
+            fs::read(root.join("src/main.rs")).required("read remaining sibling worktree"),
+            b"a\nb\nC\n"
+        );
+
+        let persisted = context
+            .store
+            .read("verify")
+            .required("read persisted shelf chunk state");
+        assert!(!persisted
+            .changelists
+            .get("feature")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+        assert!(persisted
+            .changelists
+            .get("sibling")
+            .is_some_and(|changelist| !changelist.files.is_empty()));
+        assert_eq!(
+            persisted
+                .chunk_ownership
+                .as_ref()
+                .and_then(|ownership| ownership.get("//depot/src/main.rs"))
+                .map(Vec::len),
+            Some(1)
+        );
     }
 
     #[test]
@@ -10040,6 +10196,77 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn quality_submit_retains_mode_only_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let git = Repository::open(root).required("open mode-only submit repository");
+        let mut config = git.config().required("open mode-only submit git config");
+        config
+            .set_bool("core.filemode", true)
+            .required("enable mode-only submit filemode");
+        config
+            .set_str("user.name", "Mode Submit Author")
+            .required("configure mode-only submit author name");
+        config
+            .set_str("user.email", "mode-submit@example.invalid")
+            .required("configure mode-only submit author email");
+
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open mode-only submit workspace");
+        context
+            .store
+            .open_file(
+                "feature",
+                OpenedFile {
+                    workspace_path: "src/main.rs".to_owned(),
+                    depot_path: "//depot/src/main.rs".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "1".to_owned(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open mode-only submit file");
+
+        let mode_path = root.join("src/main.rs");
+        let mut permissions = fs::metadata(&mode_path)
+            .required("read mode-only submit permissions")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&mode_path, permissions)
+            .required("make mode-only submit file executable");
+
+        let result = assert_success(
+            &render_at(
+                root,
+                ["submit", "-c", "feature", "-d", "Submit executable mode"],
+            ),
+            "submit",
+        );
+        let commit_id = result["data"][0]["commit"]
+            .as_str()
+            .required("read mode-only submit commit");
+        let commit_id = git2::Oid::from_str(commit_id).required("parse mode-only submit commit id");
+        let commit = git
+            .find_commit(commit_id)
+            .required("find mode-only submit commit");
+        let tree = commit.tree().required("read mode-only submit tree");
+        let entry = tree
+            .get_path(Path::new("src/main.rs"))
+            .required("read mode-only submit tree entry");
+        assert_eq!(entry.mode(), 0o100755);
+        assert_eq!(
+            fs::read(&mode_path).required("read mode-only submitted worktree"),
+            b"a\nb\nc\n"
+        );
+    }
+
+    #[test]
     fn submit_commits_only_owned_edit_chunks_and_preserves_unassigned_work() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
@@ -13246,6 +13473,58 @@ mod tests {
             1
         );
         assert_eq!(begin_id, end_id);
+    }
+
+    #[test]
+    fn quality_journal_since_accepts_runtime_timestamp() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        let context = crate::workspace_init::cli_workspace(root, "seed")
+            .required("open runtime journal timestamp workspace");
+        fs::create_dir_all(context.store.journal_dir())
+            .required("create runtime journal timestamp directory");
+
+        let begin = json!({
+            "type": "begin",
+            "v": 1,
+            "eventId": "runtime-event",
+            "ts": 1700000000000_u64,
+            "command": "status",
+            "argv": ["status"],
+            "cwd": root.to_string_lossy(),
+            "worktree": null,
+            "pid": 101
+        });
+        let end = json!({
+            "type": "end",
+            "v": 1,
+            "eventId": "runtime-event",
+            "ts": 1700000001000_u64,
+            "status": "ok",
+            "exitCode": 0,
+            "durationMs": 1000
+        });
+        let segment = context.store.journal_dir().join("0000000001.ndjson");
+        fs::write(
+            segment,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&begin).unwrap(),
+                serde_json::to_string(&end).unwrap()
+            ),
+        )
+        .required("write runtime journal timestamp records");
+
+        let output = assert_success(
+            &render_at(
+                root,
+                ["journal", "-s", "2023-11-14T00:00:00.000Z", "-c", "status"],
+            ),
+            "journal",
+        );
+
+        assert_eq!(output["data"]["count"], 1);
+        assert_eq!(output["data"]["operations"][0]["eventId"], "runtime-event");
     }
 
     #[test]
