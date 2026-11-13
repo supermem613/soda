@@ -292,12 +292,12 @@ fn resolve_remote_source(invocation_root: &Path, raw: &str) -> Result<String, Li
     if raw.trim().is_empty() {
         return Err(invalid("connect source must not be empty".to_owned()));
     }
+    if is_supported_remote(raw) {
+        return Ok(raw.to_owned());
+    }
     if let Some(path) = local_source_path(invocation_root, raw)? {
         let _ = discover_worktree(&path)?;
         return Ok(path.to_string_lossy().into_owned());
-    }
-    if is_supported_remote(raw) {
-        return Ok(raw.to_owned());
     }
     Err(invalid(
         "connect source must be a repository path or a supported URL".to_owned(),
@@ -308,12 +308,12 @@ fn resolve_clone_source(invocation_root: &Path, raw: &str) -> Result<String, Lif
     if raw.trim().is_empty() {
         return Err(invalid("clone source must not be empty".to_owned()));
     }
+    if is_supported_remote(raw) {
+        return Ok(raw.to_owned());
+    }
     if let Some(path) = local_source_path(invocation_root, raw)? {
         let _ = discover_worktree(&path)?;
         return Ok(path.to_string_lossy().into_owned());
-    }
-    if is_supported_remote(raw) {
-        return Ok(raw.to_owned());
     }
     Err(invalid(
         "clone source must be a repository path or a supported URL".to_owned(),
@@ -427,14 +427,29 @@ fn resolve_path(base: &Path, raw: &str) -> PathBuf {
 }
 
 fn is_supported_remote(raw: &str) -> bool {
-    ["https://", "http://", "ssh://", "git://"]
+    if raw.starts_with("file://") {
+        return false;
+    }
+    if ["https://", "http://", "ssh://", "git://"]
         .iter()
         .any(|prefix| raw.starts_with(prefix))
-        || (raw.contains(':')
-            && !raw.contains(['/', '\\'])
-            && raw.split_once(':').is_some_and(|(user, path)| {
-                !user.is_empty() && !path.is_empty() && !path.starts_with("//")
-            }))
+    {
+        return true;
+    }
+    if is_windows_drive_source(raw) {
+        return false;
+    }
+    raw.split_once(':').is_some_and(|(authority, path)| {
+        !authority.is_empty()
+            && !authority.contains(['/', '\\'])
+            && !path.is_empty()
+            && !path.starts_with("//")
+    })
+}
+
+fn is_windows_drive_source(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn timestamp_now() -> Result<String, LifecycleError> {
@@ -677,6 +692,9 @@ pub(crate) mod tests {
             "http://example.invalid/team/repository.git",
             "ssh://git@example.invalid/team/repository.git",
             "git://example.invalid/team/repository.git",
+            "git@example.invalid:team/repository.git",
+            "git@example.invalid:/srv/repository.git",
+            "example.invalid:team/repository.git",
         ] {
             assert_eq!(
                 resolve_clone_source(&repository.root, source)
@@ -689,6 +707,12 @@ pub(crate) mod tests {
                 source
             );
         }
+        assert!(is_supported_remote(
+            "git@example.invalid:team/repository.git"
+        ));
+        assert!(!is_supported_remote("C:\\repo"));
+        assert!(!is_supported_remote("C:/repo"));
+        assert!(!is_supported_remote("C:repo"));
     }
 
     #[test]
