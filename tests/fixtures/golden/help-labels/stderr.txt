@@ -1,0 +1,28 @@
+Usage:
+  sd labels [pattern]
+
+Description
+List labels (git tags).
+
+Arguments
+- pattern: Optional substring or glob to filter listed labels.
+
+Flags
+None.
+
+Examples
+- Run: sd labels
+- Example 2: sd labels release-*
+
+Critical cases
+- List labels (git tags).
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

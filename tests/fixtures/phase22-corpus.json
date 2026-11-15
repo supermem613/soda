@@ -1,0 +1,378 @@
+{
+  "schema_version": 1,
+  "seed": 1592653589,
+  "seed_provenance": "phase22-fixed-seed-v1",
+  "generated_case_count": 48,
+  "entries": [
+    {
+      "id": "path-concrete-posix",
+      "seed_provenance": "phase22-manual-path-boundary",
+      "kind": "path",
+      "input": { "value": "src/lib.rs" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "assert_concrete_repo_file_arg succeeds and normalized selector text is idempotent"
+    },
+    {
+      "id": "path-concrete-backslash",
+      "seed_provenance": "phase22-manual-path-boundary",
+      "kind": "path",
+      "input": { "value": "src\\lib.rs" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "backslash normalization produces a stable concrete path representation"
+    },
+    {
+      "id": "path-concrete-unicode",
+      "seed_provenance": "phase22-manual-unicode-boundary",
+      "kind": "path",
+      "input": { "value": "src/naïve/Δ.txt" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "the public selector classifier accepts Unicode concrete paths"
+    },
+    {
+      "id": "path-selector-dot",
+      "seed_provenance": "phase22-manual-selector-boundary",
+      "kind": "path",
+      "input": { "value": "." },
+      "expected_classification": "path-rejected-selector",
+      "oracle": "a dot selector remains rejected after normalization"
+    },
+    {
+      "id": "path-selector-recursive",
+      "seed_provenance": "phase22-manual-selector-boundary",
+      "kind": "path",
+      "input": { "value": "src/..." },
+      "expected_classification": "path-rejected-selector",
+      "oracle": "a trailing recursive selector remains rejected after normalization"
+    },
+    {
+      "id": "path-selector-wildcard-backslash",
+      "seed_provenance": "phase22-manual-selector-boundary",
+      "kind": "path",
+      "input": { "value": "src\\**\\*.rs" },
+      "expected_classification": "path-rejected-selector",
+      "oracle": "wildcard classification survives slash normalization"
+    },
+    {
+      "id": "path-selector-question-mark",
+      "seed_provenance": "phase22-manual-selector-boundary",
+      "kind": "path",
+      "input": { "value": "src/file?.rs" },
+      "expected_classification": "path-rejected-selector",
+      "oracle": "question-mark classification survives normalization"
+    },
+    {
+      "id": "path-traversal-relative",
+      "seed_provenance": "phase22-manual-traversal-boundary",
+      "kind": "path",
+      "input": { "value": "../outside/file.txt" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "the public concrete-file validator does not reject traversal syntax; only selector stability is asserted"
+    },
+    {
+      "id": "path-absolute-posix",
+      "seed_provenance": "phase22-manual-absolute-boundary",
+      "kind": "path",
+      "input": { "value": "/absolute/file.txt" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "the public string classifier treats an absolute-looking path as concrete"
+    },
+    {
+      "id": "path-drive-form",
+      "seed_provenance": "phase22-manual-drive-boundary",
+      "kind": "path",
+      "input": { "value": "C:\\work\\file.txt" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "drive syntax is concrete to the public selector API and normalizes to a stable slash form"
+    },
+    {
+      "id": "path-unc-form",
+      "seed_provenance": "phase22-manual-unc-boundary",
+      "kind": "path",
+      "input": { "value": "\\\\server\\share\\file.txt" },
+      "expected_classification": "path-accepted-concrete",
+      "oracle": "UNC syntax is concrete to the public selector API and remains non-selector text"
+    },
+    {
+      "id": "archive-roundtrip-text",
+      "seed_provenance": "phase22-manual-archive-roundtrip",
+      "kind": "archive",
+      "input": {
+        "action": "edit",
+        "file_type": "text",
+        "depot_path": "//depot/src/main.txt",
+        "mapped_path": "src/main.txt",
+        "base_rev": 7,
+        "orig": [111, 108, 100, 10],
+        "changed": [110, 101, 119, 10]
+      },
+      "expected_classification": "archive-accepted-roundtrip",
+      "oracle": "encode_archive followed by decode_archive preserves the manifest and exact text facets"
+    },
+    {
+      "id": "archive-roundtrip-binary",
+      "seed_provenance": "phase22-manual-binary-boundary",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "binary",
+        "depot_path": "//depot/bin/data.dat",
+        "mapped_path": "bin/data.dat",
+        "base_rev": 0,
+        "changed": [0, 255, 1, 128]
+      },
+      "expected_classification": "archive-accepted-roundtrip",
+      "oracle": "binary facet bytes survive public archive construction and decoding unchanged"
+    },
+    {
+      "id": "archive-traversal-depot",
+      "seed_provenance": "phase22-manual-traversal-boundary",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot/../secret.txt",
+        "mapped_path": "../secret.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-accepted-roundtrip",
+      "oracle": "the public DPK validator accepts this depot syntax; its exact public behavior is persisted rather than silently assumed safer"
+    },
+    {
+      "id": "archive-absolute-depot",
+      "seed_provenance": "phase22-manual-absolute-boundary",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot//absolute.txt",
+        "mapped_path": "/absolute.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-accepted-roundtrip",
+      "oracle": "the public DPK validator accepts the depot-rooted absolute-looking leaf and preserves it"
+    },
+    {
+      "id": "archive-drive-mapped",
+      "seed_provenance": "phase22-manual-drive-boundary",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot/drive.txt",
+        "mapped_path": "C:\\work\\drive.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-rejected-validation",
+      "oracle": "encode_archive rejects a mapped path containing a drive colon"
+    },
+    {
+      "id": "archive-unc-depot",
+      "seed_provenance": "phase22-manual-unc-boundary",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot/\\\\server\\share.txt",
+        "mapped_path": "share.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-rejected-validation",
+      "oracle": "encode_archive rejects a depot leaf containing a UNC backslash separator"
+    },
+    {
+      "id": "archive-unicode-depot",
+      "seed_provenance": "phase22-manual-unicode-boundary",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot/naïve.txt",
+        "mapped_path": "naïve.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-rejected-validation",
+      "oracle": "encode_archive rejects non-ASCII depot and mapped path metadata"
+    },
+    {
+      "id": "archive-newline-mapped",
+      "seed_provenance": "phase22-manual-malformed-manifest",
+      "kind": "archive",
+      "input": {
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot/newline.txt",
+        "mapped_path": "src/\nfile.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-rejected-validation",
+      "oracle": "encode_archive rejects a mapped path that can break manifest lines"
+    },
+    {
+      "id": "archive-unsupported-version",
+      "seed_provenance": "phase22-manual-malformed-manifest",
+      "kind": "archive",
+      "input": {
+        "version": 5,
+        "action": "add",
+        "file_type": "text",
+        "depot_path": "//depot/version.txt",
+        "mapped_path": "version.txt",
+        "base_rev": 0,
+        "changed": [120]
+      },
+      "expected_classification": "archive-rejected-validation",
+      "oracle": "encode_archive rejects a manifest version outside the public writer version"
+    },
+    {
+      "id": "archive-invalid-bytes",
+      "seed_provenance": "phase22-manual-malformed-archive",
+      "kind": "archive-bytes",
+      "input": { "bytes": [0, 1, 2, 3, 4, 5, 255] },
+      "expected_classification": "archive-rejected-invalid-bytes",
+      "oracle": "decode_archive returns an error for deterministic non-ZIP bytes without panicking"
+    },
+    {
+      "id": "transform-add-binary",
+      "seed_provenance": "phase22-manual-transform-roundtrip",
+      "kind": "transform",
+      "input": {
+        "json": {
+          "records": [
+            {
+              "action": "add",
+              "format": "binary",
+              "depotSpec": "bin/data.dat",
+              "mappedSpec": "bin/data.dat",
+              "changed": [0, 255, 1]
+            }
+          ]
+        }
+      },
+      "expected_classification": "transform-accepted",
+      "oracle": "read_diff_bundle preserves action, binary type, normalized depot path, and bytes"
+    },
+    {
+      "id": "transform-edit-text",
+      "seed_provenance": "phase22-manual-transform-roundtrip",
+      "kind": "transform",
+      "input": {
+        "json": {
+          "records": [
+            {
+              "action": "edit",
+              "format": "text",
+              "depotSpec": "//depot/src/main.txt",
+              "mappedSpec": "src/main.txt",
+              "baseRev": 7,
+              "orig": "old\n",
+              "changed": "new\n"
+            }
+          ]
+        }
+      },
+      "expected_classification": "transform-accepted",
+      "oracle": "read_diff_bundle preserves edit revision and exact UTF-8 text facet bytes"
+    },
+    {
+      "id": "transform-missing-changed",
+      "seed_provenance": "phase22-manual-malformed-transform",
+      "kind": "transform",
+      "input": {
+        "json": {
+          "records": [
+            {
+              "action": "add",
+              "format": "text",
+              "depotSpec": "missing.txt",
+              "mappedSpec": "missing.txt"
+            }
+          ]
+        }
+      },
+      "expected_classification": "transform-rejected",
+      "oracle": "read_diff_bundle rejects an add record without its required changed facet"
+    },
+    {
+      "id": "transform-malformed-json",
+      "seed_provenance": "phase22-manual-malformed-transform",
+      "kind": "transform",
+      "input": { "raw": "{\"records\": [}" },
+      "expected_classification": "transform-rejected",
+      "oracle": "read_diff_bundle reports malformed JSON as an invalid transform"
+    },
+    {
+      "id": "transform-invalid-base64",
+      "seed_provenance": "phase22-manual-malformed-transform",
+      "kind": "transform",
+      "input": {
+        "json": {
+          "records": [
+            {
+              "action": "add",
+              "format": "binary",
+              "depotSpec": "bad.bin",
+              "mappedSpec": "bad.bin",
+              "changed": { "base64": "not*base64" }
+            }
+          ]
+        }
+      },
+      "expected_classification": "transform-rejected",
+      "oracle": "read_diff_bundle rejects invalid base64 facet encoding"
+    },
+    {
+      "id": "path-selector-question-mark-backslash",
+      "seed_provenance": "phase23-manual-selector-boundary",
+      "kind": "path",
+      "input": { "value": "src\\file?.rs" },
+      "expected_classification": "path-rejected-selector",
+      "oracle": "slash normalization preserves question-mark selector rejection"
+    },
+    {
+      "id": "reference-symbolic-head",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "resolve", "name": "HEAD" },
+      "expected_classification": "reference-resolves-symbolic-main",
+      "oracle": "the owned GitReference preserves the symbolic HEAD target"
+    },
+    {
+      "id": "reference-delete-valid-branch",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/phase23-safe" },
+      "expected_classification": "reference-deleted-preserves-main",
+      "oracle": "deleting one valid reference preserves the unrelated main reference"
+    },
+    {
+      "id": "reference-delete-invalid-dotdot",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/feature..bad" },
+      "expected_classification": "reference-rejected-invalid-name-preserves-main",
+      "oracle": "the public delete API rejects consecutive dots before mutation"
+    },
+    {
+      "id": "reference-delete-invalid-at-brace",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/feature@{bad" },
+      "expected_classification": "reference-rejected-invalid-name-preserves-main",
+      "oracle": "the public delete API rejects the reflog selector sequence before mutation"
+    },
+    {
+      "id": "reference-delete-invalid-trailing-dot",
+      "seed_provenance": "phase23-manual-reference-boundary",
+      "kind": "reference",
+      "input": { "operation": "delete", "name": "refs/heads/trailing." },
+      "expected_classification": "reference-rejected-invalid-name-preserves-main",
+      "oracle": "the public delete API rejects a trailing dot before mutation"
+    }
+  ]
+}

@@ -82,13 +82,10 @@ the event exactly.
 
 ## Undo/redo coverage
 
-Every top-level command is classified exactly once in the manifest
-`test/fixtures/undoRedoCoverage.ts`, and `test/unit/undo-redo-coverage.test.ts`
-guards the classification. `cycle-covered` commands each reference a MemoryPal
-component test that drives a full undo then redo round-trip: `submit`, `assign`,
-`stream`, `shelf`, `change`, `revert`, `reword`, `chunk`, and `rewind`. `revert`,
-`chunk`, `reword`, and `rewind` restore and re-apply their own working-tree or
-changelist bytes across the cycle. `rewind` rewrites tracked bytes without moving
+Native undo and redo behavior is tested by the Rust suite. `submit`, `assign`,
+`stream`, `shelf`, `change`, `revert`, `reword`, `chunk`, and `rewind` restore
+and re-apply their own working-tree or changelist bytes across undo and redo
+cycles. `rewind` rewrites tracked bytes without moving
 HEAD, so its capture also records the pre-command bytes it overwrites and rebuilds
 the pre-command snapshot from the settled workspace, letting undo restore the
 earlier revision along with any unrelated pending edits and redo re-apply the

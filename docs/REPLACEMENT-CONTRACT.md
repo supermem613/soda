@@ -12,8 +12,6 @@ existing repository contracts:
 - [DPK pack format](./PACK-FORMAT.md)
 - [Journal and recovery](./JOURNAL.md)
 - [Sidequests and worktrees](./SIDEQUEST.md)
-- [Differential contract ledger](../test/contracts/ledger.json)
-
 Rust v1 is a replacement implementation, not a reduced product. Existing
 supported behavior remains in scope unless this contract explicitly marks it
 deferred. Any behavior that is not implemented or proven compatible must fail
@@ -206,15 +204,13 @@ distribution channels are not a v1 acceptance claim unless separately gated.
 ## Differential oracle and acceptance gates
 
 The current TypeScript behavior, Git CLI behavior where it is the existing
-oracle, checked-in fixtures, and [test/contracts/ledger.json](../test/contracts/ledger.json)
-are differential evidence only. The ledger's measured spawn counts are a
-baseline for the current implementation, not permission for Rust product
-spawns, except for the approved host boundaries above. Rust acceptance
-requires the same observable contract with no child-process dependency outside
-those explicitly scoped exceptions.
+oracle, and checked-in fixtures are differential evidence only. Measured
+spawn counts are baseline evidence, not permission for Rust product process
+growth. Rust acceptance requires the same observable contract with no
+child-process dependency outside the approved host boundaries.
 
 The frozen TypeScript baseline control is test-only calibration, invoked with
-`cargo test --locked --manifest-path rust/Cargo.toml --test behavior_parity_baseline -- --ignored --nocapture`.
+`cargo test --locked --test behavior_parity_baseline -- --ignored --nocapture`.
 It runs Node against the sealed `0.50.4` bundle. Native git2 seeds owned
 disposable repositories. The reference may run Git only inside those fixtures;
 retained bundle notices remain part of the fixture.

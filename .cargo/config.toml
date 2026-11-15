@@ -2,4 +2,4 @@
 xtask = "run --quiet --package xtask --"
 
 [build]
-target-dir = "rust/target"
+target-dir = "target"

@@ -1,0 +1,1 @@
+{"ok":true,"command":"branch","schemaVersion":2,"timingMs":<MS>,"data":[{"name":"main","current":true,"head":"<SHA>"}]}

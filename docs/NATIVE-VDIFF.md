@@ -5,7 +5,7 @@
 This is a local development artifact, not a release, full-parity result or
 full-CI result. Build from the repository root with `build.cmd`, which runs
 `cargo build --release --locked`. The executable is
-`rust\target\release\sd.exe`. A local package contains `sd.exe`, `LICENSE`
+`target\release\sd.exe`. A local package contains `sd.exe`, `LICENSE`
 and this document as `NATIVE-VDIFF.md`. Keep the package receipt with the
 artifact. It identifies the exact executable, archive contents and checks.
 
@@ -416,7 +416,7 @@ The menu bar measures mnemonic-aware text with the current DPI's native menu
 font. Popup items separately reserve check and shortcut columns. Toolbar,
 header and checked-menu icons use bundled alpha images, not text glyphs.
 The refresh and lock artwork is bundled with the native viewer. Other symbols
-use MIT-licensed Octicons. `rust/windows-ui/assets/README.md` records provenance
+use MIT-licensed Octicons. `windows-ui/assets/README.md` records provenance
 and the optional SVG-to-ICO conversion. Normal builds need no image converter.
 Copy, Select all, blame, review and supported mutation commands
 remain in those groups and use the existing source/selection ownership guards.
@@ -622,7 +622,7 @@ This proves shell admission and owned close, not exact rendered text.
 
 `cargo xtask ci` includes both new crates in workspace formatting, Clippy and
 tests, and includes their source roots in the native semantic check. The
-adapter's FFI obligations are recorded in `rust/windows-ui/FFI-SAFETY.md`.
+adapter's FFI obligations are recorded in `windows-ui/FFI-SAFETY.md`.
 
 The approved layout preserves the real Windows tree, menus, dialogs and toolbar.
 The toolbar shows three connected mode selectors, change navigation and the

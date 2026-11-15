@@ -36,7 +36,7 @@ struct Argument {
 }
 
 pub(crate) fn check(root: &Path) -> Result<usize> {
-    let source = root.join("rust").join("src");
+    let source = root.join("src");
     let schema: Schema = serde_json::from_slice(&fs::read(source.join("schema_catalog.json"))?)?;
     let contracts: Contracts =
         serde_json::from_slice(&fs::read(source.join("command_contract_catalog.json"))?)?;

@@ -285,9 +285,9 @@ These are enforced by tests (§10); a drift is caught, not discovered later.
 
 Output is contract; it is tested as contract.
 
-- **Frozen CLI reference.** `rust/tests/fixtures/cli-reference.json` preserves
+- **Frozen CLI reference.** `tests/fixtures/cli-reference.json` preserves
   external reference responses. Native arity, global, help, inventory, and schema
-  tests compare them through `rust/tests/support/cli_contract.rs`. Reviewed
+  tests compare them through `tests/support/cli_contract.rs`. Reviewed
   native wording changes live in a separate overrides fixture. Refresh only
   through a reviewed `cargo xtask capture-cli-reference` invocation against an
   external oracle. See the fixture README.
@@ -305,7 +305,7 @@ same commit. Known in-repo consumers:
 | --- | --- | --- |
 | `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
 | `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
-| `rust/windows-ui` native viewer | the `sd diff` / merge bundle | keep the bundle flat (§6) |
+| `windows-ui` native viewer | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
 The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
 `extensions/vscode/src/generated/sodaCore.ts` is generated from that source by

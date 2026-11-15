@@ -1,0 +1,870 @@
+use std::fmt;
+use std::path::Path;
+#[cfg(windows)]
+use std::{
+    collections::VecDeque,
+    fs,
+    sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+use crate::review_captured::{resolve_offline_review_source, ReviewCapturedError};
+#[cfg(windows)]
+use crate::review_display::project_captured_file;
+#[cfg(windows)]
+use crate::review_native_session::{NativeReviewSession, SourceIdentity as NativeSourceIdentity};
+#[cfg(windows)]
+use soda_ui_contract::TextFile;
+#[cfg(windows)]
+use soda_ui_contract::ViewerAdopt;
+#[cfg(windows)]
+use soda_windows_ui::{
+    SourceIdentity as WindowsSourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt,
+};
+
+#[cfg(windows)]
+type NativeLiveInventory = (Vec<TextFile>, usize, Vec<(String, String)>);
+
+#[derive(Debug)]
+pub enum ReviewVdiffError {
+    Invalid(String),
+    Captured(ReviewCapturedError),
+}
+
+impl fmt::Display for ReviewVdiffError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) => formatter.write_str(message),
+            Self::Captured(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for ReviewVdiffError {}
+
+const STATIC_EXPORT_REMOVED_ERROR: &str = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
+
+pub fn is_static_export_request(args: &[String]) -> bool {
+    args.iter().any(|argument| argument == "-o")
+}
+
+pub fn native_requires_windows(_context: &str) -> bool {
+    cfg!(target_os = "windows")
+}
+
+#[cfg(windows)]
+fn windows_source_identity(identity: &WindowsSourceIdentity) -> NativeSourceIdentity {
+    match identity {
+        WindowsSourceIdentity::WorkingSet => NativeSourceIdentity::WorkingSet,
+        WindowsSourceIdentity::History { oid } => {
+            NativeSourceIdentity::History { oid: oid.clone() }
+        }
+        WindowsSourceIdentity::Unspecified => NativeSourceIdentity::Unspecified,
+    }
+}
+
+#[cfg(windows)]
+fn native_source_identity(identity: &NativeSourceIdentity) -> WindowsSourceIdentity {
+    match identity {
+        NativeSourceIdentity::WorkingSet => WindowsSourceIdentity::WorkingSet,
+        NativeSourceIdentity::History { oid } => {
+            WindowsSourceIdentity::History { oid: oid.clone() }
+        }
+        NativeSourceIdentity::Unspecified => WindowsSourceIdentity::Unspecified,
+    }
+}
+
+#[cfg(windows)]
+fn native_captured_files(records: &[serde_json::Value]) -> Vec<TextFile> {
+    records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.get("kind").and_then(Value::as_str),
+                Some("file") | Some("merge")
+            )
+        })
+        .filter_map(|record| project_captured_file(record).ok())
+        .collect()
+}
+
+#[cfg(windows)]
+fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInventory, String> {
+    let snapshot = session.snapshot();
+    let mut files = Vec::with_capacity(snapshot.files.len());
+    let mut identities = Vec::with_capacity(snapshot.files.len());
+    let mut selected = 0;
+    for (index, file) in snapshot.files.iter().enumerate() {
+        let is_selected = snapshot
+            .selected
+            .as_ref()
+            .is_some_and(|(path, cl)| path == &file.path && cl == &file.cl);
+        if is_selected {
+            selected = index;
+        }
+        identities.push((file.path.clone(), file.cl.clone()));
+        let record = if is_selected {
+            session
+                .hydrate_selected(snapshot.generation)
+                .map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        let projected = match record {
+            Some(record) => project_captured_file(&record)
+                .or_else(|_| {
+                    project_captured_file(&serde_json::json!({
+                        "kind": "file",
+                        "path": file.path,
+                    }))
+                })
+                .map_err(|error| error.to_string())?,
+            None => project_captured_file(&serde_json::json!({
+                "kind": "file",
+                "path": file.path,
+            }))
+            .map_err(|error| error.to_string())?,
+        };
+        files.push(projected);
+    }
+    Ok((files, selected, identities))
+}
+
+#[cfg(windows)]
+fn selected_working_file_changed(
+    session: &NativeReviewSession,
+    watch_root: &Path,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    let snapshot = session.snapshot();
+    if snapshot.source_identity != NativeSourceIdentity::WorkingSet {
+        return false;
+    }
+    let Some((selected_path, _)) = snapshot.selected.as_ref() else {
+        return false;
+    };
+    let selected_path = Path::new(selected_path);
+    event.paths.iter().any(|path| {
+        let relative = path.strip_prefix(watch_root).unwrap_or(path);
+        relative.components().eq(selected_path.components())
+    })
+}
+
+#[cfg(windows)]
+fn live_watch_refresh_required(
+    session: &NativeReviewSession,
+    watch_root: &Path,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    if selected_working_file_changed(session, watch_root, event) {
+        return true;
+    }
+
+    let Ok((git_dir, common_git_dir)) = session.git_dirs() else {
+        return false;
+    };
+    event.paths.iter().any(|path| {
+        let relative = path
+            .strip_prefix(&git_dir)
+            .ok()
+            .or_else(|| path.strip_prefix(&common_git_dir).ok());
+        relative.is_some_and(|relative| match relative.components().next() {
+            Some(std::path::Component::Normal(name)) => {
+                let name = name.to_string_lossy();
+                name != "objects" && name != "hooks" && name != "logs"
+            }
+            _ => false,
+        })
+    })
+}
+
+#[cfg(windows)]
+fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewerAdopt, String> {
+    session
+        .prepare_initial_presentation()
+        .map_err(|error| error.to_string())?;
+    let snapshot = session.snapshot();
+    let (files, selected, file_identities) = native_live_files(session)?;
+    let active_file_identity = snapshot.selected.clone();
+    let mut viewer = ViewerAdopt {
+        generation: snapshot.generation.max(1),
+        loading: snapshot.loading,
+        error: snapshot.error.clone(),
+        files,
+        selected,
+        destination_line: None,
+        navigation_command_id: None,
+        active_file_identity: active_file_identity.clone(),
+        file_identities: file_identities.clone(),
+    };
+    if let Some((command_id, line)) = session.pending_visible_navigation() {
+        viewer.navigation_command_id = Some(command_id.clone());
+        viewer.destination_line = *line;
+    }
+    Ok(SourceViewerAdopt {
+        actions_enabled: session.supports_actions(),
+        navigation_row: session.pending_navigation_row(),
+        merge_files: session.merge_file_actions(),
+        adopt: viewer,
+        sources: snapshot
+            .sources
+            .iter()
+            .map(|source| (source.id.clone(), source.label.clone()))
+            .collect(),
+        source_identity: native_source_identity(&snapshot.source_identity),
+        bound_oid: snapshot.bound_history_oid.clone(),
+        pending_oid: snapshot.pending_history_oid.clone(),
+        binding_revision: snapshot.binding_revision,
+        inventory_revision: snapshot.inventory_revision,
+    })
+}
+
+#[cfg(windows)]
+type NativeSourceRuntime = (
+    mpsc::Sender<SourceLiveCommand>,
+    std::thread::JoinHandle<Result<(), String>>,
+);
+
+#[cfg(windows)]
+fn spawn_native_source_runtime(
+    mut session: NativeReviewSession,
+    pending: Arc<Mutex<VecDeque<SourceViewerAdopt>>>,
+) -> Result<NativeSourceRuntime, String> {
+    let (sender, receiver) = mpsc::channel::<SourceLiveCommand>();
+    let control_sender = sender.clone();
+    let control = crate::review_native_control::NativeReviewControl::start(move |request| {
+        let (reply, response) = mpsc::channel();
+        control_sender
+            .send(SourceLiveCommand::AgentRequest { request, reply })
+            .map_err(|error| error.to_string())?;
+        response.recv().map_err(|error| error.to_string())?
+    })?;
+    session
+        .set_control_url(control.url.clone())
+        .map_err(|error| error.to_string())?;
+    let watch_root = session
+        .repo_root()
+        .or_else(|| session.workspace_dir())
+        .map(Path::to_path_buf);
+    let git_dirs = session.git_dirs().ok();
+    let mut watch_roots = Vec::new();
+    if let Some(root) = watch_root.as_ref() {
+        watch_roots.push(root.clone());
+    }
+    if let Some((git_dir, common_git_dir)) = git_dirs.as_ref() {
+        for git_dir in [git_dir, common_git_dir] {
+            if !watch_roots.iter().any(|root| root == git_dir) {
+                watch_roots.push(git_dir.clone());
+            }
+        }
+    }
+    let worker = std::thread::Builder::new()
+        .name("soda-native-vdiff-runtime".to_owned())
+        .spawn(move || -> Result<(), String> {
+            let watcher = crate::review_live_watch::watch_review_paths(watch_roots).ok();
+            loop {
+                let command = match receiver.recv_timeout(Duration::from_millis(50)) {
+                    Ok(command) => Some(command),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if let Some(command) = command {
+                    match command {
+                    SourceLiveCommand::Refresh => {
+                        let _ = session.refresh();
+                        if let Ok(adopt) = native_source_adopt(&mut session) {
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
+                        }
+                    }
+                    SourceLiveCommand::Select {
+                        index,
+                        generation,
+                        source_identity,
+                        file_identity,
+                        binding_revision,
+                        inventory_revision,
+                    } => {
+                        let native_identity = windows_source_identity(&source_identity);
+                        let path = file_identity
+                            .as_ref()
+                            .map(|identity| identity.0.clone())
+                            .or_else(|| {
+                                session
+                                    .snapshot()
+                                    .files
+                                    .get(index)
+                                    .map(|file| file.path.clone())
+                            });
+                        let cl = file_identity
+                            .as_ref()
+                            .map(|identity| identity.1.clone());
+                        if let (Some(path), Some(cl)) = (path, cl) {
+                            let applied = session.select_source_file_with_identity(
+                                native_identity,
+                                &path,
+                                Some(&cl),
+                                binding_revision,
+                                inventory_revision,
+                                generation,
+                            );
+                            match applied {
+                                Ok(crate::review_native_session::SourceSelectionOutcome::Applied) => {
+                                    let adopt = native_source_adopt(&mut session)?;
+                                    pending
+                                        .lock()
+                                        .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                        .push_back(adopt);
+                                }
+                                Ok(_) => {}
+                                Err(error) => return Err(error.to_string()),
+                            }
+                        }
+                    }
+                    SourceLiveCommand::RequestHistory {
+                        oid,
+                        source_identity: _,
+                        binding_revision: _,
+                        inventory_revision: _,
+                        generation: _,
+                    } => {
+                        if session.select_history_source(&oid).is_err() {
+                            let adopt = native_source_adopt(&mut session)?;
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
+                        } else {
+                            let adopt = native_source_adopt(&mut session)?;
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
+                        }
+                    }
+                    SourceLiveCommand::RestoreWorkingSet { .. } => {
+                        if let Err(error) = session.restore_history_working_set() {
+                            return Err(error.to_string());
+                        }
+                        let adopt = native_source_adopt(&mut session)?;
+                        pending
+                            .lock()
+                            .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                            .push_back(adopt);
+                    }
+                    SourceLiveCommand::AcknowledgeNavigation {
+                        command_id,
+                        applied,
+                        error,
+                        ..
+                    } => {
+                        let _ = session.acknowledge_visible_navigation(
+                            &command_id,
+                            applied,
+                            error,
+                        );
+                    }
+                    SourceLiveCommand::AgentRequest { request, reply } => {
+                        let response = session
+                            .agent_request(request)
+                            .map_err(|error| error.to_string())
+                            .and_then(|response| {
+                                if session
+                                    .apply_pending_navigation()
+                                    .map_err(|error| error.to_string())?
+                                    .is_some()
+                                {
+                                    let adopt = native_source_adopt(&mut session)?;
+                                    pending
+                                        .lock()
+                                        .map_err(|error| {
+                                            format!("cannot lock native adopt queue: {error}")
+                                        })?
+                                        .push_back(adopt);
+                                }
+                                Ok(response)
+                            });
+                        let _ = reply.send(response);
+                    }
+                    SourceLiveCommand::ReviewContext { owner, action, reply } => {
+                        let mutation = matches!(
+                            action,
+                            soda_ui_contract::NativeContextAction::PostNote { .. }
+                                | soda_ui_contract::NativeContextAction::Reply { .. }
+                        );
+                        let composer =
+                            !matches!(action, soda_ui_contract::NativeContextAction::Blame { .. });
+                        let result = session
+                            .review_context(&owner.old_content, &owner.new_content, action);
+                        let applied = mutation
+                            && (result.is_ok()
+                                || result.as_ref().is_err_and(|error| error.mutation_applied()));
+                        let _ = reply.send(soda_windows_ui::NativeContextReply {
+                            owner,
+                            result: result.map_err(|error| error.to_string()),
+                            mutation,
+                            applied,
+                            composer,
+                        });
+                    }
+                    SourceLiveCommand::FileAction { owner, context, action, reply } => {
+                        let inspection =
+                            matches!(&action, soda_ui_contract::NativeFileAction::Inspect);
+                        let result = match context {
+                            Some(context) => session.apply_file_action(&context, action),
+                            None => {
+                                let inspection = session.inspect_file_actions();
+                                match inspection {
+                                    Ok(context) => session.apply_file_action(&context, action),
+                                    Err(error) => {
+                                        soda_ui_contract::NativeActionResult::Refused(error.to_string())
+                                    }
+                                }
+                            }
+                        };
+                        let _ = reply.send(soda_windows_ui::NativeActionReply {
+                            owner,
+                            result,
+                            inspection,
+                        });
+                    }
+                    SourceLiveCommand::Shutdown => break,
+                    }
+                }
+                if let Some(watcher) = watcher.as_ref() {
+                    if let Some(event) = watcher
+                        .poll_ready()
+                        .map_err(|error| format!("{error:?}"))?
+                    {
+                        let refresh_selected = watch_root
+                            .as_deref()
+                            .is_some_and(|root| {
+                                live_watch_refresh_required(&session, root, &event)
+                            });
+                        if !refresh_selected {
+                            continue;
+                        }
+                        match session.refresh() {
+                            Ok(_) => {
+                                let adopt = native_source_adopt(&mut session)?;
+                                pending
+                                    .lock()
+                                    .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                    .push_back(adopt);
+                            }
+                            Err(_) => {
+                                let adopt = native_source_adopt(&mut session)?;
+                                pending
+                                    .lock()
+                                    .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                    .push_back(adopt);
+                            }
+                        }
+                    }
+                }
+                if session
+                    .apply_pending_navigation()
+                    .map_err(|error| error.to_string())?
+                    .is_some()
+                {
+                    let adopt = native_source_adopt(&mut session)?;
+                    pending
+                        .lock()
+                        .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                        .push_back(adopt);
+                }
+            }
+            // Release queued replies before the control ingress joins.
+            drop(receiver);
+            drop(control);
+            Ok(())
+        })
+        .map_err(|error| format!("cannot spawn native vdiff runtime: {error}"))?;
+    Ok((sender, worker))
+}
+
+#[cfg(windows)]
+fn append_native_diagnostic(ready_path: &Path, message: &str) -> Result<(), String> {
+    use std::io::Write;
+    let log_path = ready_path.with_extension("log");
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|error| error.to_string())?;
+    writeln!(log, "{message}").map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn native_ready_path() -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join("soda-vdiff");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir.join(format!("native-ready-{}.json", uuid::Uuid::new_v4())))
+}
+
+#[cfg(windows)]
+fn write_native_ready(
+    ready_path: &Path,
+    session_id: Option<&str>,
+    generation: u64,
+    source: &str,
+) -> Result<(), String> {
+    let ready = serde_json::json!([{
+        "window": "native",
+        "sessionId": session_id,
+        "generation": generation,
+        "source": source
+    }]);
+    fs::write(
+        ready_path,
+        serde_json::to_vec(&ready).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn wait_for_native_ready(
+    child: &mut windows_spawn::Child,
+    ready_path: &Path,
+    log_path: &Path,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match fs::read(ready_path) {
+            Ok(bytes) => {
+                let ready: Value =
+                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                if ready
+                    .get(0)
+                    .and_then(|details| details.get("window"))
+                    .and_then(Value::as_str)
+                    != Some("native")
+                {
+                    return Err("native vdiff worker returned a non-native readiness".to_owned());
+                }
+                let mut result = ready;
+                if let Some(details) = result.get_mut(0).and_then(Value::as_object_mut) {
+                    details.insert("viewerPid".to_owned(), serde_json::json!(child.id()));
+                    details.insert(
+                        "logPath".to_owned(),
+                        serde_json::json!(log_path.to_string_lossy()),
+                    );
+                }
+                return Ok(result);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot read native vdiff readiness: {error}")),
+        }
+        if child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            let log = fs::read_to_string(log_path)
+                .ok()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| format!("; log: {}", text.trim()))
+                .unwrap_or_default();
+            return Err(format!("native vdiff worker exited before readiness{log}"));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("native vdiff worker readiness timed out".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(windows)]
+fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
+    let ready_path = native_ready_path()?;
+    let log_path = ready_path.with_extension("log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map_err(|error| error.to_string())?;
+    let executable =
+        std::env::current_exe().map_err(|error| format!("cannot locate sd executable: {error}"))?;
+    let mut command = windows_spawn::Command::new(executable);
+    command
+        .arg("vdiff")
+        .arg("--__native-vdiff-worker")
+        .arg("--__ready-file")
+        .arg(&ready_path)
+        .current_dir(working_dir)
+        .stdin(windows_spawn::Stdio::null())
+        .stdout(windows_spawn::Stdio::null())
+        .stderr(windows_spawn::Stdio::from(log));
+    for argument in source_args {
+        command.arg("--__source-arg").arg(argument);
+    }
+    let mut child = command
+        .spawn_with(
+            windows_spawn::SpawnOptions::new().drop_policy(windows_spawn::DropPolicy::Detach),
+        )
+        .map_err(|error| format!("cannot start native vdiff: {error}"))?;
+    let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
+    let _ = fs::remove_file(&ready_path);
+    if ready.is_err() {
+        let _ = fs::remove_file(&log_path);
+    }
+    ready
+}
+
+#[cfg(windows)]
+fn spawn_native_captured_worker(
+    working_dir: &Path,
+    records: &[serde_json::Value],
+) -> Result<Value, String> {
+    let ready_path = native_ready_path()?;
+    let log_path = ready_path.with_extension("log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map_err(|error| error.to_string())?;
+    let capture_path = std::env::temp_dir().join(format!(
+        "soda-native-vdiff-capture-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    fs::write(
+        &capture_path,
+        serde_json::to_vec(records).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let executable =
+        std::env::current_exe().map_err(|error| format!("cannot locate sd executable: {error}"))?;
+    let mut command = windows_spawn::Command::new(executable);
+    command
+        .arg("vdiff")
+        .arg("--__native-vdiff-worker")
+        .arg("--__ready-file")
+        .arg(&ready_path)
+        .arg("--__capture-file")
+        .arg(&capture_path)
+        .current_dir(working_dir)
+        .stdin(windows_spawn::Stdio::null())
+        .stdout(windows_spawn::Stdio::null())
+        .stderr(windows_spawn::Stdio::from(log));
+    let mut child = command
+        .spawn_with(
+            windows_spawn::SpawnOptions::new().drop_policy(windows_spawn::DropPolicy::Detach),
+        )
+        .map_err(|error| format!("cannot start native vdiff: {error}"))?;
+    let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
+    let _ = fs::remove_file(&ready_path);
+    let _ = fs::remove_file(&capture_path);
+    if ready.is_err() {
+        let _ = fs::remove_file(&log_path);
+    }
+    ready
+}
+
+#[cfg(windows)]
+pub fn run_native_vdiff_worker(
+    working_dir: &Path,
+    source_args: &[String],
+    ready_path: &Path,
+    capture_path: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(capture_path) = capture_path {
+        let bytes = fs::read(capture_path).map_err(|error| error.to_string())?;
+        let records: Vec<Value> =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let files = native_captured_files(&records);
+        let identities = records
+            .iter()
+            .filter(|record| {
+                matches!(
+                    record.get("kind").and_then(Value::as_str),
+                    Some("file") | Some("merge")
+                )
+            })
+            .filter_map(|record| {
+                let path = record.get("path").and_then(Value::as_str)?.to_owned();
+                let cl = record
+                    .get("cl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default")
+                    .to_owned();
+                Some((path, cl))
+            })
+            .collect::<Vec<_>>();
+        let diagnostic_ready_path = ready_path.to_path_buf();
+        let result = soda_windows_ui::run_captured(
+            files,
+            identities,
+            || write_native_ready(ready_path, None, 1, "captured"),
+            move |error| append_native_diagnostic(&diagnostic_ready_path, error),
+        )
+        .map_err(|error| error.to_string());
+        return result;
+    }
+
+    let mut session = NativeReviewSession::open_live(working_dir, source_args)
+        .map_err(|error| error.to_string())?;
+    session
+        .prepare_initial_presentation()
+        .map_err(|error| error.to_string())?;
+    let initial = native_source_adopt(&mut session)?;
+    let generation = initial.adopt.generation;
+    let files = initial.adopt.files.clone();
+    let snapshot = session.snapshot();
+    let repository = session.repo_root().map(std::path::Path::to_path_buf);
+    let pending = Arc::new(Mutex::new(VecDeque::from(vec![initial])));
+    let (sender, worker) = spawn_native_source_runtime(session, pending.clone())?;
+    let shutdown = sender.clone();
+    let initial_adopt = pending
+        .lock()
+        .map_err(|_| "native source adopt queue is poisoned".to_owned())?
+        .front()
+        .cloned()
+        .ok_or("native vdiff has no initial source adopt")?;
+    let runtime = SourceRuntime {
+        generation,
+        commands: sender,
+        pending,
+        active_file_identity: initial_adopt.adopt.active_file_identity.clone(),
+        file_identities: initial_adopt.adopt.file_identities.clone(),
+        sources: initial_adopt.sources.clone(),
+        source_identity: initial_adopt.source_identity,
+        bound_oid: initial_adopt.bound_oid,
+        binding_revision: initial_adopt.binding_revision,
+        inventory_revision: initial_adopt.inventory_revision,
+    };
+    let diagnostic_ready_path = ready_path.to_path_buf();
+    let result = soda_windows_ui::run_live_sources_with_repository(
+        files,
+        generation,
+        || {
+            write_native_ready(
+                ready_path,
+                snapshot.session_id.as_deref(),
+                generation,
+                "live",
+            )
+        },
+        move |error| append_native_diagnostic(&diagnostic_ready_path, error),
+        runtime,
+        Some(&worker),
+        repository,
+    )
+    .map_err(|error| error.to_string());
+    let _ = shutdown.send(SourceLiveCommand::Shutdown);
+    let _ = worker.join();
+    result
+}
+
+#[cfg(windows)]
+fn launch_native_captured(records: &[serde_json::Value], no_window: bool) -> Result<Value, String> {
+    if no_window {
+        return Ok(serde_json::json!([{
+            "window": "native",
+            "generation": 1,
+            "source": "captured"
+        }]));
+    }
+    spawn_native_captured_worker(
+        &std::env::current_dir().map_err(|error| error.to_string())?,
+        records,
+    )
+}
+
+#[cfg(windows)]
+fn launch_native_live(working_dir: &Path, args: &[String]) -> Result<Value, String> {
+    spawn_native_live_worker(working_dir, args)
+}
+pub fn run(
+    args: &[String],
+    working_dir: &Path,
+    stdin_text: Option<&str>,
+) -> Result<Value, ReviewVdiffError> {
+    if is_static_export_request(args) {
+        return Err(ReviewVdiffError::Invalid(
+            STATIC_EXPORT_REMOVED_ERROR.to_owned(),
+        ));
+    }
+    let mut no_window = false;
+    let mut live_args = Vec::new();
+    for argument in args {
+        if argument == "-w" {
+            if no_window {
+                return Err(ReviewVdiffError::Invalid(
+                    "soda: vdiff -w may be specified only once.".to_owned(),
+                ));
+            }
+            no_window = true;
+        } else {
+            live_args.push(argument.clone());
+        }
+    }
+
+    let request = crate::review_tdiff::parse_request(&live_args).map_err(|error| {
+        ReviewVdiffError::Invalid(
+            error
+                .to_string()
+                .replace("soda: tdiff", "soda: vdiff")
+                .replace("`sd tdiff", "`sd vdiff"),
+        )
+    })?;
+    if let Some(captured) = resolve_offline_review_source(
+        "vdiff",
+        request.target.as_deref(),
+        &request.source,
+        stdin_text,
+        working_dir,
+    )
+    .map_err(ReviewVdiffError::Captured)?
+    {
+        #[cfg(windows)]
+        {
+            return launch_native_captured(&captured.records, no_window)
+                .map_err(ReviewVdiffError::Invalid);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (captured, no_window);
+            return Err(ReviewVdiffError::Invalid(
+                "soda: native vdiff requires Windows.".to_owned(),
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if no_window {
+            let session = crate::review_native_session::NativeReviewSession::open_live(
+                working_dir,
+                &live_args,
+            )
+            .map_err(|error| ReviewVdiffError::Invalid(error.to_string()))?;
+            let snapshot = session.snapshot();
+            return Ok(serde_json::json!([{
+                "window": "native",
+                "sessionId": snapshot.session_id,
+                "generation": snapshot.generation,
+                "source": "live"
+            }]));
+        }
+        launch_native_live(working_dir, &live_args).map_err(ReviewVdiffError::Invalid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (working_dir, live_args);
+        Err(ReviewVdiffError::Invalid(
+            "soda: native vdiff requires Windows.".to_owned(),
+        ))
+    }
+}
+
+#[cfg(all(test, windows))]
+#[path = "review_vdiff_runtime_tests.rs"]
+mod runtime_tests;

@@ -271,9 +271,9 @@ One `file` record per file (per CL in grouped output), carrying `kind` plus:
 | `deletions` | number | Removed line count (0 for binary / pure add). |
 | `diff` | string | **Chunk-only** unified text: starts at the first `@@`. Empty or `Binary files ... differ` for binary. |
 
-The `kind` discriminator plus these nine fields are **locked** by
-`test/component/diff-contract.test.ts` across edit / add / delete / binary /
-multi-CL. Explicit-file output (`sd diff <file>`) for a persisted opened file
+The `kind` discriminator plus these nine fields are checked by the Rust
+CLI parity tests across edit / add / delete / binary / multi-CL behavior.
+Explicit-file output (`sd diff <file>`) for a persisted opened file
 omits file-level `cl`. Its chunk records retain their actual changelist owners,
 using the file's owner for chunks without an explicit assignment.
 

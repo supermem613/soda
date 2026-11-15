@@ -1,7 +1,7 @@
 node_modules/
 dist/
-!rust/tests/fixtures/typescript-oracle/*/dist/
-!rust/tests/fixtures/typescript-oracle/*/dist/**
+!tests/fixtures/typescript-oracle/*/dist/
+!tests/fixtures/typescript-oracle/*/dist/**
 coverage/
 test-results/
 .sd/
@@ -9,5 +9,5 @@ test-results/
 *.tgz
 *.log
 /report.*.json
-rust/target/
-rust/tools/soda-lints/target/
+/target/
+/tools/soda-lints/target/

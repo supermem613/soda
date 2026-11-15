@@ -1,0 +1,281 @@
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspacePaths {
+    root: PathBuf,
+}
+
+impl WorkspacePaths {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn from_repo_root(repo_root: impl AsRef<Path>) -> Self {
+        Self::new(repo_root.as_ref().join(".sd"))
+    }
+
+    pub fn from_common_git_dir(common_git_dir: impl AsRef<Path>) -> Option<Self> {
+        common_git_dir.as_ref().parent().map(Self::from_repo_root)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+
+    pub fn meta_path(&self) -> PathBuf {
+        self.root.join("meta.json")
+    }
+
+    pub fn git_interlock_hooks_dir(&self) -> PathBuf {
+        self.root.join("git-hooks")
+    }
+
+    pub fn git_interlock_trusted_hooks_dir(&self) -> PathBuf {
+        self.root.join("git-hooks-trusted")
+    }
+
+    pub fn git_interlock_meta_path(&self) -> PathBuf {
+        self.root.join("git-hooks-meta.json")
+    }
+
+    pub fn repo_id_path(&self) -> PathBuf {
+        self.root.join("repo-id")
+    }
+
+    pub fn counter_path(&self) -> PathBuf {
+        self.root.join("cl-counter")
+    }
+
+    pub fn streams_path(&self) -> PathBuf {
+        self.root.join("streams.json")
+    }
+
+    pub fn worktrees_root(&self) -> PathBuf {
+        self.root.join("worktrees")
+    }
+
+    pub fn worktree_dir(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktrees_root().join(worktree)
+    }
+
+    pub fn pending_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("pending.json")
+    }
+
+    pub fn state_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("state.json")
+    }
+
+    pub fn conflicts_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("conflicts.json")
+    }
+
+    pub fn merge_transaction_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("merge-transaction.json")
+    }
+
+    pub fn unsubmit_transaction_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree)
+            .join("unsubmit-transaction.json")
+    }
+
+    pub fn resolution_cache_path(&self) -> PathBuf {
+        self.root.join("resolution-cache.json")
+    }
+
+    pub fn carry_journal_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("carry-journal.json")
+    }
+
+    pub fn carry_guard_dir(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("carry-guard")
+    }
+
+    pub fn unsubmit_guard_dir(&self) -> PathBuf {
+        self.root.join("unsubmit-guard")
+    }
+
+    pub fn submit_atomic_dir(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("submit-atomic")
+    }
+
+    pub fn scratch_index_path(&self, worktree: impl AsRef<Path>) -> PathBuf {
+        self.worktree_dir(worktree).join("scratch.idx")
+    }
+
+    pub fn shelves_root(&self) -> PathBuf {
+        self.root.join("shelves")
+    }
+
+    pub fn shelf_manifest_path(&self) -> PathBuf {
+        self.shelves_root().join("index.json")
+    }
+
+    pub fn shelf_archive_path(&self, shelf_id: impl AsRef<Path>) -> PathBuf {
+        self.shelves_root().join(shelf_id).with_extension("dpk")
+    }
+
+    pub fn review_sessions_root(&self) -> PathBuf {
+        self.root.join("review").join("sessions")
+    }
+
+    pub fn review_session_dir(&self, session: impl AsRef<Path>) -> PathBuf {
+        self.review_sessions_root().join(session)
+    }
+
+    pub fn journal_dir(&self) -> PathBuf {
+        self.root.join("journal")
+    }
+
+    pub fn journal_undo_dir(&self) -> PathBuf {
+        self.journal_dir().join("undo")
+    }
+
+    pub fn journal_undo_history_path(&self) -> PathBuf {
+        self.journal_undo_dir().join("history.json")
+    }
+
+    pub fn journal_undo_snapshots_root(&self) -> PathBuf {
+        self.journal_undo_dir().join("snapshots")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkspacePaths;
+    use std::path::{Path, PathBuf};
+
+    fn paths() -> WorkspacePaths {
+        WorkspacePaths::new(PathBuf::from(r"C:\nonexistent\soda\.sd"))
+    }
+
+    #[test]
+    fn workspace_paths_use_the_explicit_root() {
+        let root = PathBuf::from(r"C:\nonexistent\soda\.sd");
+        let workspace = WorkspacePaths::new(root.clone());
+
+        assert_eq!(workspace.root(), Path::new(r"C:\nonexistent\soda\.sd"));
+        assert_eq!(workspace.meta_path(), root.join("meta.json"));
+        assert_eq!(workspace.repo_id_path(), root.join("repo-id"));
+        assert_eq!(workspace.counter_path(), root.join("cl-counter"));
+        assert_eq!(workspace.streams_path(), root.join("streams.json"));
+        assert_eq!(workspace.worktrees_root(), root.join("worktrees"));
+    }
+
+    #[test]
+    fn worktree_sidecar_recovery_and_shelf_paths_are_exact() {
+        let workspace = paths();
+        let worktree = "feature";
+        let root = Path::new(r"C:\nonexistent\soda\.sd\worktrees\feature");
+
+        assert_eq!(workspace.worktree_dir(worktree), root);
+        assert_eq!(workspace.pending_path(worktree), root.join("pending.json"));
+        assert_eq!(workspace.state_path(worktree), root.join("state.json"));
+        assert_eq!(
+            workspace.conflicts_path(worktree),
+            root.join("conflicts.json")
+        );
+        assert_eq!(
+            workspace.merge_transaction_path(worktree),
+            root.join("merge-transaction.json")
+        );
+        assert_eq!(
+            workspace.unsubmit_transaction_path(worktree),
+            root.join("unsubmit-transaction.json")
+        );
+        assert_eq!(
+            workspace.resolution_cache_path(),
+            Path::new(r"C:\nonexistent\soda\.sd\resolution-cache.json")
+        );
+        assert_eq!(
+            workspace.carry_journal_path(worktree),
+            root.join("carry-journal.json")
+        );
+        assert_eq!(
+            workspace.carry_guard_dir(worktree),
+            root.join("carry-guard")
+        );
+        assert_eq!(
+            workspace.unsubmit_guard_dir(),
+            Path::new(r"C:\nonexistent\soda\.sd\unsubmit-guard")
+        );
+        assert_eq!(
+            workspace.submit_atomic_dir(worktree),
+            root.join("submit-atomic")
+        );
+        assert_eq!(
+            workspace.scratch_index_path(worktree),
+            root.join("scratch.idx")
+        );
+    }
+
+    #[test]
+    fn review_and_journal_paths_are_exact() {
+        let workspace = paths();
+        let root = Path::new(r"C:\nonexistent\soda\.sd");
+        let review_sessions = root.join("review").join("sessions");
+        let journal = root.join("journal");
+        let undo = journal.join("undo");
+
+        assert_eq!(workspace.shelves_root(), root.join("shelves"));
+        assert_eq!(workspace.review_sessions_root(), review_sessions);
+        assert_eq!(
+            workspace.review_session_dir("session-1"),
+            review_sessions.join("session-1")
+        );
+        assert_eq!(workspace.journal_dir(), journal);
+        assert_eq!(workspace.journal_undo_dir(), undo);
+        assert_eq!(
+            workspace.journal_undo_history_path(),
+            undo.join("history.json")
+        );
+        assert_eq!(
+            workspace.journal_undo_snapshots_root(),
+            undo.join("snapshots")
+        );
+    }
+
+    #[test]
+    fn shelf_paths_are_exact_without_filesystem_access() {
+        let workspace = paths();
+        let shelves = Path::new(r"C:\nonexistent\soda\.sd\shelves");
+
+        assert_eq!(workspace.shelf_manifest_path(), shelves.join("index.json"));
+        assert_eq!(
+            workspace.shelf_archive_path("shelf-1"),
+            shelves.join("shelf-1.dpk")
+        );
+    }
+
+    #[test]
+    fn git_interlock_paths_are_exact_without_filesystem_access() {
+        let workspace = paths();
+        let root = Path::new(r"C:\nonexistent\soda\.sd");
+
+        assert_eq!(workspace.git_interlock_hooks_dir(), root.join("git-hooks"));
+        assert_eq!(
+            workspace.git_interlock_trusted_hooks_dir(),
+            root.join("git-hooks-trusted")
+        );
+        assert_eq!(
+            workspace.git_interlock_meta_path(),
+            root.join("git-hooks-meta.json")
+        );
+    }
+
+    #[test]
+    fn construction_only_joins_paths_and_does_not_require_a_filesystem() {
+        let root = PathBuf::from(r"C:\path-that-is-not-created-by-this-test\.sd");
+        let workspace = WorkspacePaths::new(root.clone());
+
+        assert_eq!(workspace.root(), root.as_path());
+        assert_eq!(
+            workspace.journal_undo_snapshots_root(),
+            root.join("journal").join("undo").join("snapshots")
+        );
+    }
+}

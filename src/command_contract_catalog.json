@@ -1,0 +1,966 @@
+{
+  "commands": [
+    {
+      "path": [
+        "doctor"
+      ],
+      "help": "Usage: sd doctor [options] [fix]\n\nHealth check: verify environment and configuration\n\nOptions:\n  -p <directory>  explicit user-hook baseline (requires fix and -o)\n  -o <backup>     new external verified backup (requires fix and -p)\n  -h             display help for command\n\nCommands:\n  fix  Repair safe workspace issues. With -p and -o, recover managed hooks across affected worktrees using an explicit fresh baseline.\n",
+      "arguments": [
+        {
+          "name": "fix",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "repair"
+      ],
+      "help": "Usage: sd repair [options]\n\nPreview or execute a safe default-stream repair\n\nOptions:\n  -n  preview the repair plan without opening a durable transaction\n  -p  publish the repaired tip after verification\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "schema"
+      ],
+      "help": "Usage: sd schema [options] [path...]\n\nEmit the machine-readable command catalog\n\nOptions:\n  -s  Return only version, command count, and command paths\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "path",
+          "required": false,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "update"
+      ],
+      "help": "Usage: sd update [options]\n\nSelf-update: sync and rebuild the Rust sd binary\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "opened"
+      ],
+      "help": "Usage: sd opened [options] [path]\n\nList opened files grouped by pending changelist; pass a path to scope to one\nsubtree\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       list all changelists\n  -h       display help for command\n",
+      "arguments": [
+        {
+          "name": "path",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "revert"
+      ],
+      "help": "Usage: sd revert [options] [files...]\n\nDiscard pending changes for file(s)\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       revert all opened files (use with -c to limit to one CL)\n  -f       force-resolve a case collision by rewriting HEAD to drop the\n           colliding index entry\n  -h       display help for command\n",
+      "arguments": [
+        {
+          "name": "files",
+          "required": false,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "assign"
+      ],
+      "help": "Usage: sd assign [options] <files...>\n\nMove opened files between pending changelists\n\nOptions:\n  -c <cl>           target changelist\n  -d <description>  set/update the target changelist description when files are\n                    assigned\n  -h                display help for command\n",
+      "arguments": [
+        {
+          "name": "files",
+          "required": true,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "chunk"
+      ],
+      "help": "Usage: sd chunk [options] <spec>\n\nAssign changed lines of a file to a changelist (file:start-end)\n\nOptions:\n  -c <cl>  target changelist\n  -d       unassign the chunk(s) back to default\n  -h       display help for command\n",
+      "arguments": [
+        {
+          "name": "spec",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "chunks"
+      ],
+      "help": "Usage: sd chunks [options] [file]\n\nList the per-chunk ownership of opened text files\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "file",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "conflicts"
+      ],
+      "help": "Usage: sd conflicts [options]\n\nList carried conflicts recorded by a stream pull\n\nOptions:\n  -c  List one record per conflict chunk (the per-chunk view)\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "resolve"
+      ],
+      "help": "Usage: sd resolve [options] <file>\n\nClear a carried conflict after reconciling the file\n\nOptions:\n  -a <ref>  accept one side of the conflict by ref (a stream, origin/<branch>,\n            or 'base')\n  -c <id>   accept just one conflict chunk by id (from 'sd conflicts -c');\n            requires -a\n  -u        accept the current side of the conflict\n  -i        accept the incoming side of the conflict\n  -b        accept the base side of the conflict\n  -h        display help for command\n",
+      "arguments": [
+        {
+          "name": "file",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "continue"
+      ],
+      "help": "Usage: sd continue [options]\n\nContinue the active conflict transaction after resolution\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "abort"
+      ],
+      "help": "Usage: sd abort [options]\n\nAbort the active conflict transaction\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "merge"
+      ],
+      "help": "Usage: sd merge [options] [command] [stream]\n\nMerge a local stream into the current stream, record remote ancestry without\nchanging the current tree, or abort / continue an in-flight merge\n\nOptions:\n  -f        force the merge even with opened files\n  -h        display help for command\n\nCommands:\n  abort     Abort an in-flight merge and restore the pre-merge state\n  ancestry  Record a remote branch as ancestry while retaining the current tree\n  continue  Finalize an in-flight merge once its conflicts are resolved\n",
+      "arguments": [
+        {
+          "name": "stream",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "merge",
+        "abort"
+      ],
+      "help": "Usage: sd merge abort [options]\n\nAbort an in-flight merge and restore the pre-merge state\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "merge",
+        "continue"
+      ],
+      "help": "Usage: sd merge continue [options]\n\nFinalize an in-flight merge once its conflicts are resolved\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "merge",
+        "ancestry"
+      ],
+      "help": "Usage: sd merge ancestry [options] <source>\n\nRecord a fetched remote branch as the second parent while retaining the current\ntree exactly\n\nOptions:\n  -n        preview without changing history\n  -d <text> explain why the ancestry is being recorded\n  -h        display help for command\n",
+      "arguments": [
+        {
+          "name": "source",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "stream"
+      ],
+      "help": "Usage: sd stream [options] [command]\n\nList streams, or manage them with create/switch/delete/bind/unbind/compact\n\nOptions:\n  -h                       display help for command\n\nCommands:\n  create [options] <name>  Create a named stream and switch onto it (fails if\n                           the stream already exists)\n  switch [options] <name>  Switch onto an existing named stream (fails if the\n                           stream is absent)\n  delete [options] <name>  Delete the named stream, switching to default first\n                           when needed\n  bind <target>            Change remote metadata without changing local files\n  unbind                   Restore the default remote branch metadata\n  compact [options]        Collapse unpushed commits on the current stream onto\n                           a verified base tip while keeping the tip tree\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "stream",
+        "create"
+      ],
+      "help": "Usage: sd stream create [options] <name>\n\nCreate a named stream and switch onto it (fails if the stream already exists)\n\nOptions:\n  -k  skip lifecycle hooks for this command (default: false)\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "stream",
+        "switch"
+      ],
+      "help": "Usage: sd stream switch [options] <name>\n\nSwitch onto an existing named stream (fails if the stream is absent)\n\nOptions:\n  -k  skip lifecycle hooks for this command (default: false)\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "stream",
+        "delete"
+      ],
+      "help": "Usage: sd stream delete [options] <name>\n\nDelete the named stream, switching to default first when needed\n\nOptions:\n  -k  skip lifecycle hooks for this command (default: false)\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "stream",
+        "bind"
+      ],
+      "help": "Usage: sd stream bind [options] <target>\n\nSet <remote>/<branch> as the current stream target without fetching or changing\nHEAD, staged content, local files, or unpublished commits. The branch can be new.\nRun sd push to publish local work, sd pull to reconcile, or sd pull -f to back up\nlocal work and replace it with the bound remote tip. Git upstream is unchanged.\n\nOptions:\n  -k  skip lifecycle hooks for this command\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "target",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "stream",
+        "unbind"
+      ],
+      "help": "Usage: sd stream unbind [options]\n\nRestore default remote metadata from init.defaultBranch without changing HEAD\nor files. On a named stream, clear remoteBranch.\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "stream",
+        "compact"
+      ],
+      "help": "Usage: sd stream compact [options]\n\nCollapse unpushed commits on the current stream onto a verified base tip while\nkeeping the tip tree\n\nOptions:\n  -n          preview without rewriting\n  -d <text>   required reason recorded in the replacement commit (omit only with\n              -n)\n  -b <rev>    tip to collapse onto (default: upstream / lastPushedTip)\n  -t <bytes>  oversized blob scan threshold in bytes\n  -h          display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "diff"
+      ],
+      "help": "Usage: sd diff [options] [files...]\n\nDiff opened files against have-revision\n\nOptions:\n  -c <cl>    filter by pending changelist or committed change\n  -s <name>  show the aggregate stream base-to-tip bundle as a read-only preview\n             (. = current stream)\n  -i <rev>   diff the committed range from this revision (read-only)\n  -t <rev>   end revision for -i range diff (default: HEAD)\n  -p <file>  diff the contents of a DPK pack (read-only)\n  -h         display help for command\n",
+      "arguments": [
+        {
+          "name": "files",
+          "required": false,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "review"
+      ],
+      "help": "Usage: sd review [options] [op] [target]\n\nAgent review control plane\n(list|show|inbox|note|navigate|claim|release|reply|resolve|abandon|mcp). Does\nnot launch interactive UI.\n\nOptions:\n  -f <file>    show: limit structure; note/navigate: file path\n  -p           show: include patch bodies when available\n  -s <id>      session id when the target positional is a thread or task id\n  -t <state>   inbox: filter\n               active|resolved|abandoned|waiting|claimed|idle|replied\n  -m <text>    note/release/reply/resolve message or reason\n  -r <rev>     fail when session rev does not match\n  -a <name>    note/navigate/claim/reply actor label\n  -l <line>    note/navigate: 1-based line (requires -f)\n  -k <hunkId>  note/navigate: hunk id (requires -f)\n  -i <sourceId>  exact source id from focused native show\n  -g <generation>  native snapshot generation from focused show\n  -h           display help for command\n",
+      "arguments": [
+        {
+          "name": "op",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "target",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "tdiff"
+      ],
+      "help": "Usage: sd tdiff [options] [target]\n\nReview a diff synchronously in the terminal.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max submitted commits to list in history mode (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -h           display help for command\n",
+      "arguments": [
+        {
+          "name": "target",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "vdiff"
+      ],
+      "help": "Usage: sd vdiff [options] [target]\n\nOpen or serve the visual diff viewer for live, captured JSON, or DPK inputs.\nUse `sd vdiff ...` for the commit-history pane.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max submitted commits to list in the history pane (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -w           serve the live visual diff without opening an app window\n  -h           display help for command\n",
+      "arguments": [
+        {
+          "name": "target",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "submit"
+      ],
+      "help": "Usage: sd submit [options]\n\nSubmit a pending changelist as a git commit\n\nOptions:\n  -c <cl>           changelist to submit (default: 'default')\n  -d <description>  override changelist description\n  -h                display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "unsubmit"
+      ],
+      "help": "Usage: sd unsubmit [options]\n\nUnsubmit the last local submit, or the complete unpublished range to the\nauthoritative base\n\nOptions:\n  -a  unsubmit the complete verified unpublished range, including merge commits\n  -n  preview the range validation and aggregate reopen plan without changing\n      state\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "reword"
+      ],
+      "help": "Usage: sd reword [options] [commit-ish]\n\nReword a pending changelist description or rewrite the current HEAD commit\n\nOptions:\n  -c <cl>           reword a pending changelist instead of a commit\n  -d <description>  new description\n  -h                display help for command\n",
+      "arguments": [
+        {
+          "name": "commit-ish",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "undo"
+      ],
+      "help": "Usage: sd undo [options] <eventId>\n\nUndo a specific undoable sd operation in this workspace by event ID\n\nOptions:\n  -n  preview the targeted undo event without restoring state\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "eventId",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "redo"
+      ],
+      "help": "Usage: sd redo [options] <eventId>\n\nRedo a specific operation undone by sd undo by event ID\n\nOptions:\n  -n  preview the targeted redo event without restoring state\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "eventId",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "pull"
+      ],
+      "help": "Usage: sd pull [options] [branch]\n\nReconcile inbound without publishing. With -f, back up local commits, staged and\nunstaged content, untracked files, and pending metadata, then take the bound\nremote tip without merging. Backup failure stops replacement. Force pull uses\nonly the existing bind. Recover from the returned backup in the same repository\nwith sd recovery import -i <backup> from the same clean stream.\n\nOptions:\n  -r <remote>  remote to reconcile against (default: 'origin')\n  -n           preview without applying or creating a backup\n  -f           back up local work, then replace it with the bound remote tip\n  -e           fetch remote-tracking refs only; leave HEAD and the working tree\n               unchanged\n  -k           skip lifecycle hooks, not backups or safety checks\n  -h           display help for command\n",
+      "arguments": [
+        {
+          "name": "branch",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "push"
+      ],
+      "help": "Usage: sd push [options] [branch]\n\nPublish the current stream. With -f, permit a history rewrite using a freshly\nfetched remote-tip lease. A changed remote tip stops publication. This is not a\nblind force push. Existing publication policy and hooks still apply.\n\nOptions:\n  -r <remote>  remote to publish to (default: 'origin')\n  -n           preview without pushing\n  -f           permit a rewrite with a fresh remote-tip lease\n  -t <branch>  explicit integration target branch for a named stream\n  -h           display help for command\n",
+      "arguments": [
+        {
+          "name": "branch",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "clean"
+      ],
+      "help": "Usage: sd clean [options]\n\nRemove untracked files from the working tree (recovery snapshot written first)\n\nOptions:\n  -n  preview the files that would be removed; delete nothing\n  -x  also remove ignored files\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "status"
+      ],
+      "help": "Usage: sd status [options]\n\nFast local snapshot: branch, changelists, opened files, conflicts, and freshness\ntokens\n\nOptions:\n  -s  Return only data.summary; omit the per-file, conflicts, caseCollisions,\n      and diagnostics arrays\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "config"
+      ],
+      "help": "Usage: sd config [options] [op] [args...]\n\nGet, set, list, import, and manage repo-default soda configuration\n\nOptions:\n  -p  use the user profile config (~/.sd/config.json)\n  -e  use the current workspace config (<repo>/.sd/config.json)\n  -g  include the source scope and file for values\n  -n  preview config repo-defaults apply without writing workspace config\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "op",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "args",
+          "required": false,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "journal"
+      ],
+      "help": "Usage: sd journal [options] [op]\n\nInspect, export, or import the local journal operation history\n\nOptions:\n  -m <n>         maximum operations for list/undoable/redoable (default: 50)\n  -s <iso>       filter records at or after an ISO timestamp\n  -c <name>      filter by command name\n  -t <ok|error>  filter by end status\n  -o <file>      export: write the journal archive\n  -i <file>      import: read the journal archive\n  -h             display help for command\n",
+      "arguments": [
+        {
+          "name": "op",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "init"
+      ],
+      "help": "Usage: sd init [options] [path]\n\nInitialize a git repository in the target directory\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "path",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "connect"
+      ],
+      "help": "Usage: sd connect [options] <remote> [path]\n\nConnect an existing repository to a local or bare remote\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "remote",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "name": "path",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "clone"
+      ],
+      "help": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -b <branch>  check out the selected branch instead of the remote default\n  -h           display help for command\n",
+      "arguments": [
+        {
+          "name": "remote",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "name": "path",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "sync"
+      ],
+      "help": "Usage: sd sync [options]\n\nReconcile inbound and publish the current branch (pull + push)\n\nOptions:\n  -r <remote>  remote to reconcile against (default: 'origin')\n  -f           force overwrite of local changes\n  -n           preview without applying\n  -k           skip lifecycle hooks for this command (default: false)\n  -h           display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "rewind"
+      ],
+      "help": "Usage: sd rewind [options] <path@rev>\n\nRewind a single file to a past revision (HEAD unmoved)\n\nOptions:\n  -n  preview without rewinding\n  -f  rewind even when the file is opened\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "path@rev",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "change"
+      ],
+      "help": "Usage: sd change [options] [command] [cl]\n\nCreate, delete, or protect/unprotect a named pending changelist\n\nOptions:\n  -b <cl>      mark the specified pending changelist as protected from submit\n  -a <cl>      remove submit protection from the specified pending changelist\n  -d <reason>  optional reason to record when blocking submit\n  -h           display help for command\n\nCommands:\n  delete <cl>  Delete the specified pending changelist\n",
+      "arguments": [
+        {
+          "name": "cl",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "change",
+        "delete"
+      ],
+      "help": "Usage: sd change delete [options] <cl>\n\nDelete the specified pending changelist\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "cl",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "files"
+      ],
+      "help": "Usage: sd files [options] <pattern...>\n\nList files in the depot matching pattern(s)\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "pattern",
+          "required": true,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "print"
+      ],
+      "help": "Usage: sd print [options] <files...>\n\nPrint contents of file(s) at a given revision (#have by default)\n\nOptions:\n  -q  quiet header\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "files",
+          "required": true,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "materialize"
+      ],
+      "help": "Usage: sd materialize [options] <path>\n\nReturn base (HEAD) and post-image content for a file or selected DPK record\n\nOptions:\n  -c <cl>        changelist that owns the file (default: default)\n  -r <sequence>  select a DPK archive record by unsigned decimal sequence number\n  -h             display help for command\n",
+      "arguments": [
+        {
+          "name": "path",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "describe"
+      ],
+      "help": "Usage: sd describe [options] <cls...>\n\nDescribe one or more submitted changelists.\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "cls",
+          "required": true,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "annotate"
+      ],
+      "help": "Usage: sd annotate [options] <path>\n\nPer-line blame for a file (path@rev for a specific revision)\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "path",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "history"
+      ],
+      "help": "Usage: sd history [options]\n\nConsolidated code history: your streams and a bounded submitted tail\n\nOptions:\n  -m <count>  max number of submitted changes to include\n  -h          display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "filelog"
+      ],
+      "help": "Usage: sd filelog [options] <files...>\n\nShow revision history for file(s)\n\nOptions:\n  -m <count>      max revisions per file\n  -s <text>       show revisions where the literal text occurrence count changes\n  -l <start,end>  trace an evolving one-based inclusive line range\n  -h              display help for command\n",
+      "arguments": [
+        {
+          "name": "files",
+          "required": true,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
+        "shelf"
+      ],
+      "help": "Usage: sd shelf [options] [command]\n\nManage shelf archives for pending changelists\n\nOptions:\n  -h                      display help for command\n\nCommands:\n  save [cl]               Save the opened files in a pending changelist as a\n                          shelf (omitted cl: non-empty default, else sole\n                          non-empty CL)\n  list                    List existing shelves\n  show [id]               Show the files in a shelf (omitted id: sole shelf)\n  restore [options] [id]  Restore a shelf into a pending changelist (omitted id:\n                          sole shelf)\n  delete <id>             Delete a shelf\n  help [command]          display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "shelf",
+        "save"
+      ],
+      "help": "Usage: sd shelf save [options] [cl]\n\nSave the opened files in a pending changelist as a shelf (omitted cl: non-empty\ndefault, else sole non-empty CL)\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "cl",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "shelf",
+        "list"
+      ],
+      "help": "Usage: sd shelf list [options]\n\nList existing shelves\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "shelf",
+        "show"
+      ],
+      "help": "Usage: sd shelf show [options] [id]\n\nShow the files in a shelf (omitted id: sole shelf)\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "id",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "shelf",
+        "restore"
+      ],
+      "help": "Usage: sd shelf restore [options] [id]\n\nRestore a shelf into a pending changelist (omitted id: sole shelf)\n\nOptions:\n  -c <cl>    target changelist (default: default)\n  -k         keep the shelf after restoring instead of consuming it\n  -f         take shelved WIP whole-file instead of 3-way merging onto current\n             HEAD\n  -n         preview the restore merge plan without changing the workspace\n  -d <text>  describe the planned restore actions; requires -n\n  -h         display help for command\n",
+      "arguments": [
+        {
+          "name": "id",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "shelf",
+        "delete"
+      ],
+      "help": "Usage: sd shelf delete [options] <id>\n\nDelete a shelf\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "id",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "label"
+      ],
+      "help": "Usage: sd label [options] [command] [name]\n\nCreate, annotate, or delete a label (git tag)\n\nOptions:\n  -d <msg>       create an annotated label with this message\n  -h             display help for command\n\nCommands:\n  delete <name>  Delete a label\n",
+      "arguments": [
+        {
+          "name": "name",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "label",
+        "delete"
+      ],
+      "help": "Usage: sd label delete [options] <name>\n\nDelete a label\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "name",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "labels"
+      ],
+      "help": "Usage: sd labels [options] [pattern]\n\nList labels (git tags) matching optional substring pattern\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "pattern",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "pack"
+      ],
+      "help": "Usage: sd pack [options] [change]\n\nPack a changelist, captured diff, or sidequest net changes into a portable .dpk\narchive (omitted change: non-empty default CL, else sole non-empty CL).\nSidequest mode includes submitted, pending, and raw nonignored changes. It\npreserves source state and requires the correct available base for restore.\n\nOptions:\n  -s <name>  back up a registered active sidequest (. for current child);\n             requires external -o; excludes change, -p, -i, and -v\n  -o <file>  output .dpk path (default: <cl>.dpk); with -s, must be outside\n             all source worktrees and Git metadata and must not exist\n  -p <file>  pack a captured sd diff JSON output\n  -i <file>  inspect a .dpk archive\n  -v <file>  verify a .dpk archive\n  -h         display help for command\n",
+      "arguments": [
+        {
+          "name": "change",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "apply"
+      ],
+      "help": "Usage: sd apply [options] <file>\n\nApply a .dpk archive into a new pending changelist\n\nOptions:\n  -f         bypass base-revision mismatch and overwrite working files\n  -c <cl>    apply into existing/named pending CL (default: mint new)\n  -n         preview the apply plan without changing the workspace\n  -d <text>  describe the planned apply actions; requires -n\n  -h         display help for command\n",
+      "arguments": [
+        {
+          "name": "file",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "recovery"
+      ],
+      "help": "Usage: sd recovery [options] [op]\n\nInspect, export, or import soda recovery state\n\nOptions:\n  -o <file>  export: output state archive path\n  -i <file>  import: input state archive path\n  -h         display help for command\n",
+      "arguments": [
+        {
+          "name": "op",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "report"
+      ],
+      "help": "Usage: sd report [options] [op] [zip]\n\nCreate or inspect a diagnostic report bundle\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "op",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "zip",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "report",
+        "create"
+      ],
+      "help": "Usage: sd report [options] [op] [zip]\n\nCreate or inspect a diagnostic report bundle\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "report",
+        "inspect"
+      ],
+      "help": "Usage: sd report [options] [op] [zip]\n\nCreate or inspect a diagnostic report bundle\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "zip",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "help"
+      ],
+      "help": "Usage: sd help [options] [topic]\n\nShow help for a command or topic\n\nOptions:\n  -h  display help for command\n",
+      "arguments": [
+        {
+          "name": "topic",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "sidequest"
+      ],
+      "help": "Usage:\n  sd sidequest [op] [name]\n\nDescription\nManage sidequests: disposable local worktrees bound one-to-one to a stream. Remote work uses ordinary `sd pull`, `sd push`, and `sd sync`: argumentless `sd pull` uses only the existing bound branch; explicit `sd pull <target>` pulls exactly the recorded PR target from the bound remote; `sd push <branch>` explicitly establishes or changes the stream binding; and argumentless `sd push` publishes and transitions the sidequest to published using the stored binding. `sd sync` performs the bound pull then push on the stored branch and remote, and conflict continuation publishes on that binding. The pull safeguard rejects other branches or remotes before fetch; push branch and remote arguments follow push binding/publication rules instead. Finish is local integration of an unpublished sidequest, while close retires a published sidequest after review. Doctor remains the broader repo-scoped unregistered stray audit.\n\nArguments\n- op: Subcommand to run, such as start, list, finish, refresh, status, close, history, inspect, review, abandon, path, diagnose, or recover.\n- name: Sidequest name or a merge commit, depending on the subcommand.\n\nFlags\n- -r <dir>: Directory to create the sidequest worktree under (default: config sidequest.root, else the global ~/.sd/sidequests dir).\n- -o <id>: Start: assign an owner id to the sidequest. List: filter sidequests by owner. Abandon/Finish: target only sidequests owned by this id.\n- -m <key=value>: Start: set an opaque string metadata pair (repeatable). soda stores and bounds pairs only; it does not interpret keys.\n- -p <key=value>: Metadata: set an opaque pair (repeatable).\n- -u <key>: Metadata: remove a key (repeatable).\n- -i <key=value>: Metadata: CAS gate; each pair must already equal the current bag value.\n- -x: Metadata: remove the entire opaque bag.\n- -s <mode>: Start: dependency bootstrap mode (auto|install|off); default from config sidequest.setup.\n- -e <stream>: Start: create the sidequest from an existing PR-bound stream instead of forking a new child stream.\n- -z <paths...>: Start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse.\n- -t <tip>: Recover a sidequest stream/worktree to a known-good commit.\n- -a: Finish: fold every sidequest in this repo in one batch.\n- -d <text>: Finish: authored description used as the merge subject and body. Refused with a batch finish.\n- -n: Finish: report the plan without mutating.\n- -f: Force abandon even if the sidequest has uncommitted work.\n\nSubcommands\n- reclaim [name]: Reclaim registered orphan sidequests from the repo/global sidequest scope.\n\nExamples\n- List: sd sidequest list\n- PR status: sd sidequest status pr-review\n- Close: sd sidequest close pr-review\n- sd sidequest start feature-x\n- sd sidequest start feature-x -m run.host=claude -m run.sessionRef=abc\n- sd sidequest start pr-review -e review\n- sd sidequest start feature-x -z src/app.ts src/lib.ts\n- sd sidequest metadata feature-x -p run.sessionRef=xyz -i run.sessionRef=abc\n- sd sidequest metadata feature-x -x\n- sd sidequest diagnose feature-x\n- sd sidequest recover feature-x -t <sha>\n- sd sidequest finish feature-x -n\n- sd sidequest finish feature-x\n- sd sidequest finish feature-x -f\n- sd sidequest finish -o alice\n- sd sidequest finish -a\n- sd sidequest refresh feature-x\n- sd pull\n- sd pull main\n- sd push\n- sd push review\n- sd sync\n- sd sidequest refresh\n- sd sidequest history\n- sd sidequest inspect <mergeCommit>\n- sd sidequest review feature-x\n- sd sidequest review <mergeCommit>\n- sd sidequest abandon feature-x -f\n- sd sidequest path feature-x\n- sd sidequest reclaim\n- sd sidequest reclaim <name>\n\nCritical cases\n- Remote work uses ordinary `sd pull`, `sd push`, and `sd sync`: argumentless pull uses only the existing bound branch, explicit `sd pull <target>` pulls the exact recorded PR target from the bound remote, and argumentless push publishes and transitions the sidequest to published after `sd push <branch>` establishes or changes the binding.\n- For a bound sidequest, ordinary `sd sync` performs the bound pull then push on the stored branch and remote; if conflicts occur, resolve them and continue so publication resumes on that stored binding.\n- Other branches or remotes are rejected before a bound sidequest pull fetches; this safeguard applies to pull, while push branch and remote arguments follow push binding/publication rules.\n- Finish integrates an unpublished sidequest locally; after publication transitions it to published, close it after review completion or abandon it if the review was discarded.\n- A finish from inside checks the broad origin-clean precondition before the configured finishCheck gate, so a dirty origin is refused immediately.\n\nPitfalls\n- Run sidequest finish with -n before changing local-only sidequest state.\n- Use ordinary 'sd pull', 'sd push', or 'sd sync' for remote work: argumentless pull stays on the existing bound branch, explicit pull names the recorded PR target, and argumentless push publishes from the stored binding.\n- Use 'sd sync' for the bound pull-then-push workflow; after conflicts, continue so publication resumes on the stored branch and remote.\n- Sidequest names are globally unique and shared across the local registry.\n\nSee also\n- status: sd help status\n- update: sd help update\n\nExit codes\n- 0: Command completed successfully.\n- 1: The command failed or the usage was invalid.\n",
+      "arguments": [
+        {
+          "name": "op",
+          "required": false,
+          "variadic": false
+        },
+        {
+          "name": "name",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "sidequest",
+        "reclaim"
+      ],
+      "help": "Usage:\n  sd sidequest [op] [name]\n\nDescription\nManage sidequests: disposable local worktrees bound one-to-one to a stream. Remote work uses ordinary `sd pull`, `sd push`, and `sd sync`: argumentless `sd pull` uses only the existing bound branch; explicit `sd pull <target>` pulls exactly the recorded PR target from the bound remote; `sd push <branch>` explicitly establishes or changes the stream binding; and argumentless `sd push` publishes and transitions the sidequest to published using the stored binding. `sd sync` performs the bound pull then push on the stored branch and remote, and conflict continuation publishes on that binding. The pull safeguard rejects other branches or remotes before fetch; push branch and remote arguments follow push binding/publication rules instead. Finish is local integration of an unpublished sidequest, while close retires a published sidequest after review. Doctor remains the broader repo-scoped unregistered stray audit.\n\nArguments\n- op: Subcommand to run, such as start, list, finish, refresh, status, close, history, inspect, review, abandon, path, diagnose, or recover.\n- name: Sidequest name or a merge commit, depending on the subcommand.\n\nFlags\n- -r <dir>: Directory to create the sidequest worktree under (default: config sidequest.root, else the global ~/.sd/sidequests dir).\n- -o <id>: Start: assign an owner id to the sidequest. List: filter sidequests by owner. Abandon/Finish: target only sidequests owned by this id.\n- -m <key=value>: Start: set an opaque string metadata pair (repeatable). soda stores and bounds pairs only; it does not interpret keys.\n- -p <key=value>: Metadata: set an opaque pair (repeatable).\n- -u <key>: Metadata: remove a key (repeatable).\n- -i <key=value>: Metadata: CAS gate; each pair must already equal the current bag value.\n- -x: Metadata: remove the entire opaque bag.\n- -s <mode>: Start: dependency bootstrap mode (auto|install|off); default from config sidequest.setup.\n- -e <stream>: Start: create the sidequest from an existing PR-bound stream instead of forking a new child stream.\n- -z <paths...>: Start: create a sparse worktree with the given in-cone paths; overrides sidequest.sparse.\n- -t <tip>: Recover a sidequest stream/worktree to a known-good commit.\n- -a: Finish: fold every sidequest in this repo in one batch.\n- -d <text>: Finish: authored description used as the merge subject and body. Refused with a batch finish.\n- -n: Finish: report the plan without mutating.\n- -f: Force abandon even if the sidequest has uncommitted work.\n\nSubcommands\n- reclaim [name]: Reclaim registered orphan sidequests from the repo/global sidequest scope.\n\nExamples\n- List: sd sidequest list\n- PR status: sd sidequest status pr-review\n- Close: sd sidequest close pr-review\n- sd sidequest start feature-x\n- sd sidequest start feature-x -m run.host=claude -m run.sessionRef=abc\n- sd sidequest start pr-review -e review\n- sd sidequest start feature-x -z src/app.ts src/lib.ts\n- sd sidequest metadata feature-x -p run.sessionRef=xyz -i run.sessionRef=abc\n- sd sidequest metadata feature-x -x\n- sd sidequest diagnose feature-x\n- sd sidequest recover feature-x -t <sha>\n- sd sidequest finish feature-x -n\n- sd sidequest finish feature-x\n- sd sidequest finish feature-x -f\n- sd sidequest finish -o alice\n- sd sidequest finish -a\n- sd sidequest refresh feature-x\n- sd pull\n- sd pull main\n- sd push\n- sd push review\n- sd sync\n- sd sidequest refresh\n- sd sidequest history\n- sd sidequest inspect <mergeCommit>\n- sd sidequest review feature-x\n- sd sidequest review <mergeCommit>\n- sd sidequest abandon feature-x -f\n- sd sidequest path feature-x\n- sd sidequest reclaim\n- sd sidequest reclaim <name>\n\nCritical cases\n- Remote work uses ordinary `sd pull`, `sd push`, and `sd sync`: argumentless pull uses only the existing bound branch, explicit `sd pull <target>` pulls the exact recorded PR target from the bound remote, and argumentless push publishes and transitions the sidequest to published after `sd push <branch>` establishes or changes the binding.\n- For a bound sidequest, ordinary `sd sync` performs the bound pull then push on the stored branch and remote; if conflicts occur, resolve them and continue so publication resumes on that stored binding.\n- Other branches or remotes are rejected before a bound sidequest pull fetches; this safeguard applies to pull, while push branch and remote arguments follow push binding/publication rules.\n- Finish integrates an unpublished sidequest locally; after publication transitions it to published, close it after review completion or abandon it if the review was discarded.\n- A finish from inside checks the broad origin-clean precondition before the configured finishCheck gate, so a dirty origin is refused immediately.\n\nPitfalls\n- Run sidequest finish with -n before changing local-only sidequest state.\n- Use ordinary 'sd pull', 'sd push', or 'sd sync' for remote work: argumentless pull stays on the existing bound branch, explicit pull names the recorded PR target, and argumentless push publishes from the stored binding.\n- Use 'sd sync' for the bound pull-then-push workflow; after conflicts, continue so publication resumes on the stored branch and remote.\n- Sidequest names are globally unique and shared across the local registry.\n\nSee also\n- status: sd help status\n- update: sd help update\n\nExit codes\n- 0: Command completed successfully.\n- 1: The command failed or the usage was invalid.\n",
+      "arguments": [
+        {
+          "name": "name",
+          "required": false,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
+        "uninit"
+      ],
+      "help": "Usage: sd uninit [options]\n\nRemove soda-managed git interlock state and the repo workspace\n\nOptions:\n  -h  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "hooks"
+      ],
+      "help": "Usage: sd hooks [options] [command]\n\nInspect managed hooks or explicitly rebind authenticated copied provenance.\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  status          Report live managed-hooks state without auto-reconcile\n  rebind -o <backup>  Back up and rebind valid copied provenance\n  help [command]  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "hooks",
+        "status"
+      ],
+      "help": "Usage: sd hooks status [options]\n\nReport live managed-hooks state without auto-reconcile\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": ["hooks", "rebind"],
+      "help": "Usage: sd hooks rebind -o <backup>\n\nBack up valid copied hook provenance and bind it to this protected checkout.\n\nOptions:\n  -o <backup>  Create a new backup outside both repositories and Git metadata\n  -h           display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev"
+      ],
+      "help": "Usage: sd dev [options] [command]\n\nDeveloper-only commands\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  git-interlock   Manage the local git interlock bypass marker\n  perf            Manage the sd performance-breakdown toggle\n  help [command]  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "git-interlock"
+      ],
+      "help": "Usage: sd dev git-interlock [options] [command]\n\nManage the local git interlock bypass marker\n\nOptions:\n  -h, --help         display help for command\n\nCommands:\n  disable [options]  Disable raw git interlock hooks locally for this repo\n  enable             Enable raw git interlock hooks for this repo\n  status             Report the local git interlock bypass state\n  help [command]     display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "git-interlock",
+        "disable"
+      ],
+      "help": "Usage: sd dev git-interlock disable [options]\n\nDisable raw git interlock hooks locally for this repo\n\nOptions:\n  -d <reason>  reason for the bypass\n  -h, --help   display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "git-interlock",
+        "enable"
+      ],
+      "help": "Usage: sd dev git-interlock enable [options]\n\nEnable raw git interlock hooks for this repo\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "git-interlock",
+        "status"
+      ],
+      "help": "Usage: sd dev git-interlock status [options]\n\nReport the local git interlock bypass state\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "perf"
+      ],
+      "help": "Usage: sd dev perf [options] [command]\n\nManage the sd performance-breakdown toggle\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  on              Enable perf breakdown capture for every sd command in this\n                  repo\n  off             Disable perf breakdown capture in this repo\n  status          Report whether perf breakdown capture is enabled\n  help [command]  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "perf",
+        "on"
+      ],
+      "help": "Usage: sd dev perf on [options]\n\nEnable perf breakdown capture for every sd command in this repo\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "perf",
+        "off"
+      ],
+      "help": "Usage: sd dev perf off [options]\n\nDisable perf breakdown capture in this repo\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    },
+    {
+      "path": [
+        "dev",
+        "perf",
+        "status"
+      ],
+      "help": "Usage: sd dev perf status [options]\n\nReport whether perf breakdown capture is enabled\n\nOptions:\n  -h, --help  display help for command\n",
+      "arguments": []
+    }
+  ]
+}

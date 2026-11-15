@@ -98,9 +98,9 @@ fn ci_commands() -> Vec<Vec<String>> {
             "soda-lints",
             "--",
             "check-env",
-            "rust/src",
-            "rust/tests",
-            "rust/windows-ui",
+            "src",
+            "tests",
+            "windows-ui",
             "xtask",
         ],
         vec![
@@ -110,7 +110,7 @@ fn ci_commands() -> Vec<Vec<String>> {
             "soda-lints",
             "--",
             "check",
-            "rust/src",
+            "src",
         ],
         vec![
             "run",
@@ -119,7 +119,7 @@ fn ci_commands() -> Vec<Vec<String>> {
             "soda-lints",
             "--",
             "check",
-            "rust/windows-ui/src",
+            "windows-ui/src",
         ],
     ]
     .into_iter()
@@ -245,9 +245,9 @@ mod tests {
                 "soda-lints",
                 "--",
                 "check-env",
-                "rust/src",
-                "rust/tests",
-                "rust/windows-ui",
+                "src",
+                "tests",
+                "windows-ui",
                 "xtask",
             ]
         );
@@ -260,7 +260,7 @@ mod tests {
                 "soda-lints",
                 "--",
                 "check",
-                "rust/src",
+                "src",
             ]
         );
         assert_eq!(
@@ -272,7 +272,7 @@ mod tests {
                 "soda-lints",
                 "--",
                 "check",
-                "rust/windows-ui/src",
+                "windows-ui/src",
             ]
         );
     }

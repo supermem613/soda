@@ -1,0 +1,1 @@
+{"ok":true,"command":"opened","schemaVersion":2,"timingMs":<MS>,"data":{"changelists":[{"cl":"default","description":"<created by soda; use 'sd change' to add description>","files":[{"path":"a.txt","rev":"head","action":"edit","type":"text"}]}],"conflicts":[],"diagnostics":[]}}

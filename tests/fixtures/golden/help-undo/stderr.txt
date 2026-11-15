@@ -1,0 +1,28 @@
+Usage:
+  sd undo <eventId>
+
+Description
+Undo a specific undoable sd operation in this workspace by event ID.
+
+Arguments
+- eventId: Undoable journal event ID to restore from.
+
+Flags
+- -n: Preview the targeted undo event without restoring state.
+
+Examples
+- Run: sd undo evt-123
+- Example 2: sd undo evt-123 -n
+
+Critical cases
+- Undo a specific undoable sd operation in this workspace by event ID.
+
+Pitfalls
+- Use `sd help` for command-specific guidance.
+
+See also
+- help: sd help
+
+Exit codes
+- 0: Command completed successfully.
+- 1: The command failed.

@@ -1,0 +1,1 @@
+{"ok":true,"command":"undo","schemaVersion":2,"timingMs":<MS>,"data":[{"cl":"<CL>","undoOf":"<SHA40>","paths":["a.txt"]}]}

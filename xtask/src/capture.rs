@@ -39,7 +39,6 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<Value> {
     };
     let program = PathBuf::from(program).canonicalize()?;
     let mut destination = root
-        .join("rust")
         .join("tests")
         .join("fixtures")
         .join("cli-reference.json");

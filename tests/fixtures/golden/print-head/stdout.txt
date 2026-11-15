@@ -1,0 +1,1 @@
+{"ok":true,"command":"print","schemaVersion":2,"timingMs":<MS>,"data":[{"path":"a.txt","content":"line1\nline2\n"}]}

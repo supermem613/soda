@@ -68,7 +68,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(Value, u8)> {
             let name = if cfg!(windows) { "sd.exe" } else { "sd" };
             ["release", "debug"]
                 .into_iter()
-                .map(|profile| root.join("rust").join("target").join(profile).join(name))
+                .map(|profile| root.join("target").join(profile).join(name))
                 .find(|path| path.is_file())
                 .ok_or("native sd binary not found; run cargo build --release")?
         }

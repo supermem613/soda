@@ -4,13 +4,24 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 fn sd() -> PathBuf {
-    std::env::current_exe()
-        .expect("test executable")
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("test dependency directory")
-        .parent()
-        .expect("target profile directory")
-        .join(if cfg!(windows) { "sd.exe" } else { "sd" })
+        .expect("workspace");
+    ["release", "debug"]
+        .into_iter()
+        .map(|profile| {
+            workspace
+                .join("target")
+                .join(profile)
+                .join(if cfg!(windows) { "sd.exe" } else { "sd" })
+        })
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            workspace
+                .join("target")
+                .join("debug")
+                .join(if cfg!(windows) { "sd.exe" } else { "sd" })
+        })
 }
 
 fn invoke(program: &Path, args: &[&str], cwd: &Path, home: &Path) -> Output {

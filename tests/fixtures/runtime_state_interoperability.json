@@ -1,0 +1,687 @@
+{
+  "schemaVersion": 1,
+  "seed": {
+    "branch": "main",
+    "trackedFile": "tracked.txt",
+    "trackedContent": "base\n",
+    "author": "Soda Contract <soda-contract@example.invalid>",
+    "timestamp": 1700000000,
+    "commitMessage": "runtime-state base"
+  },
+  "scenarios": [
+    {
+      "id": "typescript-writes-rust-reads",
+      "status": {
+        "ok": true,
+        "command": "status",
+        "schemaVersion": 2,
+        "data": {
+          "summary": {
+            "repoRoot": "<machine-path>",
+            "worktree": "main",
+            "initialized": true,
+            "branch": "main",
+            "stream": "default",
+            "defaultBranch": "main",
+            "identity": "default",
+            "streamIdentity": "default",
+            "attachedRef": "main",
+            "remote": "",
+            "remoteBranch": "",
+            "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "upstream": "",
+            "remoteUrl": null,
+            "repository": null,
+            "mainRepo": {
+              "root": "<machine-path>",
+              "name": "repo",
+              "repository": null,
+              "remoteUrl": null
+            },
+            "ahead": 0,
+            "behind": 0,
+            "clean": false,
+            "changelists": 1,
+            "defaultOpened": 0,
+            "staleOpened": 0,
+            "opened": 1,
+            "added": 0,
+            "changed": 1,
+            "deleted": 0,
+            "conflicts": 0,
+            "shelves": 0,
+            "snapshotToken": "59d9de3734ebd912805e3d2080b0b4256b6d216be0de871175e31da7775a1d78",
+            "sodaStateToken": "9a4d89d87a613945109bbf8a3af288666511a36e4e15e3d285a73036e272e8e1"
+          },
+          "files": [
+            {
+              "cl": "parity",
+              "action": "edit",
+              "path": "tracked.txt",
+              "type": "text",
+              "auto": false
+            }
+          ],
+          "conflicts": [],
+          "caseCollisions": [],
+          "diagnostics": []
+        }
+      },
+      "opened": {
+        "ok": true,
+        "command": "opened",
+        "schemaVersion": 2,
+        "data": {
+          "changelists": [
+            {
+              "cl": "parity",
+              "description": "",
+              "files": [
+                {
+                  "path": "tracked.txt",
+                  "rev": "head",
+                  "action": "edit",
+                  "type": "text"
+                }
+              ]
+            }
+          ],
+          "conflicts": [],
+          "diagnostics": []
+        }
+      },
+      "state": {
+        "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+        "gitStatus": [
+          {
+            "path": "tracked.txt",
+            "status": 256
+          }
+        ],
+        "trackedWorktreeFiles": {
+          "tracked.txt": [
+            99,
+            104,
+            97,
+            110,
+            103,
+            101,
+            100,
+            10
+          ]
+        },
+        "workspace": {
+          "repoMeta": {
+            "version": 1,
+            "repoId": "c250",
+            "repoPath": "<machine-path>/",
+            "originUrl": null,
+            "firstCommitSha": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "createdAt": "<timestamp>",
+            "lastUsed": "<timestamp>",
+            "clonePrefix": "c250"
+          },
+          "repoIdentity": "<repo-identity>",
+          "pending": {
+            "version": 3,
+            "changelists": {
+              "default": {
+                "description": "<created by soda; use 'sd change' to add description>",
+                "files": [],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              },
+              "parity": {
+                "description": "",
+                "files": [
+                  {
+                    "workspacePath": "<machine-path>\\tracked.txt",
+                    "depotPath": "//depot/tracked.txt",
+                    "action": "edit",
+                    "type": "text",
+                    "haveRev": "df967b96a579e45a18b8251732d16804b2e56a55",
+                    "openedAt": "<timestamp>",
+                    "auto": false
+                  }
+                ],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              }
+            }
+          },
+          "state": {
+            "version": 1,
+            "lastKnownHEAD": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "lastReconcileAt": "<timestamp>"
+          }
+        }
+      }
+    },
+    {
+      "id": "rust-writes-typescript-reads",
+      "status": {
+        "ok": true,
+        "command": "status",
+        "schemaVersion": 2,
+        "data": {
+          "summary": {
+            "repoRoot": "<machine-path>",
+            "worktree": "main",
+            "initialized": true,
+            "branch": "main",
+            "stream": "default",
+            "defaultBranch": "main",
+            "identity": "default",
+            "streamIdentity": "default",
+            "attachedRef": "main",
+            "remote": "",
+            "remoteBranch": "",
+            "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "upstream": "",
+            "remoteUrl": null,
+            "repository": null,
+            "mainRepo": {
+              "root": "<machine-path>",
+              "name": "repo",
+              "repository": null,
+              "remoteUrl": null
+            },
+            "ahead": 0,
+            "behind": 0,
+            "clean": false,
+            "changelists": 1,
+            "defaultOpened": 0,
+            "staleOpened": 0,
+            "opened": 1,
+            "added": 0,
+            "changed": 1,
+            "deleted": 0,
+            "conflicts": 0,
+            "shelves": 0,
+            "snapshotToken": "59d9de3734ebd912805e3d2080b0b4256b6d216be0de871175e31da7775a1d78",
+            "sodaStateToken": "9a4d89d87a613945109bbf8a3af288666511a36e4e15e3d285a73036e272e8e1"
+          },
+          "files": [
+            {
+              "cl": "parity",
+              "action": "edit",
+              "path": "tracked.txt",
+              "type": "text",
+              "auto": false
+            }
+          ],
+          "conflicts": [],
+          "caseCollisions": [],
+          "diagnostics": []
+        }
+      },
+      "opened": {
+        "ok": true,
+        "command": "opened",
+        "schemaVersion": 2,
+        "data": {
+          "changelists": [
+            {
+              "cl": "parity",
+              "description": "",
+              "files": [
+                {
+                  "path": "tracked.txt",
+                  "rev": "head",
+                  "action": "edit",
+                  "type": "text"
+                }
+              ]
+            }
+          ],
+          "conflicts": [],
+          "diagnostics": []
+        }
+      },
+      "state": {
+        "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+        "gitStatus": [
+          {
+            "path": "tracked.txt",
+            "status": 256
+          }
+        ],
+        "trackedWorktreeFiles": {
+          "tracked.txt": [
+            99,
+            104,
+            97,
+            110,
+            103,
+            101,
+            100,
+            10
+          ]
+        },
+        "workspace": {
+          "repoMeta": {
+            "version": 1,
+            "repoId": "c250",
+            "repoPath": "<machine-path>/",
+            "originUrl": null,
+            "firstCommitSha": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "createdAt": "<timestamp>",
+            "lastUsed": "<timestamp>",
+            "clonePrefix": "c250"
+          },
+          "repoIdentity": "<repo-identity>",
+          "pending": {
+            "version": 3,
+            "changelists": {
+              "default": {
+                "description": "<created by soda; use 'sd change' to add description>",
+                "files": [],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              },
+              "parity": {
+                "description": "",
+                "files": [
+                  {
+                    "workspacePath": "<machine-path>\\tracked.txt",
+                    "depotPath": "//depot/tracked.txt",
+                    "action": "edit",
+                    "type": "text",
+                    "haveRev": "df967b96a579e45a18b8251732d16804b2e56a55",
+                    "openedAt": "<timestamp>",
+                    "auto": false
+                  }
+                ],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              }
+            }
+          },
+          "state": {
+            "version": 1,
+            "lastKnownHEAD": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "lastReconcileAt": "<timestamp>"
+          }
+        }
+      }
+    },
+    {
+      "id": "typescript-starts-rust-continues",
+      "status": {
+        "ok": true,
+        "command": "status",
+        "schemaVersion": 2,
+        "data": {
+          "summary": {
+            "repoRoot": "<machine-path>",
+            "worktree": "main",
+            "initialized": true,
+            "branch": "main",
+            "stream": "default",
+            "defaultBranch": "main",
+            "identity": "default",
+            "streamIdentity": "default",
+            "attachedRef": "main",
+            "remote": "",
+            "remoteBranch": "",
+            "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "upstream": "",
+            "remoteUrl": null,
+            "repository": null,
+            "mainRepo": {
+              "root": "<machine-path>",
+              "name": "repo",
+              "repository": null,
+              "remoteUrl": null
+            },
+            "ahead": 0,
+            "behind": 0,
+            "clean": false,
+            "changelists": 2,
+            "defaultOpened": 0,
+            "staleOpened": 0,
+            "opened": 2,
+            "added": 1,
+            "changed": 1,
+            "deleted": 0,
+            "conflicts": 0,
+            "shelves": 0,
+            "snapshotToken": "dff371a490efff18035aa49d65f1ef4c4dcefaf4b70a8ad41322eaa34b717d8e",
+            "sodaStateToken": "2804601e8d01faf59bb18a405e756ecd9d33e4ba4e9b9c6d53292837cff9deb5"
+          },
+          "files": [
+            {
+              "cl": "continuation",
+              "action": "add",
+              "path": "continued.txt",
+              "type": "text",
+              "auto": false
+            },
+            {
+              "cl": "parity",
+              "action": "edit",
+              "path": "tracked.txt",
+              "type": "text",
+              "auto": false
+            }
+          ],
+          "conflicts": [],
+          "caseCollisions": [],
+          "diagnostics": []
+        }
+      },
+      "opened": {
+        "ok": true,
+        "command": "opened",
+        "schemaVersion": 2,
+        "data": {
+          "changelists": [
+            {
+              "cl": "parity",
+              "description": "",
+              "files": [
+                {
+                  "path": "tracked.txt",
+                  "rev": "head",
+                  "action": "edit",
+                  "type": "text"
+                }
+              ]
+            },
+            {
+              "cl": "continuation",
+              "description": "",
+              "files": [
+                {
+                  "path": "continued.txt",
+                  "rev": "1",
+                  "action": "add",
+                  "type": "text"
+                }
+              ]
+            }
+          ],
+          "conflicts": [],
+          "diagnostics": []
+        }
+      },
+      "state": {
+        "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+        "gitStatus": [
+          {
+            "path": "continued.txt",
+            "status": 128
+          },
+          {
+            "path": "tracked.txt",
+            "status": 256
+          }
+        ],
+        "trackedWorktreeFiles": {
+          "tracked.txt": [
+            99,
+            104,
+            97,
+            110,
+            103,
+            101,
+            100,
+            10
+          ]
+        },
+        "workspace": {
+          "repoMeta": {
+            "version": 1,
+            "repoId": "c250",
+            "repoPath": "<machine-path>/",
+            "originUrl": null,
+            "firstCommitSha": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "createdAt": "<timestamp>",
+            "lastUsed": "<timestamp>",
+            "clonePrefix": "c250"
+          },
+          "repoIdentity": "<repo-identity>",
+          "pending": {
+            "version": 3,
+            "changelists": {
+              "default": {
+                "description": "<created by soda; use 'sd change' to add description>",
+                "files": [],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              },
+              "parity": {
+                "description": "",
+                "files": [
+                  {
+                    "workspacePath": "<machine-path>\\tracked.txt",
+                    "depotPath": "//depot/tracked.txt",
+                    "action": "edit",
+                    "type": "text",
+                    "haveRev": "df967b96a579e45a18b8251732d16804b2e56a55",
+                    "openedAt": "<timestamp>",
+                    "auto": false
+                  }
+                ],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              },
+              "continuation": {
+                "description": "",
+                "files": [
+                  {
+                    "workspacePath": "<machine-path>\\continued.txt",
+                    "depotPath": "//depot/continued.txt",
+                    "action": "add",
+                    "type": "text",
+                    "haveRev": "0",
+                    "openedAt": "<timestamp>",
+                    "auto": false
+                  }
+                ],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              }
+            }
+          },
+          "state": {
+            "version": 1,
+            "lastKnownHEAD": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "lastReconcileAt": "<timestamp>"
+          }
+        }
+      }
+    },
+    {
+      "id": "rust-starts-typescript-continues",
+      "status": {
+        "ok": true,
+        "command": "status",
+        "schemaVersion": 2,
+        "data": {
+          "summary": {
+            "repoRoot": "<machine-path>",
+            "worktree": "main",
+            "initialized": true,
+            "branch": "main",
+            "stream": "default",
+            "defaultBranch": "main",
+            "identity": "default",
+            "streamIdentity": "default",
+            "attachedRef": "main",
+            "remote": "",
+            "remoteBranch": "",
+            "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "upstream": "",
+            "remoteUrl": null,
+            "repository": null,
+            "mainRepo": {
+              "root": "<machine-path>",
+              "name": "repo",
+              "repository": null,
+              "remoteUrl": null
+            },
+            "ahead": 0,
+            "behind": 0,
+            "clean": false,
+            "changelists": 2,
+            "defaultOpened": 0,
+            "staleOpened": 0,
+            "opened": 2,
+            "added": 1,
+            "changed": 1,
+            "deleted": 0,
+            "conflicts": 0,
+            "shelves": 0,
+            "snapshotToken": "dff371a490efff18035aa49d65f1ef4c4dcefaf4b70a8ad41322eaa34b717d8e",
+            "sodaStateToken": "2804601e8d01faf59bb18a405e756ecd9d33e4ba4e9b9c6d53292837cff9deb5"
+          },
+          "files": [
+            {
+              "cl": "continuation",
+              "action": "add",
+              "path": "continued.txt",
+              "type": "text",
+              "auto": false
+            },
+            {
+              "cl": "parity",
+              "action": "edit",
+              "path": "tracked.txt",
+              "type": "text",
+              "auto": false
+            }
+          ],
+          "conflicts": [],
+          "caseCollisions": [],
+          "diagnostics": []
+        }
+      },
+      "opened": {
+        "ok": true,
+        "command": "opened",
+        "schemaVersion": 2,
+        "data": {
+          "changelists": [
+            {
+              "cl": "parity",
+              "description": "",
+              "files": [
+                {
+                  "path": "tracked.txt",
+                  "rev": "head",
+                  "action": "edit",
+                  "type": "text"
+                }
+              ]
+            },
+            {
+              "cl": "continuation",
+              "description": "",
+              "files": [
+                {
+                  "path": "continued.txt",
+                  "rev": "1",
+                  "action": "add",
+                  "type": "text"
+                }
+              ]
+            }
+          ],
+          "conflicts": [],
+          "diagnostics": []
+        }
+      },
+      "state": {
+        "head": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+        "gitStatus": [
+          {
+            "path": "continued.txt",
+            "status": 128
+          },
+          {
+            "path": "tracked.txt",
+            "status": 256
+          }
+        ],
+        "trackedWorktreeFiles": {
+          "tracked.txt": [
+            99,
+            104,
+            97,
+            110,
+            103,
+            101,
+            100,
+            10
+          ]
+        },
+        "workspace": {
+          "repoMeta": {
+            "version": 1,
+            "repoId": "c250",
+            "repoPath": "<machine-path>/",
+            "originUrl": null,
+            "firstCommitSha": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "createdAt": "<timestamp>",
+            "lastUsed": "<timestamp>",
+            "clonePrefix": "c250"
+          },
+          "repoIdentity": "<repo-identity>",
+          "pending": {
+            "version": 3,
+            "changelists": {
+              "default": {
+                "description": "<created by soda; use 'sd change' to add description>",
+                "files": [],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              },
+              "parity": {
+                "description": "",
+                "files": [
+                  {
+                    "workspacePath": "<machine-path>\\tracked.txt",
+                    "depotPath": "//depot/tracked.txt",
+                    "action": "edit",
+                    "type": "text",
+                    "haveRev": "df967b96a579e45a18b8251732d16804b2e56a55",
+                    "openedAt": "<timestamp>",
+                    "auto": false
+                  }
+                ],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              },
+              "continuation": {
+                "description": "",
+                "files": [
+                  {
+                    "workspacePath": "<machine-path>\\continued.txt",
+                    "depotPath": "//depot/continued.txt",
+                    "action": "add",
+                    "type": "text",
+                    "haveRev": "0",
+                    "openedAt": "<timestamp>",
+                    "auto": false
+                  }
+                ],
+                "createdAt": "<timestamp>",
+                "updatedAt": "<timestamp>"
+              }
+            }
+          },
+          "state": {
+            "version": 1,
+            "lastKnownHEAD": "c2507e57b5d62e7c7acd0920bea2e214e555d3e9",
+            "lastReconcileAt": "<timestamp>"
+          }
+        }
+      }
+    }
+  ],
+  "equivalence": {
+    "writeReaders": true,
+    "continuationHandoffs": true
+  }
+}

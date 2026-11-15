@@ -268,7 +268,7 @@ directly.
 ### Build and install the Rust CLI on Windows
 
 For a local build without installation, run `build.cmd` from this checkout.
-The executable is `rust\target\release\sd.exe`. The local native package and
+The executable is `target\release\sd.exe`. The local native package and
 its runtime requirements are described in [Native vdiff](docs/NATIVE-VDIFF.md).
 This development artifact is not a release or a full-parity certification.
 
@@ -280,7 +280,7 @@ calls `build-install-sd.cmd`.
 The script runs:
 
 ```cmd
-cargo install --path rust --locked --bin sd --force
+cargo install --path . --locked --bin sd --force
 ```
 
 Run it on each machine with a Rust toolchain and this repository checkout.
@@ -622,13 +622,12 @@ CI runs on Ubuntu + Windows via GitHub Actions
 
 ```
 Cargo.toml             # Native workspace and shared lockfile
+src/main.rs            # Executable entry point
+src/lib.rs             # Command dispatch and runtime funnel
+src/                   # Commands, Git engine, workspace, journal, and schemas
+tests/                 # Rust integration and contract tests
+tools/soda-lints/      # Repository-specific Rust lints
 xtask/                 # Rust CI, DITL, reference capture, and skill resolver
-rust/
-  src/main.rs           # Executable entry point
-  src/lib.rs            # Command dispatch and runtime funnel
-  src/                  # Commands, Git engine, workspace, journal, and schemas
-  tests/                # Rust integration and contract tests
-  tools/soda-lints/     # Repository-specific Rust lints
 extensions/
   obsidian/             # TypeScript Obsidian extension
   vscode/               # TypeScript VS Code extension

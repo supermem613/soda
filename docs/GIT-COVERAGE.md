@@ -57,7 +57,7 @@ is `sd help` / `-h` usage text.
 ## Command coverage matrix (generated)
 
 This table is generated from the `gitEquivalence` manifest in
-[`rust/src/command_contract_catalog.json`](../rust/src/command_contract_catalog.json) by
+[`src/command_contract_catalog.json`](../src/command_contract_catalog.json) by
 [`scripts/generate-git-coverage.mjs`](../scripts/generate-git-coverage.mjs). It
 is the machine-checked index of the git->sd mapping; the prose sections below
 add workflow detail. Do not edit the region between the markers by hand — run
@@ -277,13 +277,10 @@ the drift it was holding is retained separately rather than reclaimed with it.
 
 ## Undo/redo coverage classification
 
-`sd` commands also have an undo/redo coverage classification in
-`test/fixtures/undoRedoCoverage.ts`: `cycle-covered`,
-`read-preserves-redo`, `explicit-exception`, or `exempt`. The guard in
-`test/unit/undo-redo-coverage.test.ts` enforces that manifest. Commands that
-cannot or should not participate in an undo/redo cycle are named explicitly in
-that manifest (for example network `pull`/`push`/`sync`, bootstrap
-`init`/`connect`/`clone`, sidequest orchestration, merge-conflict
+`sd` undo and redo behavior is covered by the Rust native test suite. Commands
+that cannot or should not participate in an undo/redo cycle are named explicitly
+in Rust command and undo tests (for example network `pull`/`push`/`sync`,
+bootstrap `init`/`connect`/`clone`, sidequest orchestration, merge-conflict
 `resolve`/`continue`/`abort`, recovery tooling, configuration edits, and
 artifact `pack`/`apply`) rather than being hidden behind a generic coverage-gap
 label.
@@ -413,10 +410,7 @@ Which form a consumer needs is decided by the consumer, not by the reader:
 - Published blob identifiers stay blob-form ids, so they still match
   `git rev-parse HEAD:<rel>` and `git hash-object --path=<rel>`.
 
-`readHeadBlob` remains for consumers that genuinely want stored blob form. A
-guard test (`test/unit/no-mixed-head-form.test.ts`) lists every raw HEAD read in
-the tree and fails on a new one that is not classified, so the choice stays
-deliberate.
+`readHeadBlob` remains for consumers that genuinely want stored blob form.
 
 ## Staged-index diagnostics
 

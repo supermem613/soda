@@ -1,0 +1,604 @@
+{
+  "sourceRevision": "c0fa360d4e3289e3736032a00f03f4203b23bfa4",
+  "recoveredBy": "Marcus Markiewicz",
+  "goldenOutputs": 73,
+  "retiredRustSources": 10,
+  "activeCoverageRestored": false,
+  "entries": [
+    {
+      "source": "test/golden/corpus/apply-dpk/stdout.txt",
+      "destination": "golden/apply-dpk/stdout.txt",
+      "bytes": 308,
+      "sha256": "1b114c94f80223013a16439112c6d2c840137e14ab7d4cce2ae7dd18eb56d8a8",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/assign-to-cl/stdout.txt",
+      "destination": "golden/assign-to-cl/stdout.txt",
+      "bytes": 144,
+      "sha256": "2fed8810781b11a6a876a5f48e106681e0126e2ec7112192166d476ebf9e0624",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/branch-list/stdout.txt",
+      "destination": "golden/branch-list/stdout.txt",
+      "bytes": 120,
+      "sha256": "133630cff5db0d51db04414218bb3b59230f874aeb4d2551d413d990eb362d86",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/change-create/stdout.txt",
+      "destination": "golden/change-create/stdout.txt",
+      "bytes": 111,
+      "sha256": "40c02219d1bc42404565a3535e2803209cf32d03b32ade3ac1996595e69912ba",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/changes-limit-2/stdout.txt",
+      "destination": "golden/changes-limit-2/stdout.txt",
+      "bytes": 207,
+      "sha256": "b1f8d028c4a7e0c8fc89dbfc3b4dd277bbcdb008f03e14aa8d70d07147594c3c",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/chunk-assign/stdout.txt",
+      "destination": "golden/chunk-assign/stdout.txt",
+      "bytes": 116,
+      "sha256": "269ed6d5a09da3224c96613697a76ac50cd709b4172948d31b1263fc2b4d25e3",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/chunks-split/stdout.txt",
+      "destination": "golden/chunks-split/stdout.txt",
+      "bytes": 282,
+      "sha256": "ebb2353a2eb69dc73c738d56aed28132e4d485fae7bbb598cdabd62af425c879",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/config-get/stderr.txt",
+      "destination": "golden/config-get/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/config-get/stdout.txt",
+      "destination": "golden/config-get/stdout.txt",
+      "bytes": 200,
+      "sha256": "81d4cc295aed75fad20d7c7df1e0ce48db3252de740e1048d1e4bc995d01f40e",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/config-list/stderr.txt",
+      "destination": "golden/config-list/stderr.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/config-list/stdout.txt",
+      "destination": "golden/config-list/stdout.txt",
+      "bytes": 362,
+      "sha256": "a7f320bfad2050c3a1fc86a637684840848eb67a2c474c8aab3d28206e69feac",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/conflicts-chunks/stdout.txt",
+      "destination": "golden/conflicts-chunks/stdout.txt",
+      "bytes": 465,
+      "sha256": "4eab5379f479ee88ecf040f2553fd3039a0da604a3772086981d8d761320eaec",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/conflicts-list/stdout.txt",
+      "destination": "golden/conflicts-list/stdout.txt",
+      "bytes": 221,
+      "sha256": "b62bd41ad6977a794b0f0af3a5371b9e210fb011af9c56becac8d6638a56bd24",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/describe-head/stdout.txt",
+      "destination": "golden/describe-head/stdout.txt",
+      "bytes": 215,
+      "sha256": "45c66d796674f746cff443b284eca4f90568d5c3d3697b1ecc8cfd68db92b3d6",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/diff-one/stdout.txt",
+      "destination": "golden/diff-one/stdout.txt",
+      "bytes": 1153,
+      "sha256": "0cd74f83b8a907794f44be45e854f1bca1ae770f1734b8d88c4c9ea18f11ffb6",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/doctor/stdout.txt",
+      "destination": "golden/doctor/stdout.txt",
+      "bytes": 75,
+      "sha256": "89a01893330c890aa93a59a815992850baf8ea7d4b5eafce6343ec6799db23cb",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/filelog-two-commits/stdout.txt",
+      "destination": "golden/filelog-two-commits/stdout.txt",
+      "bytes": 223,
+      "sha256": "19db20ed9f069d1f48f73b540261e4597863ed9dcdb1c471aae00c9549007729",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/files-glob/stdout.txt",
+      "destination": "golden/files-glob/stdout.txt",
+      "bytes": 117,
+      "sha256": "c1e0c8bb3e8be9ef0a0a1ec46f69e3aa3b4c292c1b761d043bdf55b86baae346",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-apply/stderr.txt",
+      "destination": "golden/help-apply/stderr.txt",
+      "bytes": 840,
+      "sha256": "0bb0d8023fdc70ba9b64ef2421a2c7d4aed7fc6243a7bde69f4dc256f031a3f8",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-apply/stdout.txt",
+      "destination": "golden/help-apply/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-assign/stderr.txt",
+      "destination": "golden/help-assign/stderr.txt",
+      "bytes": 714,
+      "sha256": "8957c504014839de816f6a43da3b2c9ad495b483eab923562c5cf0d91ac1c20c",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-assign/stdout.txt",
+      "destination": "golden/help-assign/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-bare/stderr.txt",
+      "destination": "golden/help-bare/stderr.txt",
+      "bytes": 9698,
+      "sha256": "0caa5f26306bb6e986e76c071a25226382eec73d3d7da52e60b9190e32f475ec",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-bare/stdout.txt",
+      "destination": "golden/help-bare/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-change/stderr.txt",
+      "destination": "golden/help-change/stderr.txt",
+      "bytes": 845,
+      "sha256": "38033491397f1903b2657eeacdf46046d2ef0461c870c6fd323d0034ac9d83ee",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-change/stdout.txt",
+      "destination": "golden/help-change/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-history/stderr.txt",
+      "destination": "golden/help-history/stderr.txt",
+      "bytes": 459,
+      "sha256": "537573221aea852bd93094f01e89eefee8cf2d707930cb4f179c9c24174841ca",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-history/stdout.txt",
+      "destination": "golden/help-history/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-journal/stderr.txt",
+      "destination": "golden/help-journal/stderr.txt",
+      "bytes": 989,
+      "sha256": "5df24986febb4269c0660e89e421f5664e62b3286cda4bfcce6b501ef50b31bc",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-journal/stdout.txt",
+      "destination": "golden/help-journal/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-label/stderr.txt",
+      "destination": "golden/help-label/stderr.txt",
+      "bytes": 602,
+      "sha256": "e878909d9a7c57640b260ab979b2bd022e69d3d123b0f8c6c831402bca6d6c75",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-label/stdout.txt",
+      "destination": "golden/help-label/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-labels/stderr.txt",
+      "destination": "golden/help-labels/stderr.txt",
+      "bytes": 412,
+      "sha256": "47b5ce259ce8e0af52be82de0bfa674aab4b982cc5a80724a0ac5a4f02186806",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-labels/stdout.txt",
+      "destination": "golden/help-labels/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-opened/stderr.txt",
+      "destination": "golden/help-opened/stderr.txt",
+      "bytes": 697,
+      "sha256": "6753efa7564289dc954a0e92184dbe89dbba345fe486f27bdd178fdeafe7920a",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-opened/stdout.txt",
+      "destination": "golden/help-opened/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-pack/stderr.txt",
+      "destination": "golden/help-pack/stderr.txt",
+      "bytes": 1001,
+      "sha256": "a0e0ea40b327dfb490c68606f9a1d23e0c366018cb7e85eb9fb1ba7f630639e4",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-pack/stdout.txt",
+      "destination": "golden/help-pack/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-redo/stderr.txt",
+      "destination": "golden/help-redo/stderr.txt",
+      "bytes": 535,
+      "sha256": "0a420a8e64a6b6b2a001d8a360eb866440f33cb2f59706b18a5ee2945f15bbb8",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-redo/stdout.txt",
+      "destination": "golden/help-redo/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-reopen/stdout.txt",
+      "destination": "golden/help-reopen/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-submit/stderr.txt",
+      "destination": "golden/help-submit/stderr.txt",
+      "bytes": 424,
+      "sha256": "558fa979c89c0790cb5d2aec2b35166d32e266f2b7b97a6bd5d338ce8653186b",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-submit/stdout.txt",
+      "destination": "golden/help-submit/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-undo/stderr.txt",
+      "destination": "golden/help-undo/stderr.txt",
+      "bytes": 553,
+      "sha256": "c71e208a95cacc063367aa3421a071683b0cb136fe38018c8fc4cbddc76a91c5",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/help-undo/stdout.txt",
+      "destination": "golden/help-undo/stdout.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/label-create/stdout.txt",
+      "destination": "golden/label-create/stdout.txt",
+      "bytes": 114,
+      "sha256": "a7f4e7111f575aa31d5665d397517283adf1407ca992363c715e5d9ccb00b171",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/labels-list/stdout.txt",
+      "destination": "golden/labels-list/stdout.txt",
+      "bytes": 96,
+      "sha256": "f6ee4e97ed65dc583ba0d187d8571955326e042e5e9f7c4679bd0ac0901992b9",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/log-smartlog/stdout.txt",
+      "destination": "golden/log-smartlog/stdout.txt",
+      "bytes": 140,
+      "sha256": "d0f44a08b032a6045859ce965d083e29123842d0625608570530eddc30b4458c",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/materialize-default/stdout.txt",
+      "destination": "golden/materialize-default/stdout.txt",
+      "bytes": 280,
+      "sha256": "18d2770e88955b47899d49fb3df887dd3562467c26272bb03f2916c0a7264363",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/merge-conflict/stdout.txt",
+      "destination": "golden/merge-conflict/stdout.txt",
+      "bytes": 236,
+      "sha256": "3ddc4ec335f953ee5aed416286d4f6d391035f557855b9057a25b0f7889c5e40",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/opened-empty/stdout.txt",
+      "destination": "golden/opened-empty/stdout.txt",
+      "bytes": 123,
+      "sha256": "12d851a124451940a59d0f7bec164d867b0e43b05bfb8547e69ea2b016093aa4",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/opened-one-edit/stdout.txt",
+      "destination": "golden/opened-one-edit/stdout.txt",
+      "bytes": 279,
+      "sha256": "7e04b4c36e4171d16c4930daadd41f413bc41257dca06eb781191894ceca2d0b",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/pack-cl/stdout.txt",
+      "destination": "golden/pack-cl/stdout.txt",
+      "bytes": 162,
+      "sha256": "6881d5791e6d5ffce5014b8dd812ae6819ab2ac60cc66c5923886d7f145328d8",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/print-head/stdout.txt",
+      "destination": "golden/print-head/stdout.txt",
+      "bytes": 117,
+      "sha256": "f2ee9ce399460bbcef98a62f6842a7bc8a279ad891fb59281d4689d9c5ea24b7",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/pull-preview/stdout.txt",
+      "destination": "golden/pull-preview/stdout.txt",
+      "bytes": 137,
+      "sha256": "db9c3c92149d32dc2892d6635a497d791ad765e59d26de0f3539849bc5b5d7f0",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/push-preview/stdout.txt",
+      "destination": "golden/push-preview/stdout.txt",
+      "bytes": 155,
+      "sha256": "050b7c0262b3fdf1196ca9a3130dcfdbe5f770798cd01100a00b2084e383fb8d",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/reopen-to-cl/stdout.txt",
+      "destination": "golden/reopen-to-cl/stdout.txt",
+      "bytes": 144,
+      "sha256": "ddbb5e2275e39015a21819e9ba8fe883fe4fdc3774efad52f4e1bc954b437a83",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/resolve-conflict/stdout.txt",
+      "destination": "golden/resolve-conflict/stdout.txt",
+      "bytes": 115,
+      "sha256": "d22f6cd1dbbc425b166a6913857b89107610f326e5683f243c8178513eaa72db",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/revert-one/stdout.txt",
+      "destination": "golden/revert-one/stdout.txt",
+      "bytes": 139,
+      "sha256": "f1b5d5eca9963cd4aaf74703004e3e7872451b72ddfd555b14c05a5e70a785e0",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/revert-submitted/stdout.txt",
+      "destination": "golden/revert-submitted/stdout.txt",
+      "bytes": 127,
+      "sha256": "34a2b50900831620dd25db88b321ba350a9201df968b0aba4fc51a2aa8516979",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/rewind-preview/stdout.txt",
+      "destination": "golden/rewind-preview/stdout.txt",
+      "bytes": 145,
+      "sha256": "40605cb0966f41a9c68f146980c6b967096f802b5e4046264f7672423c9249c3",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/schema-doctor/stdout.txt",
+      "destination": "golden/schema-doctor/stdout.txt",
+      "bytes": 3026,
+      "sha256": "24fc78dc46386ee1bf749daf4a01e92a799c79da7cc0fc6cadaf2fc4e6ce56e1",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/schema-summary/stdout.txt",
+      "destination": "golden/schema-summary/stdout.txt",
+      "bytes": 1264,
+      "sha256": "b7f1c3ef03e80c5ff95013f33e0d05ad6d471b864bdf98e3dd00f80fd014a7da",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/shelf-restore-cl/stdout.txt",
+      "destination": "golden/shelf-restore-cl/stdout.txt",
+      "bytes": 163,
+      "sha256": "69f9996a025bf4d8da794892f70e833b73229a929711434cbeaec85132b91239",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/shelf-save-cl/stdout.txt",
+      "destination": "golden/shelf-save-cl/stdout.txt",
+      "bytes": 172,
+      "sha256": "2743d3603072616c6534447c4d6aa2df05fc9d1a8e747a0edb6870718ed1eafa",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/status-clean/stdout.txt",
+      "destination": "golden/status-clean/stdout.txt",
+      "bytes": 723,
+      "sha256": "9ada58311610c5997d1c0766850bdf8d8a3f494e80a71d7ed1ae4cb97adb5bc6",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/status-one-edit/stdout.txt",
+      "destination": "golden/status-one-edit/stdout.txt",
+      "bytes": 800,
+      "sha256": "7dd9af8d7fc02baf4d590ee5277026f0ea12f9e4c54166962e178234785809ba",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/status-uninitialized/stdout.txt",
+      "destination": "golden/status-uninitialized/stdout.txt",
+      "bytes": 781,
+      "sha256": "393ba8a54e974bd9728ed298e4cfbbbcbb426d0eb30d12faa36500f4c140b4ba",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/stream-list/stdout.txt",
+      "destination": "golden/stream-list/stdout.txt",
+      "bytes": 145,
+      "sha256": "79c2bd30dff188e5e3ce9c8faa6cc4ddd762c27e1741f7af24dff7e3231874a7",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/submit-default/stdout.txt",
+      "destination": "golden/submit-default/stdout.txt",
+      "bytes": 123,
+      "sha256": "04bbbf92755ce4be828af14cf3fac4f7f75ac91b785e86c8fab341e7c81f1b74",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/sync-preview/stdout.txt",
+      "destination": "golden/sync-preview/stdout.txt",
+      "bytes": 155,
+      "sha256": "cc1b4d7ae3ec3fca5fedbca9ea28f65dacbe78a9be0aa3e7b32a3e5eb81389a5",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/undo-submitted/stdout.txt",
+      "destination": "golden/undo-submitted/stdout.txt",
+      "bytes": 123,
+      "sha256": "bf69bc258ac88ce1493322297f66c0ecc3deaeb4263310dc9f44c86dfcc881b7",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/corpus/vdiff-html/stdout.txt",
+      "destination": "golden/vdiff-html/stdout.txt",
+      "bytes": 111,
+      "sha256": "736cdbe0389b2ed5a7a724a9618fd764b40cbe09a42b3a94a4874feb5286bc45",
+      "disposition": "preserved-output; scenario port pending"
+    },
+    {
+      "source": "test/golden/runner.test.ts",
+      "destination": null,
+      "bytes": 2799,
+      "sha256": "c4a73a49d8b9fcc8f6c85f696e02cfb948bd3c3aa536c5c27de069ea5c95960c",
+      "disposition": "session-only TypeScript source; Rust scenario port pending"
+    },
+    {
+      "source": "test/golden/scenarios.ts",
+      "destination": null,
+      "bytes": 21258,
+      "sha256": "c2e20953c0652b22f5bb75907925d3dec63e2429da1ce4ab3fbc4a3854c70ca3",
+      "disposition": "session-only TypeScript source; Rust scenario port pending"
+    },
+    {
+      "source": "tests/cli_arity_contract.rs",
+      "destination": "retired-oracle/cli_arity_contract.rs",
+      "bytes": 520,
+      "sha256": "d95a3a63fdb9f0b62947202acf388ba026cf54b2bbfe9bed95d3e89f23120e5f",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/cli_global_contract.rs",
+      "destination": "retired-oracle/cli_global_contract.rs",
+      "bytes": 562,
+      "sha256": "192ab1ea119b938c9a00f42340c8c43bb5e5443a16c7a064b3e3d04df98ab632",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/cli_help_contract.rs",
+      "destination": "retired-oracle/cli_help_contract.rs",
+      "bytes": 839,
+      "sha256": "cf9bbd39001fbfcb5880e136f64e2e2b854ba5bf54fb541f750a137758c8097d",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/cli_inventory_contract.rs",
+      "destination": "retired-oracle/cli_inventory_contract.rs",
+      "bytes": 1098,
+      "sha256": "cd70f155e26a2c39f7672761cb377f0c00fb96e81592eb0ba0a2e28d8631563a",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/cli_schema_contract.rs",
+      "destination": "retired-oracle/cli_schema_contract.rs",
+      "bytes": 726,
+      "sha256": "bd4b0179a6c38fd3545a83fbcb7cde5d7bcb52f181424ff130933e7d2874190d",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/fixtures/runtime_state_cases.json",
+      "destination": "retired-oracle/fixtures/runtime_state_cases.json",
+      "bytes": 1770,
+      "sha256": "5d68c23ca82ab1d18ab2317784db3fcb7f142ff85fd332b4d994308b1b8f7e10",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/fixtures/typescript_reference_manifest.json",
+      "destination": "retired-oracle/fixtures/typescript_reference_manifest.json",
+      "bytes": 63997,
+      "sha256": "65743f62c81233d13828afb0583b95f2d53a3b30449a6a23c390a42985068a51",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/runtime_state_differential.rs",
+      "destination": "retired-oracle/runtime_state_differential.rs",
+      "bytes": 8168,
+      "sha256": "25aa6331ef7b05c1d26c4333efc4d4ff98601ab2646e36dbcf72343ec5fa06bc",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/support/differential.rs",
+      "destination": "retired-oracle/support/differential.rs",
+      "bytes": 20707,
+      "sha256": "140851fd66ea8623966a3e094962645bb30e0a205d2fa296a65a25f4bc54a31a",
+      "disposition": "preserved-source; active Rust replacement pending"
+    },
+    {
+      "source": "tests/support/mod.rs",
+      "destination": "retired-oracle/support/mod.rs",
+      "bytes": 22,
+      "sha256": "da84e7c55707fee1ab9f2b63b37f7d50743183622ab7f07d6bdd023bd0b47deb",
+      "disposition": "preserved-source; active Rust replacement pending"
+    }
+  ]
+}

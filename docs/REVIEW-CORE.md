@@ -141,10 +141,6 @@ workspace does not ship that benchmark runner. Native navigation behavior is
 checked by `cargo test --test review_file_navigation`; new native performance
 claims require new measurements.
 
-Committed baseline: `test/fixtures/review/file-nav-latency-baseline.json`.
-CI ceilings: `test/fixtures/review/file-nav-latency-budgets.json`.
-
-Measured on win32 / Node v24 (median of 25 iters after 5 warmup), 2000 files:
 
 | Op | Median ms |
 | --- | ---: |

@@ -1,7 +1,7 @@
 # Repo identity
 
 The native source of truth is `repo_identity`, `try_repo_identity`, and
-`same_repo_identity` in `rust/src/workspace_init.rs`.
+`same_repo_identity` in `src/workspace_init.rs`.
 
 ## Contract
 
