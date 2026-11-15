@@ -315,6 +315,102 @@ mod tests {
     }
 
     #[test]
+    fn resolves_the_soda_checkout_outside_the_launch_directory() {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let outside =
+            std::env::temp_dir().join(format!("soda-update-outside-{}-{id}", std::process::id()));
+        fs::create_dir_all(&outside).required("create launch directory outside checkout");
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .required("canonicalize source checkout");
+
+        let executable = std::env::current_exe().required("locate native executable");
+        let result = resolve_soda_root(&outside, &executable);
+
+        fs::remove_dir_all(&outside).required("remove launch directory outside checkout");
+        assert_eq!(result, Ok(expected));
+    }
+
+    #[test]
+    fn falls_back_to_launch_directory_after_a_non_soda_executable_repository() {
+        let non_soda = TestSodaRepository::new();
+        fs::write(
+            non_soda.root.join("Cargo.toml"),
+            "[package]\nname = \"other\"\n",
+        )
+        .required("write non-Soda Cargo metadata");
+        let soda = TestSodaRepository::new();
+        let nested = soda.root.join("nested");
+        let expected = soda
+            .root
+            .canonicalize()
+            .required("canonicalize source checkout");
+        let mut runner = RecordingRunner::default();
+
+        let result = run_with_runner_from(&[], &nested, &non_soda.root.join("sd.exe"), &mut runner)
+            .required("fall back to the launch-directory source checkout");
+
+        assert_eq!(result["repoRoot"], expected.display().to_string());
+        assert!(runner.calls.iter().all(|call| call.cwd == expected));
+    }
+
+    #[test]
+    fn missing_soda_manifest_requires_a_source_checkout() {
+        let repository = TestSodaRepository::new();
+        fs::remove_file(repository.root.join("Cargo.toml")).required("remove manifest");
+        let nested = repository.root.join("nested");
+        let mut runner = RecordingRunner::default();
+
+        let result =
+            run_with_runner_from(&[], &nested, &repository.root.join("sd.exe"), &mut runner);
+
+        assert_eq!(
+            result,
+            Err(UpdateError::Failed(
+                "sd update requires a Soda source checkout; no valid Soda source checkout was found from the native executable or launch directory".to_owned()
+            ))
+        );
+        assert!(runner.calls.is_empty());
+    }
+
+    #[test]
+    fn non_soda_package_rejection_takes_precedence_over_missing_metadata() {
+        let missing_manifest = TestSodaRepository::new();
+        fs::remove_file(missing_manifest.root.join("Cargo.toml"))
+            .required("remove executable-repository manifest");
+
+        let non_soda = TestSodaRepository::new();
+        fs::write(
+            non_soda.root.join("Cargo.toml"),
+            "[package]\nname = \"other\"\n",
+        )
+        .required("write launch-repository non-Soda metadata");
+        let nested = non_soda.root.join("nested");
+        let mut runner = RecordingRunner::default();
+
+        let result = run_with_runner_from(
+            &[],
+            &nested,
+            &missing_manifest.root.join("sd.exe"),
+            &mut runner,
+        );
+        let root = non_soda
+            .root
+            .canonicalize()
+            .required("canonicalize non-Soda repository root");
+
+        assert_eq!(
+            result,
+            Err(UpdateError::Failed(format!(
+                "sd update must run in the Soda repository; package name at {} is other",
+                root.display()
+            )))
+        );
+        assert!(runner.calls.is_empty());
+    }
+
+    #[test]
     fn updates_a_native_cargo_checkout() {
         let repository = TestSodaRepository::new();
         let mut runner = RecordingRunner::default();
