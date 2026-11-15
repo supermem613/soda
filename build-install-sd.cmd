@@ -7,7 +7,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-cargo install --path rust --locked --bin sd --force
+cargo install --path . --locked --bin sd --force
 set "install_exit_code=%ERRORLEVEL%"
 popd >nul
 
