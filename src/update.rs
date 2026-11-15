@@ -60,17 +60,68 @@ fn run_with_runner<R: UpdateRunner>(
     start_dir: &Path,
     runner: &mut R,
 ) -> Result<Value, UpdateError> {
+    let executable = std::env::current_exe().map_err(|error| {
+        UpdateError::Failed(format!(
+            "could not locate the native Soda executable: {error}"
+        ))
+    })?;
+    run_with_runner_from(args, start_dir, &executable, runner)
+}
+
+fn run_with_runner_from<R: UpdateRunner>(
+    args: &[String],
+    start_dir: &Path,
+    executable: &Path,
+    runner: &mut R,
+) -> Result<Value, UpdateError> {
     if !args.is_empty() {
         return Err(UpdateError::Invalid("usage: sd update".to_owned()));
     }
-    let soda_root = resolve_soda_root(start_dir)?;
+    let soda_root = resolve_soda_root(start_dir, executable)?;
     run_in_soda_root(&soda_root, runner)
 }
 
-fn resolve_soda_root(start_dir: &Path) -> Result<PathBuf, UpdateError> {
-    let repository = GitRepository::discover(start_dir).map_err(|error| {
-        UpdateError::Failed(format!("could not discover the Soda repository: {error}"))
-    })?;
+fn resolve_soda_root(start_dir: &Path, executable: &Path) -> Result<PathBuf, UpdateError> {
+    let executable_dir = executable.parent();
+    let mut last_discovery_error = None;
+    let mut package_identity_error = None;
+    let mut explicit_source_error = false;
+
+    for candidate in [executable_dir, Some(start_dir)].into_iter().flatten() {
+        match GitRepository::discover(candidate) {
+            Ok(repository) => match resolve_soda_root_from_repository(repository) {
+                Ok(root) => return Ok(root),
+                Err(error) => {
+                    let detail = error.to_string();
+                    if detail.contains("sd update must run in the Soda repository") {
+                        package_identity_error = Some(error);
+                    } else {
+                        explicit_source_error = true;
+                    }
+                }
+            },
+            Err(error) => last_discovery_error = Some(error),
+        }
+    }
+
+    if let Some(error) = package_identity_error {
+        return Err(error);
+    }
+    if explicit_source_error {
+        return Err(UpdateError::Failed(
+            "sd update requires a Soda source checkout; no valid Soda source checkout was found from the native executable or launch directory".to_owned(),
+        ));
+    }
+
+    let detail = last_discovery_error
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "no repository was found".to_owned());
+    Err(UpdateError::Failed(format!(
+        "sd update requires a Soda source checkout; no repository was found from the native executable or launch directory: {detail}"
+    )))
+}
+
+fn resolve_soda_root_from_repository(repository: GitRepository) -> Result<PathBuf, UpdateError> {
     let info = repository.info();
     if info.worktree.is_none() {
         return Err(UpdateError::Failed(
@@ -89,7 +140,7 @@ fn resolve_soda_root(start_dir: &Path) -> Result<PathBuf, UpdateError> {
                 "could not resolve the main Soda repository root: {error}"
             ))
         })?;
-    let package_path = root.join("rust").join("Cargo.toml");
+    let package_path = root.join("Cargo.toml");
     let package_text = fs::read_to_string(&package_path).map_err(|error| {
         UpdateError::Failed(format!(
             "could not read Soda Cargo metadata {}: {error}",
@@ -174,8 +225,8 @@ fn run_in_soda_root<R: UpdateRunner>(
 #[cfg(test)]
 mod tests {
     use super::{
-        command_invocation, run_in_soda_root, run_with_runner, CommandInvocation, UpdateError,
-        UpdateRunner, UpdateStage,
+        command_invocation, resolve_soda_root, run_in_soda_root, run_with_runner_from,
+        CommandInvocation, UpdateError, UpdateRunner, UpdateStage,
     };
     use crate::test_support::Required;
     use std::collections::VecDeque;
@@ -210,9 +261,8 @@ mod tests {
                 std::env::temp_dir().join(format!("soda-update-test-{}-{id}", std::process::id()));
             fs::create_dir_all(root.join("nested")).required("create test repository directory");
             let _repository = git2::Repository::init(&root).required("initialize test repository");
-            fs::create_dir(root.join("rust")).required("create Rust crate directory");
             fs::write(
-                root.join("rust").join("Cargo.toml"),
+                root.join("Cargo.toml"),
                 "[package]\nname = \"soda-rs\"\nversion = \"0.1.0\"\n",
             )
             .required("write Soda Cargo metadata");
@@ -254,7 +304,9 @@ mod tests {
             .required("canonicalize test repository root");
         let mut runner = RecordingRunner::default();
 
-        let result = run_with_runner(&[], &nested, &mut runner).required("run update sequence");
+        let result =
+            run_with_runner_from(&[], &nested, &repository.root.join("sd.exe"), &mut runner)
+                .required("run update sequence");
 
         assert_eq!(result["repoRoot"], expected.display().to_string());
         assert_eq!(result["synced"], true);
@@ -267,8 +319,13 @@ mod tests {
         let repository = TestSodaRepository::new();
         let mut runner = RecordingRunner::default();
 
-        let result = run_with_runner(&[], &repository.root, &mut runner)
-            .required("update native Cargo checkout");
+        let result = run_with_runner_from(
+            &[],
+            &repository.root,
+            &repository.root.join("sd.exe"),
+            &mut runner,
+        )
+        .required("update native Cargo checkout");
 
         assert_eq!(result["synced"], true);
         assert_eq!(result["built"], true);
@@ -286,14 +343,15 @@ mod tests {
     fn rejects_non_soda_repository_before_running_commands() {
         let repository = TestSodaRepository::new();
         fs::write(
-            repository.root.join("rust").join("Cargo.toml"),
+            repository.root.join("Cargo.toml"),
             "[package]\nname = \"other\"\n",
         )
         .required("write non-Soda Cargo metadata");
         let nested = repository.root.join("nested");
         let mut runner = RecordingRunner::default();
 
-        let result = run_with_runner(&[], &nested, &mut runner);
+        let result =
+            run_with_runner_from(&[], &nested, &repository.root.join("sd.exe"), &mut runner);
 
         assert_eq!(
             result,
