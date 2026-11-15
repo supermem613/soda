@@ -15,7 +15,7 @@ struct Diagnostic {
     column: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Finding {
     path: String,
     diagnostic: Diagnostic,
@@ -31,10 +31,13 @@ struct LintVisitor {
     alias_scope_stack: Vec<AliasScopeSnapshot>,
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
+    allow_unsafe_code: bool,
     allow_platform_environment: bool,
     external_environment_keys: &'static [&'static str],
     in_input_type: bool,
     in_borrowed_type: bool,
+    in_draw_tree_file: bool,
+    in_tree_customdraw: bool,
 }
 
 #[derive(Debug)]
@@ -149,6 +152,27 @@ impl<'ast> Visit<'ast> for LintVisitor {
         }
     }
 
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        let previous = self.in_draw_tree_file;
+        self.in_draw_tree_file = node.sig.ident == "draw_tree_file";
+        visit::visit_item_fn(self, node);
+        self.in_draw_tree_file = previous;
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        let previous = self.in_tree_customdraw;
+        if expr_is_positive_tree_equality(&node.cond) {
+            self.in_tree_customdraw = true;
+        }
+        visit::visit_expr(&mut *self, &node.cond);
+        self.visit_block(&node.then_branch);
+        self.in_tree_customdraw = previous;
+        if let Some((_, else_expr)) = &node.else_branch {
+            visit::visit_expr(&mut *self, else_expr);
+        }
+        self.in_tree_customdraw = previous;
+    }
+
     fn visit_block(&mut self, node: &'ast syn::Block) {
         self.enter_block_scope(node);
         visit::visit_block(self, node);
@@ -156,11 +180,13 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
-        self.diagnostics.push(diagnostic(
-            "no-unsafe-code",
-            "use safe Rust instead of introducing an unsafe block",
-            node.span(),
-        ));
+        if !self.allow_unsafe_code {
+            self.diagnostics.push(diagnostic(
+                "no-unsafe-code",
+                "use safe Rust instead of introducing an unsafe block",
+                node.span(),
+            ));
+        }
         visit::visit_expr_unsafe(self, node);
     }
 
@@ -238,6 +264,19 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        if self.in_tree_customdraw
+            && node
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "CDRF_SKIPDEFAULT")
+        {
+            self.diagnostics.push(diagnostic(
+                "no-native-tree-default-suppression",
+                "tree item prepaint must preserve native icon and label painting",
+                node.span(),
+            ));
+        }
         if !self.allow_configured_credential_helper
             && node
                 .path
@@ -322,6 +361,19 @@ impl<'ast> Visit<'ast> for LintVisitor {
             ));
         }
         visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_field(&mut self, node: &'ast syn::ExprField) {
+        if self.in_draw_tree_file
+            && matches!(&node.member, syn::Member::Named(name) if name == "accent")
+        {
+            self.diagnostics.push(diagnostic(
+                "no-selected-tree-accent-bar",
+                "native file rows must not paint a selected-row accent bar",
+                node.span(),
+            ));
+        }
+        visit::visit_expr_field(self, node);
     }
 }
 
@@ -580,9 +632,42 @@ fn is_external_environment_read(call: &syn::ExprCall, keys: &[&str]) -> bool {
     )
 }
 
+fn expr_has_member(expr: &syn::Expr, name: &str) -> bool {
+    match expr {
+        syn::Expr::Field(field) => matches!(
+            &field.member,
+            syn::Member::Named(member) if member == name
+        ),
+        syn::Expr::Paren(paren) => expr_has_member(&paren.expr, name),
+        syn::Expr::Group(group) => expr_has_member(&group.expr, name),
+        _ => false,
+    }
+}
+
+fn expr_is_positive_tree_equality(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Binary(binary) => match &binary.op {
+            syn::BinOp::Eq(_) => {
+                (expr_has_member(&binary.left, "hwndFrom")
+                    && expr_has_member(&binary.right, "tree"))
+                    || (expr_has_member(&binary.left, "tree")
+                        && expr_has_member(&binary.right, "hwndFrom"))
+            }
+            syn::BinOp::And(_) => {
+                expr_is_positive_tree_equality(&binary.left)
+                    || expr_is_positive_tree_equality(&binary.right)
+            }
+            _ => false,
+        },
+        syn::Expr::Paren(paren) => expr_is_positive_tree_equality(&paren.expr),
+        syn::Expr::Group(group) => expr_is_positive_tree_equality(&group.expr),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
-    lint_source_with_policy(source, false, false, false, &[])
+    lint_source_with_policy(source, false, false, false, false, &[])
 }
 
 fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
@@ -591,7 +676,7 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
     let native_vdiff_worker_path = Path::new("rust").join("src").join("review_vdiff.rs");
     let hook_protocol_path = Path::new("rust").join("src").join("hook_protocol.rs");
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
-    lint_source_with_policy(
+    let diagnostics = lint_source_with_policy(
         source,
         path.ends_with(update_process_path)
             || path.ends_with(owned_process_path)
@@ -599,8 +684,12 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
             || path.ends_with(&hook_protocol_path),
         path.ends_with(git_engine_path),
         false,
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .contains("rust/windows-ui/src/"),
         &[],
-    )
+    )?;
+    Ok(diagnostics)
 }
 
 fn lint_source_with_policy(
@@ -608,12 +697,14 @@ fn lint_source_with_policy(
     allow_process_spawn: bool,
     allow_configured_credential_helper: bool,
     allow_platform_environment: bool,
+    allow_unsafe_code: bool,
     external_environment_keys: &'static [&'static str],
 ) -> Result<Vec<Diagnostic>, String> {
     let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
     let mut visitor = LintVisitor {
         allow_process_spawn,
         allow_configured_credential_helper,
+        allow_unsafe_code,
         allow_platform_environment,
         external_environment_keys,
         ..LintVisitor::default()
@@ -679,6 +770,29 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
+fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Finding> {
+    if command == "check-env" {
+        findings
+            .into_iter()
+            .filter(|finding| finding.diagnostic.rule == "no-environment-config")
+            .collect()
+    } else {
+        findings
+            .into_iter()
+            .filter(|finding| {
+                if finding.path.starts_with("rust/windows-ui/src/") {
+                    matches!(
+                        finding.diagnostic.rule,
+                        "no-native-tree-default-suppression" | "no-selected-tree-accent-bar"
+                    )
+                } else {
+                    true
+                }
+            })
+            .collect()
+    }
+}
+
 fn print_usage() {
     eprintln!("usage: soda-lints check <rust-source>...");
     eprintln!("       soda-lints check-env <rust-source>...");
@@ -709,14 +823,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let findings = if command == "check-env" {
-        findings
-            .into_iter()
-            .filter(|finding| finding.diagnostic.rule == "no-environment-config")
-            .collect::<Vec<_>>()
-    } else {
-        findings
-    };
+    let findings = filter_findings_for_command(&command, findings);
 
     for finding in &findings {
         println!(
@@ -737,7 +844,10 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_rust_sources, lint_source, lint_source_at_path};
+    use super::{
+        collect_rust_sources, filter_findings_for_command, lint_source, lint_source_at_path,
+        Diagnostic, Finding,
+    };
     use std::fs;
     use std::path::Path;
 
@@ -1317,6 +1427,183 @@ mod tests {
                 .any(|diagnostic| diagnostic.rule == "no-environment-config"),
             "a block-local self import must shadow the inherited environment alias"
         );
+    }
+
+    #[test]
+    fn conditional_block_imports_restore_alias_scope() {
+        let diagnostics = lint_source(
+            r#"
+            use std::env as config;
+            fn canonicalize(enabled: bool) {
+                if enabled {
+                    use std::process as config;
+                    let _ = config::Command::new("git");
+                } else {
+                    let _ = config::var("SODA_TEST");
+                }
+            }
+            "#,
+        )
+        .expect("conditional block source parses");
+        assert!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.rule == "no-environment-config")
+                .count()
+                == 1,
+            "conditional block aliases must not leak into sibling branches"
+        );
+    }
+
+    #[test]
+    fn native_tree_prepaint_may_not_skip_native_default() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            r#"
+            fn tree_paint() {
+                if header.hwndFrom == state.tree {
+                    let _ =
+                        CDRF_SKIPDEFAULT
+                            | CDRF_NOTIFYPOSTPAINT;
+                }
+            }
+            "#,
+        )
+        .expect("native tree source parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-native-tree-default-suppression"));
+    }
+
+    #[test]
+    fn unrelated_toolbar_skipdefault_is_accepted() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            r#"
+            fn toolbar_paint() {
+                if header.hwndFrom == state.toolbar {
+                    let _ = CDRF_SKIPDEFAULT;
+                } else {
+                    let _ = CDRF_SKIPDEFAULT;
+                }
+            }
+            "#,
+        )
+        .expect("toolbar source parses");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == "no-native-tree-default-suppression"),
+            "toolbar custom draw remains independent of tree item painting"
+        );
+    }
+
+    #[test]
+    fn tree_else_branch_is_not_treated_as_tree_customdraw() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            r#"
+            fn tree_else() {
+                if header.hwndFrom == state.tree {
+                    let _ = CDRF_NOTIFYPOSTPAINT;
+                } else {
+                    let _ = CDRF_SKIPDEFAULT;
+                }
+            }
+            "#,
+        )
+        .expect("tree else source parses");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == "no-native-tree-default-suppression"),
+            "else branches must leave tree custom-draw context"
+        );
+    }
+
+    #[test]
+    fn inequality_with_tree_is_not_treated_as_tree_customdraw() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            r#"
+            fn not_tree_paint() {
+                if header.hwndFrom != state.tree {
+                    let _ = CDRF_SKIPDEFAULT;
+                }
+            }
+            "#,
+        )
+        .expect("inequality source parses");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.rule == "no-native-tree-default-suppression"),
+            "negative tree equality must not enter tree custom-draw context"
+        );
+    }
+
+    #[test]
+    fn check_env_does_not_filter_ui_environment_diagnostics() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            r#"
+            fn ui_config() {
+                let _ = std::env::var("SODA_TEST_CONFIG");
+            }
+            "#,
+        )
+        .expect("UI environment source parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-environment-config"));
+    }
+
+    #[test]
+    fn command_filter_separates_check_env_from_ui_check() {
+        let environment = Finding {
+            path: "rust/windows-ui/src/window.rs".to_owned(),
+            diagnostic: Diagnostic {
+                rule: "no-environment-config",
+                message: "environment config",
+                line: 1,
+                column: 1,
+            },
+        };
+        let native = Finding {
+            path: "rust/windows-ui/src/window.rs".to_owned(),
+            diagnostic: Diagnostic {
+                rule: "no-native-tree-default-suppression",
+                message: "tree default suppression",
+                line: 1,
+                column: 1,
+            },
+        };
+
+        assert_eq!(
+            filter_findings_for_command("check-env", vec![environment.clone(), native.clone()])
+                .len(),
+            1
+        );
+        assert_eq!(
+            filter_findings_for_command("check", vec![environment, native]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn native_file_postpaint_may_not_draw_a_selected_accent_bar() {
+        let diagnostics = lint_source_at_path(
+            Path::new("rust/windows-ui/src/window.rs"),
+            r#"
+            fn draw_tree_file() {
+                let _ = palette.accent;
+            }
+            "#,
+        )
+        .expect("native file postpaint source parses");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-selected-tree-accent-bar"));
     }
 
     #[test]

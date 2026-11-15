@@ -112,6 +112,15 @@ fn ci_commands() -> Vec<Vec<String>> {
             "check",
             "rust/src",
         ],
+        vec![
+            "run",
+            "--quiet",
+            "--package",
+            "soda-lints",
+            "--",
+            "check",
+            "rust/windows-ui/src",
+        ],
     ]
     .into_iter()
     .map(|args| args.into_iter().map(str::to_owned).collect())
@@ -252,6 +261,18 @@ mod tests {
                 "--",
                 "check",
                 "rust/src",
+            ]
+        );
+        assert_eq!(
+            commands[5],
+            [
+                "run",
+                "--quiet",
+                "--package",
+                "soda-lints",
+                "--",
+                "check",
+                "rust/windows-ui/src",
             ]
         );
     }

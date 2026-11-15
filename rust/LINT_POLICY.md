@@ -89,6 +89,10 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check rust
 - The semantic checker reports every finding against the current owned Rust
   sources. It does not use a diagnostic baseline or suppress an existing
   finding. CI fails on any current finding.
+- Native UI source is also checked by `soda-lints`. Windows FFI remains allowed
+  to use unsafe blocks, while core Rust policy forbids them. The UI gate rejects
+  tree-item prepaint combinations that suppress native icon and label painting,
+  and it rejects selected-row accent-bar painting in file-row postpaint. CI fails on any current finding.
 
 ## Anti-slop provenance and license boundary
 
