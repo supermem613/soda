@@ -1,1 +1,0 @@
-{"ok":true,"command":"log","schemaVersion":2,"timingMs":<MS>,"data":{"streams":[{"name":"default","current":true,"ahead":0,"commits":[]}]}}
