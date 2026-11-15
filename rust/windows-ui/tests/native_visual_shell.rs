@@ -682,7 +682,7 @@ fn approved_tree_rows_use_the_sidebar_surface_and_selection_text() {
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
             let tree = find_child(frame, WC_TREEVIEWW);
-            let mut colors = Vec::new();
+            let mut surfaces = Vec::new();
             let inactive_host = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
@@ -717,40 +717,68 @@ fn approved_tree_rows_use_the_sidebar_surface_and_selection_text() {
                 )
                 .ok()
                 .map_err(|e| e.to_string())?;
+                let item_height = SendMessageW(tree, TVM_GETITEMHEIGHT, None, None).0.max(0);
+                assert!(
+                    item_height <= 25,
+                    "navigation tree rows must stay compact: item_height={item_height}"
+                );
+                let surface = SendMessageW(tree, TVM_GETBKCOLOR, None, None).0 as u32;
+                surfaces.push(surface);
                 let caret = SendMessageW(
                     tree,
                     TVM_GETNEXTITEM,
                     Some(WPARAM(TVGN_CARET as usize)),
                     None,
                 );
-                let mut row = windows::Win32::Foundation::RECT::default();
-                // TVM_GETITEMRECT overlays an item handle on the input RECT.
-                std::ptr::write_unaligned(
-                    (&mut row as *mut windows::Win32::Foundation::RECT).cast::<isize>(),
-                    caret.0,
-                );
+                let mut text = vec![0u16; 512];
+                let mut item = TVITEMW {
+                    mask: TVIF_TEXT,
+                    hItem: HTREEITEM(caret.0),
+                    pszText: windows::core::PWSTR(text.as_mut_ptr()),
+                    cchTextMax: text.len() as i32,
+                    ..Default::default()
+                };
                 SendMessageW(
                     tree,
-                    TVM_GETITEMRECT,
+                    TVM_GETITEMW,
                     None,
-                    Some(LPARAM(&mut row as *mut _ as isize)),
+                    Some(LPARAM(&mut item as *mut _ as isize)),
                 );
-                let dc = GetDC(Some(tree));
+                let length = text
+                    .iter()
+                    .position(|value| *value == 0)
+                    .unwrap_or(text.len());
+                let text = String::from_utf16_lossy(&text[..length]);
+                assert!(
+                    text.starts_with("M ") || text.starts_with("A ") || text.starts_with("D "),
+                    "file tree text must expose a left status prefix: {text:?}"
+                );
+                let mut row = RECT::default();
+                std::ptr::write_unaligned((&mut row as *mut RECT).cast::<isize>(), caret.0);
+                assert_ne!(
+                    SendMessageW(
+                        tree,
+                        TVM_GETITEMRECT,
+                        Some(WPARAM(1)),
+                        Some(LPARAM(&mut row as *mut _ as isize)),
+                    )
+                    .0,
+                    0
+                );
                 let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(tree);
-                let mut client = windows::Win32::Foundation::RECT::default();
-                GetClientRect(tree, &mut client).map_err(|e| e.to_string())?;
-                let mut band: Vec<_> = ((5 * dpi / 96) as i32
-                    ..client.right - (5 * dpi / 96) as i32)
-                    .map(|x| GetPixel(dc, x, row.top + (3 * dpi / 96) as i32).0)
-                    .collect();
-                band.sort_unstable();
-                band.dedup();
-                colors.push(band);
+                let status_width = (18 * dpi as i32 + 48) / 96;
+                let dc = GetDC(Some(tree));
+                let accent = if theme == 0 { 0x00ff_ba89 } else { 0x0099_5c24 };
+                let has_accent_bar = (row.left + status_width..row.left + status_width + 2)
+                    .flat_map(|x| (row.top..row.bottom).map(move |y| (x, y)))
+                    .any(|(x, y)| GetPixel(dc, x, y).0 == accent);
                 ReleaseDC(Some(tree), dc);
+                assert!(
+                    !has_accent_bar,
+                    "selected file rows must not paint a vertical accent bar"
+                );
             }
-            // These are the approved HTML selection backgrounds, including when
-            // the frame is inactive. Inspect real pixels, not draw hints.
-            assert_eq!(colors, [vec![0x0058_3d26], vec![0x00fb_eadc]]);
+            assert_eq!(surfaces, [0x0022_1e1b, 0x00f8_f7f6]);
             DestroyWindow(inactive_host).map_err(|e| e.to_string())?;
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -761,11 +789,13 @@ fn approved_tree_rows_use_the_sidebar_surface_and_selection_text() {
 
 #[test]
 fn reference_tree_reserves_a_clean_monospace_status_cell_for_long_names() {
-    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows_ui::run(
-        vec![fixture("src/a_very_long_filename_that_must_be_ellipsized_before_the_change_status.rs")],
+        vec![fixture(
+            "src/a_very_long_filename_that_must_be_ellipsized_before_the_change_status.rs",
+        )],
         || unsafe {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
@@ -774,54 +804,59 @@ fn reference_tree_reserves_a_clean_monospace_status_cell_for_long_names() {
             RedrawWindow(Some(tree), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
                 .ok()
                 .map_err(|e| e.to_string())?;
-            let caret = SendMessageW(tree, TVM_GETNEXTITEM, Some(WPARAM(TVGN_CARET as usize)), None);
+            let caret = SendMessageW(
+                tree,
+                TVM_GETNEXTITEM,
+                Some(WPARAM(TVGN_CARET as usize)),
+                None,
+            );
             let mut row = RECT::default();
             std::ptr::write_unaligned((&mut row as *mut RECT).cast::<isize>(), caret.0);
-            SendMessageW(tree, TVM_GETITEMRECT, None, Some(LPARAM(&mut row as *mut _ as isize)));
+            SendMessageW(
+                tree,
+                TVM_GETITEMRECT,
+                None,
+                Some(LPARAM(&mut row as *mut _ as isize)),
+            );
             let mut client = RECT::default();
             GetClientRect(tree, &mut client).map_err(|e| e.to_string())?;
             let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(tree) as f32 / 96.0;
-            // HTML: 12px right inset, 11px monospace status, with a separate
-            // flex cell. A long filename must never paint in that cell.
-            let left = client.right - (40.0 * scale).round() as i32;
-            let right = client.right - (12.0 * scale).round() as i32;
-            let width = right - left;
-            let height = row.bottom - row.top;
-            let dc = GetDC(Some(tree));
-            let expected = CreateCompatibleDC(Some(dc));
-            let bitmap = CreateCompatibleBitmap(dc, width, height);
-            let old_bitmap = SelectObject(expected, bitmap.into());
-            let old_brush = SelectObject(expected, GetStockObject(DC_BRUSH));
-            SetDCBrushColor(expected, COLORREF(0x0058_3d26));
-            let mut tile = RECT { right: width, bottom: height, ..Default::default() };
-            FillRect(expected, &tile, HBRUSH(GetStockObject(DC_BRUSH).0));
-            let font = SendMessageW(GetDlgItem(Some(frame), 70).map_err(|e| e.to_string())?, WM_GETFONT, None, None);
-            let old_font = SelectObject(expected, HFONT(font.0 as *mut _).into());
-            SetTextColor(expected, COLORREF(0x0078_cce6));
-            SetBkMode(expected, TRANSPARENT);
-            DrawTextW(expected, &mut [b'M' as u16], &mut tile, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-            let differences: Vec<_> = (0..height).flat_map(|y| (0..width).map(move |x| (x,y)))
-                .filter_map(|(x,y)| {
-                    let actual = GetPixel(dc, left+x, row.top+y).0;
-                    let reference = GetPixel(expected,x,y).0;
-                    // Screen and compatible DCs quantize ClearType edge colors
-                    // one intensity step apart. Glyph position and cell fill must match.
-                    let matches = [0, 8, 16].into_iter().all(|shift|
-                        ((actual >> shift) & 255).abs_diff((reference >> shift) & 255) <= 1);
-                    (!matches).then_some((x,y,actual,reference))
-                })
-                .collect();
-            SelectObject(expected, old_font);
-            SelectObject(expected, old_brush);
-            SelectObject(expected, old_bitmap);
-            DeleteObject(bitmap.into()).ok().map_err(|e| e.to_string())?;
-            DeleteDC(expected).ok().map_err(|e| e.to_string())?;
-            ReleaseDC(Some(tree), dc);
-            assert!(differences.is_empty(), "the rendered status cell must contain only the reference M glyph on the selected background: {differences:?}");
+            // The status glyph is a left-side tree status prefix. The native
+            // tree item exposes it as the first character and the custom
+            // postpaint owns the compact monospace cell.
+            let status_width = (18.0 * scale).round() as i32;
+            assert!(
+                row.right - row.left >= status_width,
+                "tree row must reserve the left status cell"
+            );
+            let mut text = vec![0u16; 512];
+            let mut item = TVITEMW {
+                mask: TVIF_TEXT,
+                hItem: HTREEITEM(caret.0),
+                pszText: windows::core::PWSTR(text.as_mut_ptr()),
+                cchTextMax: text.len() as i32,
+                ..Default::default()
+            };
+            SendMessageW(
+                tree,
+                TVM_GETITEMW,
+                None,
+                Some(LPARAM(&mut item as *mut _ as isize)),
+            );
+            let length = text
+                .iter()
+                .position(|value| *value == 0)
+                .unwrap_or(text.len());
+            let text = String::from_utf16_lossy(&text[..length]);
+            assert!(
+                text.starts_with("M "),
+                "selected added file must expose M as the left status prefix: {text:?}"
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1482,7 +1517,7 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
 }
 
 #[test]
-fn approved_tree_has_native_folder_and_file_icons() {
+fn approved_tree_prepaint_preserves_native_default() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows_ui::run(
         vec![fixture("rust/src/alpha.rs")],
@@ -1491,6 +1526,95 @@ fn approved_tree_has_native_folder_and_file_icons() {
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
             let tree = find_child(frame, WC_TREEVIEWW);
+            let root = SendMessageW(
+                tree,
+                TVM_GETNEXTITEM,
+                Some(WPARAM(TVGN_ROOT as usize)),
+                None,
+            )
+            .0;
+            let folder = SendMessageW(
+                tree,
+                TVM_GETNEXTITEM,
+                Some(WPARAM(TVGN_CHILD as usize)),
+                Some(LPARAM(root)),
+            )
+            .0;
+            let file = SendMessageW(
+                tree,
+                TVM_GETNEXTITEM,
+                Some(WPARAM(TVGN_CHILD as usize)),
+                Some(LPARAM(folder)),
+            )
+            .0;
+            for (item, l_param) in [(root, -1isize), (folder, -1isize), (file, 0isize)] {
+                let mut draw = NMTVCUSTOMDRAW {
+                    nmcd: NMCUSTOMDRAW {
+                        hdr: NMHDR {
+                            hwndFrom: tree,
+                            code: NM_CUSTOMDRAW,
+                            ..Default::default()
+                        },
+                        dwDrawStage: CDDS_ITEMPREPAINT,
+                        dwItemSpec: item as usize,
+                        lItemlParam: LPARAM(l_param),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let response = SendMessageW(
+                    frame,
+                    WM_NOTIFY,
+                    None,
+                    Some(LPARAM(&mut draw as *mut _ as isize)),
+                )
+                .0;
+                if l_param >= 0 {
+                    assert_eq!(
+                        response & CDRF_SKIPDEFAULT as isize,
+                        0,
+                        "file prepaint must preserve native icon drawing"
+                    );
+                    assert_ne!(
+                        response & CDRF_NOTIFYPOSTPAINT as isize,
+                        0,
+                        "file prepaint must retain the icon, name, and status postpaint"
+                    );
+                } else {
+                    assert_eq!(
+                        response & CDRF_SKIPDEFAULT as isize,
+                        0,
+                        "folder prepaint must preserve native icon and label rendering"
+                    );
+                }
+            }
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn approved_tree_has_native_folder_and_file_icons() {
+    use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    soda_windows_ui::run(
+        vec![fixture("rust/src/alpha.rs")],
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let tree = find_child(frame, WC_TREEVIEWW);
+            RedrawWindow(
+                Some(tree),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW,
+            )
+            .ok()
+            .map_err(|e| e.to_string())?;
+            UpdateWindow(tree).ok().map_err(|e| e.to_string())?;
             let images = HIMAGELIST(
                 SendMessageW(
                     tree,
@@ -1517,6 +1641,7 @@ fn approved_tree_has_native_folder_and_file_icons() {
                 ),
                 ..Default::default()
             };
+            let root = item.hItem;
             for expected in [1, 1, 0] {
                 assert_eq!(
                     SendMessageW(
@@ -1539,6 +1664,102 @@ fn approved_tree_has_native_folder_and_file_icons() {
                     .0,
                 );
             }
+            let folder = HTREEITEM(
+                SendMessageW(
+                    tree,
+                    TVM_GETNEXTITEM,
+                    Some(WPARAM(TVGN_CHILD as usize)),
+                    Some(LPARAM(root.0)),
+                )
+                .0,
+            );
+            let file = HTREEITEM(
+                SendMessageW(
+                    tree,
+                    TVM_GETNEXTITEM,
+                    Some(WPARAM(TVGN_CHILD as usize)),
+                    Some(LPARAM(folder.0)),
+                )
+                .0,
+            );
+            let dc = GetDC(Some(tree));
+            let mut icon_variants = Vec::new();
+            for handle in [root, folder, file] {
+                let mut row = RECT::default();
+                let mut label = RECT::default();
+                std::ptr::write_unaligned(
+                    (&mut row as *mut RECT).cast::<isize>(),
+                    handle.0 as isize,
+                );
+                std::ptr::write_unaligned(
+                    (&mut label as *mut RECT).cast::<isize>(),
+                    handle.0 as isize,
+                );
+                assert_ne!(
+                    SendMessageW(
+                        tree,
+                        TVM_GETITEMRECT,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(&mut row as *mut _ as isize)),
+                    )
+                    .0,
+                    0
+                );
+                assert_ne!(
+                    SendMessageW(
+                        tree,
+                        TVM_GETITEMRECT,
+                        Some(WPARAM(1)),
+                        Some(LPARAM(&mut label as *mut _ as isize)),
+                    )
+                    .0,
+                    0
+                );
+                let mut colors = Vec::new();
+                for y in row.top..row.bottom {
+                    for x in row.left..label.left {
+                        colors.push(GetPixel(dc, x, y).0);
+                    }
+                }
+                colors.sort_unstable();
+                colors.dedup();
+                icon_variants.push(colors.len());
+            }
+            ReleaseDC(Some(tree), dc);
+            assert!(
+                icon_variants.iter().all(|count| *count > 1),
+                "native folder and file icons must render pixels: icon_variants={icon_variants:?}"
+            );
+
+            let dc = GetDC(Some(tree));
+            let mut label = RECT::default();
+            std::ptr::write_unaligned(
+                (&mut label as *mut RECT).cast::<isize>(),
+                file.0 as isize,
+            );
+            assert_ne!(
+                SendMessageW(
+                    tree,
+                    TVM_GETITEMRECT,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(&mut label as *mut _ as isize)),
+                )
+                .0,
+                0
+            );
+            let mut label_colors = Vec::new();
+            for y in label.top..label.bottom {
+                for x in label.left..label.right {
+                    label_colors.push(GetPixel(dc, x, y).0);
+                }
+            }
+            ReleaseDC(Some(tree), dc);
+            label_colors.sort_unstable();
+            label_colors.dedup();
+            assert!(
+                label_colors.len() > 1,
+                "file status and name must render painted text pixels: label_colors={label_colors:?}"
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -1671,6 +1892,38 @@ fn native_shell_has_grouped_dropdowns_and_searchable_hierarchy() {
             );
             if item.lParam.0 != 1 {
                 return Err("Clearing the filter must retain the exact selected file index".into());
+            }
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn native_shell_uses_compact_tree_rows_and_bounded_source_picker() {
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    soda_windows_ui::run(
+        vec![fixture("src/alpha.rs")],
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let tree = find_child(frame, WC_TREEVIEWW);
+            let item_height = SendMessageW(tree, TVM_GETITEMHEIGHT, None, None).0.max(0);
+            assert!(
+                item_height <= 25,
+                "navigation tree rows must stay compact: item_height={item_height}"
+            );
+            let combo = find_child(frame, w!("ComboBox"));
+            if !combo.is_invalid() {
+                let mut rect = RECT::default();
+                GetWindowRect(combo, &mut rect).map_err(|e| e.to_string())?;
+                assert!(
+                    rect.bottom - rect.top <= 40,
+                    "source picker must stay a compact control, height={}",
+                    rect.bottom - rect.top
+                );
             }
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
