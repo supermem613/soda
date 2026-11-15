@@ -352,6 +352,179 @@ mod tests {
     }
 
     #[test]
+    fn nested_selected_file_watch_paths_compare_components() {
+        let fixture = live_repo();
+        fs::create_dir_all(fixture.0.join("src")).required("create nested source directory");
+        fs::write(fixture.0.join("src").join("nested.txt"), "nested live\n")
+            .required("write nested selected file");
+        let repository = Repository::open(&fixture.0).required("open nested fixture repository");
+        let have_rev = repository
+            .blob(b"nested base\n")
+            .required("create nested base blob")
+            .to_string();
+        let status = crate::status::run(&["--summary".to_owned()], &fixture.0)
+            .required("read nested worktree");
+        let worktree = status["summary"]["worktree"]
+            .as_str()
+            .required("nested worktree name");
+        WorkspaceStore::new(WorkspacePaths::new(fixture.0.join(".sd")), worktree)
+            .open_file(
+                "default",
+                OpenedFile {
+                    workspace_path: "src/nested.txt".to_owned(),
+                    depot_path: "//depot/src/nested.txt".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev,
+                    opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                    auto: None,
+                },
+                "2026-01-01T00:00:00.000Z",
+            )
+            .required("open nested selected file");
+
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
+                .required("open nested live session");
+        session.refresh().required("refresh nested live session");
+        assert!(session.select_file("src/nested.txt", Some("default")));
+
+        let slash_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![fixture.0.join("src").join("nested.txt")],
+        };
+        assert!(super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &slash_event,
+        ));
+
+        let backslash_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![PathBuf::from(format!(
+                r"{}\src\nested.txt",
+                fixture.0.display()
+            ))],
+        };
+        assert!(super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &backslash_event,
+        ));
+    }
+
+    #[test]
+    fn git_and_selected_file_watch_events_are_refresh_eligible() {
+        let fixture = live_repo();
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
+                .required("open live source runtime session");
+        native_source_adopt(&mut session).required("load initial source adopt");
+        let (git_dir, common_git_dir) = session.git_dirs().required("read Git directories");
+        let selected = session
+            .snapshot()
+            .selected
+            .as_ref()
+            .map(|(path, _)| path.clone())
+            .unwrap_or_else(|| "tracked.txt".to_owned());
+
+        let selected_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![fixture.0.join(&selected)],
+        };
+        assert!(super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &selected_event,
+        ));
+
+        let unselected_event = crate::review_live_watch::ReviewWatchEvent {
+            paths: vec![fixture.0.join("unselected.txt")],
+        };
+        assert!(!super::super::live_watch_refresh_required(
+            &session,
+            &fixture.0,
+            &unselected_event,
+        ));
+
+        for git_dir in [git_dir, common_git_dir] {
+            let ref_event = crate::review_live_watch::ReviewWatchEvent {
+                paths: vec![git_dir.join("refs").join("heads").join("topic")],
+            };
+            assert!(super::super::live_watch_refresh_required(
+                &session, &fixture.0, &ref_event,
+            ));
+        }
+    }
+
+    #[test]
+    fn source_runtime_does_not_publish_periodic_adopts() {
+        let fixture = live_repo();
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
+                .required("open live source runtime session");
+        native_source_adopt(&mut session).required("load initial source adopt");
+
+        let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (commands, worker) =
+            spawn_native_source_runtime(session, pending.clone()).required("start source runtime");
+        let deadline = Instant::now() + Duration::from_millis(450);
+        loop {
+            assert!(
+                pending.lock().required("native adopt queue").is_empty(),
+                "source runtime must not publish adopts without an explicit refresh or file-change event"
+            );
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::yield_now();
+        }
+
+        commands
+            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .required("stop source runtime");
+        worker
+            .join()
+            .required("join source runtime")
+            .required("source runtime succeeds");
+    }
+
+    #[test]
+    fn watcher_does_not_adopt_when_an_unselected_file_changes() {
+        let fixture = live_repo();
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
+                .required("open live source runtime session");
+        native_source_adopt(&mut session).required("load initial source adopt");
+
+        let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (commands, worker) =
+            spawn_native_source_runtime(session, pending.clone()).required("start source runtime");
+        fs::write(
+            fixture.0.join("unselected.txt"),
+            "unselected changed live\n",
+        )
+        .required("edit an unselected live file");
+
+        let deadline = Instant::now() + Duration::from_millis(450);
+        loop {
+            assert!(
+                pending.lock().required("native adopt queue").is_empty(),
+                "source runtime must not publish adopts for edits to unselected files"
+            );
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::yield_now();
+        }
+
+        commands
+            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .required("stop source runtime");
+        worker
+            .join()
+            .required("join source runtime")
+            .required("source runtime succeeds");
+    }
+
+    #[test]
     fn explicit_refresh_reloads_the_whole_changelist_and_preserves_selection() {
         let fixture = live_repo();
         let repository = Repository::open(&fixture.0).required("open fixture repository");

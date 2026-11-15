@@ -133,6 +133,54 @@ fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInve
 }
 
 #[cfg(windows)]
+fn selected_working_file_changed(
+    session: &NativeReviewSession,
+    watch_root: &Path,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    let snapshot = session.snapshot();
+    if snapshot.source_identity != NativeSourceIdentity::WorkingSet {
+        return false;
+    }
+    let Some((selected_path, _)) = snapshot.selected.as_ref() else {
+        return false;
+    };
+    let selected_path = Path::new(selected_path);
+    event.paths.iter().any(|path| {
+        let relative = path.strip_prefix(watch_root).unwrap_or(path);
+        relative.components().eq(selected_path.components())
+    })
+}
+
+#[cfg(windows)]
+fn live_watch_refresh_required(
+    session: &NativeReviewSession,
+    watch_root: &Path,
+    event: &crate::review_live_watch::ReviewWatchEvent,
+) -> bool {
+    if selected_working_file_changed(session, watch_root, event) {
+        return true;
+    }
+
+    let Ok((git_dir, common_git_dir)) = session.git_dirs() else {
+        return false;
+    };
+    event.paths.iter().any(|path| {
+        let relative = path
+            .strip_prefix(&git_dir)
+            .ok()
+            .or_else(|| path.strip_prefix(&common_git_dir).ok());
+        relative.is_some_and(|relative| match relative.components().next() {
+            Some(std::path::Component::Normal(name)) => {
+                let name = name.to_string_lossy();
+                name != "objects" && name != "hooks" && name != "logs"
+            }
+            _ => false,
+        })
+    })
+}
+
+#[cfg(windows)]
 fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewerAdopt, String> {
     session
         .prepare_initial_presentation()
@@ -200,13 +248,22 @@ fn spawn_native_source_runtime(
         .repo_root()
         .or_else(|| session.workspace_dir())
         .map(Path::to_path_buf);
+    let git_dirs = session.git_dirs().ok();
+    let mut watch_roots = Vec::new();
+    if let Some(root) = watch_root.as_ref() {
+        watch_roots.push(root.clone());
+    }
+    if let Some((git_dir, common_git_dir)) = git_dirs.as_ref() {
+        for git_dir in [git_dir, common_git_dir] {
+            if !watch_roots.iter().any(|root| root == git_dir) {
+                watch_roots.push(git_dir.clone());
+            }
+        }
+    }
     let worker = std::thread::Builder::new()
         .name("soda-native-vdiff-runtime".to_owned())
         .spawn(move || -> Result<(), String> {
-            let watcher = watch_root
-                .as_deref()
-                .and_then(|root| crate::review_live_watch::watch_review_path(root).ok());
-            let mut refresh_at = Instant::now();
+            let watcher = crate::review_live_watch::watch_review_paths(watch_roots).ok();
             loop {
                 let command = match receiver.recv_timeout(Duration::from_millis(50)) {
                     Ok(command) => Some(command),
@@ -379,11 +436,18 @@ fn spawn_native_source_runtime(
                     }
                 }
                 if let Some(watcher) = watcher.as_ref() {
-                    if watcher
+                    if let Some(event) = watcher
                         .poll_ready()
                         .map_err(|error| format!("{error:?}"))?
-                        .is_some()
                     {
+                        let refresh_selected = watch_root
+                            .as_deref()
+                            .is_some_and(|root| {
+                                live_watch_refresh_required(&session, root, &event)
+                            });
+                        if !refresh_selected {
+                            continue;
+                        }
                         match session.refresh() {
                             Ok(_) => {
                                 let adopt = native_source_adopt(&mut session)?;
@@ -399,27 +463,6 @@ fn spawn_native_source_runtime(
                                     .map_err(|_| "native adopt queue is poisoned".to_owned())?
                                     .push_back(adopt);
                             }
-                        }
-                    }
-                }
-                if refresh_at.elapsed()
-                    >= crate::review_live_watch::REVIEW_WATCH_DEBOUNCE
-                {
-                    refresh_at = Instant::now();
-                    match session.refresh() {
-                        Ok(_) => {
-                            let adopt = native_source_adopt(&mut session)?;
-                            pending
-                                .lock()
-                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
-                                .push_back(adopt);
-                        }
-                        Err(_) => {
-                            let adopt = native_source_adopt(&mut session)?;
-                            pending
-                                .lock()
-                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
-                                .push_back(adopt);
                         }
                     }
                 }

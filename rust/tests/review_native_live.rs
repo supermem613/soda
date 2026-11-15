@@ -968,6 +968,8 @@ fn live_cl_membership_refresh_shows_new_file_source() {
         "CL fixture must first show the selected first-file source, got {initial}"
     );
     open_pending_path(&fixture.0, &worktree, "third.txt", have_rev);
+    soda_native_test_support::refresh_source_for_pid(pid)
+        .expect("refresh live CL membership with F5");
     assert!(
         viewer_running(pid),
         "CL membership write must keep the live viewer process"
@@ -1023,6 +1025,8 @@ fn live_stream_ref_refresh_shows_updated_tip_source() {
         .expect("read topic ref")
         .set_target(updated, "move topic stream tip")
         .expect("update topic stream ref");
+    soda_native_test_support::refresh_source_for_pid(pid)
+        .expect("refresh stream-tip source with F5");
     let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_STREAM_TIP);
     drop(desktop);
     let refreshed = refreshed.expect("passive native document after stream-ref refresh");
@@ -4475,6 +4479,7 @@ fn public_live_history_ellipsis_combo_binds_inventory_and_pins_refresh() {
         fs::read(&structure_path).expect("read history session structure before refresh");
     fs::write(fixture.0.join("tracked.txt"), "history-mutated\n")
         .expect("rewrite worktree after public CLI history bind");
+    soda_native_test_support::refresh_source_for_pid(pid).expect("refresh pinned history with F5");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if fs::read(&structure_path)

@@ -520,6 +520,14 @@ pub fn select_history_source_for_pid(pid: u32, oid_prefix: &str) -> Result<()> {
     }
 }
 
+pub fn refresh_source_for_pid(pid: u32) -> Result<()> {
+    let found = locate(pid)?;
+    unsafe {
+        SendMessageW(found.frame, WM_COMMAND, Some(WPARAM(66)), None);
+    }
+    Ok(())
+}
+
 /// Close the SodaNativeReview frame for `pid` with WM_CLOSE.
 /// Use this for in-process STA hosts. Do not terminate the test process.
 pub fn close_review_frame(pid: u32) -> Result<()> {

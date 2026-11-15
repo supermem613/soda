@@ -77,7 +77,9 @@ mod shell {
 
     use soda_ui_contract::TextFile;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{
+        COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    };
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::UI::Controls::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
@@ -753,7 +755,7 @@ mod shell {
                 SendMessageW(
                     tree,
                     TVM_SETITEMHEIGHT,
-                    Some(WPARAM(((29 * dpi + 48) / 96) as usize)),
+                    Some(WPARAM(((24 * dpi + 48) / 96) as usize)),
                     None,
                 );
                 self.tree_images.replace(Some(images));
@@ -934,6 +936,21 @@ mod shell {
             let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(tree) as f32 / 96.0;
             let mut client = RECT::default();
             GetClientRect(tree, &mut client)?;
+            let mut row = RECT::default();
+            std::ptr::write_unaligned(
+                (&mut row as *mut RECT).cast::<usize>(),
+                draw.nmcd.dwItemSpec,
+            );
+            if SendMessageW(
+                tree,
+                TVM_GETITEMRECT,
+                Some(WPARAM(0)),
+                Some(LPARAM(&mut row as *mut _ as isize)),
+            )
+            .0 == 0
+            {
+                return Ok(());
+            }
             let mut label = RECT::default();
             std::ptr::write_unaligned(
                 (&mut label as *mut RECT).cast::<usize>(),
@@ -957,23 +974,66 @@ mod shell {
             } else {
                 palette.surface
             };
-            let status_left = client.right - (40.0 * scale).round() as i32;
+            let indicator_width = (18.0 * scale).round() as i32;
+            let indicator_left = label.left.max(0);
             fill(
                 draw.nmcd.hdc,
                 &RECT {
-                    left: label.left.min(status_left),
+                    left: row.left,
                     right: client.right,
-                    ..label
+                    ..row
                 },
                 background,
             );
+            let images = HIMAGELIST(
+                SendMessageW(
+                    tree,
+                    TVM_GETIMAGELIST,
+                    Some(WPARAM(TVSIL_NORMAL as usize)),
+                    None,
+                )
+                .0,
+            );
+            let mut item = TVITEMW {
+                mask: TVIF_IMAGE,
+                hItem: HTREEITEM(draw.nmcd.dwItemSpec as isize),
+                ..Default::default()
+            };
+            let item_result = SendMessageW(
+                tree,
+                TVM_GETITEMW,
+                None,
+                Some(LPARAM(&mut item as *mut _ as isize)),
+            )
+            .0;
+            if item_result != 0 && images.0 != 0 {
+                let mut icon_width = 0;
+                let mut icon_height = 0;
+                if ImageList_GetIconSize(images, Some(&mut icon_width), Some(&mut icon_height))
+                    .as_bool()
+                {
+                    let icon_left =
+                        (label.left - icon_width - (4.0 * scale).round() as i32).max(row.left);
+                    let icon_top = row.top + ((row.bottom - row.top - icon_height) / 2).max(0);
+                    let _ = ImageList_Draw(
+                        images,
+                        item.iImage,
+                        draw.nmcd.hdc,
+                        icon_left,
+                        icon_top,
+                        ILD_NORMAL,
+                    );
+                }
+            }
             let previous = SelectObject(
                 draw.nmcd.hdc,
                 HFONT(SendMessageW(tree, WM_GETFONT, None, None).0 as *mut _).into(),
             );
             SetBkMode(draw.nmcd.hdc, TRANSPARENT);
             SetTextColor(draw.nmcd.hdc, palette.foreground);
-            label.right = status_left;
+            let name_left = indicator_left + indicator_width + (4.0 * scale).round() as i32;
+            label.left = name_left;
+            label.right = client.right - (12.0 * scale).round() as i32;
             if label.right > label.left {
                 let mut name: Vec<_> = file
                     .path
@@ -998,28 +1058,20 @@ mod shell {
             };
             SelectObject(draw.nmcd.hdc, status_font.into());
             SetTextColor(draw.nmcd.hdc, super::change_color(theme, kind));
-            let mut status_rect = RECT {
-                left: status_left,
-                right: client.right - (12.0 * scale).round() as i32,
+            let status_rect = RECT {
+                left: indicator_left,
+                right: indicator_left + indicator_width,
                 ..label
             };
-            DrawTextW(
-                draw.nmcd.hdc,
-                &mut [status as u16],
-                &mut status_rect,
-                DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-            );
-            if selected {
-                fill(
-                    draw.nmcd.hdc,
-                    &RECT {
-                        left: 0,
-                        right: (2.0 * scale).round() as i32,
-                        ..label
-                    },
-                    palette.accent,
-                );
-            }
+            let mut status_metrics = TEXTMETRICW::default();
+            let _ = GetTextMetricsW(draw.nmcd.hdc, &mut status_metrics);
+            let status_y = status_rect.top
+                + ((status_rect.bottom - status_rect.top - status_metrics.tmHeight) / 2).max(0);
+            let status_text = [status as u16];
+            let mut status_extent = windows::Win32::Foundation::SIZE::default();
+            let _ = GetTextExtentPoint32W(draw.nmcd.hdc, &status_text, &mut status_extent);
+            let status_x = status_rect.right - status_extent.cx - (2.0 * scale).round() as i32;
+            let _ = TextOutW(draw.nmcd.hdc, status_x, status_y, &status_text);
             SelectObject(draw.nmcd.hdc, previous);
             Ok(())
         }
@@ -1694,17 +1746,107 @@ mod shell {
         }
     }
 
+    unsafe fn draw_refresh_spinner(hdc: HDC, rect: &RECT, phase: u8, color: COLORREF) {
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let radius = (width.min(height).saturating_sub(6)).max(8) / 2;
+        let center_x = rect.left + width / 2;
+        let center_y = rect.top + height / 2;
+        let pen = CreatePen(PS_SOLID, 2, color);
+        if pen.is_invalid() {
+            return;
+        }
+        let previous = SelectObject(hdc, pen.into());
+        for segment in 0..6u8 {
+            let start = (phase + segment) % 8;
+            let end = (start + 1) % 8;
+            let start_point = match start {
+                0 => POINT {
+                    x: center_x,
+                    y: center_y - radius,
+                },
+                1 => POINT {
+                    x: center_x + radius,
+                    y: center_y - radius,
+                },
+                2 => POINT {
+                    x: center_x + radius,
+                    y: center_y,
+                },
+                3 => POINT {
+                    x: center_x + radius,
+                    y: center_y + radius,
+                },
+                4 => POINT {
+                    x: center_x,
+                    y: center_y + radius,
+                },
+                5 => POINT {
+                    x: center_x - radius,
+                    y: center_y + radius,
+                },
+                6 => POINT {
+                    x: center_x - radius,
+                    y: center_y,
+                },
+                _ => POINT {
+                    x: center_x - radius,
+                    y: center_y - radius,
+                },
+            };
+            let end_point = match end {
+                0 => POINT {
+                    x: center_x,
+                    y: center_y - radius,
+                },
+                1 => POINT {
+                    x: center_x + radius,
+                    y: center_y - radius,
+                },
+                2 => POINT {
+                    x: center_x + radius,
+                    y: center_y,
+                },
+                3 => POINT {
+                    x: center_x + radius,
+                    y: center_y + radius,
+                },
+                4 => POINT {
+                    x: center_x,
+                    y: center_y + radius,
+                },
+                5 => POINT {
+                    x: center_x - radius,
+                    y: center_y + radius,
+                },
+                6 => POINT {
+                    x: center_x - radius,
+                    y: center_y,
+                },
+                _ => POINT {
+                    x: center_x - radius,
+                    y: center_y - radius,
+                },
+            };
+            let _ = MoveToEx(hdc, start_point.x, start_point.y, None);
+            let _ = LineTo(hdc, end_point.x, end_point.y);
+        }
+        SelectObject(hdc, previous);
+        let _ = DeleteObject(pen.into());
+    }
+
     pub(super) unsafe fn toolbar_draw(
         draw: &NMCUSTOMDRAW,
         all: bool,
         split: bool,
         (ignore_whitespace, show_whitespace): (bool, bool),
         position: &str,
-        live: bool,
+        live_refresh: (bool, bool, u8),
         theme: Theme,
     ) -> isize {
         // SAFETY: NM_CUSTOMDRAW supplies this owned toolbar's HDC and item rectangle for this callback.
         unsafe {
+            let (live, refresh_loading, refresh_spinner_phase) = live_refresh;
             let palette = theme.palette();
             if draw.dwDrawStage == CDDS_PREPAINT {
                 fill(draw.hdc, &draw.rc, palette.surface);
@@ -1887,6 +2029,9 @@ mod shell {
                     theme,
                     windows::Win32::UI::HiDpi::GetDpiForWindow(draw.hdr.hwndFrom),
                 );
+                if refresh_loading && command == REFRESH {
+                    draw_refresh_spinner(draw.hdc, &rect, refresh_spinner_phase, foreground);
+                }
                 SelectObject(draw.hdc, previous);
                 return CDRF_SKIPDEFAULT as isize;
             }
@@ -2373,6 +2518,8 @@ fn command_availability(
 }
 const RANGE_SCROLL_MESSAGE: u32 = WM_APP;
 const LIVE_ADOPT_MESSAGE: u32 = WM_APP + 2;
+const REFRESH_SPINNER_TIMER_ID: usize = 0x5d_f1;
+const REFRESH_SPINNER_TIMER_MS: u32 = 80;
 
 pub enum LiveCommand {
     Select {
@@ -3027,6 +3174,8 @@ struct State {
     live_active: RefCell<Option<(String, String)>>,
     live_identities: RefCell<Vec<(String, String)>>,
     live_loading: Cell<bool>,
+    refresh_loading: Cell<bool>,
+    refresh_spinner_phase: Cell<u8>,
     live_confirmed: RefCell<Option<(String, String)>>,
     applying_adopt: Cell<bool>,
     pending_navigation: RefCell<Option<PendingNavigationApply>>,
@@ -4015,6 +4164,44 @@ impl State {
                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
             )
             .ok()?;
+        }
+        Ok(())
+    }
+
+    fn start_refresh_spinner(&self) -> windows::core::Result<()> {
+        self.refresh_loading.set(true);
+        self.refresh_spinner_phase.set(0);
+        unsafe {
+            SetTimer(
+                Some(self.frame),
+                REFRESH_SPINNER_TIMER_ID,
+                REFRESH_SPINNER_TIMER_MS,
+                None,
+            );
+            InvalidateRect(Some(self.toolbar), None, false).ok()?;
+        }
+        Ok(())
+    }
+
+    fn advance_refresh_spinner(&self) -> windows::core::Result<()> {
+        if !self.refresh_loading.get() {
+            return Ok(());
+        }
+        self.refresh_spinner_phase
+            .set((self.refresh_spinner_phase.get() + 1) % 8);
+        unsafe {
+            InvalidateRect(Some(self.toolbar), None, false).ok()?;
+        }
+        Ok(())
+    }
+
+    fn stop_refresh_spinner(&self) -> windows::core::Result<()> {
+        if !self.refresh_loading.replace(false) {
+            return Ok(());
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.frame), REFRESH_SPINNER_TIMER_ID);
+            InvalidateRect(Some(self.toolbar), None, false).ok()?;
         }
         Ok(())
     }
@@ -5399,7 +5586,7 @@ impl State {
                     picker_inset,
                     sidebar_top + heading_height + gap,
                     (tree_width - picker_inset - inset).max(0),
-                    (rect.bottom - heading_height).max(toolbar_height),
+                    source_height - gap,
                     true,
                 )?;
             }
@@ -6597,6 +6784,22 @@ impl State {
             let mut handles = Vec::new();
             for row in &rows {
                 let mut text: Vec<u16> = row.label.encode_utf16().chain([0]).collect();
+                if let Some(index) = row.file {
+                    let files = self.files.borrow();
+                    if let Some(file) = files.get(index) {
+                        let status = if file.old.text().is_empty() && !file.new.text().is_empty() {
+                            'A'
+                        } else if file.new.text().is_empty() && !file.old.text().is_empty() {
+                            'D'
+                        } else {
+                            'M'
+                        };
+                        text = format!("{status} {}", row.label)
+                            .encode_utf16()
+                            .chain([0])
+                            .collect();
+                    }
+                }
                 let root = self.repository.is_some() && row.parent.is_none();
                 let group = if self.repository.is_some() {
                     row.parent == Some(0)
@@ -6816,6 +7019,7 @@ impl State {
                 .filter(|error| error.starts_with("fatal: "))
             {
                 self.live_loading.set(false);
+                let _ = self.stop_refresh_spinner();
                 *self.error.borrow_mut() = Some(error.to_owned());
                 unsafe {
                     PostMessageW(Some(self.frame), WM_CLOSE, WPARAM(0), LPARAM(0))?;
@@ -6948,6 +7152,9 @@ impl State {
             self.compare_whitespace(&mut files);
             *self.files.borrow_mut() = files;
             self.live_loading.set(adopt.loading);
+            if !adopt.loading || adopt.error.is_some() {
+                let _ = self.stop_refresh_spinner();
+            }
             self.live_source_error.replace(adopt.error.clone());
             self.pending_focus.replace(None);
             self.selected.set(adopt.selected);
@@ -9327,6 +9534,14 @@ unsafe extern "system" fn procedure(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             } else if !pointer.is_null() {
                 let state = &*pointer;
+                if message == WM_TIMER && wparam.0 == REFRESH_SPINNER_TIMER_ID {
+                    if let Err(error) = state.advance_refresh_spinner() {
+                        *(*pointer).error.borrow_mut() =
+                            Some(format!("native refresh spinner failed: {error}"));
+                        PostQuitMessage(1);
+                    }
+                    return LRESULT(0);
+                }
                 if message == WM_COPYDATA && hwnd == state.pane && lparam.0 != 0 {
                     let copy = &*(lparam.0 as *const NativeCopyData);
                     if copy.dw_data == 1 || copy.dw_data == 2 {
@@ -9681,7 +9896,11 @@ unsafe extern "system" fn procedure(
                                 state.split.get(),
                                 (state.ignore_whitespace.get(), state.show_whitespace.get()),
                                 &state.change_position(),
-                                state.live.is_some(),
+                                (
+                                    state.live.is_some(),
+                                    state.refresh_loading.get(),
+                                    state.refresh_spinner_phase.get(),
+                                ),
                                 state.theme.get(),
                             ));
                         }
@@ -9715,7 +9934,12 @@ unsafe extern "system" fn procedure(
                                 } else {
                                     palette.surface
                                 };
-                                return LRESULT(CDRF_NOTIFYPOSTPAINT as isize);
+                                if draw.nmcd.lItemlParam.0 >= 0 {
+                                    return LRESULT(
+                                        (CDRF_DODEFAULT | CDRF_NOTIFYPOSTPAINT) as isize,
+                                    );
+                                }
+                                return LRESULT(CDRF_DODEFAULT as isize);
                             }
                             if draw.nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT
                                 && draw.nmcd.lItemlParam.0 >= 0
@@ -9989,15 +10213,21 @@ unsafe extern "system" fn procedure(
                             .and_then(|()| state.publish_command_state())
                     }
                     WM_COMMAND if wparam.0 & 0xffff == shell::REFRESH => {
-                        state.publish_command_state().and_then(|()| {
-                            if let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() {
-                                runtime
-                                    .commands
-                                    .send(SourceLiveCommand::Refresh)
-                                    .map_err(|e| invalid_text(e.to_string()))
-                            } else {
-                                Ok(())
+                        state.start_refresh_spinner().and_then(|()| {
+                            let result = state.publish_command_state().and_then(|()| {
+                                if let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() {
+                                    runtime
+                                        .commands
+                                        .send(SourceLiveCommand::Refresh)
+                                        .map_err(|e| invalid_text(e.to_string()))
+                                } else {
+                                    Ok(())
+                                }
+                            });
+                            if result.is_err() {
+                                let _ = state.stop_refresh_spinner();
                             }
+                            result
                         })
                     }
                     WM_COMMAND
@@ -10859,6 +11089,8 @@ fn run_inner(
                 live_identities
             }),
             live_loading: Cell::new(false),
+            refresh_loading: Cell::new(false),
+            refresh_spinner_phase: Cell::new(0),
             live_confirmed: RefCell::new(None),
             applying_adopt: Cell::new(false),
             pending_navigation: RefCell::new(None),
@@ -11616,6 +11848,8 @@ mod tests {
                 live_active: RefCell::new(None),
                 live_identities: RefCell::new(Vec::new()),
                 live_loading: Cell::new(false),
+                refresh_loading: Cell::new(false),
+                refresh_spinner_phase: Cell::new(0),
                 live_confirmed: RefCell::new(None),
                 applying_adopt: Cell::new(false),
                 pending_navigation: RefCell::new(None),
@@ -12399,6 +12633,20 @@ mod tests {
         state.scroll_y.set(0);
         state.files.borrow_mut()[1].path = "other.txt".into();
         Ok(fixture)
+    }
+
+    #[test]
+    fn refresh_spinner_starts_advances_and_stops() -> windows::core::Result<()> {
+        let fixture = status_closure_fixture(w!("SodaRefreshSpinner"))?;
+        let state = &fixture.state;
+        state.start_refresh_spinner()?;
+        assert!(state.refresh_loading.get());
+        assert_eq!(state.refresh_spinner_phase.get(), 0);
+        state.advance_refresh_spinner()?;
+        assert_eq!(state.refresh_spinner_phase.get(), 1);
+        state.stop_refresh_spinner()?;
+        assert!(!state.refresh_loading.get());
+        Ok(())
     }
 
     fn source_runtime_for_state(state: &mut State) -> Receiver<SourceLiveCommand> {
