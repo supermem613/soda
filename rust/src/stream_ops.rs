@@ -1183,14 +1183,13 @@ fn guard_sidequest_switch(args: &[String], requested_root: &Path) -> Result<(), 
     let Some(entries) = value.get("sidequests").and_then(Value::as_object) else {
         return Ok(());
     };
-    let repo_root = context
-        .repository
-        .info()
-        .common_git_dir
-        .parent()
-        .unwrap_or(&context.repo_root)
-        .to_string_lossy()
-        .to_string();
+    let common_git_dir = &context.repository.info().common_git_dir;
+    let repo_root = match common_git_dir.parent() {
+        Some(path) => path,
+        None => context.repo_root.as_path(),
+    }
+    .to_string_lossy()
+    .to_string();
     for entry in entries.values() {
         let same_worktree =
             entry.get("wtName").and_then(Value::as_str) == Some(context.worktree.as_str());
@@ -1231,23 +1230,23 @@ mod tests {
         fn new(name: &str) -> Self {
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("test clock is before Unix epoch")
+                .required("test clock is before Unix epoch")
                 .as_nanos();
             let path = std::env::temp_dir().join(format!("soda-stream-ops-{name}-{unique}"));
-            fs::create_dir_all(&path).expect("create stream operations test repository");
+            fs::create_dir_all(&path).required("create stream operations test repository");
             let repository =
-                Repository::init(&path).expect("initialize stream operations repository");
+                Repository::init(&path).required("initialize stream operations repository");
             fs::write(path.join(".git").join("info").join("exclude"), b".sd/\n")
-                .expect("ignore stream operations workspace");
+                .required("ignore stream operations workspace");
             let mut config = repository
                 .config()
-                .expect("read stream operations repository config");
+                .required("read stream operations repository config");
             config
                 .set_str("user.name", "Soda Stream Operations Test")
-                .expect("configure stream operations user name");
+                .required("configure stream operations user name");
             config
                 .set_str("user.email", "stream-ops@example.invalid")
-                .expect("configure stream operations user email");
+                .required("configure stream operations user email");
             let fixture = Self { path };
             fixture.commit_file(b"base\n");
             fixture
@@ -1259,28 +1258,31 @@ mod tests {
 
         fn commit_path(&self, path: &str, contents: &[u8]) -> git2::Oid {
             let repository =
-                Repository::open(&self.path).expect("open stream operations test repository");
-            fs::write(self.path.join(path), contents).expect("write stream operations commit file");
+                Repository::open(&self.path).required("open stream operations test repository");
+            fs::write(self.path.join(path), contents)
+                .required("write stream operations commit file");
             let mut index = repository
                 .index()
-                .expect("read stream operations test index");
+                .required("read stream operations test index");
             index
                 .add_path(Path::new(path))
-                .expect("stage stream operations commit file");
+                .required("stage stream operations commit file");
             let tree_id = index
                 .write_tree()
-                .expect("write stream operations commit tree");
-            index.write().expect("persist stream operations test index");
+                .required("write stream operations commit tree");
+            index
+                .write()
+                .required("persist stream operations test index");
             let tree = repository
                 .find_tree(tree_id)
-                .expect("find stream operations commit tree");
+                .required("find stream operations commit tree");
             let signature =
                 Signature::now("Soda Stream Operations Test", "stream-ops@example.invalid")
-                    .expect("create stream operations test signature");
+                    .required("create stream operations test signature");
             let parents = match repository.head() {
                 Ok(head) => vec![head
                     .peel_to_commit()
-                    .expect("read stream operations parent commit")],
+                    .required("read stream operations parent commit")],
                 Err(_) => Vec::new(),
             };
             let parent_refs = parents.iter().collect::<Vec<_>>();
@@ -1293,36 +1295,36 @@ mod tests {
                     &tree,
                     &parent_refs,
                 )
-                .expect("create stream operations test commit")
+                .required("create stream operations test commit")
         }
 
         fn delete_path(&self, path: &str) -> git2::Oid {
             let repository =
-                Repository::open(&self.path).expect("open stream operations test repository");
-            fs::remove_file(self.path.join(path)).expect("remove stream operations commit file");
+                Repository::open(&self.path).required("open stream operations test repository");
+            fs::remove_file(self.path.join(path)).required("remove stream operations commit file");
             let mut index = repository
                 .index()
-                .expect("read stream operations test index");
+                .required("read stream operations test index");
             index
                 .remove_path(Path::new(path))
-                .expect("stage stream operations file deletion");
+                .required("stage stream operations file deletion");
             let tree_id = index
                 .write_tree()
-                .expect("write stream operations deletion tree");
+                .required("write stream operations deletion tree");
             index
                 .write()
-                .expect("persist stream operations deletion index");
+                .required("persist stream operations deletion index");
             let tree = repository
                 .find_tree(tree_id)
-                .expect("find stream operations deletion tree");
+                .required("find stream operations deletion tree");
             let signature =
                 Signature::now("Soda Stream Operations Test", "stream-ops@example.invalid")
-                    .expect("create stream operations deletion signature");
+                    .required("create stream operations deletion signature");
             let parent = repository
                 .head()
-                .expect("read stream operations deletion parent")
+                .required("read stream operations deletion parent")
                 .peel_to_commit()
-                .expect("read stream operations deletion parent commit");
+                .required("read stream operations deletion parent commit");
             repository
                 .commit(
                     Some("HEAD"),
@@ -1332,16 +1334,16 @@ mod tests {
                     &tree,
                     &[&parent],
                 )
-                .expect("create stream operations deletion commit")
+                .required("create stream operations deletion commit")
         }
 
         fn head(&self) -> git2::Oid {
             Repository::open(&self.path)
-                .expect("open stream operations head repository")
+                .required("open stream operations head repository")
                 .head()
-                .expect("read stream operations HEAD")
+                .required("read stream operations HEAD")
                 .target()
-                .expect("read stream operations HEAD target")
+                .required("read stream operations HEAD target")
         }
 
         fn stream(&self, args: &[String]) -> Result<Value, StreamOpsError> {
@@ -1354,19 +1356,19 @@ mod tests {
 
         fn state(&self) -> Value {
             let contents = fs::read_to_string(self.path.join(".sd").join("streams.json"))
-                .expect("read stream operations state");
-            serde_json::from_str(&contents).expect("parse stream operations state")
+                .required("read stream operations state");
+            serde_json::from_str(&contents).required("parse stream operations state")
         }
 
         fn set_profile_dir(&self) -> PathBuf {
             let profile = self.path.join("test-profile");
-            fs::create_dir_all(&profile).expect("create stream operations profile");
+            fs::create_dir_all(&profile).required("create stream operations profile");
             fs::write(
                 self.path.join(".sd").join("config.json"),
                 serde_json::to_vec(&json!({ "profileDir": profile }))
-                    .expect("serialize profile config"),
+                    .required("serialize profile config"),
             )
-            .expect("write stream operations profile config");
+            .required("write stream operations profile config");
             profile
         }
     }
@@ -1444,25 +1446,31 @@ mod tests {
         ];
         let preview = fixture
             .stream(&preview_args)
-            .expect("compact preview should succeed");
+            .required("compact preview should succeed");
         assert_eq!(preview["dryRun"], true);
         assert_eq!(preview["base"], base.to_string());
         assert_eq!(preview["oldTip"], old_tip.to_string());
         assert_eq!(preview["droppedCommits"], 1);
         let oversized = preview["oversizedObjects"]
             .as_array()
-            .expect("compact preview oversized object list");
+            .required("compact preview oversized object list");
         let file_object = oversized
             .iter()
             .find(|object| object["path"] == "file.txt")
-            .expect("compact preview file object");
-        assert!(file_object["bytes"].as_u64().expect("compact object size") >= 4);
+            .required("compact preview file object");
+        assert!(
+            file_object["bytes"]
+                .as_u64()
+                .required("compact object size")
+                >= 4
+        );
         assert_eq!(file_object["severity"], "warn");
         assert_eq!(fixture.head(), old_tip);
 
-        let refusal = fixture
-            .stream(&strings(&["compact", "-b", &base.to_string()]))
-            .expect_err("compact without reason or force must fail");
+        let refusal = match fixture.stream(&strings(&["compact", "-b", &base.to_string()])) {
+            Err(error) => error,
+            Ok(value) => panic!("compact without reason or force succeeded: {value}"),
+        };
         assert!(matches!(refusal, StreamOpsError::Invalid(_)));
         assert_eq!(fixture.head(), old_tip);
 
@@ -1475,16 +1483,16 @@ mod tests {
                 "-t",
                 "4",
             ]))
-            .expect("forced compact should succeed");
-        let new_tip = Oid::from_str(forced["newTip"].as_str().expect("forced compact new tip"))
-            .expect("parse forced compact new tip");
+            .required("forced compact should succeed");
+        let new_tip = Oid::from_str(forced["newTip"].as_str().required("forced compact new tip"))
+            .required("parse forced compact new tip");
         let recovery_ref = forced["recoveryRef"]
             .as_str()
-            .expect("forced compact recovery ref");
+            .required("forced compact recovery ref");
         let recovery_path = PathBuf::from(
             forced["recoveryPath"]
                 .as_str()
-                .expect("forced compact recovery path"),
+                .required("forced compact recovery path"),
         );
         assert_eq!(forced["dryRun"], false);
         assert_eq!(forced["reason"], "forced stream compact");
@@ -1492,17 +1500,17 @@ mod tests {
         assert_eq!(fixture.head(), new_tip);
         assert_eq!(
             Repository::open(&fixture.path)
-                .expect("open compact recovery repository")
+                .required("open compact recovery repository")
                 .find_reference(recovery_ref)
-                .expect("read compact recovery ref")
+                .required("read compact recovery ref")
                 .target(),
             Some(old_tip)
         );
         assert!(recovery_path.is_file());
         let recovery: Value = serde_json::from_str(
-            &fs::read_to_string(recovery_path).expect("read compact recovery sidecar"),
+            &fs::read_to_string(recovery_path).required("read compact recovery sidecar"),
         )
-        .expect("parse compact recovery sidecar");
+        .required("parse compact recovery sidecar");
         assert_eq!(recovery["oldTip"], old_tip.to_string());
     }
 
@@ -1514,13 +1522,13 @@ mod tests {
 
         let rewind = fixture
             .operation("rewind", &[format!("file.txt@{base}")])
-            .expect("rewind should succeed");
+            .required("rewind should succeed");
         assert_eq!(rewind[0]["status"], "rewound");
         assert_eq!(rewind[0]["path"], "file.txt");
         assert_eq!(rewind[0]["rev"], base.to_string());
         assert_eq!(
             normalize_line_endings(
-                &fs::read(fixture.path.join("file.txt")).expect("read rewound file"),
+                &fs::read(fixture.path.join("file.txt")).required("read rewound file"),
             ),
             b"base\n"
         );
@@ -1533,21 +1541,22 @@ mod tests {
             .join("main")
             .join("pending.json");
         let pending: PendingState = serde_json::from_str(
-            &fs::read_to_string(&pending_path).expect("read rewind pending state"),
+            &fs::read_to_string(&pending_path).required("read rewind pending state"),
         )
-        .expect("parse rewind pending state");
+        .required("parse rewind pending state");
         let default_files = &pending.changelists["default"].files;
         assert_eq!(default_files.len(), 1);
         assert_eq!(default_files[0].workspace_path, "file.txt");
         assert_eq!(default_files[0].action, "edit");
 
-        let refusal = fixture
-            .operation("rewind", &strings(&["file.txt"]))
-            .expect_err("opened file rewind must fail without force");
+        let refusal = match fixture.operation("rewind", &strings(&["file.txt"])) {
+            Err(error) => error,
+            Ok(value) => panic!("opened file rewind succeeded without force: {value}"),
+        };
         assert!(refusal.to_string().contains("opened file"));
         assert_eq!(
             normalize_line_endings(
-                &fs::read(fixture.path.join("file.txt")).expect("read refused rewind file"),
+                &fs::read(fixture.path.join("file.txt")).required("read refused rewind file"),
             ),
             b"base\n"
         );
@@ -1555,18 +1564,18 @@ mod tests {
 
         let forced = fixture
             .operation("rewind", &strings(&["-f", "file.txt"]))
-            .expect("forced rewind should succeed");
+            .required("forced rewind should succeed");
         assert_eq!(forced[0]["status"], "rewound");
         assert_eq!(
             normalize_line_endings(
-                &fs::read(fixture.path.join("file.txt")).expect("read forced rewind file"),
+                &fs::read(fixture.path.join("file.txt")).required("read forced rewind file"),
             ),
             b"tip\n"
         );
         let pending: PendingState = serde_json::from_str(
-            &fs::read_to_string(&pending_path).expect("read forced rewind pending state"),
+            &fs::read_to_string(&pending_path).required("read forced rewind pending state"),
         )
-        .expect("parse forced rewind pending state");
+        .required("parse forced rewind pending state");
         assert_eq!(pending.changelists["default"].files.len(), 1);
         assert_eq!(fixture.head(), tip);
     }
@@ -1576,14 +1585,14 @@ mod tests {
         let fixture = TestRepository::new("rewind-target-tree");
         let current = fixture.commit_path("payload.bin", &[0, 255, 1, 2]);
         fs::write(fixture.path.join("payload.bin"), [3_u8, 4, 5])
-            .expect("write binary rewind worktree bytes");
+            .required("write binary rewind worktree bytes");
 
         let rewind = fixture
             .operation("rewind", &[format!("payload.bin@{current}")])
-            .expect("binary rewind should succeed");
+            .required("binary rewind should succeed");
         assert_eq!(rewind[0]["status"], "rewound");
         assert_eq!(
-            fs::read(fixture.path.join("payload.bin")).expect("read rewound binary file"),
+            fs::read(fixture.path.join("payload.bin")).required("read rewound binary file"),
             [0_u8, 255, 1, 2]
         );
 
@@ -1594,9 +1603,9 @@ mod tests {
             .join("main")
             .join("pending.json");
         let pending: PendingState = serde_json::from_str(
-            &fs::read_to_string(&pending_path).expect("read binary rewind pending state"),
+            &fs::read_to_string(&pending_path).required("read binary rewind pending state"),
         )
-        .expect("parse binary rewind pending state");
+        .required("parse binary rewind pending state");
         let file = &pending.changelists["default"].files[0];
         assert_eq!(file.action, "edit");
         assert_eq!(file.file_type, "binary");
@@ -1612,11 +1621,11 @@ mod tests {
 
         let rewind = fixture
             .operation("rewind", &[format!("file.txt@{base}")])
-            .expect("rewind should restore target-only path");
+            .required("rewind should restore target-only path");
         assert_eq!(rewind[0]["status"], "rewound");
         assert_eq!(
             normalize_line_endings(
-                &fs::read(fixture.path.join("file.txt")).expect("read restored target-only file"),
+                &fs::read(fixture.path.join("file.txt")).required("read restored target-only file"),
             ),
             b"base\n"
         );
@@ -1628,9 +1637,9 @@ mod tests {
             .join("main")
             .join("pending.json");
         let pending: PendingState = serde_json::from_str(
-            &fs::read_to_string(&pending_path).expect("read target-only rewind pending state"),
+            &fs::read_to_string(&pending_path).required("read target-only rewind pending state"),
         )
-        .expect("parse target-only rewind pending state");
+        .required("parse target-only rewind pending state");
         let file = &pending.changelists["default"].files[0];
         assert_eq!(file.action, "add");
         assert_eq!(file.file_type, "text");
@@ -1642,17 +1651,17 @@ mod tests {
         let fixture = TestRepository::new("rewind-rollback-missing");
         let head = fixture.commit_file(b"tip\n");
         let context = crate::workspace_init::cli_workspace(&fixture.path, "rollback")
-            .expect("initialize rewind rollback workspace");
-        fs::remove_file(fixture.path.join("file.txt")).expect("remove original tracked file");
+            .required("initialize rewind rollback workspace");
+        fs::remove_file(fixture.path.join("file.txt")).required("remove original tracked file");
         context
             .repository
             .checkout_path_at(head, Path::new("file.txt"))
-            .expect("apply rewind target before rollback");
+            .required("apply rewind target before rollback");
 
         let mut original = BTreeMap::new();
         original.insert("file.txt".to_owned(), None);
         super::rollback_rewind(&context, head, &["file.txt".to_owned()], &original)
-            .expect("rollback should restore original absence");
+            .required("rollback should restore original absence");
 
         assert!(!fixture.path.join("file.txt").exists());
     }
@@ -1662,31 +1671,34 @@ mod tests {
         let fixture = TestRepository::new("clean");
         let _ = fixture
             .stream(&strings(&["list"]))
-            .expect("initialize clean workspace");
+            .required("initialize clean workspace");
         let profile = fixture.set_profile_dir();
         fs::create_dir_all(profile.join("clean-recovery"))
-            .expect("create clean recovery directory");
-        fs::create_dir_all(fixture.path.join("nested")).expect("create clean nested directory");
+            .required("create clean recovery directory");
+        fs::create_dir_all(fixture.path.join("nested")).required("create clean nested directory");
         fs::write(fixture.path.join("scratch.txt"), b"scratch\n")
-            .expect("write clean scratch file");
+            .required("write clean scratch file");
         fs::write(
             fixture.path.join("nested").join("data.bin"),
             [0_u8, 0xff, 1, 2, 3],
         )
-        .expect("write clean binary file");
+        .required("write clean binary file");
 
         let preview = fixture
             .operation("clean", &strings(&["-n"]))
-            .expect("clean preview should succeed");
+            .required("clean preview should succeed");
         assert_eq!(preview["dryRun"], true);
         let planned = preview["planned"]
             .as_array()
-            .expect("clean preview planned files");
+            .required("clean preview planned files");
         assert_eq!(preview["count"].as_u64(), Some(planned.len() as u64));
         assert!(planned.iter().any(|path| path == "scratch.txt"));
         assert!(planned.iter().any(|path| path == "nested/data.bin"));
-        let preview_recovery =
-            PathBuf::from(preview["recovery"].as_str().expect("preview recovery path"));
+        let preview_recovery = PathBuf::from(
+            preview["recovery"]
+                .as_str()
+                .required("preview recovery path"),
+        );
         assert_eq!(
             preview_recovery.parent(),
             Some(profile.join("clean-recovery").as_path())
@@ -1694,7 +1706,7 @@ mod tests {
         let preview_name = preview_recovery
             .file_name()
             .and_then(|name| name.to_str())
-            .expect("preview recovery file name");
+            .required("preview recovery file name");
         assert!(preview_name.starts_with("clean-main-"));
         assert!(preview_name.ends_with(".dpk"));
         assert!(!preview_recovery.exists());
@@ -1703,26 +1715,28 @@ mod tests {
 
         let cleaned = fixture
             .operation("clean", &[])
-            .expect("clean should archive and remove files");
+            .required("clean should archive and remove files");
         assert_eq!(cleaned["dryRun"], false);
         assert_eq!(cleaned["count"], 2);
-        let removed = cleaned["removed"].as_array().expect("clean removed files");
+        let removed = cleaned["removed"]
+            .as_array()
+            .required("clean removed files");
         assert!(removed.iter().any(|path| path == "scratch.txt"));
         assert!(removed.iter().any(|path| path == "nested/data.bin"));
         assert!(!fixture.path.join("scratch.txt").exists());
         assert!(!fixture.path.join("nested").join("data.bin").exists());
 
         let recovery_path =
-            PathBuf::from(cleaned["recovery"].as_str().expect("clean recovery path"));
+            PathBuf::from(cleaned["recovery"].as_str().required("clean recovery path"));
         assert!(recovery_path.is_file());
-        let archive = dpk::read_archive(&recovery_path).expect("read clean recovery archive");
+        let archive = dpk::read_archive(&recovery_path).required("read clean recovery archive");
         assert_eq!(archive.manifest.records.len(), 2);
         let scratch = archive
             .manifest
             .records
             .iter()
             .find(|record| record.mapped_path == "scratch.txt")
-            .expect("find archived scratch file");
+            .required("find archived scratch file");
         assert_eq!(scratch.action, DpkAction::Add);
         assert_eq!(scratch.base_rev, 0);
         assert_eq!(scratch.changed.as_deref(), Some(b"scratch\n".as_slice()));
@@ -1731,7 +1745,7 @@ mod tests {
             .records
             .iter()
             .find(|record| record.mapped_path == "nested/data.bin")
-            .expect("find archived binary file");
+            .required("find archived binary file");
         assert_eq!(binary.action, DpkAction::Add);
         assert_eq!(binary.file_type, DpkFileType::Binary);
         assert_eq!(binary.base_rev, 0);
@@ -1746,12 +1760,12 @@ mod tests {
         let fixture = TestRepository::new("clean-empty");
         let _ = fixture
             .stream(&strings(&["list"]))
-            .expect("initialize empty clean workspace");
+            .required("initialize empty clean workspace");
         let profile = fixture.set_profile_dir();
 
         let cleaned = fixture
             .operation("clean", &[])
-            .expect("empty clean should succeed");
+            .required("empty clean should succeed");
 
         assert_eq!(cleaned["dryRun"], false);
         assert_eq!(cleaned["planned"], json!([]));
@@ -1764,12 +1778,12 @@ mod tests {
     #[test]
     fn repository_default_metadata_covers_attached_and_detached_bindings() {
         let fixture = TestRepository::new("bindings");
-        let repository = Repository::open(&fixture.path).expect("open binding repository");
+        let repository = Repository::open(&fixture.path).required("open binding repository");
         repository
             .config()
-            .expect("read binding repository config")
+            .required("read binding repository config")
             .set_str("init.defaultBranch", "main")
-            .expect("set binding repository default branch");
+            .required("set binding repository default branch");
         let remote_fixture = TestRepository {
             path: fixture.path.with_extension("remote"),
         };
@@ -1792,19 +1806,19 @@ mod tests {
 
         let bound = fixture
             .stream(&strings(&["bind", "origin/topic"]))
-            .expect("bind attached default stream");
+            .required("bind attached default stream");
         assert_eq!(bound[0]["name"], "default");
         assert_eq!(bound[0]["remote"], "origin");
         assert_eq!(bound[0]["remoteBranch"], "topic");
         assert!(GitRepository::discover(&fixture.path)
-            .expect("discover attached binding repository")
+            .required("discover attached binding repository")
             .info()
             .head_name
             .is_some());
 
         let unbound = fixture
             .stream(&strings(&["unbind"]))
-            .expect("unbind attached default stream");
+            .required("unbind attached default stream");
         assert_eq!(unbound[0]["remoteBranch"], "main");
         let state = fixture.state();
         assert_eq!(state["defaultBranch"], "main");
@@ -1812,20 +1826,20 @@ mod tests {
 
         fixture
             .stream(&strings(&["create", "feature"]))
-            .expect("create detached binding stream");
+            .required("create detached binding stream");
         assert!(Repository::open(&fixture.path)
-            .expect("discover detached binding repository")
+            .required("discover detached binding repository")
             .head_detached()
-            .expect("read detached binding HEAD"));
+            .required("read detached binding HEAD"));
         fixture
             .stream(&strings(&["bind", "upstream/topic"]))
-            .expect("bind detached named stream");
+            .required("bind detached named stream");
         let state = fixture.state();
         assert_eq!(state["current"]["main"], "feature");
         assert_eq!(state["streams"]["feature"]["remote"], "upstream");
         assert_eq!(state["streams"]["feature"]["remoteBranch"], "topic");
         assert!(Repository::open(&fixture.path)
-            .expect("open detached binding repository")
+            .required("open detached binding repository")
             .find_reference("refs/sd/streams/feature")
             .is_ok());
     }
@@ -1833,15 +1847,16 @@ mod tests {
     #[test]
     fn invalid_stream_input_fails_before_workspace_state_is_created() {
         let fixture = TestRepository::new("invalid");
-        let error = fixture
-            .stream(&strings(&["bind", "origin"]))
-            .expect_err("invalid bind target must fail");
+        let error = match fixture.stream(&strings(&["bind", "origin"])) {
+            Err(error) => error,
+            Ok(value) => panic!("invalid bind target succeeded: {value}"),
+        };
         assert!(matches!(error, StreamOpsError::Invalid(_)));
         assert!(error.to_string().contains("<remote>/<branch>"));
 
         let listed = fixture
             .stream(&strings(&["list"]))
-            .expect("valid list should still initialize stream state");
+            .required("valid list should still initialize stream state");
         assert_eq!(listed, json!([{ "name": "default", "current": true }]));
         assert!(fixture.path.join(".sd").join("streams.json").is_file());
     }
@@ -1851,26 +1866,26 @@ mod tests {
         let fixture = TestRepository::new("sidequest");
         fixture
             .stream(&strings(&["create", "feature"]))
-            .expect("create sidequest stream");
+            .required("create sidequest stream");
         let feature_tip = fixture.head();
         let profile = fixture.set_profile_dir();
         let context = crate::workspace_init::cli_workspace(
             &fixture.path,
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .expect("test clock is before Unix epoch")
+                .required("test clock is before Unix epoch")
                 .as_millis()
                 .to_string(),
         )
-        .expect("read initialized sidequest workspace");
+        .required("read initialized sidequest workspace");
         let worktree = context.worktree;
         let repository_info = context.repository.info();
-        let repo_root = repository_info
-            .common_git_dir
-            .parent()
-            .unwrap_or(&context.repo_root)
-            .to_string_lossy()
-            .into_owned();
+        let repo_root = match repository_info.common_git_dir.parent() {
+            Some(path) => path,
+            None => context.repo_root.as_path(),
+        }
+        .to_string_lossy()
+        .into_owned();
         fs::write(
             profile.join("sidequests.json"),
             serde_json::to_vec(&json!({
@@ -1883,22 +1898,23 @@ mod tests {
                     }
                 }
             }))
-            .expect("serialize sidequest registry"),
+            .required("serialize sidequest registry"),
         )
-        .expect("write sidequest registry");
+        .required("write sidequest registry");
 
-        let error = fixture
-            .stream(&strings(&["switch", "default"]))
-            .expect_err("attached sidequest must refuse stream switch");
+        let error = match fixture.stream(&strings(&["switch", "default"])) {
+            Err(error) => error,
+            Ok(value) => panic!("attached sidequest switch succeeded: {value}"),
+        };
         assert!(error.to_string().contains("active sidequest is attached"));
         let repository =
-            GitRepository::discover(&fixture.path).expect("discover sidequest repository");
+            GitRepository::discover(&fixture.path).required("discover sidequest repository");
         let repository_info = repository.info();
         let feature_tip_text = feature_tip.to_string();
         assert!(Repository::open(&fixture.path)
-            .expect("discover sidequest repository")
+            .required("discover sidequest repository")
             .head_detached()
-            .expect("read sidequest detached HEAD"));
+            .required("read sidequest detached HEAD"));
         assert_eq!(
             repository_info.head.as_deref(),
             Some(feature_tip_text.as_str())
@@ -1906,7 +1922,7 @@ mod tests {
         assert_eq!(fixture.state()["current"][worktree.as_str()], "feature");
         let listed = fixture
             .stream(&strings(&["list"]))
-            .expect("list current sidequest stream");
+            .required("list current sidequest stream");
         assert_eq!(listed[0]["name"], "feature");
         assert_eq!(listed[0]["current"], true);
     }

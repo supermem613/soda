@@ -660,24 +660,21 @@ fn build_host_command(plan: &HookPlanV1) -> Result<Command, String> {
 
 fn resolve_git_shell() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        for entry in std::env::split_paths(&path) {
-            add_shell_candidates(&mut candidates, &entry);
+    #[cfg(windows)]
+    {
+        for candidate in [
+            r"C:\Program Files\Git\bin\sh.exe",
+            r"C:\Program Files\Git\usr\bin\sh.exe",
+            r"C:\Program Files (x86)\Git\bin\sh.exe",
+            r"C:\Windows\System32\cmd.exe",
+        ] {
+            candidates.push(PathBuf::from(candidate));
         }
     }
-    for variable in [
-        "GIT_EXEC_PATH",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "LOCALAPPDATA",
-    ] {
-        if let Some(value) = std::env::var_os(variable) {
-            let entry = PathBuf::from(value);
-            if variable == "GIT_EXEC_PATH" {
-                add_shell_candidates(&mut candidates, &entry);
-            } else {
-                add_shell_candidates(&mut candidates, &entry.join("Git"));
-            }
+    #[cfg(unix)]
+    {
+        for candidate in ["/bin/sh", "/usr/bin/sh", "/bin/bash", "/usr/bin/bash"] {
+            candidates.push(PathBuf::from(candidate));
         }
     }
     for candidate in candidates {
@@ -686,19 +683,6 @@ fn resolve_git_shell() -> Result<PathBuf, String> {
         }
     }
     Err("Git's sh.exe was not found on PATH".to_owned())
-}
-
-fn add_shell_candidates(candidates: &mut Vec<PathBuf>, start: &Path) {
-    let mut current = Some(start);
-    for _ in 0..5 {
-        let Some(directory) = current else {
-            break;
-        };
-        candidates.push(directory.join("sh.exe"));
-        candidates.push(directory.join("bin").join("sh.exe"));
-        candidates.push(directory.join("usr").join("bin").join("sh.exe"));
-        current = directory.parent();
-    }
 }
 
 fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
@@ -739,6 +723,7 @@ fn digest_hook(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
     use std::fs;
     use std::path::Path;
     use std::sync::mpsc;
@@ -748,24 +733,24 @@ mod tests {
     fn temp_root(label: &str) -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("system clock is before Unix epoch")
+            .required("system clock is before Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-hook-protocol-{label}-{unique}"));
-        fs::create_dir_all(&root).expect("create hook protocol test directory");
+        fs::create_dir_all(&root).required("create hook protocol test directory");
         root
     }
 
     fn write_hook(root: &Path, body: &str) -> PathBuf {
         let hook = root.join("post-checkout");
-        fs::write(&hook, body).expect("write hook");
+        fs::write(&hook, body).required("write hook");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(&hook)
-                .expect("read hook metadata")
+                .required("read hook metadata")
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&hook, permissions).expect("make hook executable");
+            fs::set_permissions(&hook, permissions).required("make hook executable");
         }
         hook
     }
@@ -808,7 +793,7 @@ mod tests {
         );
         assert_eq!(journal.hook_digest, result.hook_digest);
 
-        fs::remove_dir_all(root).expect("remove hook protocol test directory");
+        fs::remove_dir_all(root).required("remove hook protocol test directory");
     }
 
     #[test]
@@ -828,7 +813,7 @@ mod tests {
             .as_deref()
             .is_some_and(|error| error.contains("unsupported")));
 
-        fs::remove_dir_all(root).expect("remove hook protocol test directory");
+        fs::remove_dir_all(root).required("remove hook protocol test directory");
     }
 
     #[test]
@@ -836,18 +821,18 @@ mod tests {
         let root = temp_root("guard-failure");
         git2::Repository::init(&root)?;
         let hooks_dir = root.join(".git").join("hooks");
-        fs::create_dir_all(&hooks_dir).expect("create guard hook directory");
+        fs::create_dir_all(&hooks_dir).required("create guard hook directory");
         let hook = hooks_dir.join("pre-commit");
         fs::write(&hook, "#!/bin/sh\nprintf 'guard output\\n' >&2\nexit 9\n")
-            .expect("write guard hook");
+            .required("write guard hook");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(&hook)
-                .expect("read guard hook metadata")
+                .required("read guard hook metadata")
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&hook, permissions).expect("make guard hook executable");
+            fs::set_permissions(&hook, permissions).required("make guard hook executable");
         }
 
         let error = run_guard_hook(
@@ -860,7 +845,7 @@ mod tests {
 
         assert!(error.contains("pre-commit hook exited with status 9"));
         assert!(error.contains("guard output"));
-        fs::remove_dir_all(root).expect("remove guard hook test directory");
+        fs::remove_dir_all(root).required("remove guard hook test directory");
         Ok(())
     }
 
@@ -870,14 +855,14 @@ mod tests {
         git2::Repository::init(&root)?;
 
         let result = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
-            .expect("missing lifecycle hooks still produce a result");
+            .required("missing lifecycle hooks still produce a result");
 
         assert!(!result.ran);
         assert_eq!(result.exit_code, 0);
         assert_eq!(result.outcome, HookOutcome::Skipped);
         assert_eq!(result.skipped.as_deref(), Some("missing"));
 
-        fs::remove_dir_all(root).expect("remove hook protocol test directory");
+        fs::remove_dir_all(root).required("remove hook protocol test directory");
         Ok(())
     }
 
@@ -885,42 +870,42 @@ mod tests {
     fn lifecycle_hook_skip_reasons_cover_flag_preview_and_config() {
         let root = temp_root("lifecycle-skips");
         let hooks_dir = root.join(".git").join("hooks");
-        fs::create_dir_all(&hooks_dir).expect("create lifecycle skip hooks directory");
+        fs::create_dir_all(&hooks_dir).required("create lifecycle skip hooks directory");
         let hook = hooks_dir.join("post-merge");
-        fs::write(&hook, "#!/bin/sh\nexit 0\n").expect("write lifecycle skip hook");
+        fs::write(&hook, "#!/bin/sh\nexit 0\n").required("write lifecycle skip hook");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(&hook)
-                .expect("read lifecycle skip hook metadata")
+                .required("read lifecycle skip hook metadata")
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&hook, permissions).expect("make lifecycle skip hook executable");
+            fs::set_permissions(&hook, permissions).required("make lifecycle skip hook executable");
         }
 
-        let flag =
-            run_lifecycle_hook(&root, "post-merge", ["0"], true, false).expect("flag skip result");
+        let flag = run_lifecycle_hook(&root, "post-merge", ["0"], true, false)
+            .required("flag skip result");
         assert_eq!(flag.outcome, HookOutcome::Skipped);
         assert_eq!(flag.skipped.as_deref(), Some("flag"));
 
         let preview = run_lifecycle_hook(&root, "post-merge", ["0"], false, true)
-            .expect("preview skip result");
+            .required("preview skip result");
         assert_eq!(preview.outcome, HookOutcome::Skipped);
         assert_eq!(preview.skipped.as_deref(), Some("preview"));
 
         let config_dir = root.join(".sd");
-        fs::create_dir_all(&config_dir).expect("create lifecycle skip config directory");
+        fs::create_dir_all(&config_dir).required("create lifecycle skip config directory");
         fs::write(
             config_dir.join("config.json"),
             br#"{"lifecycleHooks":{"enabled":false}}"#,
         )
-        .expect("disable lifecycle hooks in config");
+        .required("disable lifecycle hooks in config");
         let config = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
-            .expect("config skip result");
+            .required("config skip result");
         assert_eq!(config.outcome, HookOutcome::Skipped);
         assert_eq!(config.skipped.as_deref(), Some("config"));
 
-        fs::remove_dir_all(root).expect("remove lifecycle skip test directory");
+        fs::remove_dir_all(root).required("remove lifecycle skip test directory");
     }
 
     #[test]
@@ -942,12 +927,12 @@ mod tests {
         thread::spawn(move || {
             sender
                 .send(execute_hook(&request))
-                .expect("send hook timeout result");
+                .required("send hook timeout result");
         });
 
         let result = receiver
             .recv_timeout(Duration::from_secs(1))
-            .expect("hook timeout must close before descendant-held stdout");
+            .required("hook timeout must close before descendant-held stdout");
         assert_eq!(
             result.outcome,
             HookOutcome::Timeout,
@@ -955,7 +940,7 @@ mod tests {
         );
         assert_eq!(result.exit_code, 124);
 
-        fs::remove_dir_all(root).expect("remove pipe descendant timeout test directory");
+        fs::remove_dir_all(root).required("remove pipe descendant timeout test directory");
     }
 
     #[test]
@@ -987,12 +972,12 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if marker.exists() {
-                fs::remove_dir_all(root).expect("remove descendant timeout test directory");
+                fs::remove_dir_all(root).required("remove descendant timeout test directory");
                 panic!("timeout left a hook descendant alive");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        fs::remove_dir_all(root).expect("remove descendant timeout test directory");
+        fs::remove_dir_all(root).required("remove descendant timeout test directory");
     }
 
     #[test]
@@ -1010,7 +995,7 @@ mod tests {
         let result = execute_hook(&request);
 
         assert_eq!(result.outcome, HookOutcome::CaptureLimit);
-        fs::remove_dir_all(root).expect("remove capture-before-timeout fixture");
+        fs::remove_dir_all(root).required("remove capture-before-timeout fixture");
     }
 
     #[test]
@@ -1024,7 +1009,7 @@ mod tests {
         let result = execute_hook(&request);
 
         assert_eq!(result.outcome, HookOutcome::Success);
-        fs::remove_dir_all(root).expect("remove literal overflow text fixture");
+        fs::remove_dir_all(root).required("remove literal overflow text fixture");
     }
 
     #[test]
@@ -1045,6 +1030,6 @@ mod tests {
         assert_eq!(result.outcome, HookOutcome::CaptureLimit);
         assert!(result.output_preview.len() <= 8);
 
-        fs::remove_dir_all(root).expect("remove hook protocol test directory");
+        fs::remove_dir_all(root).required("remove hook protocol test directory");
     }
 }

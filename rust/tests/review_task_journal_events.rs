@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use git2::Repository;
 use serde_json::{json, Value};
 use soda_rs::review_sessions::{
     create_review_session, CreateReviewSessionInput, ReviewSessionSurface,
@@ -16,6 +17,7 @@ fn session() -> (PathBuf, String) {
         std::env::temp_dir().join(format!("soda-review-task-events-{}", Uuid::new_v4()));
     let repo_root = workspace_dir.join("repo");
     fs::create_dir_all(&repo_root).expect("temporary repository should be created");
+    Repository::init(&repo_root).expect("temporary repository should be initialized");
     let session_id = "sess-1".to_owned();
     let mut input = CreateReviewSessionInput::new(
         workspace_dir.clone(),

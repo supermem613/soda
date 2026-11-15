@@ -1197,23 +1197,38 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
     let sidequest_sparse_paths = args.first().is_some_and(|arg| arg == "sidequest");
     let mut remaining = Vec::with_capacity(args.len());
     let mut end_of_options = false;
-    for arg in args {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--home" {
+            index += 1;
+            let Some(home) = args.get(index) else {
+                return Err("--home requires a path".to_owned());
+            };
+            crate::config::set_explicit_home_dir(Some(PathBuf::from(home)));
+            index += 1;
+            continue;
+        }
         if end_of_options {
             remaining.push(arg.clone());
+            index += 1;
             continue;
         }
         if arg == "--" {
             remaining.push(arg.clone());
             end_of_options = true;
+            index += 1;
             continue;
         }
         if arg == "-Z" || (arg == "-z" && !sidequest_sparse_paths) {
+            index += 1;
             continue;
         }
         if is_public_long_flag(arg) || is_public_multi_character_short_flag(arg) {
             return Err(arg.clone());
         }
         remaining.push(arg.clone());
+        index += 1;
     }
     Ok(remaining)
 }
@@ -1567,7 +1582,22 @@ fn attach_lifecycle_hook(
     hook_journal.push(result.journal_entry());
     let hook_value = serde_json::to_value(&result)
         .map_err(|error| format!("could not render hook result: {error}"))?;
-    Ok((attach_hook_value(data, hook_value), Some(result)))
+    let attached = if let Some(items) = data.as_array() {
+        let mut object = serde_json::Map::new();
+        object.insert("hooks".to_owned(), Value::Array(vec![hook_value]));
+        object.insert("length".to_owned(), json!(items.len()));
+        for (index, item) in items.iter().enumerate() {
+            object.insert(index.to_string(), item.clone());
+        }
+        Value::Object(object)
+    } else if let Some(object) = data.as_object() {
+        let mut object = object.clone();
+        object.insert("hooks".to_owned(), Value::Array(vec![hook_value]));
+        Value::Object(object)
+    } else {
+        json!({ "hooks": [hook_value] })
+    };
+    Ok((attached, Some(result)))
 }
 
 fn data_contains_status(data: &Value, expected: &str) -> bool {
@@ -1576,24 +1606,6 @@ fn data_contains_status(data: &Value, expected: &str) -> bool {
         .and_then(|entry| entry.get("status"))
         .and_then(Value::as_str)
         == Some(expected)
-}
-
-fn attach_hook_value(data: &Value, hook: Value) -> Value {
-    if let Some(items) = data.as_array() {
-        let mut object = serde_json::Map::new();
-        object.insert("hooks".to_owned(), Value::Array(vec![hook]));
-        object.insert("length".to_owned(), json!(items.len()));
-        for (index, item) in items.iter().enumerate() {
-            object.insert(index.to_string(), item.clone());
-        }
-        Value::Object(object)
-    } else if let Some(object) = data.as_object() {
-        let mut object = object.clone();
-        object.insert("hooks".to_owned(), Value::Array(vec![hook]));
-        Value::Object(object)
-    } else {
-        json!({ "hooks": [hook] })
-    }
 }
 
 #[derive(Debug)]

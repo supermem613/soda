@@ -322,7 +322,7 @@ fn measure(
         &fixture.snapshot_origin(),
         ".sd/worktrees/main/pending.json",
     );
-    let pull = public(&fixture, runtime, oracle, "pull", &["pull", "-f"]);
+    let pull = public(&fixture, runtime, oracle, "pull", &["pull"]);
     eprintln!(
         "PENDING_SETUP={}",
         json!({"runtime": format!("{runtime:?}"), "pull": pull})

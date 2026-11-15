@@ -3,8 +3,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MAX_DATA_LEN = 65516;
-const [operation, ...args] = process.argv.slice(2);
-const receiptPath = process.env.FILTER_CONTRACT_RECEIPT;
+const rawArgs = process.argv.slice(2);
+const receiptArg = rawArgs.find((arg) => arg.startsWith("--receipt="));
+const receiptPath = receiptArg?.slice("--receipt=".length);
+const [operation, ...args] = rawArgs.filter((arg) => !arg.startsWith("--receipt="));
 
 function record(value) {
   if (!receiptPath) throw new Error("missing owned filter-contract receipt path");

@@ -131,7 +131,9 @@ fn render_record(archive: &DpkDiffArchive, record: &DpkDiffRecord) -> Value {
             "mappedSpec": record.mapped_path,
             "facetStem": facet_stem(record),
         }))
-        .expect("opaque DPK record metadata is serializable");
+        .unwrap_or_else(|_| {
+            "{\"serializationError\":\"opaque DPK metadata could not be serialized\"}".to_owned()
+        });
         return json!({
             "kind": "opaque",
             "path": repo_rel,

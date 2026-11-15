@@ -680,7 +680,7 @@ mod tests {
         pending
             .changelists
             .get_mut("default")
-            .unwrap()
+            .required("default changelist must exist")
             .files
             .push(OpenedFile {
                 workspace_path: "tracked.txt".to_owned(),

@@ -585,7 +585,7 @@ struct RefusedRecordInput<'a> {
     integrated_paths: Option<Vec<String>>,
 }
 
-fn refused_record(input: RefusedRecordInput<'_>) -> Value {
+fn refused_record(input: RefusedRecordInput<'_>) -> RepairRecord {
     let RefusedRecordInput {
         branch,
         remote,
@@ -641,7 +641,55 @@ struct RepairRecordInput<'a> {
     detail: &'a RepairDetail,
 }
 
-fn record_with_details(input: RepairRecordInput<'_>) -> Value {
+#[derive(Default)]
+struct RepairRecord {
+    fields: Map<String, Value>,
+}
+
+enum RepairFieldValue {
+    Text(String),
+    OptionalText(Option<String>),
+    Boolean(bool),
+    Count(usize),
+}
+
+impl From<&str> for RepairFieldValue {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<&String> for RepairFieldValue {
+    fn from(value: &String) -> Self {
+        Self::Text(value.clone())
+    }
+}
+
+impl From<String> for RepairFieldValue {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<Option<String>> for RepairFieldValue {
+    fn from(value: Option<String>) -> Self {
+        Self::OptionalText(value)
+    }
+}
+
+impl From<bool> for RepairFieldValue {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
+}
+
+impl From<usize> for RepairFieldValue {
+    fn from(value: usize) -> Self {
+        Self::Count(value)
+    }
+}
+
+fn record_with_details(input: RepairRecordInput<'_>) -> RepairRecord {
     let RepairRecordInput {
         status,
         branch,
@@ -654,75 +702,57 @@ fn record_with_details(input: RepairRecordInput<'_>) -> Value {
         pushed,
         detail,
     } = input;
-    let mut record = Map::new();
-    add_field(&mut record, "status", json!(status));
-    add_field(&mut record, "branch", json!(branch));
-    add_field(&mut record, "remote", json!(remote));
-    add_field(&mut record, "branchTarget", json!(target));
-    add_field(&mut record, "upstream", json!(upstream));
+    let mut record = RepairRecord::default();
+    add_field(&mut record, "status", status);
+    add_field(&mut record, "branch", branch);
+    add_field(&mut record, "remote", remote);
+    add_field(&mut record, "branchTarget", target);
+    add_field(&mut record, "upstream", upstream);
     if let Some(tip) = tip {
-        add_field(&mut record, "tip", json!(tip.to_string()));
+        add_field(&mut record, "tip", tip.to_string());
     }
-    add_field(&mut record, "worktreeUpdated", json!(worktree_updated));
-    add_field(&mut record, "published", json!(published));
-    add_field(&mut record, "pushed", json!(pushed));
-    add_field(&mut record, "reason", json!(detail.reason.clone()));
-    add_field(
-        &mut record,
-        "current",
-        detail
-            .current
-            .clone()
-            .map(Value::String)
-            .unwrap_or(Value::Null),
-    );
-    add_field(
-        &mut record,
-        "incoming",
-        detail
-            .incoming
-            .clone()
-            .map(Value::String)
-            .unwrap_or(Value::Null),
-    );
-    add_field(
-        &mut record,
-        "mergeBase",
-        detail
-            .merge_base
-            .clone()
-            .map(Value::String)
-            .unwrap_or(Value::Null),
-    );
-    add_field(&mut record, "ahead", json!(detail.ahead));
-    add_field(&mut record, "behind", json!(detail.behind));
-    add_field(&mut record, "publishPlan", json!(detail.publish_plan));
-    add_field(&mut record, "bindingRemote", json!(detail.binding_remote));
+    add_field(&mut record, "worktreeUpdated", worktree_updated);
+    add_field(&mut record, "published", published);
+    add_field(&mut record, "pushed", pushed);
+    add_field(&mut record, "reason", detail.reason.as_str());
+    add_field(&mut record, "current", detail.current.clone());
+    add_field(&mut record, "incoming", detail.incoming.clone());
+    add_field(&mut record, "mergeBase", detail.merge_base.clone());
+    add_field(&mut record, "ahead", detail.ahead);
+    add_field(&mut record, "behind", detail.behind);
+    add_field(&mut record, "publishPlan", detail.publish_plan.as_str());
+    add_field(&mut record, "bindingRemote", &detail.binding_remote);
     add_field(
         &mut record,
         "bindingRemoteBranch",
-        json!(detail.binding_remote_branch),
+        &detail.binding_remote_branch,
     );
     for path in &detail.unioned_paths {
-        add_field(&mut record, "unionPath", json!(path));
+        add_field(&mut record, "unionPath", path);
     }
     for path in &detail.integrated_paths {
-        add_field(&mut record, "integratedPath", json!(path));
+        add_field(&mut record, "integratedPath", path);
     }
     for path in &detail.conflict_paths {
-        add_field(&mut record, "conflictPath", json!(path));
+        add_field(&mut record, "conflictPath", path);
     }
-    Value::Object(record)
+    record
 }
 
-fn data(record: Value) -> Value {
-    Value::Array(vec![record])
+fn data(record: RepairRecord) -> Value {
+    Value::Array(vec![Value::Object(record.fields)])
 }
 
-fn add_field(record: &mut Map<String, Value>, tag: &str, value: Value) {
-    match record.remove(tag) {
+fn add_field(record: &mut RepairRecord, tag: &str, value: impl Into<RepairFieldValue>) {
+    let value = match value.into() {
+        RepairFieldValue::Text(value) => Value::String(value),
+        RepairFieldValue::OptionalText(value) => value.map(Value::String).unwrap_or(Value::Null),
+        RepairFieldValue::Boolean(value) => Value::Bool(value),
+        RepairFieldValue::Count(value) => Value::from(value),
+    };
+    match record.fields.remove(tag) {
         None => {
-            record.insert(tag.to_owned(), value);
+            record.fields.insert(tag.to_owned(), value);
         }
         Some(existing) => {
             let mut values = match existing {
@@ -730,7 +760,7 @@ fn add_field(record: &mut Map<String, Value>, tag: &str, value: Value) {
                 existing => vec![existing],
             };
             values.push(value);
-            record.insert(tag.to_owned(), Value::Array(values));
+            record.fields.insert(tag.to_owned(), Value::Array(values));
         }
     }
 }
@@ -885,74 +915,90 @@ mod tests {
     use std::path::{Path, PathBuf};
     use uuid::Uuid;
 
-    fn test_repository() -> (PathBuf, git2::Oid) {
+    fn test_repository() -> Result<(PathBuf, git2::Oid), String> {
         let root = std::env::temp_dir().join(format!("soda-repair-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create test repository directory");
-        let repository = Repository::init(&root).expect("initialize test repository");
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let repository = Repository::init(&root).map_err(|error| error.to_string())?;
         repository
             .set_head("refs/heads/main")
-            .expect("set test branch");
-        fs::write(root.join("tracked.txt"), "tracked\n").expect("write test file");
-        let mut index = repository.index().expect("open test index");
+            .map_err(|error| error.to_string())?;
+        fs::write(root.join("tracked.txt"), "tracked\n").map_err(|error| error.to_string())?;
+        let mut index = repository.index().map_err(|error| error.to_string())?;
         index
             .add_path(Path::new("tracked.txt"))
-            .expect("stage test file");
-        let tree_id = index.write_tree().expect("write test tree");
-        let tree = repository.find_tree(tree_id).expect("find test tree");
-        let signature = Signature::now("Soda Test", "soda@example.test").expect("test signature");
+            .map_err(|error| error.to_string())?;
+        let tree_id = index.write_tree().map_err(|error| error.to_string())?;
+        let tree = repository
+            .find_tree(tree_id)
+            .map_err(|error| error.to_string())?;
+        let signature =
+            Signature::now("Soda Test", "soda@example.test").map_err(|error| error.to_string())?;
         let commit = repository
             .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .expect("create test commit");
+            .map_err(|error| error.to_string())?;
         drop(tree);
         drop(index);
         drop(repository);
-        (root, commit)
+        Ok((root, commit))
     }
 
-    fn cleanup(root: &Path) {
-        fs::remove_dir_all(root).expect("remove test repository");
+    fn cleanup(root: &Path) -> Result<(), String> {
+        fs::remove_dir_all(root).map_err(|error| error.to_string())
     }
 
     #[test]
-    fn repair_preview_with_no_remote_returns_record() {
-        let (root, commit) = test_repository();
-        let result = run(&[String::from("-n")], &root).expect("preview repair");
-        let records = result.as_array().expect("repair data array");
+    fn repair_preview_with_no_remote_returns_record() -> Result<(), String> {
+        let (root, commit) = test_repository()?;
+        let result = run(&[String::from("-n")], &root).map_err(|error| format!("{error:?}"))?;
+        let records = result
+            .as_array()
+            .ok_or_else(|| "repair data was not an array".to_owned())?;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["status"], Value::String("preview".to_owned()));
         assert_eq!(records[0]["branch"], Value::String("main".to_owned()));
         assert_eq!(records[0]["remote"], Value::String("origin".to_owned()));
         assert_eq!(records[0]["current"], Value::String(commit.to_string()));
-        cleanup(&root);
+        cleanup(&root)?;
+        Ok(())
     }
 
     #[test]
-    fn repair_invalid_arguments_are_invalid() {
-        let error = run(&[String::from("--unexpected")], Path::new("."))
-            .expect_err("invalid repair argument must fail");
+    fn repair_invalid_arguments_are_invalid() -> Result<(), String> {
+        let error = match run(&[String::from("--unexpected")], Path::new(".")) {
+            Ok(_) => return Err("invalid repair argument unexpectedly succeeded".to_owned()),
+            Err(error) => error,
+        };
         assert!(matches!(error, super::RepairError::Invalid(_)));
+        Ok(())
     }
 
     #[test]
-    fn repair_execute_refuses_dirty_worktree() {
-        let (root, _) = test_repository();
+    fn repair_execute_refuses_dirty_worktree() -> Result<(), String> {
+        let (root, _) = test_repository()?;
         let remote_root = root.with_file_name(format!("soda-repair-remote-{}", Uuid::new_v4()));
-        let remote = Repository::init_bare(&remote_root).expect("initialize bare remote");
+        let remote = Repository::init_bare(&remote_root).map_err(|error| error.to_string())?;
         drop(remote);
-        let repository = Repository::open(&root).expect("open test repository");
+        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
+        let remote_path = remote_root
+            .to_str()
+            .ok_or_else(|| "remote path is not valid UTF-8".to_owned())?;
         repository
-            .remote("origin", remote_root.to_str().expect("remote path"))
-            .expect("configure origin");
-        let mut origin = repository.find_remote("origin").expect("open origin");
+            .remote("origin", remote_path)
+            .map_err(|error| error.to_string())?;
+        let mut origin = repository
+            .find_remote("origin")
+            .map_err(|error| error.to_string())?;
         origin
             .push(&["refs/heads/main:refs/heads/main"], None)
-            .expect("seed origin");
+            .map_err(|error| error.to_string())?;
         drop(origin);
         drop(repository);
-        fs::write(root.join("dirty.txt"), "dirty\n").expect("write dirty file");
+        fs::write(root.join("dirty.txt"), "dirty\n").map_err(|error| error.to_string())?;
 
-        let result = run(&[], &root).expect("execute repair");
-        let records = result.as_array().expect("repair data array");
+        let result = run(&[], &root).map_err(|error| format!("{error:?}"))?;
+        let records = result
+            .as_array()
+            .ok_or_else(|| "repair data was not an array".to_owned())?;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["status"], Value::String("refused".to_owned()));
         assert_eq!(
@@ -960,7 +1006,8 @@ mod tests {
             Value::String("default-stream-divergence".to_owned())
         );
         assert_eq!(records[0]["worktreeUpdated"], Value::Bool(false));
-        cleanup(&root);
-        cleanup(&remote_root);
+        cleanup(&root)?;
+        cleanup(&remote_root)?;
+        Ok(())
     }
 }

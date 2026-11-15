@@ -819,7 +819,7 @@ fn inspect_or_verify_pack(options: &PackOptions, repo_root: &Path) -> Result<Val
         .inspect
         .as_ref()
         .or(options.verify.as_ref())
-        .expect("inspection option was checked");
+        .ok_or_else(|| DpkOpsError::Invalid("inspect or verify option is required".to_owned()))?;
     let path = resolve_filesystem_artifact_path(repo_root, path);
     let archive = read_archive(&path).map_err(|error| {
         DpkOpsError::Invalid(format!("invalid .dpk archive {}: {error}", path.display()))
@@ -1160,7 +1160,12 @@ fn apply_step(context: &WorkspaceContext, step: &ApplyStep) -> Result<(), Worksp
             })
         }
         DpkAction::Add | DpkAction::Edit => {
-            let content = step.content.as_ref().expect("validated changed facet");
+            let content = step.content.as_ref().ok_or_else(|| {
+                WorkspaceStoreError::Git(format!(
+                    "validated DPK {:?} step for {} has no changed facet",
+                    step.action, step.rel_path
+                ))
+            })?;
             let content = context
                 .repository
                 .worktree_form_from_bytes(&step.rel_path, content)
@@ -1730,7 +1735,6 @@ impl IntoStoreError for DpkOpsError {
 mod tests {
     use super::*;
     use crate::dpk::{decode_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
-    #[cfg(windows)]
     use crate::test_support::Required;
 
     #[test]
@@ -2013,7 +2017,7 @@ mod tests {
             None,
             Some(vec![0, 255, 1]),
         )
-        .expect("materialize");
+        .required("materialize binary");
         assert_eq!(value["base"], Value::Null);
         assert_eq!(value["post"], Value::Null);
         assert_eq!(value["postSize"], 3);
@@ -2052,12 +2056,12 @@ mod tests {
             vec!["test".to_owned()],
             vec![first, second],
         );
-        let encoded = crate::dpk::encode_archive(&manifest).expect("encode");
-        let decoded = decode_archive(&encoded).expect("decode");
+        let encoded = crate::dpk::encode_archive(&manifest).required("encode DPK archive");
+        let decoded = decode_archive(&encoded).required("decode DPK archive");
         assert_eq!(decoded.manifest.records[0].depot_path, "//depot/a.txt");
         assert_eq!(decoded.manifest.records[1].depot_path, "//depot/b.txt");
         assert_eq!(
-            crate::dpk::encode_archive(&decoded.manifest).expect("re-encode"),
+            crate::dpk::encode_archive(&decoded.manifest).required("re-encode DPK archive"),
             encoded
         );
     }
@@ -2071,7 +2075,7 @@ mod tests {
             Some(b"base\n".to_vec()),
             Some(b"post\n".to_vec()),
         )
-        .expect("materialize");
+        .required("materialize text");
         assert_eq!(value["base"], "base\n");
         assert_eq!(value["post"], "post\n");
         assert_eq!(value["baseSize"], 5);
@@ -2103,7 +2107,7 @@ mod tests {
                 )],
             ),
         };
-        let value = materialize_record(&archive, None).expect("materialize");
+        let value = materialize_record(&archive, None).required("materialize record");
         assert_eq!(value["cl"], DEFAULT_CHANGELIST);
     }
 }

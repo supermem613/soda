@@ -541,11 +541,11 @@ mod tests {
     fn temp_home(label: &str) -> PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("clock")
+            .required("system clock")
             .as_nanos();
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("soda-sq-query-{label}-{stamp}-{id}"));
-        fs::create_dir_all(&path).expect("temp home");
+        fs::create_dir_all(&path).required("create temp home");
         path
     }
 
@@ -579,7 +579,7 @@ mod tests {
                 .sidequests
                 .insert("other".to_owned(), sample("other", "C:\\other"));
         })
-        .expect("write registry");
+        .required("write registry");
     }
 
     #[test]
@@ -605,18 +605,18 @@ mod tests {
         let home = temp_home("list");
         write_sample(&home);
         let output =
-            run(&[String::from("list")], Some(Path::new("C:\\repo")), &home).expect("list");
-        assert!(output.as_array().expect("array").is_empty());
+            run(&[String::from("list")], Some(Path::new("C:\\repo")), &home).required("list");
+        assert!(output.as_array().required("array").is_empty());
     }
 
     #[test]
     fn list_scopes_by_stored_repo_identity_not_repo_root() {
         let home = temp_home("identity");
         let repo = home.join("repo");
-        fs::create_dir_all(&repo).expect("repo");
-        git2::Repository::init(&repo).expect("git init");
+        fs::create_dir_all(&repo).required("create repo");
+        git2::Repository::init(&repo).required("initialize repo");
         let identity = crate::workspace_init::ensure_repo_identity(&repo)
-            .expect("identity")
+            .required("identity")
             .into_inner();
         let mut matched = sample("alpha", "D:\\moved-root");
         matched.repo_identity = Some(identity);
@@ -626,10 +626,10 @@ mod tests {
             registry.sidequests.insert(matched.name.clone(), matched);
             registry.sidequests.insert(other.name.clone(), other);
         })
-        .expect("seed");
+        .required("seed registry");
 
-        let output = run(&[String::from("list")], Some(&repo), &home).expect("list");
-        let records = output.as_array().expect("array");
+        let output = run(&[String::from("list")], Some(&repo), &home).required("list");
+        let records = output.as_array().required("array");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["name"], "alpha");
         assert_eq!(records[0]["scope"], "repo-local");
@@ -701,9 +701,13 @@ mod tests {
         let home = temp_home("owner");
         write_sample(&home);
         mutate_global_sidequests(&home, |registry| {
-            registry.sidequests.get_mut("alpha").expect("alpha").owner = Some("alice".to_owned());
+            registry
+                .sidequests
+                .get_mut("alpha")
+                .required("alpha sidequest")
+                .owner = Some("alice".to_owned());
         })
-        .expect("set owner");
+        .required("set owner");
 
         let output = run(
             &[
@@ -714,8 +718,8 @@ mod tests {
             None,
             &home,
         )
-        .expect("list");
-        let records = output.as_array().expect("array");
+        .required("list");
+        let records = output.as_array().required("array");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["owner"], "alice");
         assert_eq!(records[0]["scope"], "global");
@@ -729,8 +733,8 @@ mod tests {
             None,
             &home,
         )
-        .expect("empty list");
-        assert!(empty.as_array().expect("array").is_empty());
+        .required("empty list");
+        assert!(empty.as_array().required("array").is_empty());
     }
 
     #[test]
@@ -747,7 +751,7 @@ mod tests {
             None,
             &home,
         )
-        .expect("metadata set");
+        .required("metadata set");
         assert_eq!(updated["metadata"]["run.host"], "claude");
 
         run(
@@ -755,9 +759,9 @@ mod tests {
             None,
             &home,
         )
-        .expect("metadata clear");
+        .required("metadata clear");
         assert!(
-            read_global_sidequests(&home).expect("read").sidequests["alpha"]
+            read_global_sidequests(&home).required("read").sidequests["alpha"]
                 .metadata
                 .is_none()
         );
@@ -777,7 +781,7 @@ mod tests {
     fn empty_registry_queries_return_json_arrays() {
         let home = temp_home("empty");
         for verb in ["status", "diagnose", "history"] {
-            let output = run(&[verb.to_owned()], None, &home).expect("empty query");
+            let output = run(&[verb.to_owned()], None, &home).required("empty query");
             assert_eq!(output, Value::Array(Vec::new()));
         }
     }

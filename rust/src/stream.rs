@@ -1172,14 +1172,19 @@ fn delete_stream(
 
     let removed = loaded.state.streams.remove(name);
     if let Err(error) = write_state(loaded) {
-        loaded.state.streams.insert(
-            name.to_owned(),
-            removed.expect("stream entry was validated"),
-        );
+        let operation = match removed {
+            Some(removed) => {
+                loaded.state.streams.insert(name.to_owned(), removed);
+                error
+            }
+            None => StreamError::Failed(format!(
+                "{error}; rollback failed: stream entry was unexpectedly absent"
+            )),
+        };
         let cleanup = context
             .repository
             .update_reference_cas(&named_ref(name), target, None);
-        return Err(compose_reference_restore_error(error, cleanup));
+        return Err(compose_reference_restore_error(operation, cleanup));
     }
     loaded.changed = false;
     Ok(json!([{

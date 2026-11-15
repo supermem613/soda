@@ -54,7 +54,7 @@ fn actual_controls_directwrite_and_direct2d_are_available() -> Result<()> {
             dwICC: ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES,
         })
         .ok()?;
-        let desktop = test_resource::ActiveDesktop::reserve()?;
+        let _desktop = test_resource::ActiveDesktop::reserve()?;
         let parent = OwnedWindow(CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
@@ -131,7 +131,6 @@ fn actual_controls_directwrite_and_direct2d_are_available() -> Result<()> {
         target.BeginDraw();
         target.EndDraw(None, None)?;
         drop(target);
-        drop(desktop);
     }
     Ok(())
 }

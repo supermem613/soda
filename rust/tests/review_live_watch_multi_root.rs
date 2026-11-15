@@ -65,6 +65,9 @@ fn multi_root_watch_reports_invalid_root_and_coalesces_valid_roots_after_debounc
                 Err(ReviewWatchReceiveError::Closed) => {
                     panic!("filesystem watcher should remain open")
                 }
+                Err(ReviewWatchReceiveError::DebouncerPoisoned) => {
+                    panic!("filesystem watcher debouncer should remain usable")
+                }
             }
         }
 

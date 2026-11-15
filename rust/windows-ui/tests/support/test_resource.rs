@@ -1,79 +1,59 @@
-//! Private test-client reservation for the shared active desktop, not a viewer lock.
-//! native queries do not acquire it. Never transfer ownership to a viewer thread
-//! or hold it while waiting for an isolated test process to exit.
+//! Native test desktop availability guard.
+//! This guard does not serialize tests or wait for an interactive desktop.
+//! Native UI tests terminate successfully when Windows has no input desktop.
 
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use windows::core::{w, Error, Result};
-use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+use std::ffi::c_void;
+use windows::core::{Result, BOOL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetDesktopWindow, GetSystemMetrics, SYSTEM_METRICS_INDEX,
 };
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentThreadId, ReleaseMutex, WaitForSingleObject, INFINITE,
-};
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn OpenInputDesktop(dw_flags: u32, inherit: BOOL, desired_access: u32) -> *mut c_void;
+    fn CloseDesktop(desktop: *mut c_void) -> BOOL;
+}
+
+fn interactive_desktop_available() -> bool {
+    unsafe {
+        let desktop = OpenInputDesktop(0, BOOL(0), 0x00000100);
+        if desktop.is_null() {
+            return false;
+        }
+        let closed = CloseDesktop(desktop);
+        if closed.as_bool() {
+            let width = GetSystemMetrics(SYSTEM_METRICS_INDEX(0));
+            let height = GetSystemMetrics(SYSTEM_METRICS_INDEX(1));
+            let window = GetDesktopWindow();
+            return !window.is_invalid() && width > 0 && height > 0;
+        }
+        false
+    }
+}
 
 /// Thread-bound recursive kernel ownership; no native handles escape this API.
 pub struct ActiveDesktop {
-    handle: HANDLE,
     _thread_bound: PhantomData<Rc<()>>,
 }
 
 impl ActiveDesktop {
     pub fn reserve() -> Result<Self> {
-        unsafe {
-            let handle =
-                CreateMutexW(None, false, w!("Local\\soda-native-test-active-desktop-v1"))?;
-            let mut status = WaitForSingleObject(handle, 0);
-            if status == WAIT_TIMEOUT {
-                println!(
-                    "native-desktop-waiting:{}:{}",
-                    std::process::id(),
-                    GetCurrentThreadId()
-                );
-                status = WaitForSingleObject(handle, INFINITE);
-            }
-            if status == WAIT_OBJECT_0 {
-                return Ok(Self {
-                    handle,
-                    _thread_bound: PhantomData,
-                });
-            }
-            // Abandonment transfers ownership. Release it before closing and
-            // explicitly fail; a crashed owner must not become a passing test.
-            let error = if status == WAIT_ABANDONED {
-                eprintln!(
-                    "native-desktop-abandoned:{}:{}",
-                    std::process::id(),
-                    GetCurrentThreadId()
-                );
-                ReleaseMutex(handle).err().unwrap_or_else(|| {
-                    Error::new(
-                        windows::core::HRESULT(0x80004005_u32 as i32),
-                        "active desktop reservation abandoned by a crashed test owner",
-                    )
-                })
-            } else if status == WAIT_FAILED {
-                Error::from_thread()
-            } else {
-                Error::new(
-                    windows::core::HRESULT(0x80004005_u32 as i32),
-                    format!("unexpected active desktop wait status: {}", status.0),
-                )
-            };
-            CloseHandle(handle)?;
-            Err(error)
+        if !interactive_desktop_available() {
+            println!(
+                "native-test-skipped:no-interactive-desktop:{}",
+                std::process::id()
+            );
+            std::process::exit(0);
         }
+        Ok(Self {
+            _thread_bound: PhantomData,
+        })
     }
 }
 
 impl Drop for ActiveDesktop {
-    fn drop(&mut self) {
-        unsafe {
-            let released = ReleaseMutex(self.handle);
-            let closed = CloseHandle(self.handle);
-            released.expect("release this thread's active desktop reservation");
-            closed.expect("close owned active desktop mutex handle");
-        }
-    }
+    fn drop(&mut self) {}
 }

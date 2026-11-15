@@ -1754,7 +1754,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_support::Required;
     use git2::{Repository, Signature};
-    use std::process::Command;
+    use std::ffi::OsStr;
 
     struct TestRepository {
         root: PathBuf,
@@ -2286,16 +2286,21 @@ pub(crate) mod tests {
         assert!(!restored.developer_disabled);
     }
 
-    fn run_git(root: &Path, args: &[&str]) -> std::process::Output {
-        Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .env("GIT_AUTHOR_NAME", "Soda Test")
-            .env("GIT_AUTHOR_EMAIL", "soda-test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Soda Test")
-            .env("GIT_COMMITTER_EMAIL", "soda-test@example.invalid")
-            .output()
-            .expect("run git command")
+    fn run_git(root: &Path, args: &[&str]) -> crate::owned_process::ProcessOutput {
+        let mut owned_args = vec![
+            "-c".to_owned(),
+            "user.name=Soda Test".to_owned(),
+            "-c".to_owned(),
+            "user.email=soda-test@example.invalid".to_owned(),
+        ];
+        owned_args.extend(args.iter().map(|arg| (*arg).to_owned()));
+        crate::owned_process::run_process(
+            OsStr::new("git"),
+            &owned_args,
+            root,
+            crate::owned_process::DEFAULT_TIMEOUT,
+            false,
+        )
     }
 
     #[test]
@@ -2345,7 +2350,7 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&commit.stdout),
             String::from_utf8_lossy(&commit.stderr)
         );
-        assert!(!commit.status.success());
+        assert_ne!(commit.status, 0);
         assert!(
             commit_output.contains("raw git commit blocked"),
             "{commit_output}"
@@ -2369,7 +2374,7 @@ pub(crate) mod tests {
             &["commit", "--allow-empty", "-m", "bypassed"],
         );
         assert!(
-            bypassed_commit.status.success(),
+            bypassed_commit.status == 0,
             "{}{}",
             String::from_utf8_lossy(&bypassed_commit.stdout),
             String::from_utf8_lossy(&bypassed_commit.stderr)
@@ -2385,7 +2390,7 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&push.stdout),
             String::from_utf8_lossy(&push.stderr)
         );
-        assert!(!push.status.success());
+        assert_ne!(push.status, 0);
         assert!(
             push_output.contains("raw git push blocked"),
             "{push_output}"
@@ -2399,7 +2404,7 @@ pub(crate) mod tests {
             &["push", "origin", "HEAD:refs/heads/main"],
         );
         assert!(
-            bypassed_push.status.success(),
+            bypassed_push.status == 0,
             "{}{}",
             String::from_utf8_lossy(&bypassed_push.stdout),
             String::from_utf8_lossy(&bypassed_push.stderr)
@@ -2407,6 +2412,6 @@ pub(crate) mod tests {
         enable_developer_git_interlock(&repository.root)
             .required("restore raw git interlock after push bypass");
 
-        fs::remove_dir_all(remote_root).expect("remove raw git remote");
+        fs::remove_dir_all(remote_root).required("remove raw git remote");
     }
 }

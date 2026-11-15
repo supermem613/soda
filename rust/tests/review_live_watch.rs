@@ -187,6 +187,9 @@ fn filesystem_watch_delivers_file_change_after_debounce_and_close_is_idempotent(
                 Err(ReviewWatchReceiveError::Closed) => {
                     panic!("filesystem watcher should remain open")
                 }
+                Err(ReviewWatchReceiveError::DebouncerPoisoned) => {
+                    panic!("filesystem watcher debouncer should remain usable")
+                }
             }
         }
         assert!(

@@ -42,6 +42,50 @@ struct Check {
     records: Vec<Value>,
 }
 
+struct CheckRecord {
+    record_type: String,
+    name: String,
+    ok: bool,
+    issue_kind: Option<String>,
+    detail: String,
+    action: String,
+    path: Option<PathBuf>,
+}
+
+impl CheckRecord {
+    fn new(
+        record_type: &str,
+        name: &str,
+        ok: bool,
+        issue_kind: Option<&str>,
+        detail: &str,
+        action: &str,
+        path: Option<&Path>,
+    ) -> Self {
+        Self {
+            record_type: record_type.to_owned(),
+            name: name.to_owned(),
+            ok,
+            issue_kind: issue_kind.map(str::to_owned),
+            detail: detail.to_owned(),
+            action: action.to_owned(),
+            path: path.map(Path::to_path_buf),
+        }
+    }
+
+    fn into_value(self) -> Value {
+        record(
+            &self.record_type,
+            &self.name,
+            self.ok,
+            self.issue_kind.as_deref(),
+            &self.detail,
+            &self.action,
+            self.path.as_deref(),
+        )
+    }
+}
+
 struct RepoContext {
     repository: GitRepository,
     workspace: WorkspacePaths,
@@ -63,8 +107,9 @@ impl Check {
         name: &'static str,
         detail: impl Into<String>,
         hint: impl Into<String>,
-        record: Value,
+        record: CheckRecord,
     ) -> Self {
+        let record = record.into_value();
         Self {
             name,
             ok: false,
@@ -233,7 +278,7 @@ fn error_check(name: &'static str, error: impl ToString) -> Check {
         name,
         detail.clone(),
         "inspect the reported state and repair it manually",
-        record(
+        CheckRecord::new(
             "issue",
             name,
             false,
@@ -345,7 +390,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             "streams-schema",
             "workspace streams.json must contain an object",
             "restore the stream store from backup; automatic repair would discard unknown state",
-            record(
+            CheckRecord::new(
                 "issue",
                 "streams-schema",
                 false,
@@ -367,7 +412,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
                 schema_version.map_or_else(|| "missing".to_owned(), |version| version.to_string())
             ),
             "restore a supported stream store or use a compatible sd version",
-            record(
+            CheckRecord::new(
                 "issue",
                 "streams-schema",
                 false,
@@ -472,7 +517,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
                 "streams-current-pointer",
                 format!("stream state has no current worktree {}", context.worktree),
                 "restore the missing stream entry or select an existing stream with sd stream switch",
-                record(
+                CheckRecord::new(
                     "issue",
                     "streams-current-pointer",
                     false,
@@ -494,7 +539,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
                 "streams-stream-entry",
                 format!("current stream {current_name} has no stream entry"),
                 "inspect the stream binding and use sd stream switch to select the intended stream",
-                record(
+                CheckRecord::new(
                     "issue",
                     "streams-stream-entry",
                     false,
@@ -514,7 +559,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             "streams-default-binding",
             "stream state has no default stream entry",
             "run `sd doctor fix` to repair the stream binding",
-            record(
+            CheckRecord::new(
                 "issue",
                 "streams-default-binding",
                 false,
@@ -536,7 +581,7 @@ fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
             "streams-named-attached-head",
             "a named stream is attached to a branch",
             "run `sd doctor fix` to repair the stream binding",
-            record(
+            CheckRecord::new(
                 "issue",
                 "streams-named-attached-head",
                 false,
@@ -597,7 +642,7 @@ fn detached_default_head_check(
         "streams-detached-head",
         &detail,
         "run `sd doctor fix` to reattach the recorded local branch when its tip matches HEAD",
-        record(
+        CheckRecord::new(
             "issue",
             "streams-detached-head",
             false,
@@ -976,7 +1021,7 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
                 "undo-hygiene",
                 "undo hygiene could not reclaim all residue",
                 "retry `sd doctor fix` after resolving the reported filesystem errors",
-                record(
+                CheckRecord::new(
                     "fix",
                     "undo-hygiene",
                     false,
@@ -1000,7 +1045,7 @@ fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
                     scan.orphan_snapshot_dirs, scan.stale_temp_files
                 ),
                 "run `sd doctor fix`",
-                record(
+                CheckRecord::new(
                     "issue",
                     "undo-hygiene",
                     false,
@@ -1277,7 +1322,7 @@ fn repo_identity_check(repo_root: &Path, fix: bool) -> Check {
             "repo-identity",
             "repo identity file .sd/repo-id is missing",
             "run `sd doctor fix` to initialize it",
-            record(
+            CheckRecord::new(
                 "issue",
                 "repo-identity",
                 false,
@@ -1338,7 +1383,7 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
             "workspace-fs-parity",
             "workspace filesystem parity degraded: /.sd/ is missing from .git/info/exclude",
             "run `sd doctor fix` to restore the workspace exclude",
-            record(
+            CheckRecord::new(
                 "issue",
                 "workspace-fs-parity",
                 false,
@@ -2455,7 +2500,7 @@ fn sidecar_opened_check(repo_root: &Path, fix: bool) -> Check {
         "sidecar-opened",
         format!("{count} soda-owned pending record(s)"),
         "run `sd doctor fix` to drop soda-owned pending records",
-        record(
+        CheckRecord::new(
             "issue",
             "sidecar-opened",
             false,
@@ -2713,6 +2758,23 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         Err(_) => return Check::ok("git-index", "not in a repo; skipped"),
     };
     let index_path = context.repository.info().git_dir.join("index");
+    let lock_path = context.repository.info().git_dir.join("index.lock");
+    if lock_path.exists() {
+        return Check::issue(
+            "git-index",
+            "git index is locked",
+            "remove or wait for the other Git writer, then rerun `sd doctor fix`",
+            CheckRecord::new(
+                "issue",
+                "git-index",
+                false,
+                Some("inspection-error"),
+                "the git index is locked by another Git writer",
+                "wait for or stop the other Git writer; do not remove valid index state",
+                Some(&lock_path),
+            ),
+        );
+    }
     if !index_path.exists() {
         return Check::ok("git-index", "no git index; skipped");
     }
@@ -2754,7 +2816,7 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
                 "git-index",
                 "git index contains a valid non-UTF-8 path",
                 "inspect staged content and repair it explicitly; sd doctor fix does not rebuild this index",
-                record(
+                CheckRecord::new(
                     "issue",
                     "git-index",
                     false,
@@ -2775,7 +2837,7 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
             "git-index",
             "git index is unreadable",
             "run `sd doctor fix` to rebuild the git index from HEAD",
-            record(
+            CheckRecord::new(
                 "issue",
                 "git-index",
                 false,
@@ -3019,7 +3081,7 @@ fn git_interlock_check(
         "git-interlock",
         "managed git interlock hooks are missing or stale",
         "run `sd doctor fix` to recreate the managed git interlock hooks",
-        record(
+        CheckRecord::new(
             "issue",
             "git-interlock",
             false,
@@ -3149,21 +3211,23 @@ mod tests {
         let id = NEXT_TEST_REPO.fetch_add(1, Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("soda-doctor-{label}-{}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create doctor test repository");
-        let repository = Repository::init(&root).expect("initialize doctor test repository");
-        fs::write(root.join("file.txt"), b"base\n").expect("write doctor test file");
-        let mut index = repository.index().expect("read doctor test index");
+        if root.exists() {
+            fs::remove_dir_all(&root).required("remove prior doctor test repository");
+        }
+        fs::create_dir_all(&root).required("create doctor test repository");
+        let repository = Repository::init(&root).required("initialize doctor test repository");
+        fs::write(root.join("file.txt"), b"base\n").required("write doctor test file");
+        let mut index = repository.index().required("read doctor test index");
         index
             .add_path(Path::new("file.txt"))
-            .expect("stage doctor test file");
-        let tree_id = index.write_tree().expect("write doctor test tree");
-        index.write().expect("persist doctor test index");
+            .required("stage doctor test file");
+        let tree_id = index.write_tree().required("write doctor test tree");
+        index.write().required("persist doctor test index");
         let tree = repository
             .find_tree(tree_id)
-            .expect("find doctor test tree");
-        let signature =
-            Signature::now("Soda Doctor Test", "doctor@example.invalid").expect("doctor signature");
+            .required("find doctor test tree");
+        let signature = Signature::now("Soda Doctor Test", "doctor@example.invalid")
+            .required("doctor signature");
         repository
             .commit(
                 Some("HEAD"),
@@ -3173,21 +3237,21 @@ mod tests {
                 &tree,
                 &[],
             )
-            .expect("create doctor test commit");
+            .required("create doctor test commit");
         root
     }
 
     fn initialize_test_workspace(root: &Path) {
-        workspace_init::initialize(root, timestamp()).expect("initialize doctor workspace");
-        interlock::install_git_interlock(root).expect("install doctor test interlock");
+        workspace_init::initialize(root, timestamp()).required("initialize doctor workspace");
+        interlock::install_git_interlock(root).required("install doctor test interlock");
         let exclude = root.join(".git").join("info").join("exclude");
-        let mut contents = fs::read_to_string(&exclude).unwrap_or_default();
+        let mut contents = fs::read_to_string(&exclude).required("read doctor test exclude");
         if !contents.lines().any(|line| line.trim() == "/.sd/") {
             if !contents.is_empty() && !contents.ends_with('\n') {
                 contents.push('\n');
             }
             contents.push_str("/.sd/\n");
-            fs::write(exclude, contents).expect("write doctor test exclude");
+            fs::write(exclude, contents).required("write doctor test exclude");
         }
     }
 
@@ -3868,10 +3932,10 @@ mod tests {
     fn doctor_clean_initialized_repo_returns_ok() {
         let root = test_repo("clean");
         initialize_test_workspace(&root);
-        let result = run(&[], &root).expect("run doctor");
+        let result = run(&[], &root).required("run doctor");
         assert!(!result.failed);
         assert_eq!(result.data, Value::Array(Vec::new()));
-        fs::remove_dir_all(root).expect("remove doctor test repository");
+        fs::remove_dir_all(root).required("remove doctor test repository");
     }
 
     #[test]
@@ -3894,10 +3958,10 @@ mod tests {
     #[test]
     fn doctor_failing_check_returns_ok_result_with_failed_record() {
         let root = test_repo("failure");
-        fs::create_dir_all(root.join(".sd")).expect("create doctor failure workspace");
+        fs::create_dir_all(root.join(".sd")).required("create doctor failure workspace");
         fs::write(root.join(".sd").join("meta.json"), b"{not-json\n")
-            .expect("write malformed doctor metadata");
-        let result = run(&[], &root).expect("doctor reports check failures as data");
+            .required("write malformed doctor metadata");
+        let result = run(&[], &root).required("doctor reports check failures as data");
         assert!(result.failed);
         assert!(result
             .data
@@ -3905,7 +3969,7 @@ mod tests {
             .expect("doctor data array")
             .iter()
             .any(|record| record["ok"] == Value::Bool(false)));
-        fs::remove_dir_all(root).expect("remove doctor failure repository");
+        fs::remove_dir_all(root).required("remove doctor failure repository");
     }
 
     #[test]

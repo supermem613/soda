@@ -2259,6 +2259,28 @@ mod tests {
 
     use super::{parse_pull, parse_push, parse_sync, Outcome};
 
+    trait ClassifiedFailure<T> {
+        fn classified(self, context: &str) -> T;
+    }
+
+    impl<T> ClassifiedFailure<T> for Option<T> {
+        fn classified(self, context: &str) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("{context}"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> ClassifiedFailure<T> for Result<T, E> {
+        fn classified(self, context: &str) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("{context}: {error:?}"),
+            }
+        }
+    }
+
     const HTTPS_TEST_HOST: &str = "127.0.0.1";
 
     fn public_shape_outcome(status: &str, stream: &str) -> Result<Outcome, git2::Error> {
@@ -2366,7 +2388,7 @@ mod tests {
     impl TempRepository {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!("soda-remote-sync-{}", Uuid::new_v4()));
-            fs::create_dir_all(&path).expect("create remote sync test directory");
+            fs::create_dir_all(&path).classified("create remote sync test directory");
             Self(path)
         }
 
@@ -2382,37 +2404,39 @@ mod tests {
     }
 
     fn init_repository(path: &Path) -> Repository {
-        let repository = Repository::init(path).expect("initialize test repository");
+        let repository = Repository::init(path).classified("initialize test repository");
         repository
             .set_head("refs/heads/main")
-            .expect("set test repository HEAD");
-        let mut config = repository.config().expect("open test repository config");
+            .classified("set test repository HEAD");
+        let mut config = repository
+            .config()
+            .classified("open test repository config");
         config
             .set_str("user.name", "Soda Phase 12")
-            .expect("set test user name");
+            .classified("set test user name");
         config
             .set_str("user.email", "phase12@example.test")
-            .expect("set test user email");
+            .classified("set test user email");
         repository
     }
 
     fn commit_file(repository: &Repository, path: &str, contents: &str, message: &str) -> Oid {
-        let worktree = repository.workdir().expect("test repository worktree");
+        let worktree = repository.workdir().classified("test repository worktree");
         let file = worktree.join(path);
         if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).expect("create test file parent");
+            fs::create_dir_all(parent).classified("create test file parent");
         }
-        fs::write(&file, contents).expect("write test file");
+        fs::write(&file, contents).classified("write test file");
 
-        let mut index = repository.index().expect("open test index");
+        let mut index = repository.index().classified("open test index");
         index
             .add_path(Path::new(path))
-            .expect("stage test file in index");
-        index.write().expect("write test index");
-        let tree_id = index.write_tree().expect("write test tree");
-        let tree = repository.find_tree(tree_id).expect("read test tree");
-        let signature =
-            Signature::now("Soda Phase 12", "phase12@example.test").expect("create test signature");
+            .classified("stage test file in index");
+        index.write().classified("write test index");
+        let tree_id = index.write_tree().classified("write test tree");
+        let tree = repository.find_tree(tree_id).classified("read test tree");
+        let signature = Signature::now("Soda Phase 12", "phase12@example.test")
+            .classified("create test signature");
         let parent = repository
             .head()
             .ok()
@@ -2428,15 +2452,17 @@ mod tests {
                 &tree,
                 &parents,
             )
-            .expect("create test commit")
+            .classified("create test commit")
     }
 
     fn push_branch(repository: &Repository, branch: &str) {
-        let mut remote = repository.find_remote("origin").expect("find test origin");
+        let mut remote = repository
+            .find_remote("origin")
+            .classified("find test origin");
         let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
         remote
             .push(&[refspec.as_str()], None)
-            .expect("push test branch");
+            .classified("push test branch");
     }
 
     fn push_block_fixture(
@@ -3058,7 +3084,8 @@ mod tests {
         policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
         for lease in [None, Some(remote)] {
             let error = super::push_ref(&context, &target, lease)
-                .expect_err("transport must recheck policy");
+                .err()
+                .classified("transport must recheck policy");
             assert!(error.to_string().contains("push.blocked=true"));
             assert_eq!(policy_tip(&bare, "refs/heads/main")?, remote);
             assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
@@ -3072,7 +3099,7 @@ mod tests {
             .and_then(|records| records.first())
             .and_then(|record| record.get("status"))
             .and_then(Value::as_str)
-            .expect("remote sync status")
+            .classified("remote sync status")
     }
 
     #[derive(Clone, Debug, Default)]
@@ -3185,7 +3212,10 @@ mod tests {
         }
 
         fn assert_sync_published(&self) {
-            let counts = self.counts.lock().expect("lock final HTTPS request counts");
+            let counts = self
+                .counts
+                .lock()
+                .classified("lock final HTTPS request counts");
             assert!(counts.upload_advertisement > 0);
             assert!(counts.upload_pack > 0);
             assert!(counts.receive_advertisement > 0);
@@ -3476,9 +3506,9 @@ mod tests {
     fn advertisement(repository: &Repository, service: &str) -> Vec<u8> {
         let target = repository
             .find_reference("refs/heads/main")
-            .expect("read HTTPS advertised main")
+            .classified("read HTTPS advertised main")
             .target()
-            .expect("HTTPS advertised main target");
+            .classified("HTTPS advertised main target");
         let capabilities = if service == "git-upload-pack" {
             "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta symref=HEAD:refs/heads/main"
         } else {
@@ -3505,22 +3535,22 @@ mod tests {
         assert!(request.windows(5).any(|window| window == b"want "));
         let target = repository
             .find_reference("refs/heads/main")
-            .expect("read HTTPS upload target")
+            .classified("read HTTPS upload target")
             .target()
-            .expect("HTTPS upload target");
+            .classified("HTTPS upload target");
         let commit = repository
             .find_commit(target)
-            .expect("read HTTPS upload commit");
+            .classified("read HTTPS upload commit");
         let mut builder = repository
             .packbuilder()
-            .expect("create HTTPS upload pack builder");
+            .classified("create HTTPS upload pack builder");
         builder
             .insert_commit(commit.id())
-            .expect("insert HTTPS upload commit");
+            .classified("insert HTTPS upload commit");
         let mut pack = git2::Buf::new();
         builder
             .write_buf(&mut pack)
-            .expect("write HTTPS upload pack");
+            .classified("write HTTPS upload pack");
         let pack: &[u8] = pack.as_ref();
         let mut response = pkt_line(b"NAK\n");
         for chunk in pack.chunks(65_515) {
@@ -3536,30 +3566,30 @@ mod tests {
     fn receive_pack(repository: &Repository, request: &[u8]) -> Vec<u8> {
         let (command, pack) = receive_command_and_pack(request);
         let mut fields = command.splitn(3, ' ');
-        let old = Oid::from_str(fields.next().expect("HTTPS receive old object"))
-            .expect("parse HTTPS receive old object");
-        let new = Oid::from_str(fields.next().expect("HTTPS receive new object"))
-            .expect("parse HTTPS receive new object");
+        let old = Oid::from_str(fields.next().classified("HTTPS receive old object"))
+            .classified("parse HTTPS receive old object");
+        let new = Oid::from_str(fields.next().classified("HTTPS receive new object"))
+            .classified("parse HTTPS receive new object");
         let reference = fields
             .next()
-            .expect("HTTPS receive reference")
+            .classified("HTTPS receive reference")
             .split('\0')
             .next()
-            .expect("HTTPS receive reference name");
+            .classified("HTTPS receive reference name");
         assert_eq!(reference, "refs/heads/main");
         assert_eq!(
             repository
                 .find_reference(reference)
-                .expect("read HTTPS receive old reference")
+                .classified("read HTTPS receive old reference")
                 .target()
-                .expect("HTTPS receive old reference target"),
+                .classified("HTTPS receive old reference target"),
             old
         );
         assert!(pack.starts_with(b"PACK"), "HTTPS receive pack is required");
         index_pack(repository, pack);
         repository
             .reference(reference, new, true, "HTTPS receive-pack update")
-            .expect("update HTTPS remote ref after pack");
+            .classified("update HTTPS remote ref after pack");
 
         let mut response = pkt_line(b"unpack ok\n");
         response.extend_from_slice(&pkt_line(format!("ok {reference}\n").as_bytes()));
@@ -3575,12 +3605,13 @@ mod tests {
                 std::str::from_utf8(
                     request
                         .get(offset..offset + 4)
-                        .expect("HTTPS receive packet length"),
+                        .classified("HTTPS receive packet length"),
                 )
-                .expect("HTTPS receive packet length text"),
+                .classified("HTTPS receive packet length text"),
                 16,
             )
-            .expect("parse HTTPS receive packet length") as usize;
+            .classified("parse HTTPS receive packet length")
+                as usize;
             offset += 4;
             if packet_length == 0 {
                 break;
@@ -3588,29 +3619,33 @@ mod tests {
             let payload_length = packet_length - 4;
             let payload = request
                 .get(offset..offset + payload_length)
-                .expect("HTTPS receive packet payload");
+                .classified("HTTPS receive packet payload");
             offset += payload_length;
             if command.is_none() {
                 command = Some(
                     std::str::from_utf8(payload)
-                        .expect("HTTPS receive command text")
+                        .classified("HTTPS receive command text")
                         .trim_end_matches('\n'),
                 );
             }
         }
         (
-            command.expect("HTTPS receive command"),
-            request.get(offset..).expect("HTTPS receive pack"),
+            command.classified("HTTPS receive command"),
+            request.get(offset..).classified("HTTPS receive pack"),
         )
     }
 
     fn index_pack(repository: &Repository, pack: &[u8]) {
         let pack_path = repository.path().join("objects").join("pack");
-        let odb = repository.odb().expect("open HTTPS remote object database");
-        let mut indexer =
-            git2::Indexer::new(Some(&odb), &pack_path, 0, true).expect("create HTTPS pack indexer");
-        indexer.write_all(pack).expect("ingest HTTPS receive pack");
-        indexer.commit().expect("commit HTTPS receive pack");
+        let odb = repository
+            .odb()
+            .classified("open HTTPS remote object database");
+        let mut indexer = git2::Indexer::new(Some(&odb), &pack_path, 0, true)
+            .classified("create HTTPS pack indexer");
+        indexer
+            .write_all(pack)
+            .classified("ingest HTTPS receive pack");
+        indexer.commit().classified("commit HTTPS receive pack");
     }
 
     #[test]
@@ -3979,42 +4014,42 @@ mod tests {
         let bare_path = temporary.path().join("remote.git");
         let seed_path = temporary.path().join("seed");
         let client_path = temporary.path().join("client");
-        let bare = Repository::init_bare(&bare_path).expect("initialize HTTPS bare remote");
+        let bare = Repository::init_bare(&bare_path).classified("initialize HTTPS bare remote");
         let seed = init_repository(&seed_path);
         seed.remote(
             "origin",
-            bare_path.to_str().expect("HTTPS seed remote path"),
+            bare_path.to_str().classified("HTTPS seed remote path"),
         )
-        .expect("configure HTTPS seed origin");
+        .classified("configure HTTPS seed origin");
         commit_file(&seed, "README.md", "base\n", "base");
         push_branch(&seed, "main");
         bare.set_head("refs/heads/main")
-            .expect("set HTTPS bare HEAD");
+            .classified("set HTTPS bare HEAD");
 
         Repository::clone(
-            bare_path.to_str().expect("HTTPS clone source path"),
+            bare_path.to_str().classified("HTTPS clone source path"),
             &client_path,
         )
-        .expect("clone HTTPS test client");
-        let client = Repository::open(&client_path).expect("open HTTPS test client");
+        .classified("clone HTTPS test client");
+        let client = Repository::open(&client_path).classified("open HTTPS test client");
         let remote_commit = commit_file(&seed, "remote.txt", "remote\n", "remote ahead");
         push_branch(&seed, "main");
         let server = HttpsGitServer::new(&bare_path)?;
         client
             .remote_set_url("origin", &server.url)
-            .expect("set HTTPS client origin");
-        let mut client_config = client.config().expect("open HTTPS client config");
+            .classified("set HTTPS client origin");
+        let mut client_config = client.config().classified("open HTTPS client config");
         client_config
             .set_bool("http.sslVerify", true)
-            .expect("enable TLS verification in test repository");
+            .classified("enable TLS verification in test repository");
         client_config
             .set_str("user.name", "Soda Phase 12")
-            .expect("set HTTPS client merge user name");
+            .classified("set HTTPS client merge user name");
         client_config
             .set_str("user.email", "phase12@example.test")
-            .expect("set HTTPS client merge user email");
+            .classified("set HTTPS client merge user email");
         crate::workspace_init::initialize(&client_path, "https-sync-test")
-            .expect("initialize HTTPS sync workspace");
+            .classified("initialize HTTPS sync workspace");
         commit_file(&client, "local.txt", "local\n", "local ahead");
 
         let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
@@ -4038,33 +4073,33 @@ mod tests {
             result[0]
                 .get("pullStatus")
                 .and_then(Value::as_str)
-                .expect("HTTPS pull status"),
+                .classified("HTTPS pull status"),
             "merged"
         );
         assert_eq!(
             result[0]
                 .get("pushStatus")
                 .and_then(Value::as_str)
-                .expect("HTTPS push status"),
+                .classified("HTTPS push status"),
             "published"
         );
         assert_eq!(result[0]["pulled"], 1);
         assert_eq!(result[0]["pushed"], 2);
         assert_eq!(
             bare.find_reference("refs/heads/main")
-                .expect("read HTTPS remote main")
+                .classified("read HTTPS remote main")
                 .target()
-                .expect("HTTPS remote main target"),
+                .classified("HTTPS remote main target"),
             client
                 .head()
-                .expect("read HTTPS client HEAD")
+                .classified("read HTTPS client HEAD")
                 .target()
-                .expect("HTTPS client HEAD target")
+                .classified("HTTPS client HEAD target")
         );
         assert_eq!(
             client
                 .find_commit(remote_commit)
-                .expect("read fetched HTTPS remote-only commit")
+                .classified("read fetched HTTPS remote-only commit")
                 .id(),
             remote_commit
         );
@@ -4087,63 +4122,67 @@ mod tests {
         let missing_path = temporary.path().join("missing.git");
         let client_path = temporary.path().join("client");
         let other_path = temporary.path().join("other");
-        let origin = Repository::init_bare(&origin_path).expect("initialize origin bare remote");
+        let origin =
+            Repository::init_bare(&origin_path).classified("initialize origin bare remote");
         let client = init_repository(&client_path);
         client
-            .remote("origin", origin_path.to_str().expect("origin remote path"))
-            .expect("configure client origin");
+            .remote(
+                "origin",
+                origin_path.to_str().classified("origin remote path"),
+            )
+            .classified("configure client origin");
         commit_file(&client, "README.md", "base\n", "base");
         push_branch(&client, "main");
         origin
             .set_head("refs/heads/main")
-            .expect("set origin default branch");
+            .classified("set origin default branch");
         crate::workspace_init::initialize(&client_path, "pull-preview-test")
-            .expect("initialize soda workspace");
+            .classified("initialize soda workspace");
 
         let equal_tip = super::run("pull", &["-n".to_owned()], &client_path)
-            .expect("preview equal upstream tip");
+            .classified("preview equal upstream tip");
         assert_eq!(status(&equal_tip), "up-to-date");
 
         Repository::clone(
-            origin_path.to_str().expect("origin clone path"),
+            origin_path.to_str().classified("origin clone path"),
             &other_path,
         )
-        .expect("clone second test client");
-        let other = Repository::open(&other_path).expect("open second test client");
+        .classified("clone second test client");
+        let other = Repository::open(&other_path).classified("open second test client");
         commit_file(&other, "remote.txt", "remote\n", "remote ahead");
         push_branch(&other, "main");
 
         let before_preview_head = Repository::open(&client_path)
-            .expect("open client before changed preview")
+            .classified("open client before changed preview")
             .head()
-            .expect("read client HEAD before changed preview")
+            .classified("read client HEAD before changed preview")
             .target();
         let changed = super::run("pull", &["-n".to_owned()], &client_path)
-            .expect("preview changed upstream tip");
+            .classified("preview changed upstream tip");
         assert_eq!(status(&changed), "preview");
         assert_eq!(
             Repository::open(&client_path)
-                .expect("open client after changed preview")
+                .classified("open client after changed preview")
                 .head()
-                .expect("read client HEAD after changed preview")
+                .classified("read client HEAD after changed preview")
                 .target(),
             before_preview_head,
             "fast-forward preview must not change local HEAD"
         );
 
-        Repository::init_bare(&missing_path).expect("initialize missing bare remote");
+        Repository::init_bare(&missing_path).classified("initialize missing bare remote");
         client
             .remote(
                 "missing",
-                missing_path.to_str().expect("missing remote path"),
+                missing_path.to_str().classified("missing remote path"),
             )
-            .expect("configure missing remote");
+            .classified("configure missing remote");
         let missing = super::run(
             "pull",
             &["-n".to_owned(), "-r".to_owned(), "missing".to_owned()],
             &client_path,
         )
-        .expect("preview missing upstream branch");
+        .classified("preview missing upstream branch");
         assert_eq!(status(&missing), "preview");
     }
 
@@ -4153,47 +4192,53 @@ mod tests {
         let bare_path = temporary.path().join("remote.git");
         let client_path = temporary.path().join("client");
         let other_path = temporary.path().join("other");
-        let bare = Repository::init_bare(&bare_path).expect("initialize bare remote");
+        let bare = Repository::init_bare(&bare_path).classified("initialize bare remote");
         let client = init_repository(&client_path);
         client
-            .remote("backup", bare_path.to_str().expect("bare remote path"))
-            .expect("configure client backup");
+            .remote("backup", bare_path.to_str().classified("bare remote path"))
+            .classified("configure client backup");
         commit_file(&client, "README.md", "base\n", "base");
         {
-            let mut backup = client.find_remote("backup").expect("find backup remote");
+            let mut backup = client
+                .find_remote("backup")
+                .classified("find backup remote");
             backup
                 .push(&["refs/heads/main:refs/heads/main"], None)
-                .expect("push initial default branch");
+                .classified("push initial default branch");
         }
         bare.set_head("refs/heads/main")
-            .expect("set bare default branch");
+            .classified("set bare default branch");
 
-        crate::workspace_init::initialize(&client_path, "test").expect("initialize soda workspace");
+        crate::workspace_init::initialize(&client_path, "test")
+            .classified("initialize soda workspace");
         crate::stream::run(&["create".to_owned(), "feature".to_owned()], &client_path)
-            .expect("create unbound named stream");
-        Repository::clone(bare_path.to_str().expect("bare remote path"), &other_path)
-            .expect("clone second test client");
-        let other = Repository::open(&other_path).expect("open second test client");
+            .classified("create unbound named stream");
+        Repository::clone(
+            bare_path.to_str().classified("bare remote path"),
+            &other_path,
+        )
+        .classified("clone second test client");
+        let other = Repository::open(&other_path).classified("open second test client");
         commit_file(&other, "remote.txt", "remote\n", "advance default");
         push_branch(&other, "main");
         let remote_tip = bare
             .find_reference("refs/heads/main")
-            .expect("read advanced default branch")
+            .classified("read advanced default branch")
             .target()
-            .expect("advanced default branch tip");
+            .classified("advanced default branch tip");
 
         let _pull = super::run(
             "pull",
             &["-r".to_owned(), "backup".to_owned()],
             &client_path,
         )
-        .expect("pull explicit backup remote");
-        let refreshed = Repository::open(&client_path).expect("refresh client repository");
+        .classified("pull explicit backup remote");
+        let refreshed = Repository::open(&client_path).classified("refresh client repository");
         let local_default_tip = refreshed
             .find_reference("refs/heads/main")
-            .expect("read local default branch")
+            .classified("read local default branch")
             .target()
-            .expect("local default branch tip");
+            .classified("local default branch tip");
         assert_eq!(
             local_default_tip, remote_tip,
             "pull must advance the local default from the explicitly selected remote"
@@ -4207,61 +4252,68 @@ mod tests {
         let bare_path = temporary.path().join("remote.git");
         let client_path = temporary.path().join("client");
         let other_path = temporary.path().join("other");
-        let bare = Repository::init_bare(&bare_path).expect("initialize bare remote");
+        let bare = Repository::init_bare(&bare_path).classified("initialize bare remote");
         let mut client = init_repository(&client_path);
         client.config()?.set_bool("core.autocrlf", true)?;
         client
-            .remote("origin", bare_path.to_str().expect("bare remote path"))
-            .expect("configure client origin");
+            .remote("origin", bare_path.to_str().classified("bare remote path"))
+            .classified("configure client origin");
         commit_file(&client, "README.md", "base\n", "base");
         push_branch(&client, "main");
-        bare.set_head("refs/heads/main").expect("set bare HEAD");
+        bare.set_head("refs/heads/main").classified("set bare HEAD");
 
-        crate::workspace_init::initialize(&client_path, "test").expect("initialize soda workspace");
+        crate::workspace_init::initialize(&client_path, "test")
+            .classified("initialize soda workspace");
 
         let initial_pull =
-            super::run("pull", &[], &client_path).expect("pull initial remote branch");
+            super::run("pull", &[], &client_path).classified("pull initial remote branch");
         assert_eq!(status(&initial_pull), "up-to-date");
 
         crate::stream::run(&["create".to_owned(), "feature".to_owned()], &client_path)
-            .expect("create named stream");
+            .classified("create named stream");
         let published =
-            super::run("push", &["feature".to_owned()], &client_path).expect("publish stream");
+            super::run("push", &["feature".to_owned()], &client_path).classified("publish stream");
         assert_eq!(status(&published), "published");
         assert_eq!(published[0]["pushed"], 1);
         assert_eq!(
             bare.find_reference("refs/heads/feature")
-                .expect("read published stream")
+                .classified("read published stream")
                 .target()
-                .expect("published stream tip"),
+                .classified("published stream tip"),
             client
                 .head()
-                .expect("read stream HEAD")
+                .classified("read stream HEAD")
                 .target()
-                .expect("stream tip")
+                .classified("stream tip")
         );
 
         let preview = super::run("push", &["-n".to_owned()], &client_path)
-            .expect("preview named stream push");
+            .classified("preview named stream push");
         assert_eq!(status(&preview), "preview");
 
         crate::stream::run(&["switch".to_owned(), "default".to_owned()], &client_path)
-            .expect("switch default stream");
-        Repository::clone(bare_path.to_str().expect("bare remote path"), &other_path)
-            .expect("clone second test client");
-        let other = Repository::open(&other_path).expect("open second test client");
+            .classified("switch default stream");
+        Repository::clone(
+            bare_path.to_str().classified("bare remote path"),
+            &other_path,
+        )
+        .classified("clone second test client");
+        let other = Repository::open(&other_path).classified("open second test client");
         commit_file(&other, "remote.txt", "remote\n", "remote fast-forward");
         push_branch(&other, "main");
 
-        let before_fast_forward = client.head().expect("read client head").target();
-        let fast_forward = super::run("pull", &[], &client_path).expect("pull fast-forward");
+        let before_fast_forward = client.head().classified("read client head").target();
+        let fast_forward = super::run("pull", &[], &client_path).classified("pull fast-forward");
         assert_eq!(status(&fast_forward), "fast-forward");
         assert_eq!(fast_forward[0]["pulled"], 1);
         assert_ne!(
             before_fast_forward,
-            client.head().expect("read fast-forwarded head").target()
+            client
+                .head()
+                .classified("read fast-forwarded head")
+                .target()
         );
-        client = Repository::open(&client_path).expect("refresh client after pull");
+        client = Repository::open(&client_path).classified("refresh client after pull");
 
         commit_file(&client, "local.txt", "local\n", "local divergence");
         commit_file(&other, "remote-2.txt", "remote-2\n", "remote divergence");
@@ -4270,7 +4322,7 @@ mod tests {
             .into_iter()
             .map(|path| fs::read(client_path.join(path)).map(|bytes| (path, bytes)))
             .collect::<Result<Vec<_>, _>>()?;
-        let merged = super::run("pull", &[], &client_path).expect("merge clean divergence");
+        let merged = super::run("pull", &[], &client_path).classified("merge clean divergence");
         assert_eq!(status(&merged), "merged");
         assert_eq!(merged[0]["pulled"], 1);
         let merged_repository = Repository::open(&client_path)?;
@@ -4322,18 +4374,18 @@ mod tests {
         assert_eq!(
             client
                 .head()
-                .expect("read merged head")
+                .classified("read merged head")
                 .peel_to_commit()
-                .expect("read merged commit")
+                .classified("read merged commit")
                 .parent_count(),
             2
         );
 
-        client = Repository::open(&client_path).expect("refresh client after merge");
+        client = Repository::open(&client_path).classified("refresh client after merge");
         let local_tip = commit_file(&client, "conflict.txt", "local\n", "local conflict");
         let remote_tip = commit_file(&other, "conflict.txt", "remote\n", "remote conflict");
         push_branch(&other, "main");
-        let conflicted = super::run("pull", &[], &client_path).expect("record merge conflict");
+        let conflicted = super::run("pull", &[], &client_path).classified("record merge conflict");
         assert_eq!(status(&conflicted), "conflicted");
         assert_eq!(client.head()?.target(), Some(local_tip));
         let (store, _) =
@@ -4369,35 +4421,40 @@ mod tests {
         let temporary = TempRepository::new();
         let bare_path = temporary.path().join("remote.git");
         let client_path = temporary.path().join("client");
-        let bare = Repository::init_bare(&bare_path).expect("initialize bare pre-push remote");
+        let bare = Repository::init_bare(&bare_path).classified("initialize bare pre-push remote");
         let client = init_repository(&client_path);
         client
-            .remote("origin", bare_path.to_str().expect("pre-push remote path"))
-            .expect("configure pre-push origin");
+            .remote(
+                "origin",
+                bare_path.to_str().classified("pre-push remote path"),
+            )
+            .classified("configure pre-push origin");
         commit_file(&client, "README.md", "base\n", "base");
         crate::workspace_init::initialize(&client_path, "pre-push-test")
-            .expect("initialize pre-push soda workspace");
+            .classified("initialize pre-push soda workspace");
 
         let hooks_dir = client_path.join(".git").join("hooks");
-        fs::create_dir_all(&hooks_dir).expect("create pre-push guard hooks directory");
+        fs::create_dir_all(&hooks_dir).classified("create pre-push guard hooks directory");
         let hook = hooks_dir.join("pre-push");
         fs::write(
             &hook,
             "#!/bin/sh\nprintf 'blocked by pre-push\\n' >&2\nexit 11\n",
         )
-        .expect("write pre-push guard hook");
+        .classified("write pre-push guard hook");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mut permissions = fs::metadata(&hook)
-                .expect("read pre-push guard hook metadata")
+                .classified("read pre-push guard hook metadata")
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&hook, permissions).expect("make pre-push guard hook executable");
+            fs::set_permissions(&hook, permissions)
+                .classified("make pre-push guard hook executable");
         }
 
         let error = super::run("push", &[], &client_path)
-            .expect_err("failing pre-push hook must block remote mutation");
+            .err()
+            .classified("failing pre-push hook must block remote mutation");
         assert!(error.to_string().contains("pre-push"));
         assert!(bare.find_reference("refs/heads/main").is_err());
     }

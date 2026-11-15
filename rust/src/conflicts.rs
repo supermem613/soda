@@ -1389,8 +1389,8 @@ mod tests {
             "tripleHash": "triple"
         });
         let record: super::CarriedConflict =
-            serde_json::from_value(canonical.clone()).expect("read TypeScript conflict");
-        let saved = serde_json::to_value(record).expect("serialize conflict without data loss");
+            serde_json::from_value(canonical.clone()).required("read TypeScript conflict");
+        let saved = serde_json::to_value(record).required("serialize conflict without data loss");
         for key in [
             "cls",
             "createdAt",
@@ -1425,9 +1425,9 @@ mod tests {
             }
         });
         let record: super::CarriedConflict =
-            serde_json::from_value(canonical.clone()).expect("read TypeScript side identity");
+            serde_json::from_value(canonical.clone()).required("read TypeScript side identity");
         assert_eq!(
-            serde_json::to_value(record).expect("write side identity")["currentRef"],
+            serde_json::to_value(record).required("write side identity")["currentRef"],
             canonical["currentRef"]
         );
     }
@@ -1444,8 +1444,8 @@ mod tests {
             "theirs": "dGhlaXJzCg=="
         });
         let record: super::CarriedConflict =
-            serde_json::from_value(input.clone()).expect("read conflict metadata");
-        let saved = serde_json::to_value(record).expect("save conflict metadata");
+            serde_json::from_value(input.clone()).required("read conflict metadata");
+        let saved = serde_json::to_value(record).required("save conflict metadata");
         for key in ["cls", "createdAt", "origin"] {
             assert_eq!(
                 saved[key], input[key],
@@ -1592,7 +1592,7 @@ mod tests {
         };
         let pending = crate::workspace::default_pending_state("test");
         let records =
-            super::render_chunk_conflicts(&[conflict], &pending).expect("render conflict chunks");
+            super::render_chunk_conflicts(&[conflict], &pending).required("render conflict chunks");
 
         assert_eq!(records.len(), 1);
         assert_eq!(

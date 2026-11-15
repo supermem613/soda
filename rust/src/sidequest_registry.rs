@@ -371,14 +371,26 @@ fn read_legacy(path: &Path) -> Result<Option<LegacyRegistry>, SidequestStoreErro
     };
     let value: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
-        Err(_) => return Ok(None),
+        Err(error) => {
+            return match error.classify() {
+                serde_json::error::Category::Io => Ok(None),
+                serde_json::error::Category::Syntax => Ok(None),
+                serde_json::error::Category::Data => Ok(None),
+                serde_json::error::Category::Eof => Ok(None),
+            }
+        }
     };
     if value.get("version").and_then(serde_json::Value::as_u64) != Some(LEGACY_VERSION as u64) {
         return Ok(None);
     }
     match serde_json::from_value(value) {
         Ok(registry) => Ok(Some(registry)),
-        Err(_) => Ok(None),
+        Err(error) => match error.classify() {
+            serde_json::error::Category::Io => Ok(None),
+            serde_json::error::Category::Syntax => Ok(None),
+            serde_json::error::Category::Data => Ok(None),
+            serde_json::error::Category::Eof => Ok(None),
+        },
     }
 }
 
@@ -390,15 +402,12 @@ mod tests {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    fn temp_home(label: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_millis();
+    fn temp_home(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("soda-sq-registry-{label}-{stamp}-{id}"));
-        fs::create_dir_all(&path).expect("temp home");
-        path
+        fs::create_dir_all(&path)?;
+        Ok(path)
     }
 
     fn sample(name: &str) -> SidequestEntry {
@@ -423,40 +432,46 @@ mod tests {
     }
 
     #[test]
-    fn absent_registry_reads_as_empty_version_two() {
-        let home = temp_home("absent");
-        let registry = read_global_sidequests(&home).expect("absent registry");
+    fn absent_registry_reads_as_empty_version_two() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("absent")?;
+        let registry = read_global_sidequests(&home)?;
         assert_eq!(registry.version, 2);
         assert!(registry.sidequests.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn mutate_round_trips_and_omits_empty_metadata() {
-        let home = temp_home("round");
+    fn mutate_round_trips_and_omits_empty_metadata() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("round")?;
         let mut entry = sample("alpha");
         entry.metadata = Some(BTreeMap::new());
         mutate_global_sidequests(&home, |registry| {
             registry
                 .sidequests
                 .insert(entry.name.clone(), entry.clone());
-        })
-        .expect("write registry");
-        let restored = read_global_sidequests(&home).expect("read registry");
+        })?;
+        let restored = read_global_sidequests(&home)?;
         assert!(restored.sidequests["alpha"].metadata.is_none());
-        let text = fs::read_to_string(registry_path(&home)).expect("registry text");
+        let text = fs::read_to_string(registry_path(&home))?;
         assert!(text.contains("\"version\": 2"));
         assert!(!text.contains("\"metadata\""));
+        Ok(())
     }
 
     #[test]
-    fn corrupt_and_future_versions_fail_loud() {
-        let home = temp_home("bad");
-        fs::create_dir_all(profile_dir(&home)).expect("profile");
-        fs::write(registry_path(&home), "{").expect("corrupt");
-        let error = read_global_sidequests(&home).expect_err("corrupt");
+    fn corrupt_and_future_versions_fail_loud() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("bad")?;
+        fs::create_dir_all(profile_dir(&home))?;
+        fs::write(registry_path(&home), "{")?;
+        let error = read_global_sidequests(&home)
+            .err()
+            .ok_or_else(|| std::io::Error::other("expected corrupt registry to return an error"))?;
         assert!(error.to_string().contains("will not silently overwrite"));
-        fs::write(registry_path(&home), "{\"version\":9,\"sidequests\":{}}").expect("future");
-        let error = read_global_sidequests(&home).expect_err("future");
+        fs::write(registry_path(&home), "{\"version\":9,\"sidequests\":{}}")?;
+        let error = read_global_sidequests(&home).err().ok_or_else(|| {
+            std::io::Error::other("expected future registry version to return an error")
+        })?;
         assert!(error.to_string().contains("version 9"));
+        Ok(())
     }
 }

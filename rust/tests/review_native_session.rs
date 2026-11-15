@@ -363,7 +363,10 @@ fn captured_session_is_not_a_live_bound_session() {
         "action": "edit",
         "oldContent": "before\n",
         "newContent": "after\n"
-    })]);
+    })
+    .as_object()
+    .cloned()
+    .expect("captured fixture must be a JSON object")]);
     let snapshot = session.snapshot();
     assert_eq!(snapshot.session_id, None);
     assert_eq!(snapshot.live.mode, ReviewLiveMode::Off);
@@ -2165,7 +2168,10 @@ fn native_assignment_keeps_captured_and_commit_sources_read_only() {
     let captured = NativeReviewSession::captured(vec![json!({
         "kind": "file", "path": "tracked.txt", "cl": "default", "action": "edit",
         "oldContent": "before\n", "newContent": "after\n"
-    })]);
+    })
+    .as_object()
+    .cloned()
+    .expect("captured fixture must be a JSON object")]);
     let commit = NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), head])
         .expect("open read-only commit");
     for mut source in [captured, commit] {
@@ -2310,7 +2316,10 @@ fn native_merge_actions_require_exact_reference_chunk_and_conflict_revision() {
         ));
     }
     let mut captured = NativeReviewSession::captured(vec![
-        json!({"kind":"file","path":"tracked.txt","oldContent":"before\n","newContent":"after\n"}),
+        json!({"kind":"file","path":"tracked.txt","oldContent":"before\n","newContent":"after\n"})
+            .as_object()
+            .cloned()
+            .expect("captured fixture must be a JSON object"),
     ]);
     let mut commit = NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), head])
         .expect("commit source");

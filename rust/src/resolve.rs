@@ -622,7 +622,11 @@ fn resolve_locked(
             .conflicts
             .iter()
             .position(|conflict| conflict.path == relative)
-            .expect("carried conflict was found above");
+            .ok_or_else(|| {
+                ResolveError::Failed(format!(
+                    "carried conflict at {relative} disappeared before resolution"
+                ))
+            })?;
         return resolve_carried_whole_locked(
             ResolveExecution {
                 repository,
@@ -1121,6 +1125,34 @@ mod chunk_tests {
     use super::*;
     use crate::conflicts::{self, CarriedConflict};
 
+    trait TestValue {
+        type Output;
+
+        fn test_value(self, context: &str) -> Self::Output;
+    }
+
+    impl<T, E: std::fmt::Debug> TestValue for Result<T, E> {
+        type Output = T;
+
+        fn test_value(self, context: &str) -> Self::Output {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("{context}: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> TestValue for Option<T> {
+        type Output = T;
+
+        fn test_value(self, context: &str) -> Self::Output {
+            match self {
+                Some(value) => value,
+                None => panic!("{context}"),
+            }
+        }
+    }
+
     struct TempRoot(PathBuf);
 
     impl Drop for TempRoot {
@@ -1145,7 +1177,7 @@ mod chunk_tests {
     #[test]
     fn chunk_cli_request_names_a_chunk_and_ref_identity() {
         let args = ["tracked.txt", "-c", "chunk-id", "-a", "refs/heads/main"].map(str::to_owned);
-        let request = parse_request(&args).expect("valid chunk request");
+        let request = parse_request(&args).test_value("valid chunk request");
         assert_eq!(request.file, "tracked.txt");
         match request.choice {
             Choice::Chunk { id, reference } => {
@@ -1159,7 +1191,7 @@ mod chunk_tests {
             ["tracked.txt", "-u", "-c", "chunk-id"],
         ] {
             let args = args.map(str::to_owned);
-            let request = parse_request(&args).expect("role flag and chunk are valid");
+            let request = parse_request(&args).test_value("role flag and chunk are valid");
             assert!(matches!(
                 request.choice,
                 Choice::Chunk { id, reference } if id == "chunk-id" && reference == "current"
@@ -1171,13 +1203,18 @@ mod chunk_tests {
     fn chunk_resolution_guards_invalid_requests_and_persists_partial_then_final() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-review-chunk-resolution-{unique}"));
         let _cleanup = TempRoot(root.clone());
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let conflict = CarriedConflict {
             path: "tracked.txt".to_owned(),
             current_ref: Some(conflicts::SideRef {
@@ -1213,17 +1250,19 @@ mod chunk_tests {
             decisions: None,
             extra: std::collections::BTreeMap::new(),
         };
-        conflicts::write_conflict_store(&conflict_path, vec![conflict]).unwrap();
+        conflicts::write_conflict_store(&conflict_path, vec![conflict])
+            .test_value("write conflict store fixture");
         let file = root.join("tracked.txt");
-        fs::write(&file, b"original view\n").unwrap();
-        let original_record = fs::read(&conflict_path).unwrap();
+        fs::write(&file, b"original view\n").test_value("write original worktree view");
+        let original_record = fs::read(&conflict_path).test_value("read original conflict store");
         let first = "2aa5a044316fef5200fea83f8712c2fd358fef2d";
         let second = "60b29b5dd7f80b16c4211c8ea70fddfaa575d105";
         fs::write(
             paths.carry_journal_path("main"),
-            serde_json::to_vec(&json!({"version": 1, "files": []})).unwrap(),
+            serde_json::to_vec(&json!({"version": 1, "files": []}))
+                .test_value("serialize incomplete carry journal fixture"),
         )
-        .unwrap();
+        .test_value("write incomplete carry journal fixture");
         let blocked = resolve_carried_chunk_locked(
             &paths,
             "main",
@@ -1234,9 +1273,16 @@ mod chunk_tests {
         )
         .expect_err("incomplete carry must block resolution");
         assert!(blocked.to_string().contains("carry journal"));
-        assert_eq!(fs::read(&conflict_path).unwrap(), original_record);
-        assert_eq!(fs::read(&file).unwrap(), b"original view\n");
-        fs::remove_file(paths.carry_journal_path("main")).unwrap();
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged conflict store"),
+            original_record
+        );
+        assert_eq!(
+            fs::read(&file).test_value("read unchanged worktree view"),
+            b"original view\n"
+        );
+        fs::remove_file(paths.carry_journal_path("main"))
+            .test_value("remove incomplete carry journal fixture");
         assert!(resolve_carried_chunk_locked(
             &paths,
             "main",
@@ -1255,11 +1301,17 @@ mod chunk_tests {
             "not-a-ref"
         )
         .is_err());
-        assert_eq!(fs::read(&conflict_path).unwrap(), original_record);
-        assert_eq!(fs::read(&file).unwrap(), b"original view\n");
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged conflict store"),
+            original_record
+        );
+        assert_eq!(
+            fs::read(&file).test_value("read unchanged worktree view"),
+            b"original view\n"
+        );
 
-        fs::remove_file(&file).unwrap();
-        fs::create_dir(&file).unwrap();
+        fs::remove_file(&file).test_value("remove worktree view fixture");
+        fs::create_dir(&file).test_value("create blocking directory fixture");
         let failure = resolve_carried_chunk_locked(
             &paths,
             "main",
@@ -1270,10 +1322,18 @@ mod chunk_tests {
         )
         .expect_err("directory must block marker materialization");
         assert!(failure.to_string().contains("merge path is a directory"));
-        let (unflushed, _) = conflicts::read_conflict_store(&conflict_path).unwrap();
+        let (unflushed, _) = conflicts::read_conflict_store(&conflict_path)
+            .test_value("read unflushed conflict store");
         assert_eq!(unflushed.conflicts[0].view_flushed, Some(false));
-        assert_eq!(unflushed.conflicts[0].decisions.as_ref().unwrap().len(), 1);
-        fs::remove_dir(&file).unwrap();
+        assert_eq!(
+            unflushed.conflicts[0]
+                .decisions
+                .as_ref()
+                .test_value("partial chunk decision exists")
+                .len(),
+            1
+        );
+        fs::remove_dir(&file).test_value("remove blocking directory fixture");
 
         let partial_result = resolve_carried_chunk_locked(
             &paths,
@@ -1283,7 +1343,7 @@ mod chunk_tests {
             first,
             "refs/heads/main",
         )
-        .unwrap();
+        .test_value("resolve first conflict chunk");
         assert_eq!(
             partial_result,
             json!([{
@@ -1294,16 +1354,29 @@ mod chunk_tests {
             }])
         );
         assert_eq!(
-            fs::read(&file).unwrap(),
+            fs::read(&file).test_value("read partially resolved worktree"),
             b"top\nAAA\nmid\n<<<<<<< refs/heads/main\nXXX\n=======\nYYY\n>>>>>>> refs/heads/topic\nbot\n"
         );
-        let (partial, _) = conflicts::read_conflict_store(&conflict_path).unwrap();
+        let (partial, _) = conflicts::read_conflict_store(&conflict_path)
+            .test_value("read partially resolved conflict store");
         assert_eq!(partial.conflicts[0].view_flushed, Some(true));
         assert_eq!(
             partial.conflicts[0].materialized.as_deref(),
-            Some(conflicts::encode_base64(&fs::read(&file).unwrap()).as_str())
+            Some(
+                conflicts::encode_base64(
+                    &fs::read(&file).test_value("read materialized conflict view"),
+                )
+                .as_str()
+            )
         );
-        assert_eq!(partial.conflicts[0].decisions.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            partial.conflicts[0]
+                .decisions
+                .as_ref()
+                .test_value("partial chunk decision exists")
+                .len(),
+            1
+        );
 
         let final_result = resolve_carried_chunk_locked(
             &paths,
@@ -1313,7 +1386,7 @@ mod chunk_tests {
             second,
             "refs/heads/topic",
         )
-        .unwrap();
+        .test_value("resolve final conflict chunk");
         assert_eq!(
             final_result,
             json!([{
@@ -1323,13 +1396,17 @@ mod chunk_tests {
                 "accepted": "refs/heads/topic"
             }])
         );
-        assert_eq!(fs::read(&file).unwrap(), b"top\nAAA\nmid\nYYY\nbot\n");
+        assert_eq!(
+            fs::read(&file).test_value("read fully resolved worktree"),
+            b"top\nAAA\nmid\nYYY\nbot\n"
+        );
         assert!(conflicts::read_conflict_store(&conflict_path)
-            .unwrap()
+            .test_value("read resolved conflict store")
             .0
             .conflicts
             .is_empty());
-        let cache = resolution_cache::read_workspace_resolution_cache(&paths).unwrap();
+        let cache = resolution_cache::read_workspace_resolution_cache(&paths)
+            .test_value("read workspace resolution cache");
         assert!(cache.entries.contains_key("file:test-triple"));
         assert!(cache.entries.contains_key(&format!("chunk:{first}")));
         assert!(cache.entries.contains_key(&format!("chunk:{second}")));
@@ -1339,16 +1416,21 @@ mod chunk_tests {
     fn whole_file_carried_resolution_heals_before_accepting_worktree() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-review-whole-resolution-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let markers = b"<<<<<<< main\nours\n=======\ntheirs\n>>>>>>> topic\n";
         let record = CarriedConflict {
             path: "tracked.txt".to_owned(),
@@ -1385,13 +1467,15 @@ mod chunk_tests {
             decisions: None,
             extra: std::collections::BTreeMap::new(),
         };
-        conflicts::write_conflict_store(&conflict_path, vec![record]).unwrap();
-        fs::write(root.join("tracked.txt"), b"base\n").unwrap();
+        conflicts::write_conflict_store(&conflict_path, vec![record])
+            .test_value("write conflict store fixture");
+        fs::write(root.join("tracked.txt"), b"base\n").test_value("write base worktree fixture");
         let worktree_request = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Worktree,
         };
-        let (store, existed) = conflicts::read_conflict_store(&conflict_path).unwrap();
+        let (store, existed) = conflicts::read_conflict_store(&conflict_path)
+            .test_value("read conflict store fixture");
         let failed = resolve_locked(
             ResolveExecution {
                 repository: &repository,
@@ -1405,10 +1489,15 @@ mod chunk_tests {
             store,
             existed,
         )
-        .expect_err("healed markers must prevent accepting stale base bytes");
+        .err()
+        .test_value("healed markers must prevent accepting stale base bytes");
         assert!(failed.to_string().contains("conflict markers remain"));
-        assert_eq!(fs::read(root.join("tracked.txt")).unwrap(), markers);
-        let (healed, _) = conflicts::read_conflict_store(&conflict_path).unwrap();
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("read healed worktree"),
+            markers
+        );
+        let (healed, _) =
+            conflicts::read_conflict_store(&conflict_path).test_value("read healed conflict store");
         assert_eq!(healed.conflicts[0].view_flushed, Some(true));
 
         let ref_request = ResolveRequest {
@@ -1428,7 +1517,7 @@ mod chunk_tests {
             healed,
             true,
         )
-        .expect("whole-file ref resolution without index stages");
+        .test_value("whole-file ref resolution without index stages");
         assert_eq!(
             result,
             json!([{
@@ -1436,9 +1525,12 @@ mod chunk_tests {
                 "path": "tracked.txt"
             }])
         );
-        assert_eq!(fs::read(root.join("tracked.txt")).unwrap(), b"theirs\n");
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("read resolved worktree"),
+            b"theirs\n"
+        );
         assert!(conflicts::read_conflict_store(&conflict_path)
-            .unwrap()
+            .test_value("read resolved conflict store")
             .0
             .conflicts
             .is_empty());
@@ -1481,16 +1573,21 @@ mod chunk_tests {
     fn legacy_whole_file_resolution_handles_two_records_without_rewriting_survivor() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-legacy-two-records-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let first = legacy_record("first.txt");
         let second = legacy_record("second.txt");
         let input = json!({
@@ -1498,15 +1595,19 @@ mod chunk_tests {
             "futureStoreField": {"retained": true},
             "conflicts": [first, second]
         });
-        fs::write(&conflict_path, serde_json::to_vec(&input).unwrap()).unwrap();
+        fs::write(
+            &conflict_path,
+            serde_json::to_vec(&input).test_value("serialize conflict store fixture"),
+        )
+        .test_value("write conflict store fixture");
         let first_file = root.join("first.txt");
         let second_file = root.join("second.txt");
-        fs::write(&first_file, b"first before\n").unwrap();
-        fs::write(&second_file, b"second before\n").unwrap();
+        fs::write(&first_file, b"first before\n").test_value("write first worktree fixture");
+        fs::write(&second_file, b"second before\n").test_value("write second worktree fixture");
 
         let first_target = conflicts::read_legacy_conflict_target(&conflict_path, "first.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read first conflict target")
+            .test_value("first conflict target exists");
         let request = ResolveRequest {
             file: "first.txt".to_owned(),
             choice: Choice::Reference("refs/heads/topic".to_owned()),
@@ -1519,17 +1620,25 @@ mod chunk_tests {
             &conflict_path,
             first_target,
         )
-        .unwrap();
+        .test_value("resolve first legacy conflict");
 
-        let after_first: Value =
-            serde_json::from_slice(&fs::read(&conflict_path).unwrap()).unwrap();
+        let after_first: Value = serde_json::from_slice(
+            &fs::read(&conflict_path).test_value("read first updated conflict store"),
+        )
+        .test_value("parse first updated conflict store");
         assert_eq!(after_first["conflicts"], json!([second]));
-        assert_eq!(fs::read(&first_file).unwrap(), b"theirs\n");
-        assert_eq!(fs::read(&second_file).unwrap(), b"second before\n");
+        assert_eq!(
+            fs::read(&first_file).test_value("read first resolved worktree"),
+            b"theirs\n"
+        );
+        assert_eq!(
+            fs::read(&second_file).test_value("read second unchanged worktree"),
+            b"second before\n"
+        );
 
         let second_target = conflicts::read_legacy_conflict_target(&conflict_path, "second.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read second conflict target")
+            .test_value("second conflict target exists");
         let second_request = ResolveRequest {
             file: "second.txt".to_owned(),
             choice: Choice::Reference("refs/heads/topic".to_owned()),
@@ -1542,48 +1651,66 @@ mod chunk_tests {
             &conflict_path,
             second_target,
         )
-        .unwrap();
+        .test_value("resolve second legacy conflict");
 
-        let after_second: Value =
-            serde_json::from_slice(&fs::read(&conflict_path).unwrap()).unwrap();
+        let after_second: Value = serde_json::from_slice(
+            &fs::read(&conflict_path).test_value("read second updated conflict store"),
+        )
+        .test_value("parse second updated conflict store");
         assert_eq!(after_second["conflicts"], json!([]));
-        assert_eq!(fs::read(&second_file).unwrap(), b"theirs\n");
+        assert_eq!(
+            fs::read(&second_file).test_value("read second resolved worktree"),
+            b"theirs\n"
+        );
     }
 
     #[test]
     fn legacy_whole_file_delete_refuses_symlink_before_mutation() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-legacy-symlink-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let mut input_record = legacy_record("tracked.txt");
         input_record["theirs"] = Value::Null;
-        input_record.as_object_mut().unwrap().remove("theirsMode");
+        input_record
+            .as_object_mut()
+            .test_value("legacy conflict fixture is a JSON object")
+            .remove("theirsMode");
         let input = json!({
             "version": 3,
             "conflicts": [input_record]
         });
-        fs::write(&conflict_path, serde_json::to_vec(&input).unwrap()).unwrap();
+        fs::write(
+            &conflict_path,
+            serde_json::to_vec(&input).test_value("serialize conflict store fixture"),
+        )
+        .test_value("write conflict store fixture");
         let target_file = root.join("symlink-target.txt");
         let worktree_file = root.join("tracked.txt");
-        fs::write(&target_file, b"symlink target\n").unwrap();
+        fs::write(&target_file, b"symlink target\n").test_value("write symlink target fixture");
         if create_worktree_symlink(Path::new("symlink-target.txt"), &worktree_file).is_err() {
             return;
         }
-        let before_store = fs::read(&conflict_path).unwrap();
-        let before_target = fs::read_link(&worktree_file).unwrap();
-        let before_bytes = fs::read(&worktree_file).unwrap();
+        let before_store = fs::read(&conflict_path).test_value("read original conflict store");
+        let before_target =
+            fs::read_link(&worktree_file).test_value("read original symlink target");
+        let before_bytes = fs::read(&worktree_file).test_value("read original worktree bytes");
         let target = conflicts::read_legacy_conflict_target(&conflict_path, "tracked.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read legacy conflict target")
+            .test_value("legacy conflict target exists");
         let request = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Reference("refs/heads/topic".to_owned()),
@@ -1597,44 +1724,66 @@ mod chunk_tests {
             &conflict_path,
             target,
         )
-        .expect_err("legacy delete must refuse a symlink worktree snapshot");
+        .err()
+        .test_value("legacy delete must refuse a symlink worktree snapshot");
 
         assert!(error.to_string().contains("regular worktree file"));
-        assert_eq!(fs::read(&conflict_path).unwrap(), before_store);
-        assert_eq!(fs::read_link(&worktree_file).unwrap(), before_target);
-        assert_eq!(fs::read(&worktree_file).unwrap(), before_bytes);
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged conflict store"),
+            before_store
+        );
+        assert_eq!(
+            fs::read_link(&worktree_file).test_value("read unchanged symlink target"),
+            before_target
+        );
+        assert_eq!(
+            fs::read(&worktree_file).test_value("read unchanged worktree bytes"),
+            before_bytes
+        );
     }
 
     #[test]
     fn legacy_whole_file_present_side_requires_mode_when_worktree_is_missing() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-legacy-missing-mode-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let mut input_record = legacy_record("tracked.txt");
-        input_record.as_object_mut().unwrap().remove("oursMode");
+        input_record
+            .as_object_mut()
+            .test_value("legacy conflict fixture is a JSON object")
+            .remove("oursMode");
         let input = json!({
             "version": 3,
             "conflicts": [input_record]
         });
-        fs::write(&conflict_path, serde_json::to_vec(&input).unwrap()).unwrap();
+        fs::write(
+            &conflict_path,
+            serde_json::to_vec(&input).test_value("serialize conflict store fixture"),
+        )
+        .test_value("write conflict store fixture");
         let worktree_file = root.join("tracked.txt");
-        let before_store = fs::read(&conflict_path).unwrap();
+        let before_store = fs::read(&conflict_path).test_value("read original conflict store");
         let before_file = fs::symlink_metadata(&worktree_file)
             .map(|metadata| metadata.file_type())
             .err()
             .map(|error| error.kind());
         let target = conflicts::read_legacy_conflict_target(&conflict_path, "tracked.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read legacy conflict target")
+            .test_value("legacy conflict target exists");
         let request = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Current,
@@ -1648,10 +1797,14 @@ mod chunk_tests {
             &conflict_path,
             target,
         )
-        .expect_err("legacy present side without mode must refuse missing worktree creation");
+        .err()
+        .test_value("legacy present side without mode must refuse missing worktree creation");
 
         assert!(error.to_string().contains("stored mode"));
-        assert_eq!(fs::read(&conflict_path).unwrap(), before_store);
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged conflict store"),
+            before_store
+        );
         assert_eq!(
             fs::symlink_metadata(&worktree_file)
                 .map(|metadata| metadata.file_type())
@@ -1665,16 +1818,21 @@ mod chunk_tests {
     fn legacy_whole_file_resolution_accepts_exact_stored_ref_and_preserves_survivor() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-legacy-whole-terminal-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let survivor = json!({
             "path": "survivor.txt",
             "cls": ["default"],
@@ -1689,13 +1847,17 @@ mod chunk_tests {
             "futureStoreField": {"retained": true},
             "conflicts": [legacy_record("tracked.txt"), survivor]
         });
-        fs::write(&conflict_path, serde_json::to_vec(&input).unwrap()).unwrap();
+        fs::write(
+            &conflict_path,
+            serde_json::to_vec(&input).test_value("serialize conflict store fixture"),
+        )
+        .test_value("write conflict store fixture");
         let file = root.join("tracked.txt");
-        fs::write(&file, b"before\n").unwrap();
-        let before_bytes = fs::read(&file).unwrap();
+        fs::write(&file, b"before\n").test_value("write original worktree fixture");
+        let before_bytes = fs::read(&file).test_value("read original worktree fixture");
         let target = conflicts::read_legacy_conflict_target(&conflict_path, "tracked.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read legacy conflict target")
+            .test_value("legacy conflict target exists");
         let request = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Reference("refs/heads/topic".to_owned()),
@@ -1709,7 +1871,7 @@ mod chunk_tests {
             &conflict_path,
             target,
         )
-        .unwrap();
+        .test_value("resolve legacy conflict by stored ref");
 
         assert_eq!(
             result,
@@ -1720,8 +1882,14 @@ mod chunk_tests {
             }])
         );
         assert_eq!(before_bytes, b"before\n");
-        assert_eq!(fs::read(&file).unwrap(), b"theirs\n");
-        let after: Value = serde_json::from_slice(&fs::read(&conflict_path).unwrap()).unwrap();
+        assert_eq!(
+            fs::read(&file).test_value("read resolved worktree"),
+            b"theirs\n"
+        );
+        let after: Value = serde_json::from_slice(
+            &fs::read(&conflict_path).test_value("read updated conflict store"),
+        )
+        .test_value("parse updated conflict store");
         assert_eq!(after["version"], input["version"]);
         assert_eq!(after["futureStoreField"], input["futureStoreField"]);
         assert_eq!(after["conflicts"], json!([survivor]));
@@ -1731,29 +1899,38 @@ mod chunk_tests {
     fn legacy_whole_file_invalid_choice_mode_and_unflushed_worktree_fail_before_mutation() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-legacy-preflight-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let conflict_path = paths.conflicts_path("main");
-        fs::create_dir_all(conflict_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let file = root.join("tracked.txt");
-        fs::write(&file, b"edited\n").unwrap();
+        fs::write(&file, b"edited\n").test_value("write worktree fixture");
 
         let input = json!({
             "version": 3,
             "conflicts": [legacy_record("tracked.txt")]
         });
-        fs::write(&conflict_path, serde_json::to_vec(&input).unwrap()).unwrap();
-        let before_store = fs::read(&conflict_path).unwrap();
-        let before_file = fs::read(&file).unwrap();
+        fs::write(
+            &conflict_path,
+            serde_json::to_vec(&input).test_value("serialize conflict store fixture"),
+        )
+        .test_value("write conflict store fixture");
+        let before_store = fs::read(&conflict_path).test_value("read original conflict store");
+        let before_file = fs::read(&file).test_value("read original worktree");
         let target = conflicts::read_legacy_conflict_target(&conflict_path, "tracked.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read legacy conflict target")
+            .test_value("legacy conflict target exists");
         let invalid_reference = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Reference("refs/heads/missing".to_owned()),
@@ -1766,10 +1943,17 @@ mod chunk_tests {
             &conflict_path,
             target,
         )
-        .expect_err("unknown legacy reference must fail before mutation");
+        .err()
+        .test_value("unknown legacy reference must fail before mutation");
         assert!(error.to_string().contains("is not a side"));
-        assert_eq!(fs::read(&conflict_path).unwrap(), before_store);
-        assert_eq!(fs::read(&file).unwrap(), before_file);
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged conflict store"),
+            before_store
+        );
+        assert_eq!(
+            fs::read(&file).test_value("read unchanged worktree"),
+            before_file
+        );
 
         let mut unsupported = legacy_record("tracked.txt");
         unsupported["oursMode"] = json!(33196);
@@ -1779,15 +1963,23 @@ mod chunk_tests {
                 "version": 3,
                 "conflicts": [unsupported]
             }))
-            .unwrap(),
+            .test_value("serialize unsupported-mode fixture"),
         )
-        .unwrap();
-        let before_unsupported = fs::read(&conflict_path).unwrap();
+        .test_value("write unsupported-mode fixture");
+        let before_unsupported =
+            fs::read(&conflict_path).test_value("read unsupported-mode fixture");
         let mode_error = conflicts::read_legacy_conflict_target(&conflict_path, "tracked.txt")
-            .expect_err("unsupported legacy mode must fail before mutation");
+            .err()
+            .test_value("unsupported legacy mode must fail before mutation");
         assert!(mode_error.to_string().contains("unsupported Git file mode"));
-        assert_eq!(fs::read(&conflict_path).unwrap(), before_unsupported);
-        assert_eq!(fs::read(&file).unwrap(), before_file);
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged unsupported-mode fixture"),
+            before_unsupported
+        );
+        assert_eq!(
+            fs::read(&file).test_value("read unchanged worktree"),
+            before_file
+        );
 
         let mut unflushed = legacy_record("tracked.txt");
         unflushed["viewFlushed"] = json!(false);
@@ -1797,13 +1989,14 @@ mod chunk_tests {
                 "version": 3,
                 "conflicts": [unflushed]
             }))
-            .unwrap(),
+            .test_value("serialize unflushed-view fixture"),
         )
-        .unwrap();
-        let before_unflushed_store = fs::read(&conflict_path).unwrap();
+        .test_value("write unflushed-view fixture");
+        let before_unflushed_store =
+            fs::read(&conflict_path).test_value("read unflushed-view fixture");
         let target = conflicts::read_legacy_conflict_target(&conflict_path, "tracked.txt")
-            .unwrap()
-            .unwrap();
+            .test_value("read legacy conflict target")
+            .test_value("legacy conflict target exists");
         let worktree = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Worktree,
@@ -1816,39 +2009,55 @@ mod chunk_tests {
             &conflict_path,
             target,
         )
-        .expect_err("unflushed legacy worktree must fail before mutation");
+        .err()
+        .test_value("unflushed legacy worktree must fail before mutation");
         assert!(unflushed_error.to_string().contains("unflushed view"));
-        assert_eq!(fs::read(&conflict_path).unwrap(), before_unflushed_store);
-        assert_eq!(fs::read(&file).unwrap(), before_file);
+        assert_eq!(
+            fs::read(&conflict_path).test_value("read unchanged conflict store"),
+            before_unflushed_store
+        );
+        assert_eq!(
+            fs::read(&file).test_value("read unchanged worktree"),
+            before_file
+        );
     }
 
     #[test]
     fn legacy_whole_file_store_write_failure_restores_worktree_snapshot() {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .test_value("system clock is after the Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!("soda-legacy-rollback-{unique}"));
         let _cleanup = TempRoot(root.clone());
-        fs::create_dir_all(&root).unwrap();
-        git2::Repository::init(&root).unwrap();
-        let repository = GitRepository::discover(&root).unwrap();
+        fs::create_dir_all(&root).test_value("create repository fixture directory");
+        git2::Repository::init(&root).test_value("initialize repository fixture");
+        let repository = GitRepository::discover(&root).test_value("discover repository fixture");
         let paths = WorkspacePaths::from_repo_root(&root);
         let source_path = paths.conflicts_path("main");
-        fs::create_dir_all(source_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(
+            source_path
+                .parent()
+                .test_value("conflict store has a parent directory"),
+        )
+        .test_value("create conflict store directory");
         let input = json!({
             "version": 3,
             "conflicts": [legacy_record("tracked.txt")]
         });
-        fs::write(&source_path, serde_json::to_vec(&input).unwrap()).unwrap();
+        fs::write(
+            &source_path,
+            serde_json::to_vec(&input).test_value("serialize conflict store fixture"),
+        )
+        .test_value("write conflict store fixture");
         let target = conflicts::read_legacy_conflict_target(&source_path, "tracked.txt")
-            .unwrap()
-            .unwrap();
-        fs::remove_file(&source_path).unwrap();
-        fs::create_dir(&source_path).unwrap();
+            .test_value("read legacy conflict target")
+            .test_value("legacy conflict target exists");
+        fs::remove_file(&source_path).test_value("remove conflict store fixture");
+        fs::create_dir(&source_path).test_value("create blocking conflict-store directory");
         let file = root.join("tracked.txt");
-        fs::write(&file, b"before rollback\n").unwrap();
-        let before_file = fs::read(&file).unwrap();
+        fs::write(&file, b"before rollback\n").test_value("write worktree fixture");
+        let before_file = fs::read(&file).test_value("read original worktree");
         let request = ResolveRequest {
             file: "tracked.txt".to_owned(),
             choice: Choice::Reference("refs/heads/topic".to_owned()),
@@ -1862,10 +2071,14 @@ mod chunk_tests {
             &source_path,
             target,
         )
-        .expect_err("store write failure must fail");
+        .err()
+        .test_value("store write failure must fail");
 
         assert!(error.to_string().contains("could not replace sidecar"));
-        assert_eq!(fs::read(&file).unwrap(), before_file);
+        assert_eq!(
+            fs::read(&file).test_value("read worktree after rollback"),
+            before_file
+        );
         assert!(source_path.is_dir());
     }
 }

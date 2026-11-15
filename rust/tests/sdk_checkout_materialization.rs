@@ -2347,7 +2347,7 @@ fn sdk_auto_binary_and_existing_cr_are_native_controls() {
 
 #[test]
 fn sdk_encoding_warning_continues_real_smudge() {
-    if std::env::var_os("SODA_MATERIALIZATION_WARNING_CHILD").is_some() {
+    if std::env::args().any(|arg| arg == "sdk-materialization-warning-child") {
         warning_smudge_child();
         return;
     }
@@ -2357,7 +2357,7 @@ fn sdk_encoding_warning_continues_real_smudge() {
             "sdk_encoding_warning_continues_real_smudge",
             "--nocapture",
         ])
-        .env("SODA_MATERIALIZATION_WARNING_CHILD", "1")
+        .arg("sdk-materialization-warning-child")
         .output()
         .unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();

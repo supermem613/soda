@@ -18,11 +18,10 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetMenu,
     GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, GetWindowLongW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK,
-    CBN_SELCHANGE, CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL,
-    ES_READONLY, GWL_STYLE, HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND,
-    WM_COPYDATA, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL,
-    WM_SETTEXT,
+    GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK, CBN_SELCHANGE,
+    CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, ES_READONLY, GWL_STYLE,
+    HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_GETTEXT,
+    WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL, WM_SETTEXT,
 };
 
 #[repr(C)]
@@ -35,8 +34,6 @@ struct NativeCopyData {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn IsWindowEnabled(hwnd: HWND) -> windows::core::BOOL;
-    fn SetCursorPos(x: i32, y: i32) -> windows::core::BOOL;
-    fn mouse_event(dw_flags: u32, dx: u32, dy: u32, dw_data: u32, dw_extra_info: usize);
 }
 
 struct Found {
@@ -242,16 +239,14 @@ pub fn real_click_pane_text_for_pid(pid: u32) -> Result<()> {
     let found = locate(pid)?;
     let mut pane = RECT::default();
     unsafe {
-        GetWindowRect(found.pane, &mut pane)?;
+        GetClientRect(found.pane, &mut pane)?;
         for y_part in [1, 2, 3] {
             for x_part in [1, 2, 3] {
-                let x = pane.left + ((pane.right - pane.left) * x_part) / 4;
-                let y = pane.top + ((pane.bottom - pane.top) * y_part) / 4;
-                if !SetCursorPos(x, y).as_bool() {
-                    return Err(windows::core::Error::from_thread());
-                }
-                mouse_event(0x0002, 0, 0, 0, 0);
-                mouse_event(0x0004, 0, 0, 0, 0);
+                let x = ((pane.right - pane.left) * x_part) / 4;
+                let y = ((pane.bottom - pane.top) * y_part) / 4;
+                let point = LPARAM((x as u16 as u32 | ((y as u16 as u32) << 16)) as isize);
+                SendMessageW(found.pane, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(point));
+                SendMessageW(found.pane, WM_LBUTTONUP, Some(WPARAM(0)), Some(point));
                 SendMessageW(found.frame, WM_NULL, None, None);
                 SendMessageW(found.pane, WM_NULL, None, None);
             }

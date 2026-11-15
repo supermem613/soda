@@ -27,6 +27,35 @@ struct JournalEntry {
     bytes: u64,
 }
 
+#[derive(serde::Deserialize)]
+struct ReportManifest {
+    kind: String,
+    version: serde_json::Number,
+    command: String,
+    #[serde(flatten)]
+    additional: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportLastError {
+    event_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    argv: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_at: Option<String>,
+    status: String,
+    exit_code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_message: Option<String>,
+    ended_at: String,
+    duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Value>,
+}
+
 pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ReportError> {
     let operation = args.first().map(String::as_str).unwrap_or("summary");
 
@@ -92,7 +121,7 @@ fn create_report(repo_root: &Path) -> Result<Value, ReportError> {
         &exported_at,
         &journal_entries,
         last_error.clone(),
-    );
+    )?;
     let output_path = std::env::temp_dir().join(format!(
         "soda-report-{}-{}.zip",
         safe_report_name_part(&archive_name),
@@ -116,7 +145,7 @@ fn create_report(repo_root: &Path) -> Result<Value, ReportError> {
     data.insert("records".to_owned(), json!(journal_entries.len()));
     data.insert("manifest".to_owned(), manifest);
     if let Some(last_error) = last_error {
-        data.insert("lastError".to_owned(), last_error);
+        data.insert("lastError".to_owned(), report_last_error_value(last_error)?);
     }
     Ok(Value::Object(data))
 }
@@ -158,17 +187,17 @@ fn inspect_report(repo_root: &Path, zip: &str) -> Result<Value, ReportError> {
 
     let manifest_bytes = manifest_bytes
         .ok_or_else(|| ReportError::Failed("report inspect requires manifest.json".to_owned()))?;
-    let manifest: Value = serde_json::from_slice(&manifest_bytes)
+    let ReportManifest {
+        kind,
+        version,
+        command,
+        mut additional,
+    } = serde_json::from_slice(&manifest_bytes)
         .map_err(|_| ReportError::Failed("report inspect manifest.json is invalid".to_owned()))?;
-    if !manifest.as_object().is_some_and(|object| {
-        object.get("kind").is_some_and(Value::is_string)
-            && object.get("version").is_some_and(Value::is_number)
-            && object.get("command").is_some_and(Value::is_string)
-    }) {
-        return Err(ReportError::Failed(
-            "report inspect manifest.json is invalid".to_owned(),
-        ));
-    }
+    additional.insert("kind".to_owned(), Value::String(kind));
+    additional.insert("version".to_owned(), Value::Number(version));
+    additional.insert("command".to_owned(), Value::String(command));
+    let manifest = Value::Object(additional);
 
     let journal_entries = manifest
         .get("entries")
@@ -265,7 +294,7 @@ fn collect_journal_entries(root: &Path) -> Result<Vec<JournalEntry>, ReportError
     Ok(candidates)
 }
 
-fn derive_last_error(journal_dir: &Path) -> Option<Value> {
+fn derive_last_error(journal_dir: &Path) -> Option<ReportLastError> {
     let records = read_records(journal_dir, REPORT_JOURNAL_RECORD_LIMIT).records;
     let error_end = records.iter().find(|record| {
         matches!(
@@ -299,35 +328,38 @@ fn derive_last_error(journal_dir: &Path) -> Option<Value> {
         )
     });
 
-    let mut last_error = Map::new();
-    last_error.insert("eventId".to_owned(), Value::String(event_id.clone()));
-    if let Some(JournalRecord::Begin {
+    let (command, argv, recorded_at) = if let Some(JournalRecord::Begin {
         command,
         argv,
         ts: begin_ts,
         ..
     }) = begin
     {
-        last_error.insert("command".to_owned(), Value::String(command.clone()));
-        last_error.insert("argv".to_owned(), json!(argv));
-        last_error.insert("recordedAt".to_owned(), Value::String(begin_ts.clone()));
-    }
-    last_error.insert("status".to_owned(), Value::String("error".to_owned()));
-    last_error.insert("exitCode".to_owned(), json!(exit_code.unwrap_or(1)));
-    if let Some(error_message) = error_message {
-        last_error.insert(
-            "errorMessage".to_owned(),
-            Value::String(normalize_error_message(error_message)),
-        );
-    }
-    last_error.insert("endedAt".to_owned(), Value::String(ts.clone()));
-    last_error.insert("durationMs".to_owned(), json!(duration_ms));
-    if let Some(error) = error {
-        if let Ok(error) = serde_json::to_value(error) {
-            last_error.insert("error".to_owned(), error);
-        }
-    }
-    Some(Value::Object(last_error))
+        (
+            Some(command.clone()),
+            Some(argv.clone()),
+            Some(begin_ts.clone()),
+        )
+    } else {
+        (None, None, None)
+    };
+
+    Some(ReportLastError {
+        event_id: event_id.clone(),
+        command,
+        argv,
+        recorded_at,
+        status: "error".to_owned(),
+        exit_code: exit_code.unwrap_or(1),
+        error_message: error_message
+            .as_ref()
+            .map(|message| normalize_error_message(message)),
+        ended_at: ts.clone(),
+        duration_ms: *duration_ms,
+        error: error
+            .as_ref()
+            .and_then(|error| serde_json::to_value(error).ok()),
+    })
 }
 
 fn report_manifest(
@@ -336,8 +368,8 @@ fn report_manifest(
     workspace_dir: &str,
     exported_at: &str,
     journal_entries: &[JournalEntry],
-    last_error: Option<Value>,
-) -> Value {
+    last_error: Option<ReportLastError>,
+) -> Result<Value, ReportError> {
     let entries = journal_entries
         .iter()
         .map(|entry| json!({ "name": entry.name, "bytes": entry.bytes }))
@@ -364,9 +396,15 @@ fn report_manifest(
     manifest.insert("journalEventId".to_owned(), Value::Null);
     manifest.insert("entries".to_owned(), Value::Array(entries));
     if let Some(last_error) = last_error {
-        manifest.insert("lastError".to_owned(), last_error);
+        manifest.insert("lastError".to_owned(), report_last_error_value(last_error)?);
     }
-    Value::Object(manifest)
+    Ok(Value::Object(manifest))
+}
+
+fn report_last_error_value(last_error: ReportLastError) -> Result<Value, ReportError> {
+    serde_json::to_value(last_error).map_err(|error| {
+        ReportError::Failed(format!("report last error cannot be serialized: {error}"))
+    })
 }
 
 fn write_report_archive(
@@ -519,16 +557,17 @@ mod tests {
     use super::*;
     use crate::test_support::Required;
 
-    fn temp_repo(name: &str) -> PathBuf {
+    fn temp_repo(name: &str) -> io::Result<PathBuf> {
         let path = std::env::temp_dir().join(format!("soda-rs-report-{name}-{}", Uuid::new_v4()));
-        fs::create_dir_all(&path).expect("temporary report repository can be created");
-        path
+        fs::create_dir_all(&path)?;
+        Ok(path)
     }
 
     #[test]
-    fn report_create_no_journal() {
-        let repo_root = temp_repo("create");
-        let result = run(&[String::from("create")], &repo_root).expect("report is created");
+    fn report_create_no_journal() -> Result<(), Box<dyn std::error::Error>> {
+        let repo_root = temp_repo("create")?;
+        let result = run(&[String::from("create")], &repo_root)
+            .map_err(|error| io::Error::other(format!("report is created: {error:?}")))?;
 
         assert_eq!(result["ok"], true);
         assert_eq!(result["op"], "create");
@@ -537,19 +576,28 @@ mod tests {
         assert_eq!(result["manifest"]["kind"], "soda-report");
         assert_eq!(result["manifest"]["journalEventId"], Value::Null);
 
-        let output_path = PathBuf::from(result["path"].as_str().expect("report path"));
+        let output_path = PathBuf::from(
+            result["path"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("report path is missing"))?,
+        );
         assert!(output_path.is_file());
-        fs::remove_file(output_path).expect("report archive can be removed");
-        fs::remove_dir_all(repo_root).expect("temporary report repository can be removed");
+        fs::remove_file(output_path)?;
+        fs::remove_dir_all(repo_root)?;
+        Ok(())
     }
 
     #[test]
-    fn report_inspect_created_zip() {
-        let repo_root = temp_repo("inspect");
-        let created = run(&[String::from("create")], &repo_root).expect("report is created");
-        let archive_path = created["path"].as_str().expect("report path").to_owned();
+    fn report_inspect_created_zip() -> Result<(), Box<dyn std::error::Error>> {
+        let repo_root = temp_repo("inspect")?;
+        let created = run(&[String::from("create")], &repo_root)
+            .map_err(|error| io::Error::other(format!("report is created: {error:?}")))?;
+        let archive_path = created["path"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("report path is missing"))?
+            .to_owned();
         let inspected = run(&[String::from("inspect"), archive_path.clone()], &repo_root)
-            .expect("report is inspected");
+            .map_err(|error| io::Error::other(format!("report is inspected: {error:?}")))?;
 
         assert_eq!(inspected["ok"], true);
         assert_eq!(inspected["op"], "inspect");
@@ -558,13 +606,14 @@ mod tests {
         assert_eq!(inspected["journalEntryCount"], 0);
         assert_eq!(inspected["entries"][0], "manifest.json");
 
-        fs::remove_file(archive_path).expect("report archive can be removed");
-        fs::remove_dir_all(repo_root).expect("temporary report repository can be removed");
+        fs::remove_file(archive_path)?;
+        fs::remove_dir_all(repo_root)?;
+        Ok(())
     }
 
     #[test]
-    fn report_create_rejects_explicit_zip() {
-        let repo_root = temp_repo("create-invalid");
+    fn report_create_rejects_explicit_zip() -> Result<(), Box<dyn std::error::Error>> {
+        let repo_root = temp_repo("create-invalid")?;
         let result = run(
             &[String::from("create"), String::from("report.zip")],
             &repo_root,
@@ -575,12 +624,13 @@ mod tests {
             Err(ReportError::Invalid(message))
                 if message == "report create writes to a generated temp zip path"
         ));
-        fs::remove_dir_all(repo_root).expect("temporary report repository can be removed");
+        fs::remove_dir_all(repo_root)?;
+        Ok(())
     }
 
     #[test]
-    fn report_inspect_rejects_missing_zip() {
-        let repo_root = temp_repo("inspect-invalid");
+    fn report_inspect_rejects_missing_zip() -> Result<(), Box<dyn std::error::Error>> {
+        let repo_root = temp_repo("inspect-invalid")?;
         let result = run(&[String::from("inspect")], &repo_root);
 
         assert!(matches!(
@@ -588,14 +638,15 @@ mod tests {
             Err(ReportError::Invalid(message))
                 if message == "report inspect requires a zip archive path"
         ));
-        fs::remove_dir_all(repo_root).expect("temporary report repository can be removed");
+        fs::remove_dir_all(repo_root)?;
+        Ok(())
     }
 
     #[test]
     fn report_create_propagates_corrupt_git_config() -> Result<(), Box<dyn std::error::Error>> {
         use git2::Repository;
 
-        let repo_root = temp_repo("corrupt-git-config");
+        let repo_root = temp_repo("corrupt-git-config")?;
         let mut cleanup = FixtureCleanup {
             root: repo_root.clone(),
             archive: None,
@@ -641,7 +692,7 @@ mod tests {
         use git2::{Repository, Signature, WorktreeAddOptions};
         use std::io;
 
-        let fixture_root = temp_repo("linked-workspace-report");
+        let fixture_root = temp_repo("linked-workspace-report")?;
         let mut cleanup = FixtureCleanup {
             root: fixture_root.clone(),
             archive: None,

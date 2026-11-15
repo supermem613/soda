@@ -1,5 +1,6 @@
 use super::super::{run_config_command, CliOutput, INVALID_INPUT_EXIT_CODE};
 use super::TestRepository;
+use crate::test_support::Required;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Instant;
@@ -17,14 +18,14 @@ fn parse_config_error(output: CliOutput) -> Value {
     );
 
     let mut value: Value =
-        serde_json::from_str(&output.stdout).expect("config command output must be JSON");
+        serde_json::from_str(&output.stdout).required("config command output must be JSON");
     assert!(
         value["timingMs"].is_number(),
         "timingMs must be numeric: {value}"
     );
     value
         .as_object_mut()
-        .expect("config command output must be an object")
+        .required("config command output must be an object")
         .remove("timingMs");
     value
 }

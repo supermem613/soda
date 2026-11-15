@@ -307,15 +307,11 @@ fn corpus_dir(name: &str) -> PathBuf {
 }
 
 fn current_user() -> String {
-    std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_default()
+    whoami::username().unwrap_or_else(|_| "unknown-user".to_owned())
 }
 
 fn current_host() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_default()
+    whoami::hostname().unwrap_or_else(|_| "unknown-host".to_owned())
 }
 
 fn replace_all(haystack: &str, needle: &str, replacement: &str) -> String {

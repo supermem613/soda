@@ -140,8 +140,11 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
     {
         Ok(repository) => repository,
         Err(error) => {
-            cleanup_created_destination(&destination, destination_was_present);
-            return Err(failed(format!("could not clone repository: {error}")));
+            return Err(cleanup_after_failure(
+                &destination,
+                destination_was_present,
+                failed(format!("could not clone repository: {error}")),
+            ));
         }
     };
     let repository_root = repository
@@ -153,8 +156,11 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
     let metadata = match initialize(&repository_root) {
         Ok(metadata) => metadata,
         Err(error) => {
-            cleanup_created_destination(&destination, destination_was_present);
-            return Err(error);
+            return Err(cleanup_after_failure(
+                &destination,
+                destination_was_present,
+                error,
+            ));
         }
     };
     if let Some(branch) = branch {
@@ -162,8 +168,11 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
             &["bind".to_owned(), format!("origin/{branch}")],
             &repository_root,
         ) {
-            cleanup_created_destination(&destination, destination_was_present);
-            return Err(failed(format!("could not bind cloned branch: {error}")));
+            return Err(cleanup_after_failure(
+                &destination,
+                destination_was_present,
+                failed(format!("could not bind cloned branch: {error}")),
+            ));
         }
     }
 
@@ -403,10 +412,25 @@ fn validate_clone_destination(destination: &Path) -> Result<(), LifecycleError> 
     Ok(())
 }
 
-fn cleanup_created_destination(destination: &Path, was_present: bool) {
-    if !was_present && destination.is_dir() {
-        let _ = fs::remove_dir_all(destination);
+fn cleanup_after_failure(
+    destination: &Path,
+    was_present: bool,
+    primary_error: LifecycleError,
+) -> LifecycleError {
+    match cleanup_created_destination(destination, was_present) {
+        Ok(()) => primary_error,
+        Err(cleanup_error) => failed(format!(
+            "{primary_error}; additionally could not remove clone destination {}: {cleanup_error}",
+            destination.display()
+        )),
     }
+}
+
+fn cleanup_created_destination(destination: &Path, was_present: bool) -> io::Result<()> {
+    if !was_present && destination.is_dir() {
+        fs::remove_dir_all(destination)?;
+    }
+    Ok(())
 }
 
 fn clone_name(source: &str) -> Option<String> {
@@ -490,52 +514,78 @@ pub(crate) mod tests {
         root: PathBuf,
     }
 
+    fn checked_test_result<T, E: fmt::Display>(result: Result<T, E>, context: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("{}: {}", context, error),
+        }
+    }
+
+    fn checked_test_option<T>(option: Option<T>, context: &str) -> T {
+        match option {
+            Some(value) => value,
+            None => panic!("{}", context),
+        }
+    }
+
     impl TestRepository {
         fn new(name: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("test clock is before Unix epoch")
-                .as_nanos();
+            let unique = checked_test_result(
+                SystemTime::now().duration_since(UNIX_EPOCH),
+                "test clock is before Unix epoch",
+            )
+            .as_nanos();
             let root = PathBuf::from("target")
                 .join("lifecycle-tests")
                 .join(format!("{name}-{unique}"));
-            fs::create_dir_all(&root).expect("create lifecycle test root");
-            let root = fs::canonicalize(&root).expect("canonicalize lifecycle test root");
-            let repository = Repository::init(&root).expect("initialize lifecycle test repo");
-            fs::write(root.join("README"), b"lifecycle\n").expect("write lifecycle test file");
-            let mut index = repository.index().expect("read lifecycle test index");
-            index
-                .add_path(Path::new("README"))
-                .expect("stage lifecycle test file");
-            let tree_id = index.write_tree().expect("write lifecycle test tree");
-            index.write().expect("persist lifecycle test index");
-            let tree = repository
-                .find_tree(tree_id)
-                .expect("find lifecycle test tree");
-            let signature = Signature::now("Soda Test", "soda-test@example.invalid")
-                .expect("create lifecycle test signature");
-            repository
-                .commit(
+            checked_test_result(fs::create_dir_all(&root), "create lifecycle test root");
+            let root =
+                checked_test_result(fs::canonicalize(&root), "canonicalize lifecycle test root");
+            let repository =
+                checked_test_result(Repository::init(&root), "initialize lifecycle test repo");
+            checked_test_result(
+                fs::write(root.join("README"), b"lifecycle\n"),
+                "write lifecycle test file",
+            );
+            let mut index = checked_test_result(repository.index(), "read lifecycle test index");
+            checked_test_result(
+                index.add_path(Path::new("README")),
+                "stage lifecycle test file",
+            );
+            let tree_id = checked_test_result(index.write_tree(), "write lifecycle test tree");
+            checked_test_result(index.write(), "persist lifecycle test index");
+            let tree =
+                checked_test_result(repository.find_tree(tree_id), "find lifecycle test tree");
+            let signature = checked_test_result(
+                Signature::now("Soda Test", "soda-test@example.invalid"),
+                "create lifecycle test signature",
+            );
+            checked_test_result(
+                repository.commit(
                     Some("HEAD"),
                     &signature,
                     &signature,
                     "lifecycle test",
                     &tree,
                     &[],
-                )
-                .expect("create lifecycle test commit");
+                ),
+                "create lifecycle test commit",
+            );
             Self { root }
         }
     }
 
     impl Drop for TestRepository {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.root).expect("remove lifecycle test repo");
+            checked_test_result(fs::remove_dir_all(&self.root), "remove lifecycle test repo");
         }
     }
 
     fn output_value(output: &crate::CliOutput) -> Value {
-        serde_json::from_str(&output.stdout).expect("parse lifecycle output")
+        checked_test_result(
+            serde_json::from_str(&output.stdout),
+            "parse lifecycle output",
+        )
     }
 
     #[test]
@@ -546,9 +596,10 @@ pub(crate) mod tests {
         assert!(repository.root.join(".sd").is_dir());
         let first_value = output_value(&first);
         assert_eq!(first_value["data"]["branch"], "main");
-        let repo_root = first_value["data"]["repoRoot"]
-            .as_str()
-            .expect("init repoRoot must be a string");
+        let repo_root = checked_test_option(
+            first_value["data"]["repoRoot"].as_str(),
+            "init repoRoot must be a string",
+        );
         assert!(!repo_root.is_empty());
         assert!(!repo_root.ends_with(['\\', '/']));
 
@@ -556,12 +607,15 @@ pub(crate) mod tests {
         assert_eq!(second.exit_code, SUCCESS_EXIT_CODE);
         assert_eq!(output_value(&second)["data"], first_value["data"]);
 
-        fs::write(repository.root.join("keep.txt"), b"keep\n").expect("write keep file");
+        checked_test_result(
+            fs::write(repository.root.join("keep.txt"), b"keep\n"),
+            "write keep file",
+        );
         let uninit = render_at(&repository.root, ["uninit"]);
         assert_eq!(uninit.exit_code, SUCCESS_EXIT_CODE);
         assert!(!repository.root.join(".sd").exists());
         assert_eq!(
-            fs::read(repository.root.join("keep.txt")).expect("read keep file"),
+            checked_test_result(fs::read(repository.root.join("keep.txt")), "read keep file",),
             b"keep\n"
         );
     }
@@ -570,14 +624,24 @@ pub(crate) mod tests {
         let repository = TestRepository::new("interlock-lifecycle");
         let prior_hooks_path = repository.root.join("custom-hooks");
         let user_hook_path = prior_hooks_path.join("user-hook");
-        fs::create_dir_all(&prior_hooks_path).expect("create prior hooks directory");
-        fs::write(&user_hook_path, b"user hook\n").expect("write user hook");
-        Repository::open(&repository.root)
-            .expect("open lifecycle repository")
-            .config()
-            .expect("open lifecycle config")
-            .set_str("core.hooksPath", "custom-hooks")
-            .expect("set prior hooks path");
+        checked_test_result(
+            fs::create_dir_all(&prior_hooks_path),
+            "create prior hooks directory",
+        );
+        checked_test_result(
+            fs::write(&user_hook_path, b"user hook\n"),
+            "write user hook",
+        );
+        let lifecycle_repository = checked_test_result(
+            Repository::open(&repository.root),
+            "open lifecycle repository",
+        );
+        let mut lifecycle_config =
+            checked_test_result(lifecycle_repository.config(), "open lifecycle config");
+        checked_test_result(
+            lifecycle_config.set_str("core.hooksPath", "custom-hooks"),
+            "set prior hooks path",
+        );
 
         let initialized = render_at(&repository.root, ["init"]);
         assert_eq!(
@@ -586,8 +650,10 @@ pub(crate) mod tests {
             initialized.stdout
         );
 
-        let inspection =
-            crate::interlock::inspect_git_interlock(&repository.root).expect("inspect interlock");
+        let inspection = checked_test_result(
+            crate::interlock::inspect_git_interlock(&repository.root),
+            "inspect interlock",
+        );
         assert_eq!(
             inspection.status,
             crate::interlock::GitInterlockStatus::Healthy
@@ -598,9 +664,10 @@ pub(crate) mod tests {
             .all(|hook| hook.exists && hook.matches));
 
         let workspace = WorkspacePaths::from_repo_root(&repository.root);
-        let metadata =
-            crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path())
-                .expect("read interlock metadata");
+        let metadata = checked_test_result(
+            crate::interlock_meta::read_interlock_meta(&workspace.git_interlock_meta_path()),
+            "read interlock metadata",
+        );
         assert_eq!(metadata.prior_hooks_path, "custom-hooks");
 
         let uninitialized = render_at(&repository.root, ["uninit"]);
@@ -609,12 +676,16 @@ pub(crate) mod tests {
             "{}",
             uninitialized.stdout
         );
-        let restored = Repository::open(&repository.root)
-            .expect("reopen lifecycle repository")
-            .config()
-            .expect("open restored lifecycle config")
-            .get_string("core.hooksPath")
-            .expect("read restored hooks path");
+        let restored_config = checked_test_result(
+            Repository::open(&repository.root),
+            "reopen lifecycle repository",
+        );
+        let restored_config =
+            checked_test_result(restored_config.config(), "open restored lifecycle config");
+        let restored = checked_test_result(
+            restored_config.get_string("core.hooksPath"),
+            "read restored hooks path",
+        );
         assert_eq!(restored, "custom-hooks");
         assert!(!workspace.git_interlock_hooks_dir().exists());
         assert!(user_hook_path.is_file());
@@ -633,19 +704,27 @@ pub(crate) mod tests {
 
         let external_hooks_path = repository.root.join("external-hooks");
         let external_hook = external_hooks_path.join("pre-commit");
-        fs::create_dir_all(&external_hooks_path).expect("create external hooks directory");
-        fs::write(&external_hook, b"external hook\n").expect("write external hook");
-        Repository::open(&repository.root)
-            .expect("open retained-hooks repository")
-            .config()
-            .expect("open retained-hooks config")
-            .set_str(
+        checked_test_result(
+            fs::create_dir_all(&external_hooks_path),
+            "create external hooks directory",
+        );
+        checked_test_result(
+            fs::write(&external_hook, b"external hook\n"),
+            "write external hook",
+        );
+        let retained_config = checked_test_result(
+            Repository::open(&repository.root),
+            "open retained-hooks repository",
+        );
+        let mut retained_config =
+            checked_test_result(retained_config.config(), "open retained-hooks config");
+        checked_test_result(
+            retained_config.set_str(
                 "core.hooksPath",
-                external_hooks_path
-                    .to_str()
-                    .expect("render external hooks path"),
-            )
-            .expect("take external hooks ownership");
+                checked_test_option(external_hooks_path.to_str(), "render external hooks path"),
+            ),
+            "take external hooks ownership",
+        );
 
         let uninitialized = render_at(&repository.root, ["uninit"]);
         assert_eq!(
@@ -653,15 +732,21 @@ pub(crate) mod tests {
             "{}",
             uninitialized.stdout
         );
-        let retained = Repository::open(&repository.root)
-            .expect("reopen retained-hooks repository")
-            .config()
-            .expect("open retained-hooks restored config")
-            .get_string("core.hooksPath")
-            .expect("read retained hooks path");
+        let retained_config = checked_test_result(
+            Repository::open(&repository.root),
+            "reopen retained-hooks repository",
+        );
+        let retained_config = checked_test_result(
+            retained_config.config(),
+            "open retained-hooks restored config",
+        );
+        let retained = checked_test_result(
+            retained_config.get_string("core.hooksPath"),
+            "read retained hooks path",
+        );
         assert_eq!(PathBuf::from(retained), external_hooks_path);
         assert_eq!(
-            fs::read(&external_hook).expect("read retained external hook"),
+            checked_test_result(fs::read(&external_hook), "read retained external hook",),
             b"external hook\n"
         );
         assert!(!repository.root.join(".sd").exists());
@@ -676,7 +761,7 @@ pub(crate) mod tests {
             [
                 "clone",
                 "not-a-supported-source",
-                destination.to_str().unwrap(),
+                checked_test_option(destination.to_str(), "render clone destination path"),
             ],
         );
         assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
@@ -697,13 +782,17 @@ pub(crate) mod tests {
             "example.invalid:team/repository.git",
         ] {
             assert_eq!(
-                resolve_clone_source(&repository.root, source)
-                    .expect("resolve remote clone source"),
+                checked_test_result(
+                    resolve_clone_source(&repository.root, source),
+                    "resolve remote clone source",
+                ),
                 source
             );
             assert_eq!(
-                resolve_remote_source(&repository.root, source)
-                    .expect("resolve remote connect source"),
+                checked_test_result(
+                    resolve_remote_source(&repository.root, source),
+                    "resolve remote connect source",
+                ),
                 source
             );
         }
@@ -746,25 +835,37 @@ pub(crate) mod tests {
         let source_text = source.root.to_string_lossy().into_owned();
         let cloned = render_at(
             &destination_parent.root,
-            ["clone", source_text.as_str(), destination.to_str().unwrap()],
+            [
+                "clone",
+                source_text.as_str(),
+                checked_test_option(destination.to_str(), "render clone destination path"),
+            ],
         );
         assert_eq!(cloned.exit_code, SUCCESS_EXIT_CODE, "{}", cloned.stdout);
         assert!(destination.join(".sd").is_dir());
         assert!(destination.join("README").is_file());
 
-        let connected = render_at(&destination, ["connect", source.root.to_str().unwrap()]);
+        let connected = render_at(
+            &destination,
+            [
+                "connect",
+                checked_test_option(source.root.to_str(), "render source repository path"),
+            ],
+        );
         assert_eq!(
             connected.exit_code, SUCCESS_EXIT_CODE,
             "{}",
             connected.stdout
         );
-        let repository = Repository::open(&destination).expect("open connected repository");
+        let repository =
+            checked_test_result(Repository::open(&destination), "open connected repository");
+        let remote = checked_test_result(repository.find_remote("origin"), "read connected origin");
         assert_eq!(
-            repository
-                .find_remote("origin")
-                .expect("read connected origin")
-                .url(),
-            Ok(source.root.to_str().unwrap())
+            remote.url(),
+            Ok(checked_test_option(
+                source.root.to_str(),
+                "render source repository path",
+            ))
         );
     }
 
@@ -773,13 +874,18 @@ pub(crate) mod tests {
         let repository = TestRepository::new("invalid-shapes");
         let initialized = render_at(&repository.root, ["init"]);
         assert_eq!(initialized.exit_code, SUCCESS_EXIT_CODE);
-        let before =
-            fs::read(repository.root.join(".sd").join("repo-id")).expect("read lifecycle identity");
+        let before = checked_test_result(
+            fs::read(repository.root.join(".sd").join("repo-id")),
+            "read lifecycle identity",
+        );
 
         let invalid = render_at(&repository.root, ["uninit", "unexpected"]);
         assert_eq!(invalid.exit_code, INVALID_INPUT_EXIT_CODE);
         assert_eq!(
-            fs::read(repository.root.join(".sd").join("repo-id")).expect("read identity"),
+            checked_test_result(
+                fs::read(repository.root.join(".sd").join("repo-id")),
+                "read identity",
+            ),
             before
         );
 

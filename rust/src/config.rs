@@ -3,6 +3,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use gix_config::AsBStr;
 use serde::de::{Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -14,6 +15,7 @@ use crate::locks::{self, GuardedError};
 use crate::sidecar::write_json_atomic;
 
 pub const CONFIG_VERSION: u64 = 1;
+static EXPLICIT_HOME_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ConfigKey {
@@ -504,12 +506,22 @@ pub struct ResolvedConfig {
     pub source_path: Option<PathBuf>,
 }
 
+pub fn set_explicit_home_dir(home: Option<PathBuf>) {
+    if let Ok(mut guard) = EXPLICIT_HOME_DIR.get_or_init(|| RwLock::new(None)).write() {
+        *guard = home;
+    }
+}
+
 pub fn platform_home_dir() -> Result<PathBuf, ConfigError> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir)
-        .ok_or(ConfigError::HomeDirectoryUnavailable)
+    if let Some(home) = EXPLICIT_HOME_DIR
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+    {
+        return Ok(home);
+    }
+    dirs::home_dir().ok_or(ConfigError::HomeDirectoryUnavailable)
 }
 
 pub fn profile_config_path(home_dir: impl AsRef<Path>) -> PathBuf {

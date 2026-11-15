@@ -88,7 +88,7 @@ fn abandon(
         };
         return abandon_owner(&owner, repo_root, home_dir);
     }
-    let name = options.name.expect("name");
+    let name = options.name.ok_or_else(|| no_such_sidequest(""))?;
     let registry = read_global_sidequests(home_dir)?;
     let entry = registry
         .sidequests
@@ -267,9 +267,14 @@ fn abandon_owner(
     let identity = match repo_root {
         Some(root) => match crate::workspace_init::try_repo_identity(root) {
             Ok(Some(identity)) => Some(identity.into_inner()),
-            _ => {
+            Ok(None) => {
                 return Err(SidequestLifecycleError::InvalidInput(format!(
                     "no sidequests found for owner {owner}"
+                )))
+            }
+            Err(error) => {
+                return Err(SidequestLifecycleError::InvalidInput(format!(
+                    "no sidequests found for owner {owner}: {error}"
                 )))
             }
         },
@@ -366,15 +371,12 @@ mod tests {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    fn temp_home(label: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_millis();
+    fn temp_home(label: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("soda-sq-lifecycle-{label}-{stamp}-{id}"));
-        fs::create_dir_all(&path).expect("temp home");
-        path
+        fs::create_dir_all(&path)?;
+        Ok(path)
     }
 
     fn entry(name: &str, path: &Path, state: &str) -> SidequestEntry {
@@ -398,13 +400,13 @@ mod tests {
         }
     }
 
-    fn seed(home: &Path, entries: Vec<SidequestEntry>) {
+    fn seed(home: &Path, entries: Vec<SidequestEntry>) -> Result<(), SidequestStoreError> {
         mutate_global_sidequests(home, |registry| {
             for entry in entries {
                 registry.sidequests.insert(entry.name.clone(), entry);
             }
         })
-        .expect("seed registry");
+        .map(|_| ())
     }
 
     fn args(values: &[&str]) -> Vec<String> {
@@ -412,98 +414,116 @@ mod tests {
     }
 
     #[test]
-    fn abandon_removes_entry_when_worktree_is_missing() {
-        let home = temp_home("abandon");
+    fn abandon_removes_entry_when_worktree_is_missing() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon")?;
         let missing_path = home.join("missing-worktree");
-        seed(&home, vec![entry("alpha", &missing_path, "active")]);
+        seed(&home, vec![entry("alpha", &missing_path, "active")])?;
 
-        let result = run(&args(&["abandon", "alpha"]), None, &home).expect("abandon");
+        let result = run(&args(&["abandon", "alpha"]), None, &home)?;
 
         assert_eq!(result["status"], "abandoned");
-        assert!(read_global_sidequests(&home)
-            .expect("registry")
-            .sidequests
-            .is_empty());
+        assert!(read_global_sidequests(&home)?.sidequests.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn reclaim_removes_missing_orphans_but_keeps_active_entries() {
-        let home = temp_home("reclaim");
+    fn reclaim_removes_missing_orphans_but_keeps_active_entries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("reclaim")?;
         seed(
             &home,
             vec![
                 entry("orphan", &home.join("missing-orphan"), "orphaned"),
                 entry("active", &home.join("missing-active"), "active"),
             ],
-        );
+        )?;
 
-        let result = run(&args(&["reclaim"]), None, &home).expect("reclaim");
+        let result = run(&args(&["reclaim"]), None, &home)?;
 
         assert_eq!(result, json!(["orphan"]));
-        let registry = read_global_sidequests(&home).expect("registry");
+        let registry = read_global_sidequests(&home)?;
         assert!(registry.sidequests.contains_key("active"));
         assert!(!registry.sidequests.contains_key("orphan"));
+        Ok(())
     }
 
     #[test]
-    fn close_marks_entry_orphaned_without_deleting_worktree() {
-        let home = temp_home("close");
+    fn close_marks_entry_orphaned_without_deleting_worktree(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("close")?;
         let worktree = home.join("worktree");
-        fs::create_dir_all(&worktree).expect("worktree");
-        seed(&home, vec![entry("alpha", &worktree, "active")]);
+        fs::create_dir_all(&worktree)?;
+        seed(&home, vec![entry("alpha", &worktree, "active")])?;
 
-        let result = run(&args(&["close", "alpha"]), None, &home).expect("close");
+        let result = run(&args(&["close", "alpha"]), None, &home)?;
 
         assert_eq!(result["status"], "orphaned");
         assert!(worktree.exists());
         assert_eq!(
-            read_global_sidequests(&home).expect("registry").sidequests["alpha"].state,
+            read_global_sidequests(&home)?.sidequests["alpha"].state,
             "orphaned"
         );
+        Ok(())
     }
 
     #[test]
-    fn named_abandon_refuses_an_owner_mismatch() {
-        let home = temp_home("owner-mismatch");
+    fn named_abandon_refuses_an_owner_mismatch() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("owner-mismatch")?;
         let mut owned = entry("alpha", &home.join("missing"), "active");
         owned.owner = Some("alice".to_owned());
-        seed(&home, vec![owned]);
+        seed(&home, vec![owned])?;
 
-        let error = run(&args(&["abandon", "alpha", "-o", "bob"]), None, &home)
-            .expect_err("owner mismatch");
+        let error = match run(&args(&["abandon", "alpha", "-o", "bob"]), None, &home) {
+            Ok(_) => {
+                return Err(std::io::Error::other("owner mismatch unexpectedly succeeded").into())
+            }
+            Err(error) => error,
+        };
 
         assert!(error.to_string().contains("owner does not match"));
-        assert!(read_global_sidequests(&home)
-            .expect("registry")
+        assert!(read_global_sidequests(&home)?
             .sidequests
             .contains_key("alpha"));
+        Ok(())
     }
 
     #[test]
-    fn abandon_owner_removes_only_matching_entries() {
-        let home = temp_home("owner-batch");
+    fn abandon_owner_removes_only_matching_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("owner-batch")?;
         let mut alice = entry("alpha", &home.join("missing-alpha"), "active");
         alice.owner = Some("alice".to_owned());
         let mut bob = entry("beta", &home.join("missing-beta"), "active");
         bob.owner = Some("bob".to_owned());
-        seed(&home, vec![alice, bob]);
+        seed(&home, vec![alice, bob])?;
 
-        let result = run(&args(&["abandon", "-o", "alice"]), None, &home).expect("batch abandon");
+        let result = run(&args(&["abandon", "-o", "alice"]), None, &home)?;
 
-        let records = result.as_array().expect("records");
+        let records = result
+            .as_array()
+            .ok_or_else(|| std::io::Error::other("batch abandon result was not an array"))?;
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["name"], "alpha");
-        let registry = read_global_sidequests(&home).expect("registry");
+        let registry = read_global_sidequests(&home)?;
         assert!(!registry.sidequests.contains_key("alpha"));
         assert!(registry.sidequests.contains_key("beta"));
+        Ok(())
     }
 
     #[test]
-    fn finish_reports_a_missing_sidequest() {
-        let home = temp_home("finish");
+    fn finish_reports_a_missing_sidequest() -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("finish")?;
 
-        let error = run(&args(&["finish", "alpha"]), None, &home).expect_err("finish error");
+        let error = match run(&args(&["finish", "alpha"]), None, &home) {
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "finish unexpectedly succeeded for a missing sidequest",
+                )
+                .into())
+            }
+            Err(error) => error,
+        };
 
         assert!(error.to_string().contains("no such sidequest"));
+        Ok(())
     }
 }

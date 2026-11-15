@@ -5,7 +5,24 @@ use serde_json::{Map, Value};
 use soda_rs::{output_to_stderr, render};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = Vec::new();
+    let mut explicit_home = None;
+    let mut index = 0;
+    while index < raw_args.len() {
+        match raw_args[index].as_str() {
+            "--home" => {
+                index += 1;
+                let Some(home) = raw_args.get(index) else {
+                    return write_cli_diagnostic("sd: missing --home path", 2);
+                };
+                explicit_home = Some(std::path::PathBuf::from(home));
+            }
+            _ => args.push(raw_args[index].clone()),
+        }
+        index += 1;
+    }
+    soda_rs::config::set_explicit_home_dir(explicit_home);
     if matches!(args.as_slice(), [command, worker, ..] if command == "vdiff" && worker == "--__native-vdiff-worker")
     {
         let mut ready_path = None;
@@ -17,45 +34,54 @@ fn main() -> ExitCode {
                 "--__ready-file" if ready_path.is_none() => {
                     index += 1;
                     let Some(path) = args.get(index) else {
-                        eprintln!("sd vdiff native worker: missing ready file path");
-                        return ExitCode::from(1);
+                        return write_cli_diagnostic(
+                            "sd vdiff native worker: missing ready file path",
+                            1,
+                        );
                     };
                     ready_path = Some(std::path::PathBuf::from(path));
                 }
                 "--__capture-file" if capture_path.is_none() => {
                     index += 1;
                     let Some(path) = args.get(index) else {
-                        eprintln!("sd vdiff native worker: missing capture file path");
-                        return ExitCode::from(1);
+                        return write_cli_diagnostic(
+                            "sd vdiff native worker: missing capture file path",
+                            1,
+                        );
                     };
                     capture_path = Some(std::path::PathBuf::from(path));
                 }
                 "--__source-arg" => {
                     index += 1;
                     let Some(argument) = args.get(index) else {
-                        eprintln!("sd vdiff native worker: missing source argument");
-                        return ExitCode::from(1);
+                        return write_cli_diagnostic(
+                            "sd vdiff native worker: missing source argument",
+                            1,
+                        );
                     };
                     source_args.push(argument.clone());
                 }
                 argument => {
-                    eprintln!("sd vdiff native worker: unsupported private argument {argument}");
-                    return ExitCode::from(1);
+                    return write_cli_diagnostic(
+                        format!("sd vdiff native worker: unsupported private argument {argument}"),
+                        1,
+                    );
                 }
             }
             index += 1;
         }
         let Some(ready_path) = ready_path else {
-            eprintln!("sd vdiff native worker: missing ready file path");
-            return ExitCode::from(1);
+            return write_cli_diagnostic("sd vdiff native worker: missing ready file path", 1);
         };
         let working_dir = match std::env::current_dir() {
             Ok(path) => path,
             Err(error) => {
-                eprintln!(
-                    "sd vdiff native worker: cannot determine the working directory: {error}"
+                return write_cli_diagnostic(
+                    format!(
+                        "sd vdiff native worker: cannot determine the working directory: {error}"
+                    ),
+                    1,
                 );
-                return ExitCode::from(1);
             }
         };
         if let Err(error) = soda_rs::run_native_vdiff_worker(
@@ -64,8 +90,7 @@ fn main() -> ExitCode {
             &ready_path,
             capture_path.as_deref(),
         ) {
-            eprintln!("sd vdiff native worker: {error}");
-            return ExitCode::from(1);
+            return write_cli_diagnostic(format!("sd vdiff native worker: {error}"), 1);
         }
         return ExitCode::SUCCESS;
     }
@@ -106,14 +131,15 @@ fn run_vdiff_stdin(args: &[String]) -> ExitCode {
     let working_dir = match std::env::current_dir() {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("sd vdiff: cannot determine the working directory: {error}");
-            return ExitCode::from(1);
+            return write_cli_diagnostic(
+                format!("sd vdiff: cannot determine the working directory: {error}"),
+                1,
+            );
         }
     };
     let mut text = String::new();
     if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
-        eprintln!("sd vdiff: cannot read stdin: {error}");
-        return ExitCode::from(1);
+        return write_cli_diagnostic(format!("sd vdiff: cannot read stdin: {error}"), 1);
     }
     write_output(soda_rs::render_vdiff_at(&working_dir, args, Some(&text)))
 }
@@ -123,15 +149,16 @@ fn run_tdiff(args: &[String]) -> ExitCode {
         let working_dir = match std::env::current_dir() {
             Ok(path) => path,
             Err(error) => {
-                eprintln!("sd tdiff: cannot determine the working directory: {error}");
-                return ExitCode::from(1);
+                return write_cli_diagnostic(
+                    format!("sd tdiff: cannot determine the working directory: {error}"),
+                    1,
+                );
             }
         };
         let stdin_text = if soda_rs::review_tdiff::stdin_mode_requested(args) {
             let mut text = String::new();
             if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
-                eprintln!("sd tdiff: cannot read stdin: {error}");
-                return ExitCode::from(1);
+                return write_cli_diagnostic(format!("sd tdiff: cannot read stdin: {error}"), 1);
             }
             Some(text)
         } else {
@@ -143,29 +170,29 @@ fn run_tdiff(args: &[String]) -> ExitCode {
             stdin_text.as_deref(),
         ) {
             Ok(outcome) => {
+                let exit_code = outcome.exit_code();
                 if let Some(message) = outcome.message() {
-                    eprintln!("{message}");
+                    write_cli_diagnostic(message, exit_code)
+                } else {
+                    ExitCode::from(exit_code)
                 }
-                ExitCode::from(outcome.exit_code())
             }
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::from(1)
-            }
+            Err(error) => write_cli_diagnostic(error, 1),
         };
     }
     let working_dir = match std::env::current_dir() {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("sd tdiff: cannot determine the working directory: {error}");
-            return ExitCode::from(1);
+            return write_cli_diagnostic(
+                format!("sd tdiff: cannot determine the working directory: {error}"),
+                1,
+            );
         }
     };
     let stdin_text = if soda_rs::review_tdiff::stdin_mode_requested(args) {
         let mut text = String::new();
         if let Err(error) = io::stdin().lock().read_to_string(&mut text) {
-            eprintln!("sd tdiff: cannot read stdin: {error}");
-            return ExitCode::from(1);
+            return write_cli_diagnostic(format!("sd tdiff: cannot read stdin: {error}"), 1);
         }
         Some(text)
     } else {
@@ -203,10 +230,7 @@ fn run_review_mcp() -> ExitCode {
         };
     match soda_rs::review_mcp::run_review_mcp_stdio(stdin.lock(), stdout.lock(), &mut runner) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("sd review mcp: {error}");
-            ExitCode::from(1)
-        }
+        Err(error) => write_cli_diagnostic(format!("sd review mcp: {error}"), 1),
     }
 }
 
@@ -267,6 +291,16 @@ fn review_option_value(value: &Value) -> String {
 
 fn write_output(output: soda_rs::CliOutput) -> ExitCode {
     write_cli_output(output, false)
+}
+
+fn write_cli_diagnostic(message: impl Into<String>, exit_code: u8) -> ExitCode {
+    let mut stderr = message.into();
+    stderr.push('\n');
+    write_output(soda_rs::CliOutput {
+        stdout: String::new(),
+        stderr,
+        exit_code,
+    })
 }
 
 fn write_cli_output(output: soda_rs::CliOutput, write_to_stderr: bool) -> ExitCode {

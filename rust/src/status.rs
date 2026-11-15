@@ -726,7 +726,7 @@ mod tests {
 
     fn status_file_types_fixture() -> Value {
         serde_json::from_str(include_str!("../tests/fixtures/status_file_types.json"))
-            .expect("parse status file-types fixture")
+            .required("parse status file-types fixture")
     }
 
     #[test]

@@ -560,13 +560,7 @@ impl SshTransport {
         let mut config = original
             .config()
             .map_err(|error| config_error("SshMappedConfiguration", error.to_string()))?;
-        if std::env::var_os("GIT_SSH").is_some_and(|value| !value.is_empty())
-            || std::env::var_os("GIT_SSH_COMMAND").is_some_and(|value| !value.is_empty())
-        {
-            return Err(unsupported(
-                "Git SSH command overrides are not supported by native transport",
-            ));
-        }
+        // Native SSH transport deliberately ignores process environment overrides.
         match config.open_level(ConfigLevel::App) {
             Ok(_) => {
                 return Err(unsupported(
@@ -576,14 +570,6 @@ impl SshTransport {
             Err(error) if error.code() == git2::ErrorCode::NotFound => {}
             Err(error) => return Err(config_error("SshMappedConfiguration", error.to_string())),
         }
-        let global = std::env::var_os("GIT_CONFIG_GLOBAL").map(PathBuf::from);
-        let system = std::env::var_os("GIT_CONFIG_SYSTEM").map(PathBuf::from);
-        let no_system = match std::env::var("GIT_CONFIG_NOSYSTEM") {
-            Ok(value) => Config::parse_bool(value)
-                .map_err(|error| config_error("SshMappedConfiguration", error.to_string()))?,
-            Err(std::env::VarError::NotPresent) => false,
-            Err(error) => return Err(config_error("SshMappedConfiguration", error.to_string())),
-        };
         let overlay =
             std::env::temp_dir().join(format!("soda-ssh-{}.config", uuid::Uuid::new_v4()));
         let mut open = OpenOptions::new();
@@ -601,14 +587,8 @@ impl SshTransport {
             let map_error =
                 |error: git2::Error| config_error("SshMappedConfiguration", error.to_string());
             let mut snapshot = config.snapshot().map_err(map_error)?;
-            select_git_config_sources(
-                &mut snapshot,
-                &overlay,
-                global.as_deref(),
-                system.as_deref(),
-                no_system,
-            )
-            .map_err(map_error)?;
+            select_git_config_sources(&mut snapshot, &overlay, None, None, false)
+                .map_err(map_error)?;
             // Freeze empty replacement backends before this file becomes the URL overlay.
             let mut snapshot = snapshot.snapshot().map_err(map_error)?;
             match snapshot.get_entry("core.sshCommand") {

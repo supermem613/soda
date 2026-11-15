@@ -317,7 +317,10 @@ pub mod fixtures {
 
     #[test]
     fn sdk_checkout_child_dispatch_is_owned() {
-        if let Ok(operation) = std::env::var("SODA_SDK_CHECKOUT_CHILD_OPERATION") {
+        if let Some(operation) = std::env::args().find_map(|arg| {
+            arg.strip_prefix("sdk-checkout-operation:")
+                .map(str::to_owned)
+        }) {
             child(&operation);
             return;
         }
@@ -338,7 +341,7 @@ pub mod fixtures {
                     "fixtures::sdk_checkout_child_dispatch_is_owned",
                     "--nocapture",
                 ])
-                .env("SODA_SDK_CHECKOUT_CHILD_OPERATION", operation)
+                .arg(format!("sdk-checkout-operation:{operation}"))
                 .current_dir(&fixture.cwd)
                 .output()
                 .expect("CHILD unbound launch");

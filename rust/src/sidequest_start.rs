@@ -624,69 +624,71 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(label: &str) -> Self {
+        fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
             let id = COUNTER.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!("soda-sidequest-start-{label}-{id}"));
             let repo = root.join("repo");
             let home = root.join("home");
-            fs::create_dir_all(&repo).expect("repo directory");
-            fs::create_dir_all(&home).expect("home directory");
-            let repository = Repository::init(&repo).expect("git repository");
-            fs::write(repo.join("README.md"), "initial\n").expect("file");
-            let mut index = repository.index().expect("index");
-            index
-                .add_all(["*"].iter(), IndexAddOption::DEFAULT, None)
-                .expect("index file");
-            let tree_id = index.write_tree().expect("tree");
-            let tree = repository.find_tree(tree_id).expect("tree object");
-            let signature = Signature::now("Soda Test", "soda-test@example.invalid").expect("sig");
-            let commit = repository
-                .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-                .expect("commit");
-            Self {
+            let mut fixture = Self {
                 repo,
                 home,
-                head: commit.to_string(),
-            }
+                head: String::new(),
+            };
+            fs::create_dir_all(&fixture.repo)?;
+            fs::create_dir_all(&fixture.home)?;
+            let repository = Repository::init(&fixture.repo)?;
+            fs::write(fixture.repo.join("README.md"), "initial\n")?;
+            let mut index = repository.index()?;
+            index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
+            let tree_id = index.write_tree()?;
+            let tree = repository.find_tree(tree_id)?;
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+            let commit =
+                repository.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])?;
+            fixture.head = commit.to_string();
+            Ok(fixture)
         }
 
-        fn commit_files(&self, files: &[(&str, &str)]) {
-            let repository = Repository::open(&self.repo).expect("open repository");
+        fn commit_files(&self, files: &[(&str, &str)]) -> Result<(), Box<dyn std::error::Error>> {
+            let repository = Repository::open(&self.repo)?;
             for (path, contents) in files {
                 let file_path = self.repo.join(path);
                 if let Some(parent) = file_path.parent() {
-                    fs::create_dir_all(parent).expect("file parent");
+                    fs::create_dir_all(parent)?;
                 }
-                fs::write(file_path, contents).expect("file");
+                fs::write(file_path, contents)?;
             }
-            let mut index = repository.index().expect("index");
-            index
-                .add_all(["*"].iter(), IndexAddOption::DEFAULT, None)
-                .expect("index files");
-            let tree_id = index.write_tree().expect("tree");
-            let tree = repository.find_tree(tree_id).expect("tree object");
-            let parent = repository
-                .head()
-                .expect("head")
-                .peel_to_commit()
-                .expect("parent");
-            let signature = Signature::now("Soda Test", "soda-test@example.invalid").expect("sig");
-            repository
-                .commit(
-                    Some("HEAD"),
-                    &signature,
-                    &signature,
-                    "add files",
-                    &tree,
-                    &[&parent],
-                )
-                .expect("commit");
+            let mut index = repository.index()?;
+            index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
+            let tree_id = index.write_tree()?;
+            let tree = repository.find_tree(tree_id)?;
+            let parent = repository.head()?.peel_to_commit()?;
+            let signature = Signature::now("Soda Test", "soda-test@example.invalid")?;
+            repository.commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "add files",
+                &tree,
+                &[&parent],
+            )?;
+            Ok(())
         }
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(self.repo.parent().expect("fixture root"));
+            let Some(root) = self.repo.parent() else {
+                panic!("could not clean up sidequest test fixture: repository has no parent");
+            };
+            match fs::remove_dir_all(root) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!(
+                    "could not clean up sidequest test fixture {}: {error}",
+                    root.display()
+                ),
+            }
         }
     }
 
@@ -845,7 +847,7 @@ mod tests {
     #[test]
     fn start_explicit_root_preserves_default_and_relative_semantics(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let absolute_fixture = Fixture::new("absolute-root");
+        let absolute_fixture = Fixture::new("absolute-root")?;
         let absolute_root = absolute_fixture
             .repo
             .parent()
@@ -872,7 +874,7 @@ mod tests {
             Some(absolute_fixture.head.clone())
         );
 
-        let relative_fixture = Fixture::new("relative-root");
+        let relative_fixture = Fixture::new("relative-root")?;
         let relative_path = Path::new("..").join("owned-root");
         let relative_value = relative_path
             .to_str()
@@ -897,7 +899,7 @@ mod tests {
             Some(relative_fixture.head.clone())
         );
 
-        let default_fixture = Fixture::new("default-root");
+        let default_fixture = Fixture::new("default-root")?;
         let default_root = sidequests_root(&default_fixture.home);
         let omitted_result = run(
             &args("omitted-root"),
@@ -950,7 +952,7 @@ mod tests {
     #[test]
     fn start_root_refusal_preserves_origin_and_registry() -> Result<(), Box<dyn std::error::Error>>
     {
-        let file_fixture = Fixture::new("file-root-refusal");
+        let file_fixture = Fixture::new("file-root-refusal")?;
         let file_root = file_fixture
             .repo
             .parent()
@@ -970,7 +972,7 @@ mod tests {
         assert_eq!(start_snapshot(&file_fixture)?, before_file);
         assert_eq!(fs::read(&file_root)?, file_bytes);
 
-        let occupied_fixture = Fixture::new("occupied-root-refusal");
+        let occupied_fixture = Fixture::new("occupied-root-refusal")?;
         let occupied_root = occupied_fixture
             .repo
             .parent()
@@ -1003,19 +1005,12 @@ mod tests {
     }
 
     #[test]
-    fn start_creates_detached_worktree_registry_entry_and_preserves_head() {
-        let fixture = Fixture::new("success");
-        let before = GitRepository::discover(&fixture.repo)
-            .expect("discover")
-            .info()
-            .head
-            .clone();
-        let result = run(&args("alpha"), &fixture.repo, &fixture.home).expect("start");
-        let after = GitRepository::discover(&fixture.repo)
-            .expect("discover")
-            .info()
-            .head
-            .clone();
+    fn start_creates_detached_worktree_registry_entry_and_preserves_head(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("success")?;
+        let before = GitRepository::discover(&fixture.repo)?.info().head.clone();
+        let result = run(&args("alpha"), &fixture.repo, &fixture.home)?;
+        let after = GitRepository::discover(&fixture.repo)?.info().head.clone();
 
         assert_eq!(before, after);
         assert_eq!(result[0]["name"], "alpha");
@@ -1028,23 +1023,23 @@ mod tests {
             .join("sidequests")
             .join("alpha")
             .is_dir());
-        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        let registry = read_global_sidequests(&fixture.home)?;
         let entry = &registry.sidequests["alpha"];
         assert_eq!(entry.base_sha, fixture.head);
         assert_eq!(entry.origin_stream, DEFAULT_STREAM);
         assert_eq!(entry.state, "active");
         assert!(entry.created_at.ends_with('Z'));
+        Ok(())
     }
 
     #[test]
-    fn start_rejects_an_existing_global_sidequest_name() {
-        let fixture = Fixture::new("duplicate");
+    fn start_rejects_an_existing_global_sidequest_name() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("duplicate")?;
         mutate_global_sidequests(&fixture.home, |registry| {
             registry
                 .sidequests
                 .insert("alpha".to_owned(), sample_entry("alpha"));
-        })
-        .expect("seed registry");
+        })?;
 
         let error = run(&args("alpha"), &fixture.repo, &fixture.home).expect_err("duplicate");
         assert!(error
@@ -1057,11 +1052,12 @@ mod tests {
             .join("sidequests")
             .join("alpha")
             .exists());
+        Ok(())
     }
 
     #[test]
-    fn start_rejects_default_and_missing_names() {
-        let fixture = Fixture::new("invalid");
+    fn start_rejects_default_and_missing_names() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("invalid")?;
         let default_error =
             run(&args(DEFAULT_STREAM), &fixture.repo, &fixture.home).expect_err("default");
         assert!(default_error.to_string().contains("'default' is reserved"));
@@ -1071,11 +1067,13 @@ mod tests {
         assert!(missing_error
             .to_string()
             .contains("usage: sidequest start <name>"));
+        Ok(())
     }
 
     #[test]
-    fn start_records_repeatable_metadata_and_rejects_empty_metadata_keys() {
-        let fixture = Fixture::new("metadata");
+    fn start_records_repeatable_metadata_and_rejects_empty_metadata_keys(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("metadata")?;
         let mut start_args = args("metadata");
         start_args.extend([
             "-m".to_owned(),
@@ -1083,13 +1081,13 @@ mod tests {
             "-m".to_owned(),
             "run.sessionRef=abc".to_owned(),
         ]);
-        run(&start_args, &fixture.repo, &fixture.home).expect("start with metadata");
+        run(&start_args, &fixture.repo, &fixture.home)?;
 
-        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        let registry = read_global_sidequests(&fixture.home)?;
         let metadata = registry.sidequests["metadata"]
             .metadata
             .as_ref()
-            .expect("metadata");
+            .ok_or("metadata missing")?;
         assert_eq!(metadata["run.host"], "claude");
         assert_eq!(metadata["run.sessionRef"], "abc");
 
@@ -1097,66 +1095,72 @@ mod tests {
         invalid_args.extend(["-m".to_owned(), "=value".to_owned()]);
         let error = run(&invalid_args, &fixture.repo, &fixture.home).expect_err("empty key");
         assert!(error.to_string().contains("metadata key must not be empty"));
+        Ok(())
     }
 
     #[test]
-    fn start_creates_a_sparse_worktree_for_each_requested_path() {
-        let fixture = Fixture::new("sparse");
+    fn start_creates_a_sparse_worktree_for_each_requested_path(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("sparse")?;
         fixture.commit_files(&[
             ("src/main.rs", "fn main() {}\n"),
             ("docs/guide.md", "guide\n"),
-        ]);
+        ])?;
         let mut start_args = args("sparse");
         start_args.extend(["-z".to_owned(), "src".to_owned()]);
 
-        run(&start_args, &fixture.repo, &fixture.home).expect("sparse start");
+        run(&start_args, &fixture.repo, &fixture.home)?;
 
         let worktree = fixture.home.join(".sd").join("sidequests").join("sparse");
-        let checked_out = fs::read_to_string(worktree.join("src").join("main.rs"))
-            .expect("sparse file")
-            .replace("\r\n", "\n");
+        let checked_out =
+            fs::read_to_string(worktree.join("src").join("main.rs"))?.replace("\r\n", "\n");
         assert_eq!(checked_out, "fn main() {}\n");
         assert!(!worktree.join("docs").join("guide.md").exists());
+        Ok(())
     }
 
     #[test]
-    fn start_rejects_sparse_symlinks_before_registering_the_sidequest() {
-        let fixture = Fixture::new("symlink");
-        let target = fixture.repo.parent().expect("fixture root").join("outside");
-        fs::create_dir_all(&target).expect("outside directory");
+    fn start_rejects_sparse_symlinks_before_registering_the_sidequest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("symlink")?;
+        let target = fixture
+            .repo
+            .parent()
+            .ok_or("fixture root has no parent")?
+            .join("outside");
+        fs::create_dir_all(&target)?;
         let link = fixture.repo.join("linked");
         #[cfg(unix)]
         let created = std::os::unix::fs::symlink(&target, &link);
         #[cfg(windows)]
         let created = std::os::windows::fs::symlink_dir(&target, &link);
-        if let Err(error) = created {
-            if error.raw_os_error() == Some(1314) {
-                return;
-            }
-            panic!("directory symlink: {error}");
+        match created {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(1314) => return Ok(()),
+            Err(error) => return Err(Box::new(error)),
         }
 
         let mut start_args = args("symlink");
         start_args.extend(["-z".to_owned(), "linked".to_owned()]);
         let error = run(&start_args, &fixture.repo, &fixture.home).expect_err("symlink");
         assert!(error.to_string().contains("symlink"));
-        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        let registry = read_global_sidequests(&fixture.home)?;
         assert!(!registry.sidequests.contains_key("symlink"));
+        Ok(())
     }
 
     #[test]
-    fn start_from_stream_marks_the_sidequest_published_without_moving_head() {
-        let fixture = Fixture::new("from-stream");
-        let repository = Repository::open(&fixture.repo).expect("open repository");
-        repository
-            .reference(
-                "refs/sd/streams/review",
-                Oid::from_str(&fixture.head).expect("head oid"),
-                true,
-                "test review stream",
-            )
-            .expect("review ref");
-        ensure_repo_identity(&fixture.repo).expect("repo identity");
+    fn start_from_stream_marks_the_sidequest_published_without_moving_head(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("from-stream")?;
+        let repository = Repository::open(&fixture.repo)?;
+        repository.reference(
+            "refs/sd/streams/review",
+            Oid::from_str(&fixture.head)?,
+            true,
+            "test review stream",
+        )?;
+        ensure_repo_identity(&fixture.repo)?;
         fs::write(
             fixture.repo.join(".sd").join("streams.json"),
             serde_json::to_vec_pretty(&json!({
@@ -1178,15 +1182,9 @@ mod tests {
                 "current": {
                     "main": "default"
                 }
-            }))
-            .expect("stream json"),
-        )
-        .expect("stream state");
-        let before = GitRepository::discover(&fixture.repo)
-            .expect("discover")
-            .info()
-            .head
-            .clone();
+            }))?,
+        )?;
+        let before = GitRepository::discover(&fixture.repo)?.info().head.clone();
 
         let mut start_args = args("published");
         start_args.extend([
@@ -1195,39 +1193,33 @@ mod tests {
             "-m".to_owned(),
             "run.host=claude".to_owned(),
         ]);
-        let result = run(&start_args, &fixture.repo, &fixture.home).expect("published start");
-        let after = GitRepository::discover(&fixture.repo)
-            .expect("discover")
-            .info()
-            .head
-            .clone();
+        let result = run(&start_args, &fixture.repo, &fixture.home)?;
+        let after = GitRepository::discover(&fixture.repo)?.info().head.clone();
 
         assert_eq!(before, after);
         assert_eq!(result[0]["stream"], "review");
         assert_eq!(result[0]["status"], "started");
-        let registry = read_global_sidequests(&fixture.home).expect("registry");
+        let registry = read_global_sidequests(&fixture.home)?;
         let entry = &registry.sidequests["published"];
         assert_eq!(entry.stream, "review");
         assert_eq!(entry.origin_stream, "review");
         assert_eq!(entry.origin_ref, "refs/sd/streams/review");
-        assert_eq!(
-            entry.metadata.as_ref().expect("metadata")["pr.sourceRef"],
-            "refs/heads/review"
-        );
+        let metadata = entry.metadata.as_ref().ok_or("metadata missing")?;
+        assert_eq!(metadata["pr.sourceRef"], "refs/heads/review");
+        Ok(())
     }
 
     #[test]
-    fn failed_setup_keeps_the_registered_sidequest() {
-        let fixture = Fixture::new("setup");
+    fn failed_setup_keeps_the_registered_sidequest() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("setup")?;
         let mut start_args = args("setup");
         start_args.extend(["-s".to_owned(), "install".to_owned()]);
 
-        let result = run(&start_args, &fixture.repo, &fixture.home).expect("start");
+        let result = run(&start_args, &fixture.repo, &fixture.home)?;
 
         assert_eq!(result[0]["bootstrapStatus"], "failed");
-        let entry = &read_global_sidequests(&fixture.home)
-            .expect("registry")
-            .sidequests["setup"];
+        let registry = read_global_sidequests(&fixture.home)?;
+        let entry = &registry.sidequests["setup"];
         assert_eq!(entry.setup.as_deref(), Some("failed"));
         assert!(fixture
             .home
@@ -1235,20 +1227,21 @@ mod tests {
             .join("sidequests")
             .join("setup")
             .exists());
+        Ok(())
     }
 
     #[test]
-    fn start_records_the_requested_owner() {
-        let fixture = Fixture::new("owner");
+    fn start_records_the_requested_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("owner")?;
         let mut start_args = args("owner");
         start_args.extend(["-o".to_owned(), "alice".to_owned()]);
 
-        let result = run(&start_args, &fixture.repo, &fixture.home).expect("start");
+        let result = run(&start_args, &fixture.repo, &fixture.home)?;
 
         assert_eq!(result[0]["owner"], "alice");
-        let entry = &read_global_sidequests(&fixture.home)
-            .expect("registry")
-            .sidequests["owner"];
+        let registry = read_global_sidequests(&fixture.home)?;
+        let entry = &registry.sidequests["owner"];
         assert_eq!(entry.owner.as_deref(), Some("alice"));
+        Ok(())
     }
 }

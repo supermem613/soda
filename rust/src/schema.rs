@@ -141,13 +141,14 @@ fn ordered_object(fields: &[(&str, Value)]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::run;
+    use crate::test_support::Required;
     use serde_json::Value;
 
     pub(crate) fn schema_summary_lists_catalog_paths() {
-        let stdout = run(&["-s".to_owned()], "0.1.0", 7).expect("schema summary");
+        let stdout = run(&["-s".to_owned()], "0.1.0", 7).required("schema summary");
         assert!(stdout.ends_with("\n"));
         assert!(stdout.trim_end().ends_with("\"timingMs\":7}"));
-        let value: Value = serde_json::from_str(&stdout).expect("parse schema summary");
+        let value: Value = serde_json::from_str(&stdout).required("parse schema summary");
         assert_eq!(value["schemaVersion"], 2);
         assert_eq!(value["cliVersion"], "0.1.0");
         assert!(value["commandCount"].as_u64().unwrap_or(0) > 0);
@@ -157,8 +158,8 @@ pub(crate) mod tests {
 
     pub(crate) fn schema_path_filter_returns_matching_commands() {
         let stdout = run(&["doctor".to_owned(), "--summary".to_owned()], "0.1.0", 1)
-            .expect("schema doctor summary");
-        let value: Value = serde_json::from_str(&stdout).expect("parse filtered schema");
+            .required("schema doctor summary");
+        let value: Value = serde_json::from_str(&stdout).required("parse filtered schema");
         assert_eq!(value["commandCount"], 1);
         assert_eq!(value["commandPaths"][0][0], "doctor");
     }
