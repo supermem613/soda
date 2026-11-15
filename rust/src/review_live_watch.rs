@@ -1,5 +1,6 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -275,21 +276,21 @@ pub enum ReviewWatchReceiveError {
     Timeout,
     Closed,
     Notify(String),
+    DebouncerPoisoned,
 }
 
 pub struct ReviewWatchHandle {
-    watcher: Option<RecommendedWatcher>,
+    watcher: RecommendedWatcher,
     events: Receiver<Result<ReviewWatchEvent, String>>,
     setup_errors: Vec<ReviewWatchSetupError>,
     debouncer: Mutex<ReviewWatchDebouncer>,
+    closed: AtomicBool,
 }
 
 pub fn watch_review_path(path: impl AsRef<Path>) -> Result<ReviewWatchHandle, ReviewWatchError> {
     let mut handle = create_watcher()?;
     handle
         .watcher
-        .as_mut()
-        .expect("new review watcher should be available")
         .watch(path.as_ref(), RecursiveMode::Recursive)
         .map_err(ReviewWatchError::Notify)?;
     Ok(handle)
@@ -303,12 +304,7 @@ where
     let mut handle = create_watcher()?;
     for path in paths {
         let root = path.as_ref().to_path_buf();
-        if let Err(error) = handle
-            .watcher
-            .as_mut()
-            .expect("new review watcher should be available")
-            .watch(&root, RecursiveMode::Recursive)
-        {
+        if let Err(error) = handle.watcher.watch(&root, RecursiveMode::Recursive) {
             handle.setup_errors.push(ReviewWatchSetupError {
                 root,
                 error: error.to_string(),
@@ -333,10 +329,11 @@ fn create_watcher() -> Result<ReviewWatchHandle, ReviewWatchError> {
     )
     .map_err(ReviewWatchError::Notify)?;
     Ok(ReviewWatchHandle {
-        watcher: Some(watcher),
+        watcher,
         events,
         setup_errors: Vec::new(),
         debouncer: Mutex::new(ReviewWatchDebouncer::new()),
+        closed: AtomicBool::new(false),
     })
 }
 
@@ -346,12 +343,15 @@ impl ReviewWatchHandle {
     }
 
     pub fn poll_ready(&self) -> Result<Option<ReviewWatchEvent>, ReviewWatchReceiveError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(ReviewWatchReceiveError::Closed);
+        }
         loop {
             match self.events.try_recv() {
                 Ok(Ok(event)) => {
                     self.debouncer
                         .lock()
-                        .expect("review watch debouncer mutex should not be poisoned")
+                        .map_err(|_| ReviewWatchReceiveError::DebouncerPoisoned)?
                         .push(event, Instant::now());
                 }
                 Ok(Err(message)) => return Err(ReviewWatchReceiveError::Notify(message)),
@@ -364,7 +364,7 @@ impl ReviewWatchHandle {
         Ok(self
             .debouncer
             .lock()
-            .expect("review watch debouncer mutex should not be poisoned")
+            .map_err(|_| ReviewWatchReceiveError::DebouncerPoisoned)?
             .take_ready(Instant::now()))
     }
 
@@ -372,6 +372,9 @@ impl ReviewWatchHandle {
         &self,
         timeout: Duration,
     ) -> Result<ReviewWatchEvent, ReviewWatchReceiveError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(ReviewWatchReceiveError::Closed);
+        }
         let deadline = Instant::now() + timeout;
         loop {
             let now = Instant::now();
@@ -379,7 +382,7 @@ impl ReviewWatchHandle {
                 let mut debouncer = self
                     .debouncer
                     .lock()
-                    .expect("review watch debouncer mutex should not be poisoned");
+                    .map_err(|_| ReviewWatchReceiveError::DebouncerPoisoned)?;
                 if let Some(event) = debouncer.take_ready(now) {
                     return Ok(event);
                 }
@@ -392,14 +395,14 @@ impl ReviewWatchHandle {
             let quiet_remaining = self
                 .debouncer
                 .lock()
-                .expect("review watch debouncer mutex should not be poisoned")
+                .map_err(|_| ReviewWatchReceiveError::DebouncerPoisoned)?
                 .remaining(now);
             let wait = quiet_remaining.map_or(remaining, |quiet| quiet.min(remaining));
             match self.events.recv_timeout(wait) {
                 Ok(Ok(event)) => {
                     self.debouncer
                         .lock()
-                        .expect("review watch debouncer mutex should not be poisoned")
+                        .map_err(|_| ReviewWatchReceiveError::DebouncerPoisoned)?
                         .push(event, Instant::now());
                 }
                 Ok(Err(message)) => return Err(ReviewWatchReceiveError::Notify(message)),
@@ -408,7 +411,7 @@ impl ReviewWatchHandle {
                         && self
                             .debouncer
                             .lock()
-                            .expect("review watch debouncer mutex should not be poisoned")
+                            .map_err(|_| ReviewWatchReceiveError::DebouncerPoisoned)?
                             .remaining(Instant::now())
                             .is_some()
                     {
@@ -421,7 +424,7 @@ impl ReviewWatchHandle {
     }
 
     pub fn close(&mut self) -> Result<(), ReviewWatchError> {
-        self.watcher.take();
+        self.closed.store(true, Ordering::Release);
         Ok(())
     }
 }

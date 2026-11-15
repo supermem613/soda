@@ -4,6 +4,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -24,6 +25,16 @@ const USAGE: &str =
 const SUBCOMMAND_HINT: &str =
     "Use: sd review list | show | inbox | note | navigate | claim | release | reply | resolve | abandon | mcp";
 pub(crate) const REVIEW_NAVIGATION_TIMEOUT: Duration = Duration::from_millis(750);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewNavigationTarget {
+    file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hunk_id: Option<String>,
+}
 
 #[derive(Debug)]
 pub enum ReviewCommandError {
@@ -230,11 +241,15 @@ fn run_show(
     result.insert("sessionId".to_owned(), Value::String(session.session_id));
     result.insert(
         "surface".to_owned(),
-        serde_json::to_value(session.manifest.surface).expect("review surface serializes"),
+        serde_json::to_value(session.manifest.surface).map_err(|error| {
+            ReviewCommandError::Failed(format!("could not render review surface: {error}"))
+        })?,
     );
     result.insert(
         "status".to_owned(),
-        serde_json::to_value(session.manifest.status).expect("review status serializes"),
+        serde_json::to_value(session.manifest.status).map_err(|error| {
+            ReviewCommandError::Failed(format!("could not render review status: {error}"))
+        })?,
     );
     result.insert("alive".to_owned(), Value::Bool(session.alive));
     result.insert(
@@ -489,10 +504,13 @@ fn run_navigate(
         .ok_or_else(|| {
             ReviewCommandError::Invalid("review navigate requires -f <file>.".to_owned())
         })?;
-    let target = anchor_value(Some(file), options.line.as_deref(), options.hunk.as_deref())?
+    let target_value = anchor_value(Some(file), options.line.as_deref(), options.hunk.as_deref())?
         .ok_or_else(|| {
             ReviewCommandError::Invalid("review navigate requires -f <file>.".to_owned())
         })?;
+    let target: ReviewNavigationTarget = serde_json::from_value(target_value).map_err(|error| {
+        ReviewCommandError::Failed(format!("could not parse review navigation target: {error}"))
+    })?;
     if options.generation.is_some()
         || options.source_id.is_some()
         || options
@@ -507,7 +525,7 @@ fn run_navigate(
             "/navigate",
             Some(&json!({
                 "file": file, "sourceId": options.source_id, "generation": options.generation,
-                "hunkId": options.hunk, "line": target["line"],
+                "hunkId": options.hunk, "line": target.line,
                 "commandId": command_id, "actor": options.actor,
             })),
         );
@@ -519,14 +537,14 @@ fn run_navigate(
             .as_ref()
             .is_some_and(|capabilities| capabilities.iter().any(|value| value == "navigate"))
     });
-    let target_file = target.get("file").and_then(Value::as_str).unwrap_or(file);
+    let target_file = target.file.as_str();
     if !session.alive || runtime.is_none() {
         return Ok(navigate_value(
             "unavailable",
             capability,
             &session,
             None,
-            target,
+            &target,
             "review session is not live",
             false,
         ));
@@ -537,7 +555,7 @@ fn run_navigate(
             false,
             &session,
             None,
-            target,
+            &target,
             "live surface does not advertise navigate",
             false,
         ));
@@ -554,7 +572,11 @@ fn run_navigate(
             return Err(ReviewCommandError::Failed(reason));
         }
         NativeOwnership::Complete => {
-            let structure = structure.as_ref().expect("complete native ownership");
+            let Some(structure) = structure.as_ref() else {
+                return Err(ReviewCommandError::Failed(
+                    "soda: native vdiff ownership is not ready.".to_owned(),
+                ));
+            };
             let entry = structure
                 .files
                 .iter()
@@ -676,12 +698,18 @@ fn run_navigate(
     } else {
         command["target"].clone()
     };
+    let accepted_target: ReviewNavigationTarget =
+        serde_json::from_value(accepted_target).map_err(|error| {
+            ReviewCommandError::Failed(format!(
+                "could not parse accepted review navigation target: {error}"
+            ))
+        })?;
     Ok(navigate_value(
         "accepted",
         true,
         &session,
         Some(command_id),
-        accepted_target,
+        &accepted_target,
         "",
         notified_worker,
     ))
@@ -692,7 +720,7 @@ fn navigate_value(
     capability: bool,
     session: &ReviewSessionSnapshot,
     command_id: Option<String>,
-    target: Value,
+    target: &ReviewNavigationTarget,
     reason: &str,
     notified_worker: bool,
 ) -> Value {
@@ -1120,6 +1148,27 @@ mod tests {
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
+    fn require<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("{context}: {error:?}"),
+        }
+    }
+
+    fn require_some<T>(option: Option<T>, context: &str) -> T {
+        match option {
+            Some(value) => value,
+            None => panic!("{context}: value was missing"),
+        }
+    }
+
+    fn require_err<T, E: std::fmt::Debug>(result: Result<T, E>, context: &str) -> E {
+        match result {
+            Ok(_) => panic!("{context}: operation unexpectedly succeeded"),
+            Err(error) => error,
+        }
+    }
+
     struct Fixture {
         root: PathBuf,
         workspace: PathBuf,
@@ -1130,64 +1179,75 @@ mod tests {
             let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!("soda-review-command-{id}"));
             if root.exists() {
-                fs::remove_dir_all(&root).expect("clean fixture root");
+                require(fs::remove_dir_all(&root), "clean fixture root");
             }
-            fs::create_dir_all(&root).expect("fixture root");
-            Repository::init(&root).expect("fixture repository");
+            require(fs::create_dir_all(&root), "fixture root");
+            require(Repository::init(&root), "fixture repository");
             let workspace = WorkspacePaths::from_repo_root(&root).root().to_path_buf();
             if initialize {
-                crate::workspace_init::ensure_repo_identity(&root).expect("repository identity");
-                crate::workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
-                    .expect("initialize workspace");
+                require(
+                    crate::workspace_init::ensure_repo_identity(&root),
+                    "repository identity",
+                );
+                require(
+                    crate::workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z"),
+                    "initialize workspace",
+                );
             }
-            create_review_session(CreateReviewSessionInput {
-                workspace_dir: workspace.clone(),
-                repo_root: root.clone(),
-                session_id: "session-a".to_owned(),
-                surface: ReviewSessionSurface::Vdiff,
-                cwd: root.clone(),
-                open_task_count: 0,
-                title: None,
-                now: Some("2026-01-01T00:00:00.000Z".to_owned()),
-            })
-            .expect("fixture session");
-            update_review_session_runtime(
-                crate::review_sessions::UpdateReviewSessionRuntimeInput {
+            require(
+                create_review_session(CreateReviewSessionInput {
                     workspace_dir: workspace.clone(),
+                    repo_root: root.clone(),
                     session_id: "session-a".to_owned(),
-                    runtime: ReviewSessionRuntimeInput {
-                        kind: ReviewRuntimeKind::VdiffWorker,
-                        pid: std::process::id(),
-                        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                        heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                        url: None,
-                        capabilities: vec!["navigate".to_owned()],
+                    surface: ReviewSessionSurface::Vdiff,
+                    cwd: root.clone(),
+                    open_task_count: 0,
+                    title: None,
+                    now: Some("2026-01-01T00:00:00.000Z".to_owned()),
+                }),
+                "fixture session",
+            );
+            require(
+                update_review_session_runtime(
+                    crate::review_sessions::UpdateReviewSessionRuntimeInput {
+                        workspace_dir: workspace.clone(),
+                        session_id: "session-a".to_owned(),
+                        runtime: ReviewSessionRuntimeInput {
+                            kind: ReviewRuntimeKind::VdiffWorker,
+                            pid: std::process::id(),
+                            started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                            heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                            url: None,
+                            capabilities: vec!["navigate".to_owned()],
+                        },
+                        now: Some("2026-01-01T00:00:01.000Z".to_owned()),
                     },
-                    now: Some("2026-01-01T00:00:01.000Z".to_owned()),
-                },
-            )
-            .expect("fixture runtime");
-            write_review_session_structure(
-                &workspace,
-                "session-a",
-                &ReviewSessionStructure {
-                    schema_version: 1,
-                    session_id: "session-a".to_owned(),
-                    generated_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                    files: vec![ReviewStructureFile {
-                        id: "default\nsrc/lib.rs".to_owned(),
-                        path: "src/lib.rs".to_owned(),
-                        cl: "default".to_owned(),
-                        action: "edit".to_owned(),
-                        additions: Some(1.0),
-                        deletions: Some(0.0),
-                    }],
-                    source_identity: None,
-                    binding_revision: None,
-                    inventory_revision: None,
-                },
-            )
-            .expect("fixture structure");
+                ),
+                "fixture runtime",
+            );
+            require(
+                write_review_session_structure(
+                    &workspace,
+                    "session-a",
+                    &ReviewSessionStructure {
+                        schema_version: 1,
+                        session_id: "session-a".to_owned(),
+                        generated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        files: vec![ReviewStructureFile {
+                            id: "default\nsrc/lib.rs".to_owned(),
+                            path: "src/lib.rs".to_owned(),
+                            cl: "default".to_owned(),
+                            action: "edit".to_owned(),
+                            additions: Some(1.0),
+                            deletions: Some(0.0),
+                        }],
+                        source_identity: None,
+                        binding_revision: None,
+                        inventory_revision: None,
+                    },
+                ),
+                "fixture structure",
+            );
             Self { root, workspace }
         }
 
@@ -1203,17 +1263,11 @@ mod tests {
     #[test]
     fn review_command_covers_all_verbs_and_persists_results() {
         let fixture = Fixture::new(false);
-        assert!(fixture.run(&["list"]).expect("list").is_array());
-        assert!(fixture
-            .run(&["show", "session-a"])
-            .expect("show")
-            .is_object());
-        assert!(fixture
-            .run(&["inbox", "session-a"])
-            .expect("inbox")
-            .is_object());
-        let note = fixture
-            .run(&[
+        assert!(require(fixture.run(&["list"]), "list").is_array());
+        assert!(require(fixture.run(&["show", "session-a"]), "show").is_object());
+        assert!(require(fixture.run(&["inbox", "session-a"]), "inbox").is_object());
+        let note = require(
+            fixture.run(&[
                 "note",
                 "session-a",
                 "-m",
@@ -1222,64 +1276,77 @@ mod tests {
                 "src/lib.rs",
                 "-l",
                 "2",
-            ])
-            .expect("note");
-        let task_id = note["task"]["taskId"].as_str().expect("task id").to_owned();
+            ]),
+            "note",
+        );
+        let task_id = require_some(note["task"]["taskId"].as_str(), "task id").to_owned();
         assert_eq!(note["op"], "note");
-        fixture
-            .run(&["claim", &task_id, "-s", "session-a"])
-            .expect("claim");
-        fixture
-            .run(&["reply", &task_id, "-s", "session-a", "-m", "fixed"])
-            .expect("reply");
-        fixture
-            .run(&[
+        require(
+            fixture.run(&["claim", &task_id, "-s", "session-a"]),
+            "claim",
+        );
+        require(
+            fixture.run(&["reply", &task_id, "-s", "session-a", "-m", "fixed"]),
+            "reply",
+        );
+        require(
+            fixture.run(&[
                 "release",
                 &task_id,
                 "-s",
                 "session-a",
                 "-m",
                 "needs another pass",
-            ])
-            .expect("release");
-        fixture
-            .run(&["note", &task_id, "-s", "session-a", "-m", "please recheck"])
-            .expect("append");
-        fixture
-            .run(&["claim", &task_id, "-s", "session-a"])
-            .expect("claim again");
-        fixture
-            .run(&["resolve", &task_id, "-s", "session-a"])
-            .expect("resolve");
-        fixture
-            .run(&[
+            ]),
+            "release",
+        );
+        require(
+            fixture.run(&["note", &task_id, "-s", "session-a", "-m", "please recheck"]),
+            "append",
+        );
+        require(
+            fixture.run(&["claim", &task_id, "-s", "session-a"]),
+            "claim again",
+        );
+        require(
+            fixture.run(&["resolve", &task_id, "-s", "session-a"]),
+            "resolve",
+        );
+        require(
+            fixture.run(&[
                 "note",
                 &task_id,
                 "-s",
                 "session-a",
                 "-m",
                 "reopen for scope",
-            ])
-            .expect("reopen");
-        fixture
-            .run(&["claim", &task_id, "-s", "session-a"])
-            .expect("claim third");
-        fixture
-            .run(&["abandon", &task_id, "-s", "session-a", "-m", "out of scope"])
-            .expect("abandon");
-        let navigate = fixture
-            .run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"])
-            .expect("navigate");
+            ]),
+            "reopen",
+        );
+        require(
+            fixture.run(&["claim", &task_id, "-s", "session-a"]),
+            "claim third",
+        );
+        require(
+            fixture.run(&["abandon", &task_id, "-s", "session-a", "-m", "out of scope"]),
+            "abandon",
+        );
+        let navigate = require(
+            fixture.run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"]),
+            "navigate",
+        );
         assert_eq!(navigate["status"], "accepted");
-        let command: Value = serde_json::from_str(
-            &fs::read_to_string(
-                fixture
-                    .workspace
-                    .join("review/sessions/session-a/runtime/command.json"),
-            )
-            .expect("command file"),
-        )
-        .expect("command JSON");
+        let command: Value = require(
+            serde_json::from_str(&require(
+                fs::read_to_string(
+                    fixture
+                        .workspace
+                        .join("review/sessions/session-a/runtime/command.json"),
+                ),
+                "command file",
+            )),
+            "command JSON",
+        );
         assert_eq!(command["status"], "accepted");
     }
 
@@ -1288,7 +1355,7 @@ mod tests {
         let fixture = Fixture::new(false);
         let output = crate::render_at(&fixture.root, ["review", "list"]);
         assert_eq!(output.exit_code, crate::COMMAND_ERROR_EXIT_CODE);
-        let envelope: Value = serde_json::from_str(&output.stdout).expect("error envelope");
+        let envelope: Value = require(serde_json::from_str(&output.stdout), "error envelope");
         assert_eq!(
             envelope["error"],
             format!("soda: {} - not a soda workspace.", fixture.root.display())
@@ -1321,65 +1388,72 @@ mod tests {
     #[test]
     fn navigate_notifies_worker_with_pending_command_and_preserves_token() {
         let fixture = Fixture::new(false);
-        let server = Server::http("127.0.0.1:0").expect("navigation test server");
+        let server = require(Server::http("127.0.0.1:0"), "navigation test server");
         let address = server.server_addr().to_string();
         let (sender, receiver) = mpsc::channel();
         let worker = thread::spawn(move || {
-            let mut request = server.recv().expect("navigation request");
+            let mut request = require(server.recv(), "navigation request");
             let method = request.method().as_str().to_owned();
             let path = request.url().to_owned();
             let mut body = String::new();
-            request
-                .as_reader()
-                .read_to_string(&mut body)
-                .expect("navigation request body");
-            sender
-                .send((method, path, body))
-                .expect("capture navigation request");
-            request
-                .respond(Response::empty(204))
-                .expect("navigation response");
+            require(
+                request.as_reader().read_to_string(&mut body),
+                "navigation request body",
+            );
+            require(
+                sender.send((method, path, body)),
+                "capture navigation request",
+            );
+            require(request.respond(Response::empty(204)), "navigation response");
         });
-        update_review_session_runtime(crate::review_sessions::UpdateReviewSessionRuntimeInput {
-            workspace_dir: fixture.workspace.clone(),
-            session_id: "session-a".to_owned(),
-            runtime: ReviewSessionRuntimeInput {
-                kind: ReviewRuntimeKind::VdiffWorker,
-                pid: std::process::id(),
-                started_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                url: Some(format!("http://{address}/?token=worker-token")),
-                capabilities: vec!["navigate".to_owned()],
-            },
-            now: Some("2026-01-01T00:00:02.000Z".to_owned()),
-        })
-        .expect("worker runtime");
+        require(
+            update_review_session_runtime(
+                crate::review_sessions::UpdateReviewSessionRuntimeInput {
+                    workspace_dir: fixture.workspace.clone(),
+                    session_id: "session-a".to_owned(),
+                    runtime: ReviewSessionRuntimeInput {
+                        kind: ReviewRuntimeKind::VdiffWorker,
+                        pid: std::process::id(),
+                        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        url: Some(format!("http://{address}/?token=worker-token")),
+                        capabilities: vec!["navigate".to_owned()],
+                    },
+                    now: Some("2026-01-01T00:00:02.000Z".to_owned()),
+                },
+            ),
+            "worker runtime",
+        );
 
-        let result = fixture
-            .run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"])
-            .expect("navigate");
+        let result = require(
+            fixture.run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"]),
+            "navigate",
+        );
         assert_eq!(result["status"], "accepted");
         assert_eq!(result["notifiedWorker"], true);
-        let (method, path, body) = receiver
-            .recv_timeout(Duration::from_secs(2))
-            .expect("captured navigation request");
-        worker.join().expect("navigation worker");
+        let (method, path, body) = require(
+            receiver.recv_timeout(Duration::from_secs(2)),
+            "captured navigation request",
+        );
+        require(worker.join(), "navigation worker");
         assert_eq!(method, "POST");
         assert_eq!(path, "/navigate?token=worker-token");
-        let pending: Value = serde_json::from_str(&body).expect("pending command");
+        let pending: Value = require(serde_json::from_str(&body), "pending command");
         assert_eq!(pending["status"], "pending");
         assert_eq!(pending["type"], "navigate");
         assert_eq!(pending["target"]["file"], "src/lib.rs");
         assert_eq!(pending["target"]["line"], 2);
-        let persisted: Value = serde_json::from_str(
-            &fs::read_to_string(
-                fixture
-                    .workspace
-                    .join("review/sessions/session-a/runtime/command.json"),
-            )
-            .expect("accepted command"),
-        )
-        .expect("accepted command JSON");
+        let persisted: Value = require(
+            serde_json::from_str(&require(
+                fs::read_to_string(
+                    fixture
+                        .workspace
+                        .join("review/sessions/session-a/runtime/command.json"),
+                ),
+                "accepted command",
+            )),
+            "accepted command JSON",
+        );
         assert_eq!(persisted["status"], "accepted");
         assert_eq!(persisted["id"], pending["id"]);
     }
@@ -1387,45 +1461,52 @@ mod tests {
     #[test]
     fn navigate_does_not_report_a_truncated_worker_status_line_as_notified() {
         let fixture = Fixture::new(false);
-        let listener = TcpListener::bind("127.0.0.1:0").expect("navigation test listener");
-        let address = listener.local_addr().expect("navigation worker address");
+        let listener = require(TcpListener::bind("127.0.0.1:0"), "navigation test listener");
+        let address = require(listener.local_addr(), "navigation worker address");
         let worker = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("navigation request");
+            let (mut stream, _) = require(listener.accept(), "navigation request");
             let mut request = [0_u8; 1024];
-            let bytes_read = stream.read(&mut request).expect("navigation request bytes");
+            let bytes_read = require(stream.read(&mut request), "navigation request bytes");
             assert!(bytes_read > 0, "navigation request must not be empty");
             let mut response = b"HTTP/1.1 204 ".to_vec();
             response.extend(vec![b'X'; 200]);
-            stream.write_all(&response).expect("truncated status line");
+            require(stream.write_all(&response), "truncated status line");
         });
-        update_review_session_runtime(crate::review_sessions::UpdateReviewSessionRuntimeInput {
-            workspace_dir: fixture.workspace.clone(),
-            session_id: "session-a".to_owned(),
-            runtime: ReviewSessionRuntimeInput {
-                kind: ReviewRuntimeKind::VdiffWorker,
-                pid: std::process::id(),
-                started_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                url: Some(format!("http://{address}/?token=worker-token")),
-                capabilities: vec!["navigate".to_owned()],
-            },
-            now: Some("2026-01-01T00:00:02.000Z".to_owned()),
-        })
-        .expect("worker runtime");
+        require(
+            update_review_session_runtime(
+                crate::review_sessions::UpdateReviewSessionRuntimeInput {
+                    workspace_dir: fixture.workspace.clone(),
+                    session_id: "session-a".to_owned(),
+                    runtime: ReviewSessionRuntimeInput {
+                        kind: ReviewRuntimeKind::VdiffWorker,
+                        pid: std::process::id(),
+                        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        url: Some(format!("http://{address}/?token=worker-token")),
+                        capabilities: vec!["navigate".to_owned()],
+                    },
+                    now: Some("2026-01-01T00:00:02.000Z".to_owned()),
+                },
+            ),
+            "worker runtime",
+        );
 
-        let result = fixture
-            .run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"])
-            .expect("navigate");
-        let command: Value = serde_json::from_str(
-            &fs::read_to_string(
-                fixture
-                    .workspace
-                    .join("review/sessions/session-a/runtime/command.json"),
-            )
-            .expect("accepted command"),
-        )
-        .expect("accepted command JSON");
-        worker.join().expect("navigation worker");
+        let result = require(
+            fixture.run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"]),
+            "navigate",
+        );
+        let command: Value = require(
+            serde_json::from_str(&require(
+                fs::read_to_string(
+                    fixture
+                        .workspace
+                        .join("review/sessions/session-a/runtime/command.json"),
+                ),
+                "accepted command",
+            )),
+            "accepted command JSON",
+        );
+        require(worker.join(), "navigation worker");
 
         assert_eq!(
             (
@@ -1440,63 +1521,66 @@ mod tests {
     #[test]
     fn navigate_respects_the_total_worker_notification_deadline() {
         let fixture = Fixture::new(false);
-        let listener = TcpListener::bind("127.0.0.1:0").expect("navigation test listener");
-        let address = listener.local_addr().expect("navigation worker address");
+        let listener = require(TcpListener::bind("127.0.0.1:0"), "navigation test listener");
+        let address = require(listener.local_addr(), "navigation worker address");
         let (cancel_sender, cancel_receiver) = mpsc::channel();
         let worker = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("navigation request");
+            let (mut stream, _) = require(listener.accept(), "navigation request");
             let mut request = [0_u8; 1024];
-            let bytes_read = stream.read(&mut request).expect("navigation request bytes");
+            let bytes_read = require(stream.read(&mut request), "navigation request bytes");
             assert!(bytes_read > 0, "navigation request must not be empty");
-            stream
-                .write_all(b"HTTP/1.1 204 ")
-                .expect("initial status line");
+            require(stream.write_all(b"HTTP/1.1 204 "), "initial status line");
             if cancel_receiver
                 .recv_timeout(Duration::from_millis(400))
                 .is_ok()
             {
                 return;
             }
-            stream
-                .write_all(b"No Content")
-                .expect("status reason phrase");
+            require(stream.write_all(b"No Content"), "status reason phrase");
             if cancel_receiver
                 .recv_timeout(Duration::from_millis(400))
                 .is_ok()
             {
                 return;
             }
-            stream.write_all(b"\r\n").expect("status line terminator");
+            require(stream.write_all(b"\r\n"), "status line terminator");
         });
-        update_review_session_runtime(crate::review_sessions::UpdateReviewSessionRuntimeInput {
-            workspace_dir: fixture.workspace.clone(),
-            session_id: "session-a".to_owned(),
-            runtime: ReviewSessionRuntimeInput {
-                kind: ReviewRuntimeKind::VdiffWorker,
-                pid: std::process::id(),
-                started_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                url: Some(format!("http://{address}/?token=worker-token")),
-                capabilities: vec!["navigate".to_owned()],
-            },
-            now: Some("2026-01-01T00:00:02.000Z".to_owned()),
-        })
-        .expect("worker runtime");
+        require(
+            update_review_session_runtime(
+                crate::review_sessions::UpdateReviewSessionRuntimeInput {
+                    workspace_dir: fixture.workspace.clone(),
+                    session_id: "session-a".to_owned(),
+                    runtime: ReviewSessionRuntimeInput {
+                        kind: ReviewRuntimeKind::VdiffWorker,
+                        pid: std::process::id(),
+                        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        url: Some(format!("http://{address}/?token=worker-token")),
+                        capabilities: vec!["navigate".to_owned()],
+                    },
+                    now: Some("2026-01-01T00:00:02.000Z".to_owned()),
+                },
+            ),
+            "worker runtime",
+        );
 
-        let result = fixture
-            .run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"])
-            .expect("navigate");
-        let command: Value = serde_json::from_str(
-            &fs::read_to_string(
-                fixture
-                    .workspace
-                    .join("review/sessions/session-a/runtime/command.json"),
-            )
-            .expect("accepted command"),
-        )
-        .expect("accepted command JSON");
-        let _ = cancel_sender.send(());
-        worker.join().expect("navigation worker");
+        let result = require(
+            fixture.run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"]),
+            "navigate",
+        );
+        let command: Value = require(
+            serde_json::from_str(&require(
+                fs::read_to_string(
+                    fixture
+                        .workspace
+                        .join("review/sessions/session-a/runtime/command.json"),
+                ),
+                "accepted command",
+            )),
+            "accepted command JSON",
+        );
+        require(cancel_sender.send(()), "cancel navigation worker");
+        require(worker.join(), "navigation worker");
 
         assert_eq!(
             (
@@ -1511,56 +1595,60 @@ mod tests {
     #[test]
     fn navigate_accepts_durable_command_when_worker_notification_fails() {
         let fixture = Fixture::new(false);
-        update_review_session_runtime(crate::review_sessions::UpdateReviewSessionRuntimeInput {
-            workspace_dir: fixture.workspace.clone(),
-            session_id: "session-a".to_owned(),
-            runtime: ReviewSessionRuntimeInput {
-                kind: ReviewRuntimeKind::VdiffWorker,
-                pid: std::process::id(),
-                started_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
-                url: Some("not-a-worker-url".to_owned()),
-                capabilities: vec!["navigate".to_owned()],
-            },
-            now: Some("2026-01-01T00:00:02.000Z".to_owned()),
-        })
-        .expect("worker runtime");
+        require(
+            update_review_session_runtime(
+                crate::review_sessions::UpdateReviewSessionRuntimeInput {
+                    workspace_dir: fixture.workspace.clone(),
+                    session_id: "session-a".to_owned(),
+                    runtime: ReviewSessionRuntimeInput {
+                        kind: ReviewRuntimeKind::VdiffWorker,
+                        pid: std::process::id(),
+                        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        heartbeat_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                        url: Some("not-a-worker-url".to_owned()),
+                        capabilities: vec!["navigate".to_owned()],
+                    },
+                    now: Some("2026-01-01T00:00:02.000Z".to_owned()),
+                },
+            ),
+            "worker runtime",
+        );
 
-        let result = fixture
-            .run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"])
-            .expect("navigate");
+        let result = require(
+            fixture.run(&["navigate", "session-a", "-f", "src/lib.rs", "-l", "2"]),
+            "navigate",
+        );
         assert_eq!(result["status"], "accepted");
         assert_eq!(result["notifiedWorker"], false);
-        let command: Value = serde_json::from_str(
-            &fs::read_to_string(
-                fixture
-                    .workspace
-                    .join("review/sessions/session-a/runtime/command.json"),
-            )
-            .expect("accepted command"),
-        )
-        .expect("accepted command JSON");
+        let command: Value = require(
+            serde_json::from_str(&require(
+                fs::read_to_string(
+                    fixture
+                        .workspace
+                        .join("review/sessions/session-a/runtime/command.json"),
+                ),
+                "accepted command",
+            )),
+            "accepted command JSON",
+        );
         assert_eq!(command["status"], "accepted");
     }
 
     #[test]
     fn review_command_rejects_invalid_options_and_ambiguous_selection() {
         let fixture = Fixture::new(false);
-        let error = fixture
-            .run(&["inbox", "-t", "missing"])
-            .expect_err("state error");
+        let error = require_err(fixture.run(&["inbox", "-t", "missing"]), "state error");
         assert!(
             matches!(error, ReviewCommandError::Invalid(message) if message.contains("invalid inbox state"))
         );
-        let error = fixture
-            .run(&["reply", "thread-a"])
-            .expect_err("missing message");
+        let error = require_err(fixture.run(&["reply", "thread-a"]), "missing message");
         assert!(
             matches!(error, ReviewCommandError::Invalid(message) if message.contains("requires -m"))
         );
-        let error = fixture
-            .run(&["navigate", "session-a", "-l", "2"])
-            .expect_err("missing file");
+        let error = require_err(
+            fixture.run(&["navigate", "session-a", "-l", "2"]),
+            "missing file",
+        );
         assert!(
             matches!(error, ReviewCommandError::Invalid(message) if message.contains("requires -f"))
         );

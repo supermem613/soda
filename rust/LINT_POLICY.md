@@ -21,7 +21,7 @@ cargo fmt --manifest-path rust\tools\soda-lints\Cargo.toml -- --check
 cargo clippy --manifest-path rust\tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path rust\tools\soda-lints\Cargo.toml
 $sources = Get-ChildItem rust\src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
-cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --baseline rust\soda-lints-baseline.tsv $sources
+cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check rust\src
 ```
 
 ## Current policy
@@ -40,17 +40,14 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --ba
   Borrowed JSON values used by internal canonicalization are allowed.
 - The architecture rules reject child-process APIs and environment-variable
   application configuration access in product and test code. CLI argument parsing
-  through `std::env::args` remains allowed. The existing platform environment
-  policy in `src/config.rs` is unchanged.
-- Existing standard Git environment contracts permit only literal, read-only
-  `std::env::var` or `std::env::var_os` calls in their named owners:
-  `src/sidequest_fold.rs` may read `EMAIL`; `src/ssh_transport.rs` may read
-  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, and
-  `GIT_CONFIG_NOSYSTEM`. These preserve Git identity fallback, unsupported SSH
-  command refusal, and Git configuration-source selection. Dynamic keys, other
-  keys including `SODA_*`, other owners, mutation, enumeration, and aliased
-  environment calls remain subject to `no-environment-config`. This is not a
-  file-wide exemption or a general `GIT_*` permission.
+  through `std::env::args` remains allowed. Native test desktop availability is
+  detected through Windows APIs, not environment-variable overrides.
+- No owned Rust source or test may read, enumerate, set, or remove process
+  environment variables. The no-exception `no-environment-config` lint blocks
+  `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var`, `remove_var`, and
+  aliased forms. Platform environment values, Git identity fallbacks, SSH
+  overrides, and test isolation must use explicit arguments, constructors, or
+  owned test paths instead.
 - `git2::CredentialHelper::execute` is the only indirect helper-process
   exception. It may run only from the HTTPS remote-auth provider in
   `src/git_engine.rs`, only for HTTPS username/password challenges, and only
@@ -86,17 +83,12 @@ cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- check --ba
 - CI applies the semantic checker to every Rust source file under `rust/src`,
   including test modules. The standalone checker source under `rust/tools` is
   covered by its own fmt, Clippy, and test gates.
-- The semantic checker compares those files against
-  `rust/soda-lints-baseline.tsv`. The baseline captured 835 existing diagnostics
-  across 38 files on September 30, 2026. It is keyed by path, rule, and the
-  trimmed source line, so unrelated line shifts do not create false positives.
-  CI fails for a new diagnostic and for a stale entry after debt is removed.
-  Refresh it only after review of the complete diagnostic delta:
-
-```text
-$sources = Get-ChildItem rust\src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
-cargo run --quiet --manifest-path rust\tools\soda-lints\Cargo.toml -- baseline rust\soda-lints-baseline.tsv $sources
-```
+- CI also runs `check-env` across `rust/src`, `rust/tests`, `rust/windows-ui`,
+  and `xtask` to block any direct environment-variable configuration,
+  enumeration, mutation, or removal outside the linter's explicit test fixtures.
+- The semantic checker reports every finding against the current owned Rust
+  sources. It does not use a diagnostic baseline or suppress an existing
+  finding. CI fails on any current finding.
 
 ## Anti-slop provenance and license boundary
 

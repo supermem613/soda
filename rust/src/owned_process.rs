@@ -1566,12 +1566,11 @@ mod tests {
         let mut command = Command::try_from(
             gix_command::prepare("node")
                 .arg(helper)
+                .arg(format!("--receipt={}", receipt.to_string_lossy()))
                 .arg("process")
                 .arg("success"),
         )?;
-        command
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .env("FILTER_CONTRACT_RECEIPT", &receipt);
+        command.current_dir(env!("CARGO_MANIFEST_DIR"));
         let canonical = multi_packet_input();
         let worktree = [b"WORK:".as_slice(), canonical.as_slice()].concat();
         let expected = worktree.clone();

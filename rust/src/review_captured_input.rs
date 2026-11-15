@@ -61,12 +61,16 @@ pub fn read_review_diff_json(
         });
     }
 
-    Ok(parsed
+    let records = parsed
         .as_object()
         .and_then(|envelope| envelope.get("data"))
         .and_then(Value::as_array)
-        .expect("validated diff envelope data")
-        .clone())
+        .ok_or_else(|| ReviewCapturedInputError::InvalidEnvelope {
+            message: format!("soda: {} is not sd diff JSON output.", source),
+            hint: Some("Capture one with: sd diff > diff.json".to_owned()),
+        })?;
+
+    Ok(records.clone())
 }
 
 pub fn read_review_stdin<R: Read>(mut reader: R) -> Result<String, io::Error> {

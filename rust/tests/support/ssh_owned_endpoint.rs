@@ -58,10 +58,17 @@ impl Drop for OwnedChild {
 }
 
 pub fn ssh_tool(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system root"))
-        .join("System32")
-        .join("OpenSSH")
-        .join(format!("{name}.exe"))
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"C:\Windows")
+            .join("System32")
+            .join("OpenSSH")
+            .join(format!("{name}.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/bin").join(name)
+    }
 }
 
 fn quote(path: &Path) -> String {
@@ -192,12 +199,9 @@ impl Endpoint {
             log,
             port,
             config,
-            username: format!(
-                "{}\\{}",
-                std::env::var("USERDOMAIN").expect("Windows domain"),
-                std::env::var("USERNAME").expect("Windows username")
-            )
-            .to_lowercase(),
+            username: whoami::username()
+                .unwrap_or_else(|_| "unknown-user".to_owned())
+                .to_lowercase(),
         };
         let mut reader = BufReader::new(stderr);
         let mut startup = Vec::new();

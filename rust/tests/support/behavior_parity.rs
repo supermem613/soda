@@ -538,6 +538,7 @@ impl DisposableFixture {
         fs::create_dir_all(&home).expect("create owned baseline home");
         let empty_git_config = home.join("empty.gitconfig");
         fs::write(&empty_git_config, "").expect("write owned empty Git config");
+        fs::write(home.join(".gitconfig"), "").expect("write owned libgit2 global config");
         let fixture = Self {
             owned,
             cwd,
@@ -604,6 +605,16 @@ impl DisposableFixture {
         );
     }
 
+    fn apply_environment(command: &mut Command, environment: &BTreeMap<String, String>) {
+        for (name, value) in environment {
+            if value == "<removed>" {
+                command.env_remove(name);
+            } else {
+                command.env(name, value);
+            }
+        }
+    }
+
     pub fn run(
         &self,
         runtime: ControlRuntime,
@@ -637,7 +648,10 @@ impl DisposableFixture {
         let (executable, args) = match runtime {
             ControlRuntime::Native => (
                 PathBuf::from(env!("CARGO_BIN_EXE_sd")),
-                public_args.to_vec(),
+                std::iter::once("--home".to_owned())
+                    .chain(std::iter::once(self.home.to_string_lossy().into_owned()))
+                    .chain(public_args.iter().cloned())
+                    .collect(),
             ),
             ControlRuntime::Oracle => (
                 PathBuf::from("node"),
@@ -669,23 +683,17 @@ impl DisposableFixture {
             ("GIT_TERMINAL_PROMPT", "0".to_owned()),
             ("NODE_OPTIONS", "<removed>".to_owned()),
             ("NODE_PATH", "<removed>".to_owned()),
+            ("GIT_DIR", "<removed>".to_owned()),
+            ("GIT_WORK_TREE", "<removed>".to_owned()),
+            ("GIT_INDEX_FILE", "<removed>".to_owned()),
+            ("GIT_COMMON_DIR", "<removed>".to_owned()),
         ] {
             environment_overrides.insert(name.to_owned(), value);
         }
 
         let mut process = Command::new(&executable);
-        process
-            .current_dir(cwd)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &self.empty_git_config)
-            .env("GIT_CONFIG_SYSTEM", &self.empty_git_config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .args(&args);
+        process.current_dir(cwd).args(&args);
+        Self::apply_environment(&mut process, &environment_overrides);
         let output = process.output().unwrap_or_else(|error| {
             panic!(
                 "invoke {} command {}: {error}",

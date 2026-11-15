@@ -201,10 +201,12 @@ pub fn acknowledge_review_navigation_locked(
             }
         })?;
     let timestamp = timestamp.into();
-    object.insert(
-        "status".to_owned(),
-        serde_json::to_value(status).expect("navigation status serialization is infallible"),
-    );
+    let serialized_status =
+        serde_json::to_value(status).map_err(|source| ReviewNavigationFileError::Json {
+            path: command_path.clone(),
+            source,
+        })?;
+    object.insert("status".to_owned(), serialized_status);
     object.insert("ts".to_owned(), Value::String(timestamp.clone()));
     match &error {
         Some(message) => {

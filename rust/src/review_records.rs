@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 pub type VdiffRecord = Map<String, Value>;
@@ -56,7 +57,15 @@ pub fn normalize_vdiff_records(
                 Value::Object(record)
                     if record.get("kind") == Some(&Value::String("file".to_owned())) =>
                 {
-                    Value::Object(expand_file_record(record))
+                    match serde_json::from_value::<VdiffFileProjection>(Value::Object(
+                        record.clone(),
+                    )) {
+                        Ok(projection) => Value::Object(expand_file_record(VdiffFileRecord {
+                            fields: record,
+                            projection,
+                        })),
+                        Err(_) => Value::Object(record),
+                    }
                 }
                 _ => resolved,
             }
@@ -151,29 +160,51 @@ fn bundle_entry_value(entry: &DiffBundleStoreEntry) -> Map<String, Value> {
     ])
 }
 
-fn expand_file_record(mut record: Map<String, Value>) -> Map<String, Value> {
-    let diff = record.get("diff").and_then(Value::as_str);
-    let new_content = record.get("newContent").and_then(Value::as_str);
+#[derive(Deserialize)]
+struct VdiffFileProjection {
+    diff: Option<Value>,
+    #[serde(rename = "oldContent")]
+    old_content: Option<Value>,
+    #[serde(rename = "newContent")]
+    new_content: Option<Value>,
+}
+
+struct VdiffFileRecord {
+    fields: Map<String, Value>,
+    projection: VdiffFileProjection,
+}
+
+fn expand_file_record(mut record: VdiffFileRecord) -> Map<String, Value> {
+    let diff = record.projection.diff.as_ref().and_then(Value::as_str);
+    let new_content = record
+        .projection
+        .new_content
+        .as_ref()
+        .and_then(Value::as_str);
     if let (Some(diff), Some(new_content)) = (diff, new_content) {
         if !diff.is_empty() {
-            record.insert(
+            record.fields.insert(
                 "diff".to_owned(),
                 Value::String(inflate_unified_diff_to_full_context(diff, new_content)),
             );
-            return record;
+            return record.fields;
         }
     }
 
     if let (Some(old_content), Some(new_content)) = (
-        record.get("oldContent").and_then(Value::as_str),
+        record
+            .projection
+            .old_content
+            .as_ref()
+            .and_then(Value::as_str),
         new_content,
     ) {
-        record.insert(
+        record.fields.insert(
             "diff".to_owned(),
             Value::String(full_context_unified_diff(old_content, new_content)),
         );
     }
-    record
+    record.fields
 }
 
 fn split_content_lines(text: &str) -> Vec<String> {
@@ -633,6 +664,7 @@ pub(crate) fn diff_operations(old: &[String], new: &[String]) -> Vec<DiffOp> {
 #[cfg(test)]
 mod tests {
     use super::{classify_vdiff_record, normalize_vdiff_records, VdiffRecordKind};
+    use crate::test_support::Required;
     use serde_json::{json, Value};
 
     #[test]
@@ -661,11 +693,11 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/shared-core/diff-one.capture.json"
         )))
-        .expect("shared diff capture must be valid JSON");
+        .required("shared diff capture must be valid JSON");
         let records = capture
             .get("data")
             .and_then(Value::as_array)
-            .expect("shared diff capture must contain data");
+            .required("shared diff capture must contain data");
 
         let normalized = normalize_vdiff_records(records, None);
         assert_eq!(normalized[0], records[0]);
@@ -785,7 +817,7 @@ mod tests {
         let normalized = normalize_vdiff_records(&records, None);
         let file = normalized[0]
             .as_object()
-            .expect("normalized file must be an object");
+            .required("normalized file must be an object");
 
         assert_eq!(file.get("extra"), Some(&json!({ "owner": "review" })));
         assert_eq!(

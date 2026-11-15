@@ -262,6 +262,8 @@ fn refreshed_sidequest_submits_after_fast_forward_and_merge() {
             successful(&fixture.child, &["resolve", "origin.txt", "-i"]);
             // Select the fixture home without changing other test threads.
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
+                .arg("--home")
+                .arg(&fixture.home)
                 .args(["continue"])
                 .current_dir(&fixture.child)
                 .env("HOME", &fixture.home)

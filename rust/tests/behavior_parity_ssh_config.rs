@@ -95,7 +95,10 @@ fn public(
         ControlRuntime::Oracle => PathBuf::from("node"),
     };
     let mut argv = Vec::new();
-    if matches!(runtime, ControlRuntime::Oracle) {
+    if matches!(runtime, ControlRuntime::Native) {
+        argv.push("--home".to_owned());
+        argv.push(fixture.home.to_string_lossy().into_owned());
+    } else {
         argv.push(
             oracle
                 .entrypoint

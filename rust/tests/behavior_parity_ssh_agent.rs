@@ -133,7 +133,12 @@ fn run_agent(
     let (executable, args) = match runtime {
         ControlRuntime::Native => (
             PathBuf::from(env!("CARGO_BIN_EXE_sd")),
-            vec!["pull".to_owned(), "-e".to_owned()],
+            vec![
+                "--home".to_owned(),
+                fixture.home.to_string_lossy().into_owned(),
+                "pull".to_owned(),
+                "-e".to_owned(),
+            ],
         ),
         ControlRuntime::Oracle => (
             PathBuf::from("node"),

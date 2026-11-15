@@ -38,7 +38,14 @@ pub(crate) fn diff_digest(file: &TextFile) -> String {
     for row in &file.rows {
         match row.kind {
             RowKind::Context | RowKind::Insert => {
-                let span = row.new.expect("projected new source row");
+                let Some(span) = row.new else {
+                    diff.push_str("! invalid projected row: missing new source span\n");
+                    continue;
+                };
+                let Some(text) = file.new.text().get(span.start.0..span.end.0) else {
+                    diff.push_str("! invalid projected row: out-of-range new source span\n");
+                    continue;
+                };
                 source_line(
                     &mut diff,
                     if row.kind == RowKind::Context {
@@ -46,12 +53,19 @@ pub(crate) fn diff_digest(file: &TextFile) -> String {
                     } else {
                         '+'
                     },
-                    &file.new.text()[span.start.0..span.end.0],
+                    text,
                 );
             }
             RowKind::Delete => {
-                let span = row.old.expect("projected old source row");
-                source_line(&mut diff, '-', &file.old.text()[span.start.0..span.end.0]);
+                let Some(span) = row.old else {
+                    diff.push_str("! invalid projected row: missing old source span\n");
+                    continue;
+                };
+                let Some(text) = file.old.text().get(span.start.0..span.end.0) else {
+                    diff.push_str("! invalid projected row: out-of-range old source span\n");
+                    continue;
+                };
+                source_line(&mut diff, '-', text);
             }
         }
     }
@@ -128,6 +142,7 @@ pub(crate) fn inventory(file: &TextFile, source: &str, cl: &str, diff_digest: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Required;
 
     #[test]
     fn canonical_tuple_preserves_crlf_and_final_newline_markers() {
@@ -135,7 +150,7 @@ mod tests {
             "kind": "file", "path": "p.txt", "cl": "default",
             "oldContent": "A\r\nB", "newContent": "A\r\nC\n",
         }))
-        .expect("exact source projection");
+        .required("exact source projection");
         let digest = diff_digest(&file);
         assert_eq!(
             digest,

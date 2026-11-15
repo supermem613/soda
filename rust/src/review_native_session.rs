@@ -18,6 +18,7 @@ use crate::review_navigation::{
 use crate::review_providers::{
     create_vdiff_providers, ReviewProviderOptions, ReviewProviders, VdiffSource,
 };
+use crate::review_records::VdiffRecord;
 use crate::review_sessions::{
     self, acquire_review_writer_guard, BindReviewSessionInput, BoundReviewSession,
     ReviewRuntimeKind, ReviewSessionRuntimeInput, ReviewSessionSurface,
@@ -122,13 +123,13 @@ pub struct NativeReviewSession {
     providers: Option<ReviewProviders>,
     action_options: Option<ReviewProviderOptions>,
     action_source: ReviewActiveSource,
-    records: Vec<Value>,
+    records: Vec<VdiffRecord>,
     bound_history_oid: Option<String>,
     pending_history_oid: Option<String>,
     prepared_history: Option<PreparedHistory>,
     prepared_restore: Option<PreparedWorkingSet>,
     prepared_refresh: Option<PreparedRefresh>,
-    accepted_selected_body: Option<(String, String, Value)>,
+    accepted_selected_body: Option<(String, String, VdiffRecord)>,
     pending_visible_navigation: Option<(String, Option<u64>)>,
     pending_hunk_row: Option<(String, usize)>,
     history_selector: bool,
@@ -143,31 +144,41 @@ pub struct NativeAgentSourceTransition {
 
 struct PreparedHistory {
     oid: String,
-    records: Vec<Value>,
+    records: Vec<VdiffRecord>,
     selected_path: String,
-    selected_body: Value,
+    selected_body: VdiffRecord,
     binding_revision: u64,
     inventory_revision: u64,
 }
 
 struct PreparedWorkingSet {
-    records: Vec<Value>,
-    selected_body: Option<(String, String, Value)>,
+    records: Vec<VdiffRecord>,
+    selected_body: Option<(String, String, VdiffRecord)>,
     binding_revision: u64,
     inventory_revision: u64,
 }
 
 struct PreparedRefresh {
     history_oid: Option<String>,
-    records: Vec<Value>,
+    records: Vec<VdiffRecord>,
     sources: Vec<VdiffSource>,
-    selected_body: Option<(String, String, Value)>,
+    selected_body: Option<(String, String, VdiffRecord)>,
     binding_revision: u64,
     inventory_revision: u64,
 }
 
+fn typed_selected_body(
+    selected_body: Option<(String, String, VdiffRecord)>,
+) -> Option<(String, String, VdiffRecord)> {
+    selected_body
+}
+
+fn typed_records_to_values(records: &[VdiffRecord]) -> Vec<Value> {
+    records.iter().cloned().map(Value::Object).collect()
+}
+
 impl NativeReviewSession {
-    pub fn captured(records: Vec<Value>) -> Self {
+    pub fn captured(records: Vec<VdiffRecord>) -> Self {
         let files = inventory_files(&records);
         let selected = files
             .first()
@@ -281,7 +292,10 @@ impl NativeReviewSession {
             history_selector,
         };
         publish_native_canonical(
-            session.bound.as_ref().expect("bound native session"),
+            session
+                .bound
+                .as_ref()
+                .ok_or_else(|| NativeReviewSessionError::new("native session is not bound"))?,
             &session.records,
             Some(now.clone()),
             &session.source_identity,
@@ -295,7 +309,10 @@ impl NativeReviewSession {
             &now,
         );
         runtime.capabilities.push("navigate".to_owned());
-        let bound = session.bound.as_ref().expect("bound native session");
+        let bound = session
+            .bound
+            .as_ref()
+            .ok_or_else(|| NativeReviewSessionError::new("native session is not bound"))?;
         review_sessions::update_review_session_runtime(UpdateReviewSessionRuntimeInput {
             workspace_dir: bound.workspace_dir.clone(),
             session_id: bound.session_id.clone(),
@@ -357,7 +374,7 @@ impl NativeReviewSession {
                     .as_ref()
                     .map(|(path, cl)| (path.as_str(), cl.as_str())),
             )?;
-            self.install_selected_body(body);
+            self.install_selected_body(typed_selected_body(body));
         }
         Ok(())
     }
@@ -377,11 +394,12 @@ impl NativeReviewSession {
             self.advertised_history_oid(source)?;
             load_history_records(providers, source)?
         };
+        let record_values = typed_records_to_values(&records);
         let structure = review_sessions::build_review_session_structure(
             self.session_id
                 .clone()
                 .ok_or_else(|| NativeReviewSessionError::new("missing review session"))?,
-            &records,
+            &record_values,
             None,
         )
         .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
@@ -411,7 +429,8 @@ impl NativeReviewSession {
             Some(prepare_history_selected_body(providers, source, &records, Some(&entry.path))?.1)
         }
         .ok_or_else(|| NativeReviewSessionError::new("review file body is unavailable"))?;
-        let projected = match crate::review_display::project_text_file(&body) {
+        let projected = match crate::review_display::project_text_file(&Value::Object(body.clone()))
+        {
             Ok(projected) => projected,
             Err(error) => {
                 return Ok(json!({
@@ -454,7 +473,9 @@ impl NativeReviewSession {
             return Ok(None);
         }
         let shown = self.validate_agent_request(request)?;
-        let source = shown["sourceId"].as_str().expect("focused source");
+        let source = shown["sourceId"]
+            .as_str()
+            .ok_or_else(|| NativeReviewSessionError::new("focused source is missing"))?;
         if source == "workingSet" {
             self.request_working_set_source()?;
         } else {
@@ -490,11 +511,11 @@ impl NativeReviewSession {
         let mut after = shown.clone();
         before
             .as_object_mut()
-            .expect("focused object")
+            .ok_or_else(|| NativeReviewSessionError::new("focused context is not an object"))?
             .remove("generation");
         after
             .as_object_mut()
-            .expect("focused object")
+            .ok_or_else(|| NativeReviewSessionError::new("focused context is not an object"))?
             .remove("generation");
         if before != after {
             return Err(NativeReviewSessionError::new(
@@ -503,7 +524,7 @@ impl NativeReviewSession {
         }
         // The supplied generation was checked before this requested transition.
         // Only its own binding may change. The exact source/file/diff stays equal.
-        self.apply_agent_request(request, shown)
+        self.apply_agent_request(request, shown.as_object().cloned().unwrap_or_default())
     }
 
     pub fn agent_request(
@@ -511,7 +532,7 @@ impl NativeReviewSession {
         request: soda_ui_contract::NativeAgentRequest,
     ) -> Result<String, NativeReviewSessionError> {
         let shown = self.validate_agent_request(&request)?;
-        self.apply_agent_request(request, shown)
+        self.apply_agent_request(request, shown.as_object().cloned().unwrap_or_default())
     }
 
     fn validate_agent_request(
@@ -566,20 +587,26 @@ impl NativeReviewSession {
     fn apply_agent_request(
         &mut self,
         request: soda_ui_contract::NativeAgentRequest,
-        shown: Value,
+        shown: VdiffRecord,
     ) -> Result<String, NativeReviewSessionError> {
         use crate::task_journal::threads::{post_review_task, PostReviewTaskInput};
         use soda_ui_contract::NativeAgentOperation;
         let target = request.target;
         if request.operation == NativeAgentOperation::Show {
-            return Ok(shown.to_string());
+            return Ok(Value::Object(shown).to_string());
         }
         let generation = shown["generation"]
             .as_str()
-            .expect("validated focused generation");
-        let path = shown["path"].as_str().expect("focused file path");
-        let cl = shown["cl"].as_str().expect("focused file changelist");
-        let source = shown["sourceId"].as_str().expect("focused source");
+            .ok_or_else(|| NativeReviewSessionError::new("focused generation is missing"))?;
+        let path = shown["path"]
+            .as_str()
+            .ok_or_else(|| NativeReviewSessionError::new("focused file path is missing"))?;
+        let cl = shown["cl"]
+            .as_str()
+            .ok_or_else(|| NativeReviewSessionError::new("focused file changelist is missing"))?;
+        let source = shown["sourceId"]
+            .as_str()
+            .ok_or_else(|| NativeReviewSessionError::new("focused source is missing"))?;
         let hunk = target
             .hunk_id
             .as_deref()
@@ -607,7 +634,9 @@ impl NativeReviewSession {
                 actor,
             } => {
                 if let Some(thread_id) = thread.as_deref() {
-                    let bound = self.bound.as_ref().expect("focused bound session");
+                    let bound = self.bound.as_ref().ok_or_else(|| {
+                        NativeReviewSessionError::new("focused native session is not bound")
+                    })?;
                     let tasks = crate::task_journal::threads::list_review_tasks(
                         crate::task_journal::threads::ListReviewTasksInput {
                             workspace_dir: bound.workspace_dir.clone(),
@@ -635,7 +664,9 @@ impl NativeReviewSession {
                         "native context snapshot changed before the journal write",
                     ));
                 }
-                let bound = self.bound.as_ref().expect("focused bound session");
+                let bound = self.bound.as_ref().ok_or_else(|| {
+                    NativeReviewSessionError::new("focused native session is not bound")
+                })?;
                 let anchor = thread.is_none().then_some(anchor);
                 let task = post_review_task(PostReviewTaskInput {
                     workspace_dir: bound.workspace_dir.clone(),
@@ -668,7 +699,9 @@ impl NativeReviewSession {
                     };
                     anchor["line"] = line.clone();
                 }
-                let bound = self.bound.as_ref().expect("focused bound session");
+                let bound = self.bound.as_ref().ok_or_else(|| {
+                    NativeReviewSessionError::new("focused native session is not bound")
+                })?;
                 let now = review_sessions::current_timestamp()
                     .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
                 let command = json!({
@@ -1299,7 +1332,7 @@ impl NativeReviewSession {
         if self.bound_history_oid.as_deref() == Some(cl) {
             if let Some((oid, accepted_path, body)) = self.accepted_selected_body.as_ref() {
                 if oid == cl && accepted_path == path {
-                    return Ok(Some(body.clone()));
+                    return Ok(Some(Value::Object(body.clone())));
                 }
             }
             let records = providers
@@ -1312,12 +1345,14 @@ impl NativeReviewSession {
                 fill_missing_history_text(&mut record);
                 return Ok(Some(Value::Object(record)));
             }
-            return Ok(file_record(&self.records, path, cl).cloned());
+            return Ok(file_record(&self.records, path, cl)
+                .cloned()
+                .map(Value::Object));
         }
         if self.bound_history_oid.is_none() && self.source_identity == SourceIdentity::WorkingSet {
             if let Some((accepted_cl, accepted_path, body)) = self.accepted_selected_body.as_ref() {
                 if accepted_cl == cl && accepted_path == path {
-                    return Ok(Some(body.clone()));
+                    return Ok(Some(Value::Object(body.clone())));
                 }
             }
         }
@@ -1332,7 +1367,9 @@ impl NativeReviewSession {
                 return Ok(Some(Value::Object(record)));
             }
         }
-        Ok(file_record(&self.records, path, cl).cloned())
+        Ok(file_record(&self.records, path, cl)
+            .cloned()
+            .map(Value::Object))
     }
 
     pub fn select_file(&mut self, path: &str, cl: Option<&str>) -> bool {
@@ -1493,6 +1530,8 @@ impl NativeReviewSession {
             }
             Err(error) => {
                 self.error = Some(error.to_string());
+                self.pending_history_oid = None;
+                self.loading = false;
                 return Err(error);
             }
         }
@@ -1644,7 +1683,7 @@ impl NativeReviewSession {
         self.source_identity = SourceIdentity::WorkingSet;
         self.records = prepared.records;
         self.files = inventory_files(&self.records);
-        self.install_selected_body(prepared.selected_body);
+        self.install_selected_body(typed_selected_body(prepared.selected_body));
         self.loading = false;
         self.error = None;
         Ok(())
@@ -2012,7 +2051,7 @@ impl NativeReviewSession {
         } else {
             self.records = prepared.records;
             self.files = inventory_files(&self.records);
-            self.install_selected_body(prepared.selected_body);
+            self.install_selected_body(typed_selected_body(prepared.selected_body));
         }
         self.sources = prepared.sources;
         self.loading = false;
@@ -2034,7 +2073,7 @@ impl NativeReviewSession {
         Ok(())
     }
 
-    fn install_selected_body(&mut self, selected_body: Option<(String, String, Value)>) {
+    fn install_selected_body(&mut self, selected_body: Option<(String, String, VdiffRecord)>) {
         if let Some((path, cl, body)) = selected_body {
             if self
                 .files
@@ -2063,7 +2102,7 @@ impl NativeReviewSession {
         self.accepted_selected_body = None;
     }
 
-    fn adopt_bound_history_state(&mut self, oid: &str, records: Vec<Value>) {
+    fn adopt_bound_history_state(&mut self, oid: &str, records: Vec<VdiffRecord>) {
         self.records = records;
         self.files = inventory_files(&self.records);
         self.selected = self
@@ -2086,8 +2125,9 @@ impl NativeReviewSession {
 
 impl Drop for NativeReviewSession {
     fn drop(&mut self) {
-        if let Err(error) = self.dispose() {
-            eprintln!("soda: native review session dispose failed: {error}");
+        match self.dispose() {
+            Ok(()) => {}
+            Err(_error) => {}
         }
     }
 }
@@ -2108,32 +2148,28 @@ fn advertised_capabilities(session: &NativeReviewSession) -> Vec<String> {
     }
 }
 
-fn load_manifest(providers: &ReviewProviders) -> Result<Vec<Value>, NativeReviewSessionError> {
-    Ok(providers
+fn load_manifest(
+    providers: &ReviewProviders,
+) -> Result<Vec<VdiffRecord>, NativeReviewSessionError> {
+    providers
         .get_manifest()
-        .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
-        .into_iter()
-        .map(Value::Object)
-        .collect())
+        .map_err(|error| NativeReviewSessionError::new(error.to_string()))
 }
 
 fn load_history_records(
     providers: &ReviewProviders,
     oid: &str,
-) -> Result<Vec<Value>, NativeReviewSessionError> {
-    Ok(providers
+) -> Result<Vec<VdiffRecord>, NativeReviewSessionError> {
+    providers
         .native_history_load(oid, None, true)
-        .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
-        .into_iter()
-        .map(Value::Object)
-        .collect())
+        .map_err(|error| NativeReviewSessionError::new(error.to_string()))
 }
 
 fn prepare_working_set_selected_body(
     providers: &ReviewProviders,
-    records: &[Value],
+    records: &[VdiffRecord],
     preferred: Option<(&str, &str)>,
-) -> Result<Option<(String, String, Value)>, NativeReviewSessionError> {
+) -> Result<Option<(String, String, VdiffRecord)>, NativeReviewSessionError> {
     let selected = resolve_manifest_file(records, preferred);
     let Some(selected) = selected else {
         return Ok(None);
@@ -2158,15 +2194,15 @@ fn prepare_working_set_selected_body(
         return Ok(None);
     };
     fill_missing_history_text(&mut body);
-    Ok(Some((path.to_owned(), cl.to_owned(), Value::Object(body))))
+    Ok(Some((path.to_owned(), cl.to_owned(), body)))
 }
 
 fn prepare_history_selected_body(
     providers: &ReviewProviders,
     oid: &str,
-    records: &[Value],
+    records: &[VdiffRecord],
     preferred_path: Option<&str>,
-) -> Result<(String, Value), NativeReviewSessionError> {
+) -> Result<(String, VdiffRecord), NativeReviewSessionError> {
     let selected_path = preferred_path
         .filter(|path| {
             records.iter().any(|record| {
@@ -2182,7 +2218,7 @@ fn prepare_history_selected_body(
             })
         });
     let Some(path) = selected_path else {
-        return Ok((String::new(), Value::Null));
+        return Ok((String::new(), VdiffRecord::new()));
     };
     let mut body = providers
         .native_history_load(oid, Some(path), false)
@@ -2192,16 +2228,12 @@ fn prepare_history_selected_body(
             record.get("kind").and_then(Value::as_str) == Some("file")
                 && record.get("path").and_then(Value::as_str) == Some(path)
         })
-        .map(Value::Object)
         .ok_or_else(|| {
             NativeReviewSessionError::new(format!(
                 "soda: native vdiff history source '{oid}' has no file '{path}'."
             ))
         })?;
-    fill_missing_history_text(
-        body.as_object_mut()
-            .expect("selected history body is an object"),
-    );
+    fill_missing_history_text(&mut body);
     Ok((path.to_owned(), body))
 }
 
@@ -2251,7 +2283,7 @@ fn native_merge_sides(record: &serde_json::Map<String, Value>) -> Vec<NativeMerg
     .collect()
 }
 
-fn inventory_files(records: &[Value]) -> Vec<NativeReviewInventoryFile> {
+fn inventory_files(records: &[VdiffRecord]) -> Vec<NativeReviewInventoryFile> {
     records
         .iter()
         .filter(|record| record.get("kind").and_then(Value::as_str) == Some("file"))
@@ -2299,15 +2331,16 @@ fn source_identity_value(identity: &SourceIdentity) -> Value {
 
 fn publish_native_canonical(
     bound: &BoundReviewSession,
-    records: &[Value],
+    records: &[VdiffRecord],
     generated_at: Option<String>,
     source_identity: &SourceIdentity,
     binding_revision: u64,
     inventory_revision: u64,
 ) -> Result<(), NativeReviewSessionError> {
+    let record_values = typed_records_to_values(records);
     let mut structure = review_sessions::build_review_session_structure(
         bound.session_id.clone(),
-        records,
+        &record_values,
         generated_at,
     )
     .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
@@ -2322,7 +2355,7 @@ fn publish_native_canonical(
     .map_err(|error| NativeReviewSessionError::new(error.to_string()))
 }
 
-fn file_record<'a>(records: &'a [Value], path: &str, cl: &str) -> Option<&'a Value> {
+fn file_record<'a>(records: &'a [VdiffRecord], path: &str, cl: &str) -> Option<&'a VdiffRecord> {
     records.iter().find(|record| {
         record.get("kind").and_then(Value::as_str) == Some("file")
             && record.get("path").and_then(Value::as_str) == Some(path)
@@ -2355,9 +2388,9 @@ struct NavigationOrigin {
 }
 
 fn resolve_manifest_file<'a>(
-    records: &'a [Value],
+    records: &'a [VdiffRecord],
     preferred: Option<(&str, &str)>,
-) -> Option<&'a Value> {
+) -> Option<&'a VdiffRecord> {
     if let Some((path, cl)) = preferred {
         if let Some(exact) = records.iter().find(|record| {
             record.get("kind").and_then(Value::as_str) == Some("file")

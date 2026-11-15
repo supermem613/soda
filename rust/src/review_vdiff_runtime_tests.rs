@@ -32,36 +32,36 @@ mod tests {
     fn live_repo() -> Fixture {
         let root =
             std::env::temp_dir().join(format!("soda-native-refresh-chain-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).expect("create live fixture");
-        let repository = Repository::init(&root).expect("initialize git repository");
-        let mut index = repository.index().expect("read index");
+        fs::create_dir_all(&root).required("create live fixture");
+        let repository = Repository::init(&root).required("initialize git repository");
+        let mut index = repository.index().required("read index");
         for path in ["tracked.txt", "unselected.txt", "new-file.txt"] {
             fs::write(root.join(path), "before\n").required("write committed content");
             index.add_path(Path::new(path)).required("add fixture");
         }
-        index.write().expect("persist index");
+        index.write().required("persist index");
         let tree = repository
-            .find_tree(index.write_tree().expect("write tree"))
-            .expect("read tree");
+            .find_tree(index.write_tree().required("write tree"))
+            .required("read tree");
         let signature =
-            Signature::now("Review Test", "review@example.invalid").expect("create signature");
+            Signature::now("Review Test", "review@example.invalid").required("create signature");
         repository
             .commit(Some("HEAD"), &signature, &signature, "before", &tree, &[])
-            .expect("commit fixture");
+            .required("commit fixture");
         let have_rev = tree
             .get_path(Path::new("tracked.txt"))
-            .expect("read fixture blob")
+            .required("read fixture blob")
             .id()
             .to_string();
         crate::workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
-            .expect("initialize soda workspace");
+            .required("initialize soda workspace");
         fs::write(root.join("tracked.txt"), "initial worktree body\n")
-            .expect("write worktree change");
+            .required("write worktree change");
         let status =
-            crate::status::run(&["--summary".to_owned()], &root).expect("read fixture worktree");
+            crate::status::run(&["--summary".to_owned()], &root).required("read fixture worktree");
         let worktree = status["summary"]["worktree"]
             .as_str()
-            .expect("fixture worktree name");
+            .required("fixture worktree name");
         WorkspaceStore::new(WorkspacePaths::new(root.join(".sd")), worktree)
             .open_file(
                 "default",
@@ -76,7 +76,7 @@ mod tests {
                 },
                 "2026-01-01T00:00:00.000Z",
             )
-            .expect("open pending working-set file");
+            .required("open pending working-set file");
         Fixture(root)
     }
 
@@ -131,7 +131,7 @@ mod tests {
                 .map_err(|error| format!("native viewer did not stop after WM_CLOSE: {error}"))?;
             self.thread
                 .take()
-                .expect("native viewer thread is present")
+                .required("native viewer thread is present")
                 .join()
                 .map_err(|_| "native viewer thread panicked".to_owned())?;
             self.ended = true;
@@ -144,22 +144,10 @@ mod tests {
             if self.ended {
                 return;
             }
-            if let Err(error) = soda_native_test_support::close_review_frame(self.pid) {
-                eprintln!("native refresh-chain cleanup could not post WM_CLOSE: {error}");
-            }
-            match self.done.recv_timeout(NATIVE_TEST_TIMEOUT) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    eprintln!("native refresh-chain viewer exited with error: {error}");
-                }
-                Err(error) => {
-                    eprintln!("native refresh-chain viewer did not stop during cleanup: {error}");
-                }
-            }
+            let _ = soda_native_test_support::close_review_frame(self.pid);
+            if let Ok(Ok(())) = self.done.recv_timeout(NATIVE_TEST_TIMEOUT) {}
             if let Some(thread) = self.thread.take() {
-                if thread.join().is_err() {
-                    eprintln!("native refresh-chain viewer thread panicked during cleanup");
-                }
+                let _ = thread.join();
             }
             self.ended = true;
         }
@@ -178,10 +166,10 @@ mod tests {
         let (commands, worker) = spawn_native_source_runtime(session, pending.clone())?;
         let initial_adopt = pending
             .lock()
-            .expect("native source adopt queue")
+            .required("native source adopt queue")
             .front()
             .cloned()
-            .expect("initial native source adopt");
+            .required("initial native source adopt");
         let runtime = soda_windows_ui::SourceRuntime {
             generation,
             commands: commands.clone(),
@@ -304,7 +292,7 @@ mod tests {
             .snapshot()
             .session_id
             .clone()
-            .expect("live navigation session id");
+            .required("live navigation session id");
         let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let (commands, worker) =
             spawn_native_source_runtime(session, pending.clone()).required("start native actor");
@@ -324,7 +312,7 @@ mod tests {
         assert_eq!(accepted["status"], "accepted");
         let command_id = accepted["commandId"]
             .as_str()
-            .expect("ordinary navigation command id")
+            .required("ordinary navigation command id")
             .to_owned();
 
         let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
@@ -487,11 +475,11 @@ mod tests {
     #[test]
     fn watcher_refresh_reaches_adoption_and_successful_native_presentation() -> Result<(), String> {
         let _desktop = soda_native_test_support::ActiveDesktop::reserve()
-            .expect("reserve owned in-process native desktop");
+            .required("reserve owned in-process native desktop");
         let fixture = live_repo();
-        let mut session =
-            NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-set session");
-        let initial = native_source_adopt(&mut session).expect("create initial source adopt");
+        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
+            .required("open live working-set session");
+        let initial = native_source_adopt(&mut session).required("create initial source adopt");
         let (diagnostics_tx, diagnostics_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
@@ -504,19 +492,19 @@ mod tests {
         };
         ready_rx
             .recv_timeout(NATIVE_TEST_TIMEOUT)
-            .expect("native viewer should finish startup");
+            .required("native viewer should finish startup");
 
         let initial_event = wait_for_event(&diagnostics_rx, "initial native adoption", |event| {
             event.contains("native live-observe: stage=adopt ")
         })
-        .expect("initial source should be adopted");
+        .required("initial source should be adopted");
         let initial_generation =
-            event_number(&initial_event, "generation").expect("initial generation");
+            event_number(&initial_event, "generation").required("initial generation");
         let initial_presentation =
-            event_number(&initial_event, "presentation").expect("initial presentation");
+            event_number(&initial_event, "presentation").required("initial presentation");
 
         fs::write(fixture.0.join("tracked.txt"), format!("{REFRESHED_BODY}\n"))
-            .expect("write refreshed source body");
+            .required("write refreshed source body");
         let refreshed_adopt = wait_for_event(&diagnostics_rx, "watcher source adoption", |event| {
             event.contains("native live-observe: stage=adopt ")
                 && (event_number(event, "generation")
@@ -524,10 +512,10 @@ mod tests {
                     || event_number(event, "presentation")
                         .is_some_and(|presentation| presentation > initial_presentation))
         })
-        .expect("filesystem watcher should refresh and adopt the changed source");
-        let generation = event_number(&refreshed_adopt, "generation").expect("new generation");
+        .required("filesystem watcher should refresh and adopt the changed source");
+        let generation = event_number(&refreshed_adopt, "generation").required("new generation");
         let adopt_presentation =
-            event_number(&refreshed_adopt, "presentation").expect("new presentation");
+            event_number(&refreshed_adopt, "presentation").required("new presentation");
         let body_presentation =
             wait_for_event(&diagnostics_rx, "refreshed body replacement", |event| {
                 event.contains("native live-observe: stage=replace-presentation ")
@@ -536,9 +524,9 @@ mod tests {
                         .is_some_and(|presentation| presentation >= adopt_presentation)
                     && event_number(event, "documentChars").is_some_and(|characters| characters > 0)
             })
-            .expect("refreshed source body should replace the loading presentation");
+            .required("refreshed source body should replace the loading presentation");
         let presentation =
-            event_number(&body_presentation, "presentation").expect("body presentation");
+            event_number(&body_presentation, "presentation").required("body presentation");
 
         let presented = wait_for_event(
             &diagnostics_rx,
@@ -549,7 +537,7 @@ mod tests {
                     && event_number(event, "presentation") == Some(presentation)
             },
         )
-        .expect("refreshed source should reach successful native presentation");
+        .required("refreshed source should reach successful native presentation");
         assert!(
             presented.contains("tracked.txt,default"),
             "successful presentation should name its active file and changelist: {presented}"
@@ -565,7 +553,7 @@ mod tests {
 
         viewer
             .close_and_join()
-            .expect("native viewer should close and stop its runtime cleanly");
+            .required("native viewer should close and stop its runtime cleanly");
         Ok(())
     }
 }

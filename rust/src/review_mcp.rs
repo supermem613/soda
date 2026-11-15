@@ -1,6 +1,8 @@
-use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 pub type ReviewMcpRunner<'a> =
     dyn FnMut(&str, Option<&str>, &Map<String, Value>) -> Result<Value, String> + 'a;
 
@@ -29,14 +31,92 @@ const REVIEW_TOOLS: [(&str, &str); 10] = [
     ("review_abandon", "Abandon a review thread."),
 ];
 
-pub fn handle_review_mcp_message(request: Value, runner: &mut ReviewMcpRunner<'_>) -> Value {
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let method = request.get("method").and_then(Value::as_str);
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum McpJsonValue {
+    Null(()),
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<McpJsonValue>),
+    Object(BTreeMap<String, McpJsonValue>),
+}
+
+impl McpJsonValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_object(&self) -> Option<&BTreeMap<String, McpJsonValue>> {
+        match self {
+            Self::Object(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn into_value(self) -> Value {
+        match self {
+            Self::Null(()) => Value::Null,
+            Self::Bool(value) => Value::Bool(value),
+            Self::Number(value) => Value::Number(value),
+            Self::String(value) => Value::String(value),
+            Self::Array(values) => Value::Array(values.into_iter().map(Self::into_value).collect()),
+            Self::Object(values) => Value::Object(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key, value.into_value()))
+                    .collect(),
+            ),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct McpRequestObject {
+    id: Option<McpJsonValue>,
+    method: Option<McpJsonValue>,
+    params: Option<McpJsonValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum McpRequest {
+    Object(McpRequestObject),
+    Other(McpJsonValue),
+}
+
+pub fn handle_review_mcp_message(
+    request: impl Serialize,
+    runner: &mut ReviewMcpRunner<'_>,
+) -> Value {
+    let request = match serde_json::to_vec(&request)
+        .and_then(|bytes| serde_json::from_slice::<McpRequest>(&bytes))
+    {
+        Ok(request) => request,
+        Err(_) => return error_response(McpJsonValue::Null(()), -32700, "Parse error".to_owned()),
+    };
+    handle_typed_review_mcp_message(request, runner)
+}
+
+fn handle_typed_review_mcp_message(request: McpRequest, runner: &mut ReviewMcpRunner<'_>) -> Value {
+    let (id, method, params) = match request {
+        McpRequest::Object(request) => (
+            request.id.unwrap_or(McpJsonValue::Null(())),
+            request.method,
+            request.params,
+        ),
+        McpRequest::Other(_value) => (McpJsonValue::Null(()), None, None),
+    };
+    let raw_method = method;
+    let method = raw_method.as_ref().and_then(McpJsonValue::as_str);
 
     match method {
         Some("initialize") => json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": id.into_value(),
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
@@ -48,19 +128,19 @@ pub fn handle_review_mcp_message(request: Value, runner: &mut ReviewMcpRunner<'_
         }),
         Some("tools/list") => json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": id.into_value(),
             "result": { "tools": review_tools() }
         }),
-        Some("tools/call") => call_review_tool(id, request.get("params"), runner),
+        Some("tools/call") => call_review_tool(id, params.as_ref(), runner),
         Some("ping") => json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": id.into_value(),
             "result": {}
         }),
         _ => {
-            let method = request
-                .get("method")
-                .filter(|value| !value.is_null())
+            let method = raw_method
+                .as_ref()
+                .filter(|value| !matches!(value, McpJsonValue::Null(())))
                 .map(js_string)
                 .unwrap_or_default();
             error_response(id, -32601, format!("Method not found: {method}"))
@@ -127,11 +207,15 @@ fn review_tools() -> Vec<Value> {
         .collect()
 }
 
-fn call_review_tool(id: Value, params: Option<&Value>, runner: &mut ReviewMcpRunner<'_>) -> Value {
-    let params = params.and_then(Value::as_object);
+fn call_review_tool(
+    id: McpJsonValue,
+    params: Option<&McpJsonValue>,
+    runner: &mut ReviewMcpRunner<'_>,
+) -> Value {
+    let params = params.and_then(McpJsonValue::as_object);
     let name = params
         .and_then(|params| params.get("name"))
-        .and_then(Value::as_str)
+        .and_then(McpJsonValue::as_str)
         .unwrap_or_default();
     let Some(verb) = tool_verb(name) else {
         return error_response(id, -32602, format!("Unknown tool: {name}"));
@@ -139,16 +223,20 @@ fn call_review_tool(id: Value, params: Option<&Value>, runner: &mut ReviewMcpRun
 
     let mut args = params
         .and_then(|params| params.get("arguments"))
-        .and_then(Value::as_object)
+        .and_then(McpJsonValue::as_object)
         .cloned()
         .unwrap_or_default();
     let target = first_string(&args, &["thread", "session", "sessionId"]);
     map_review_tool_args_in_place(&mut args);
+    let args = args
+        .into_iter()
+        .map(|(key, value)| (key, value.into_value()))
+        .collect::<Map<String, Value>>();
 
     match runner(verb, target.as_deref(), &args) {
         Ok(result) => json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": id.into_value(),
             "result": {
                 "content": [{
                     "type": "text",
@@ -168,38 +256,41 @@ fn tool_verb(name: &str) -> Option<&'static str> {
         .map(|(tool_name, _)| &tool_name["review_".len()..])
 }
 
-fn map_review_tool_args_in_place(args: &mut Map<String, Value>) {
+fn map_review_tool_args_in_place(args: &mut BTreeMap<String, McpJsonValue>) {
     let should_map_body = args
         .get("body")
-        .and_then(Value::as_str)
+        .and_then(McpJsonValue::as_str)
         .is_some_and(|body| !body.trim().is_empty())
-        && !matches!(args.get("message"), Some(Value::String(_)));
+        && !matches!(args.get("message"), Some(McpJsonValue::String(_)));
     if should_map_body {
-        if let Some(body) = args.get("body").and_then(Value::as_str) {
-            args.insert("message".to_owned(), Value::String(body.to_owned()));
+        if let Some(body) = args.get("body").and_then(McpJsonValue::as_str) {
+            args.insert("message".to_owned(), McpJsonValue::String(body.to_owned()));
         }
     }
 
     if !args.contains_key("ifMatch") {
         if let Some(revision) = args.get("rev") {
-            args.insert("ifMatch".to_owned(), Value::String(js_string(revision)));
+            args.insert(
+                "ifMatch".to_owned(),
+                McpJsonValue::String(js_string(revision)),
+            );
         }
     }
 }
 
-fn first_string(args: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+fn first_string(args: &BTreeMap<String, McpJsonValue>, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         args.get(*key)
-            .and_then(Value::as_str)
+            .and_then(McpJsonValue::as_str)
             .filter(|value| !value.trim().is_empty())
             .map(str::to_owned)
     })
 }
 
-fn error_response(id: Value, code: i64, message: String) -> Value {
+fn error_response(id: McpJsonValue, code: i64, message: String) -> Value {
     json!({
         "jsonrpc": "2.0",
-        "id": id,
+        "id": id.into_value(),
         "error": {
             "code": code,
             "message": message
@@ -207,21 +298,21 @@ fn error_response(id: Value, code: i64, message: String) -> Value {
     })
 }
 
-fn js_string(value: &Value) -> String {
+fn js_string(value: &McpJsonValue) -> String {
     match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::String(value) => value.clone(),
-        Value::Array(values) => values
+        McpJsonValue::Null(()) => "null".to_owned(),
+        McpJsonValue::Bool(value) => value.to_string(),
+        McpJsonValue::Number(value) => value.to_string(),
+        McpJsonValue::String(value) => value.clone(),
+        McpJsonValue::Array(values) => values
             .iter()
             .map(|value| match value {
-                Value::Null => String::new(),
+                McpJsonValue::Null(()) => String::new(),
                 _ => js_string(value),
             })
             .collect::<Vec<_>>()
             .join(","),
-        Value::Object(_) => "[object Object]".to_owned(),
+        McpJsonValue::Object(_) => "[object Object]".to_owned(),
     }
 }
 
@@ -258,24 +349,27 @@ fn consume_frames<W: Write>(
             }
             McpFrame::Complete { consumed, body } => {
                 pending.drain(..consumed);
-                let request = match serde_json::from_slice::<Value>(&body) {
+                let request = match serde_json::from_slice::<McpRequest>(&body) {
                     Ok(request) => request,
                     Err(_) => {
                         write_mcp_response(
                             writer,
-                            &error_response(Value::Null, -32700, "Parse error".to_owned()),
+                            &error_response(
+                                McpJsonValue::Null(()),
+                                -32700,
+                                "Parse error".to_owned(),
+                            ),
                         )?;
                         continue;
                     }
                 };
-                if request
-                    .get("method")
-                    .and_then(Value::as_str)
+                if matches!(&request, McpRequest::Object(request)
+                    if request.method.as_ref().and_then(McpJsonValue::as_str)
                     .is_some_and(|method| method.starts_with("notifications/"))
-                {
+                ) {
                     continue;
                 }
-                let response = handle_review_mcp_message(request, runner);
+                let response = handle_typed_review_mcp_message(request, runner);
                 write_mcp_response(writer, &response)?;
             }
         }

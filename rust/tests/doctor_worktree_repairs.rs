@@ -56,6 +56,8 @@ impl DoctorRepo {
         let config = self.home.join("empty.gitconfig");
         Command::new(env!("CARGO_BIN_EXE_sd"))
             .current_dir(cwd)
+            .arg("--home")
+            .arg(&self.home)
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", &self.home)

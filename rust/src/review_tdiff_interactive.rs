@@ -11,6 +11,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::review_app::ReviewApp;
@@ -1513,12 +1514,8 @@ fn apply_pending_navigation_inner(
     };
     let (command_id, target) = match pending {
         PendingNavigation::Valid { command_id, target } => (command_id, target),
-        PendingNavigation::InvalidTarget {
-            command_id,
-            command,
-            error,
-        } => {
-            acknowledge_invalid_navigation(session_dir, command, &command_id, &error)?;
+        PendingNavigation::InvalidTarget { command_id, error } => {
+            acknowledge_invalid_navigation(session_dir, &command_id, &error)?;
             return Ok(Some(PendingNavigationResult {
                 status: "navigate failed".to_owned(),
                 selected_line: None,
@@ -1571,7 +1568,8 @@ fn apply_pending_navigation_inner(
         }));
     }
 
-    let position = target_index.expect("validated navigation target has a file index");
+    let position =
+        target_index.ok_or_else(|| "validated navigation target has no file index".to_owned())?;
     selection.select_id(&index, &index.files[position].id);
     viewport.offset = target_offset.flatten().unwrap_or(0);
     acknowledge_review_navigation(
@@ -1595,9 +1593,41 @@ enum PendingNavigation {
     },
     InvalidTarget {
         command_id: String,
-        command: Value,
         error: String,
     },
+}
+
+#[derive(Deserialize)]
+struct PendingNavigationCommand {
+    status: Option<Value>,
+    #[serde(rename = "schemaVersion")]
+    schema_version: Option<Value>,
+    #[serde(rename = "type")]
+    command_type: Option<Value>,
+    id: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_pending_target")]
+    target: PendingNavigationTarget,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PendingNavigationDocument {
+    Object(PendingNavigationCommand),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Default)]
+enum PendingNavigationTarget {
+    #[default]
+    Missing,
+    Present(Value),
+}
+
+fn deserialize_pending_target<'de, D>(deserializer: D) -> Result<PendingNavigationTarget, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(PendingNavigationTarget::Present)
 }
 
 fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigation>, String> {
@@ -1612,20 +1642,23 @@ fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigatio
             ))
         }
     };
-    let command: Value = serde_json::from_str(&text).map_err(|error| {
+    let command = serde_json::from_str::<PendingNavigationDocument>(&text).map_err(|error| {
         format!(
             "soda: invalid terminal navigation at {}: {error}",
             path.display()
         )
     })?;
+    let PendingNavigationDocument::Object(command) = command else {
+        return Ok(None);
+    };
     if !matches!(
-        command.get("status").and_then(Value::as_str),
+        command.status.as_ref().and_then(Value::as_str),
         Some("pending" | "accepted")
     ) {
         return Ok(None);
     }
-    if command.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || command.get("type").and_then(Value::as_str) != Some("navigate")
+    if command.schema_version.as_ref().and_then(Value::as_u64) != Some(1)
+        || command.command_type.as_ref().and_then(Value::as_str) != Some("navigate")
     {
         return Err(format!(
             "soda: invalid pending terminal navigation at {}",
@@ -1633,7 +1666,8 @@ fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigatio
         ));
     }
     let command_id = command
-        .get("id")
+        .id
+        .as_ref()
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
@@ -1643,10 +1677,9 @@ fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigatio
             )
         })?
         .to_owned();
-    let Some(target_value) = command.get("target").cloned() else {
+    let PendingNavigationTarget::Present(target_value) = command.target else {
         return Ok(Some(PendingNavigation::InvalidTarget {
             command_id,
-            command,
             error: "navigation command target is required".to_owned(),
         }));
     };
@@ -1654,7 +1687,6 @@ fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigatio
         Ok(target) => Ok(Some(PendingNavigation::Valid { command_id, target })),
         Err(error) => Ok(Some(PendingNavigation::InvalidTarget {
             command_id,
-            command,
             error: format!("invalid navigation command target: {error}"),
         })),
     }
@@ -1662,7 +1694,6 @@ fn read_pending_navigation(session_dir: &Path) -> Result<Option<PendingNavigatio
 
 fn acknowledge_invalid_navigation(
     session_dir: &Path,
-    _command: Value,
     command_id: &str,
     error: &str,
 ) -> Result<(), String> {
@@ -1949,6 +1980,9 @@ pub fn poll_live_watch(watcher: &ReviewWatchHandle) -> Result<bool, String> {
         Err(ReviewWatchReceiveError::Closed) => Err("soda: Live review watch closed.".to_owned()),
         Err(ReviewWatchReceiveError::Notify(message)) => {
             Err(format!("soda: Live review watch failed: {message}"))
+        }
+        Err(ReviewWatchReceiveError::DebouncerPoisoned) => {
+            Err("soda: Live review watch debouncer is unavailable.".to_owned())
         }
     }
 }

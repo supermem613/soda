@@ -42,10 +42,17 @@ struct Server {
 }
 
 fn ssh_tool(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system root"))
-        .join("System32")
-        .join("OpenSSH")
-        .join(format!("{name}.exe"))
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"C:\Windows")
+            .join("System32")
+            .join("OpenSSH")
+            .join(format!("{name}.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/bin").join(format!("{name}"))
+    }
 }
 
 fn quote(path: &Path) -> String {
@@ -195,12 +202,9 @@ impl Server {
             startup.extend(reader.lines().map(|line| line.expect("owned server log")));
             startup
         });
-        let username = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").expect("Windows domain"),
-            std::env::var("USERNAME").expect("Windows username"),
-        )
-        .to_lowercase();
+        let username = whoami::username()
+            .unwrap_or_else(|_| "unknown-user".to_owned())
+            .to_lowercase();
         let server = Self {
             child,
             drain: Some(drain),

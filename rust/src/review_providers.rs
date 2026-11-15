@@ -24,6 +24,10 @@ use crate::workspace::{
 use crate::workspace_ops::chunks_for_file;
 use crate::workspace_paths::WorkspacePaths;
 
+fn record(value: VdiffRecord) -> VdiffRecord {
+    value
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReviewDiffOptions {
     pub c: Option<String>,
@@ -171,7 +175,10 @@ impl ReviewProviders {
             .head_commit()
             .map(|oid| oid.to_string())
             .unwrap_or_default();
-        let mut records = vec![record(json!({ "kind": "meta", "head": head }))];
+        let mut meta = Map::new();
+        meta.insert("kind".to_owned(), Value::String("meta".to_owned()));
+        meta.insert("head".to_owned(), Value::String(head));
+        let mut records = vec![record(meta)];
         records.extend(manifest_file_records(&pending));
         records.extend(self.merge_records()?);
         self.decorate_records(records)
@@ -555,7 +562,12 @@ impl ReviewProviders {
                     &work_bytes,
                     DEFAULT_CHANGELIST,
                 ) {
-                    expanded.push(record(chunk_record(&path, &view)));
+                    expanded.push(record(
+                        chunk_record(&path, &view)
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                    ));
                 }
             }
             Ok(expanded)
@@ -681,14 +693,19 @@ impl ReviewProviders {
                 continue;
             }
             if manifest_only {
-                records.push(record(json!({
-                    "kind": "file",
-                    "path": path,
-                    "action": action_for(entry),
-                    "cl": changelist,
-                    "type": "unknown",
-                    "readOnly": read_only,
-                })));
+                records.push(record(
+                    json!({
+                        "kind": "file",
+                        "path": path,
+                        "action": action_for(entry),
+                        "cl": changelist,
+                        "type": "unknown",
+                        "readOnly": read_only,
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                ));
                 continue;
             }
             let old_bytes = match (revision, entry.old_path.as_deref()) {
@@ -801,21 +818,26 @@ impl ReviewProviders {
                     ConflictChunk::Stable { .. } => false,
                 })
                 .count();
-            records.push(record(json!({
-                "kind": "merge",
-                "path": conflict.path,
-                "cl": owners,
-                "currentRef": current_ref,
-                "currentName": current_name,
-                "otherRef": other_ref,
-                "otherName": other_name,
-                "base": side_text(base_bytes.as_deref()),
-                "current": side_text(current_bytes.as_deref()),
-                "other": side_text(other_bytes.as_deref()),
-                "result": result,
-                "total": conflict_chunks.len(),
-                "unresolved": unresolved,
-            })));
+            records.push(record(
+                json!({
+                    "kind": "merge",
+                    "path": conflict.path,
+                    "cl": owners,
+                    "currentRef": current_ref,
+                    "currentName": current_name,
+                    "otherRef": other_ref,
+                    "otherName": other_name,
+                    "base": side_text(base_bytes.as_deref()),
+                    "current": side_text(current_bytes.as_deref()),
+                    "other": side_text(other_bytes.as_deref()),
+                    "result": result,
+                    "total": conflict_chunks.len(),
+                    "unresolved": unresolved,
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            ));
             for (ordinal, chunk) in conflict_chunks.into_iter().enumerate() {
                 let ConflictChunk::Conflict {
                     id,
@@ -842,21 +864,26 @@ impl ReviewProviders {
                     }
                     None => None,
                 };
-                records.push(record(json!({
-                    "kind": "mergeChunk",
-                    "path": conflict.path,
-                    "chunk": id,
-                    "ordinal": ordinal,
-                    "currentRef": conflict.current_ref.as_ref().map(|side| side.r#ref.clone()),
-                    "currentName": conflict.current_ref.as_ref().map(|side| side.name.clone()),
-                    "otherRef": conflict.other_ref.as_ref().map(|side| side.r#ref.clone()),
-                    "otherName": conflict.other_ref.as_ref().map(|side| side.name.clone()),
-                    "base": side_text(base.as_deref()),
-                    "current": side_text(ours.as_deref()),
-                    "other": side_text(theirs.as_deref()),
-                    "status": if decision.is_some() { "resolved" } else { "unresolved" },
-                    "accepted": accepted,
-                })));
+                records.push(record(
+                    json!({
+                        "kind": "mergeChunk",
+                        "path": conflict.path,
+                        "chunk": id,
+                        "ordinal": ordinal,
+                        "currentRef": conflict.current_ref.as_ref().map(|side| side.r#ref.clone()),
+                        "currentName": conflict.current_ref.as_ref().map(|side| side.name.clone()),
+                        "otherRef": conflict.other_ref.as_ref().map(|side| side.r#ref.clone()),
+                        "otherName": conflict.other_ref.as_ref().map(|side| side.name.clone()),
+                        "base": side_text(base.as_deref()),
+                        "current": side_text(ours.as_deref()),
+                        "other": side_text(theirs.as_deref()),
+                        "status": if decision.is_some() { "resolved" } else { "unresolved" },
+                        "accepted": accepted,
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                ));
             }
         }
         Ok(records)
@@ -1139,14 +1166,19 @@ impl ReviewProviders {
                     } else {
                         files.insert(
                             path.clone(),
-                            record(json!({
-                                "kind": "file",
-                                "path": path,
-                                "action": if file.action == "add" { "add" } else { "edit" },
-                                "cl": changelist,
-                                "type": file.file_type,
-                                "readOnly": true,
-                            })),
+                            record(
+                                json!({
+                                    "kind": "file",
+                                    "path": path,
+                                    "action": if file.action == "add" { "add" } else { "edit" },
+                                    "cl": changelist,
+                                    "type": file.file_type,
+                                    "readOnly": true,
+                                })
+                                .as_object()
+                                .cloned()
+                                .unwrap_or_default(),
+                            ),
                         );
                     }
                     continue;
@@ -1339,22 +1371,27 @@ fn render_file_record(
         String::new()
     };
     let (additions, deletions) = diff_counts(&diff);
-    record(json!({
-        "kind": "file",
-        "path": path,
-        "action": action,
-        "cl": changelist,
-        "oldPath": entry.old_path.as_deref().unwrap_or("/dev/null"),
-        "newPath": entry.new_path.as_deref().unwrap_or("/dev/null"),
-        "format": "unified",
-        "additions": additions,
-        "deletions": deletions,
-        "diff": diff,
-        "type": file_type,
-        "oldContent": old_text,
-        "newContent": new_text,
-        "readOnly": read_only,
-    }))
+    record(
+        json!({
+            "kind": "file",
+            "path": path,
+            "action": action,
+            "cl": changelist,
+            "oldPath": entry.old_path.as_deref().unwrap_or("/dev/null"),
+            "newPath": entry.new_path.as_deref().unwrap_or("/dev/null"),
+            "format": "unified",
+            "additions": additions,
+            "deletions": deletions,
+            "diff": diff,
+            "type": file_type,
+            "oldContent": old_text,
+            "newContent": new_text,
+            "readOnly": read_only,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    )
 }
 
 fn manifest_file_records(pending: &PendingState) -> Vec<VdiffRecord> {
@@ -1364,13 +1401,18 @@ fn manifest_file_records(pending: &PendingState) -> Vec<VdiffRecord> {
     for name in names {
         if let Some(changelist) = pending.changelists.get(name) {
             for file in &changelist.files {
-                records.push(record(json!({
-                    "kind": "file",
-                    "path": file.depot_path.strip_prefix("//depot/").unwrap_or(&file.depot_path),
-                    "action": file.action,
-                    "cl": name,
-                    "type": file.file_type,
-                })));
+                records.push(record(
+                    json!({
+                        "kind": "file",
+                        "path": file.depot_path.strip_prefix("//depot/").unwrap_or(&file.depot_path),
+                        "action": file.action,
+                        "cl": name,
+                        "type": file.file_type,
+                    })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                ));
             }
         }
     }
@@ -1402,21 +1444,14 @@ fn text_content(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
-fn record(value: Value) -> VdiffRecord {
-    value
-        .as_object()
-        .cloned()
-        .expect("review provider records are JSON objects")
-}
-
 fn with_meta(mut records: Vec<VdiffRecord>, head: Option<Oid>) -> Vec<VdiffRecord> {
-    records.insert(
-        0,
-        record(json!({
-            "kind": "meta",
-            "head": head.map(|oid| oid.to_string()).unwrap_or_default(),
-        })),
+    let mut meta = Map::new();
+    meta.insert("kind".to_owned(), Value::String("meta".to_owned()));
+    meta.insert(
+        "head".to_owned(),
+        Value::String(head.map(|oid| oid.to_string()).unwrap_or_default()),
     );
+    records.insert(0, meta);
     records
 }
 
@@ -1446,13 +1481,18 @@ fn enrich_meta(
     if !found {
         records.insert(
             0,
-            record(json!({
-                "kind": "meta",
-                "head": "",
-                "root": root,
-                "branch": branch,
-                "stream": stream,
-            })),
+            record(
+                json!({
+                    "kind": "meta",
+                    "head": "",
+                    "root": root,
+                    "branch": branch,
+                    "stream": stream,
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            ),
         );
     }
     Ok(())
@@ -1704,6 +1744,8 @@ mod tests {
     use git2::{Repository, Signature};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
     struct Fixture {
         root: PathBuf,
         first: Oid,
@@ -1711,22 +1753,19 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(name: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("test clock")
-                .as_nanos();
+        fn new(name: &str) -> TestResult<Self> {
+            let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
             let root = std::env::temp_dir().join(format!("soda-review-provider-{name}-{unique}"));
-            fs::create_dir_all(&root).expect("create fixture");
-            let repository = Repository::init(&root).expect("init fixture repository");
-            let first = commit(&repository, &root, "one\n", "first", None);
-            fs::write(root.join("tracked.txt"), "two\n").expect("write second fixture");
-            let second = commit(&repository, &root, "two\n", "second", Some(first));
-            Self {
+            fs::create_dir_all(&root)?;
+            let repository = Repository::init(&root)?;
+            let first = commit(&repository, &root, "one\n", "first", None)?;
+            fs::write(root.join("tracked.txt"), "two\n")?;
+            let second = commit(&repository, &root, "two\n", "second", Some(first))?;
+            Ok(Self {
                 root,
                 first,
                 second,
-            }
+            })
         }
 
         fn options(&self) -> ReviewProviderOptions {
@@ -1749,21 +1788,19 @@ mod tests {
         content: &str,
         message: &str,
         parent: Option<Oid>,
-    ) -> Oid {
-        fs::write(root.join("tracked.txt"), content).expect("write fixture");
-        let mut index = repository.index().expect("fixture index");
-        index
-            .add_path(Path::new("tracked.txt"))
-            .expect("stage fixture");
-        index.write().expect("write fixture index");
-        let tree_id = index.write_tree().expect("fixture tree");
-        let tree = repository.find_tree(tree_id).expect("fixture tree object");
-        let signature = Signature::now("Review Test", "review@example.invalid").expect("signature");
+    ) -> TestResult<Oid> {
+        fs::write(root.join("tracked.txt"), content)?;
+        let mut index = repository.index()?;
+        index.add_path(Path::new("tracked.txt"))?;
+        index.write()?;
+        let tree_id = index.write_tree()?;
+        let tree = repository.find_tree(tree_id)?;
+        let signature = Signature::now("Review Test", "review@example.invalid")?;
         let parents = parent
             .as_ref()
-            .map(|oid| repository.find_commit(*oid).expect("parent"))
+            .map(|oid| repository.find_commit(*oid))
             .into_iter()
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let parent_refs = parents.iter().collect::<Vec<_>>();
         repository
             .commit(
@@ -1774,7 +1811,7 @@ mod tests {
                 &tree,
                 &parent_refs,
             )
-            .expect("commit fixture")
+            .map_err(Into::into)
     }
 
     fn source(kind: ReviewSourceKind, id: &str, c: Option<&str>) -> ResolvedReviewSource {
@@ -1787,13 +1824,13 @@ mod tests {
         }
     }
 
-    fn write_pending(root: &Path, file: OpenedFile, cl: &str) {
+    fn write_pending(root: &Path, file: OpenedFile, cl: &str) -> TestResult {
         let paths = WorkspacePaths::new(root.join(".sd"));
         let mut pending = default_pending_state("0");
         pending
             .changelists
             .get_mut(DEFAULT_CHANGELIST)
-            .expect("default changelist")
+            .ok_or_else(|| std::io::Error::other("default changelist was missing"))?
             .files
             .clear();
         pending.changelists.insert(
@@ -1806,15 +1843,14 @@ mod tests {
                 blocks: None,
             },
         );
-        sidecar::write_pending(&paths.pending_path("main"), &pending).expect("write pending");
+        sidecar::write_pending(&paths.pending_path("main"), &pending)?;
+        Ok(())
     }
 
     #[test]
-    fn working_tree_and_changelist_records_have_expected_source_shape() {
-        let fixture = Fixture::new("worktree");
-        let clean_bundle = create_review_providers(fixture.options())
-            .get_bundle()
-            .expect("empty worktree bundle");
+    fn working_tree_and_changelist_records_have_expected_source_shape() -> TestResult {
+        let fixture = Fixture::new("worktree")?;
+        let clean_bundle = create_review_providers(fixture.options()).get_bundle()?;
         assert_eq!(
             clean_bundle.first().and_then(|record| record.get("kind")),
             Some(&json!("meta"))
@@ -1836,17 +1872,17 @@ mod tests {
             opened_at: "0".to_owned(),
             auto: None,
         };
-        write_pending(&fixture.root, worktree_file, DEFAULT_CHANGELIST);
-        fs::write(fixture.root.join("tracked.txt"), "three\n").expect("write worktree");
+        write_pending(&fixture.root, worktree_file, DEFAULT_CHANGELIST)?;
+        fs::write(fixture.root.join("tracked.txt"), "three\n")?;
         let providers = create_review_providers(fixture.options());
-        let bundle = providers.get_bundle().expect("worktree bundle");
+        let bundle = providers.get_bundle()?;
         let worktree_file_record = bundle
             .iter()
             .find(|record| {
                 record.get("kind") == Some(&json!("file"))
                     && record.get("path") == Some(&json!("tracked.txt"))
             })
-            .expect("worktree file record");
+            .ok_or_else(|| std::io::Error::other("worktree file record was missing"))?;
         assert_eq!(worktree_file_record.get("action"), Some(&json!("edit")));
         assert_eq!(worktree_file_record.get("type"), Some(&json!("text")));
         assert!(bundle
@@ -1876,7 +1912,7 @@ mod tests {
             opened_at: "0".to_owned(),
             auto: None,
         };
-        write_pending(&fixture.root, file, "review");
+        write_pending(&fixture.root, file, "review")?;
         let mut options = fixture.options();
         options.active_diff_options.c = Some("review".to_owned());
         options.resolved_source = Some(source(
@@ -1884,9 +1920,7 @@ mod tests {
             "review",
             Some("review"),
         ));
-        let changelist = create_review_providers(options)
-            .get_bundle()
-            .expect("changelist bundle");
+        let changelist = create_review_providers(options).get_bundle()?;
         assert_eq!(
             changelist
                 .iter()
@@ -1901,11 +1935,12 @@ mod tests {
                 .and_then(|record| record.get("sourceKind")),
             Some(&json!("changelist"))
         );
+        Ok(())
     }
 
     #[test]
-    fn commit_stream_and_dpk_sources_are_read_only() {
-        let fixture = Fixture::new("sources");
+    fn commit_stream_and_dpk_sources_are_read_only() -> TestResult {
+        let fixture = Fixture::new("sources")?;
         let mut commit_options = fixture.options();
         commit_options.resolved_source = Some(source(
             ReviewSourceKind::Commit,
@@ -1913,29 +1948,23 @@ mod tests {
             Some(&fixture.second.to_string()),
         ));
         commit_options.active_diff_options.c = Some(fixture.second.to_string());
-        let commit_records = create_review_providers(commit_options)
-            .get_bundle()
-            .expect("commit bundle");
+        let commit_records = create_review_providers(commit_options).get_bundle()?;
         assert!(commit_records.iter().any(|record| {
             record.get("kind") == Some(&json!("file"))
                 && record.get("readOnly") == Some(&json!(true))
         }));
 
-        let repository = GitRepository::discover(&fixture.root).expect("discover fixture");
+        let repository = GitRepository::discover(&fixture.root)?;
         let stream_ref = "refs/sd/streams/topic".to_string();
-        repository
-            .update_reference_cas(&stream_ref, fixture.second, None)
-            .expect("create stream ref");
-        fs::create_dir_all(fixture.root.join(".sd")).expect("create stream state");
+        repository.update_reference_cas(&stream_ref, fixture.second, None)?;
+        fs::create_dir_all(fixture.root.join(".sd"))?;
         fs::write(
             fixture.root.join(".sd").join("streams.json"),
             serde_json::to_vec(&json!({
                 "current": { "main": "topic" },
                 "streams": { "topic": { "baseSha": fixture.first.to_string() } }
-            }))
-            .expect("serialize stream state"),
-        )
-        .expect("write stream state");
+            }))?,
+        )?;
         write_pending(
             &fixture.root,
             OpenedFile {
@@ -1952,7 +1981,7 @@ mod tests {
                 auto: None,
             },
             "review",
-        );
+        )?;
         let mut stream_options = fixture.options();
         stream_options.active_diff_options.stream = Some("topic".to_owned());
         stream_options.resolved_source = Some(ResolvedReviewSource {
@@ -1962,9 +1991,7 @@ mod tests {
             c: None,
             dpk_path: None,
         });
-        let stream_records = create_review_providers(stream_options)
-            .get_bundle()
-            .expect("stream bundle");
+        let stream_records = create_review_providers(stream_options).get_bundle()?;
         assert!(stream_records.iter().any(|record| {
             record.get("kind") == Some(&json!("meta"))
                 && record.get("previewKind") == Some(&json!("stream"))
@@ -1982,10 +2009,8 @@ mod tests {
             serde_json::to_vec(&json!({
                 "current": { "main": "topic" },
                 "streams": { "topic": {} }
-            }))
-            .expect("serialize stream without base"),
-        )
-        .expect("write stream without base");
+            }))?,
+        )?;
         let stream_without_base = create_review_providers({
             let mut options = fixture.options();
             options.active_diff_options.stream = Some("topic".to_owned());
@@ -1998,8 +2023,7 @@ mod tests {
             });
             options
         })
-        .get_bundle()
-        .expect("stream without base bundle");
+        .get_bundle()?;
         assert!(stream_without_base.iter().any(|record| {
             record.get("kind") == Some(&json!("file"))
                 && record.get("path") == Some(&json!("tracked.txt"))
@@ -2027,7 +2051,7 @@ mod tests {
             )],
         );
         let dpk_path = fixture.root.join("review.dpk");
-        dpk::write_archive(&dpk_path, &archive).expect("write dpk");
+        dpk::write_archive(&dpk_path, &archive)?;
         let mut dpk_options = fixture.options();
         dpk_options.resolved_source = Some(ResolvedReviewSource {
             kind: ReviewSourceKind::Dpk,
@@ -2052,12 +2076,9 @@ mod tests {
         });
         fs::write(
             WorkspacePaths::new(fixture.root.join(".sd")).conflicts_path("main"),
-            serde_json::to_vec(&conflict).expect("serialize dpk conflict"),
-        )
-        .expect("write dpk conflict");
-        let dpk_records = create_review_providers(dpk_options)
-            .get_bundle()
-            .expect("dpk bundle");
+            serde_json::to_vec(&conflict)?,
+        )?;
+        let dpk_records = create_review_providers(dpk_options).get_bundle()?;
         assert_eq!(
             dpk_records
                 .iter()
@@ -2079,12 +2100,13 @@ mod tests {
         assert!(dpk_records
             .iter()
             .any(|record| record.get("kind") == Some(&json!("merge"))));
+        Ok(())
     }
 
     #[test]
-    fn blame_merge_preview_and_history_alias_behavior_match_provider_contract() {
-        let fixture = Fixture::new("surfaces");
-        fs::write(fixture.root.join("tracked.txt"), "three\n").expect("write blame worktree");
+    fn blame_merge_preview_and_history_alias_behavior_match_provider_contract() -> TestResult {
+        let fixture = Fixture::new("surfaces")?;
+        fs::write(fixture.root.join("tracked.txt"), "three\n")?;
         write_pending(
             &fixture.root,
             OpenedFile {
@@ -2101,23 +2123,21 @@ mod tests {
                 auto: None,
             },
             "default",
-        );
+        )?;
         let mut options = fixture.options();
         options.active_diff_options.c = Some("default".to_owned());
         let providers = create_review_providers(options.clone());
         let default_file = providers
-            .get_file("tracked.txt", DEFAULT_CHANGELIST)
-            .expect("default changelist file")
-            .expect("default changelist file is available");
+            .get_file("tracked.txt", DEFAULT_CHANGELIST)?
+            .ok_or_else(|| std::io::Error::other("default changelist file was unavailable"))?;
         assert!(default_file.iter().any(|record| {
             record.get("kind") == Some(&json!("file"))
                 && record.get("cl") == Some(&json!(DEFAULT_CHANGELIST))
                 && record.get("newContent") == Some(&json!("three\n"))
         }));
         let blame = providers
-            .get_blame("tracked.txt", "default", "new")
-            .expect("blame")
-            .expect("blame is available");
+            .get_blame("tracked.txt", "default", "new")?
+            .ok_or_else(|| std::io::Error::other("blame was unavailable"))?;
         assert_eq!(blame.len(), 1);
         assert_eq!(
             (blame[0].line, blame[0].sha.as_str()),
@@ -2143,12 +2163,8 @@ mod tests {
                 "theirs": "dGhyZWUK",
             }]
         });
-        fs::write(
-            paths.conflicts_path("main"),
-            serde_json::to_vec(&conflict).expect("serialize conflict"),
-        )
-        .expect("write conflict");
-        let merge = providers.get_bundle().expect("merge bundle");
+        fs::write(paths.conflicts_path("main"), serde_json::to_vec(&conflict)?)?;
+        let merge = providers.get_bundle()?;
         assert!(merge
             .iter()
             .any(|record| record.get("kind") == Some(&json!("merge"))));
@@ -2163,10 +2179,9 @@ mod tests {
         ));
         let preview_provider = create_review_providers(preview);
         assert!(preview_provider
-            .get_file("tracked.txt", "default")
-            .expect("preview file")
+            .get_file("tracked.txt", "default")?
             .is_none());
-        let preview_bundle = preview_provider.get_bundle().expect("preview bundle");
+        let preview_bundle = preview_provider.get_bundle()?;
         assert!(preview_bundle.iter().any(|record| {
             record.get("kind") == Some(&json!("file"))
                 && record.get("readOnly") == Some(&json!(true))
@@ -2183,21 +2198,20 @@ mod tests {
         let history_provider = create_review_providers(history);
         assert_eq!(
             history_provider
-                .get_sources()
-                .expect("history sources")
-                .expect("history alias")
+                .get_sources()?
+                .ok_or_else(|| std::io::Error::other("history alias was unavailable"))?
                 .len(),
             2
         );
         assert!(history_provider
-            .get_source(&fixture.second.to_string())
-            .expect("selected history source")
+            .get_source(&fixture.second.to_string())?
             .is_some());
+        Ok(())
     }
 
     #[test]
-    fn merge_records_project_each_conflict_and_its_decision() {
-        let fixture = Fixture::new("merge-chunks");
+    fn merge_records_project_each_conflict_and_its_decision() -> TestResult {
+        let fixture = Fixture::new("merge-chunks")?;
         let paths = WorkspacePaths::new(fixture.root.join(".sd"));
         let first_id = "2aa5a044316fef5200fea83f8712c2fd358fef2d";
         let second_id = "60b29b5dd7f80b16c4211c8ea70fddfaa575d105";
@@ -2220,22 +2234,18 @@ mod tests {
             paths
                 .conflicts_path("main")
                 .parent()
-                .expect("conflicts parent"),
-        )
-        .expect("workspace");
+                .ok_or_else(|| std::io::Error::other("conflicts path has no parent"))?,
+        )?;
         fs::write(
             paths.conflicts_path("main"),
-            serde_json::to_vec(&conflicts).expect("conflicts JSON"),
-        )
-        .expect("write carried conflicts");
+            serde_json::to_vec(&conflicts)?,
+        )?;
 
-        let records = create_review_providers(fixture.options())
-            .get_bundle()
-            .expect("merge records");
+        let records = create_review_providers(fixture.options()).get_bundle()?;
         let merge = records
             .iter()
             .find(|record| record.get("kind") == Some(&json!("merge")))
-            .expect("merge header");
+            .ok_or_else(|| std::io::Error::other("merge header was missing"))?;
         assert_eq!(merge.get("total"), Some(&json!(2)));
         assert_eq!(merge.get("unresolved"), Some(&json!(1)));
         let chunks: Vec<_> = records
@@ -2268,28 +2278,29 @@ mod tests {
                 "decisions": {first_id: {"kind": "take-ref", "ref": "missing"}}
             }]
         });
-        fs::write(
-            paths.conflicts_path("main"),
-            serde_json::to_vec(&invalid).expect("invalid decision JSON"),
-        )
-        .expect("write invalid decision");
-        let error = create_review_providers(fixture.options())
-            .get_bundle()
-            .expect_err("invalid positional ref must not look resolved");
+        fs::write(paths.conflicts_path("main"), serde_json::to_vec(&invalid)?)?;
+        let error = match create_review_providers(fixture.options()).get_bundle() {
+            Ok(_) => {
+                return Err(std::io::Error::other("invalid positional ref was accepted").into())
+            }
+            Err(error) => error,
+        };
         let message = error.to_string();
         assert!(message.contains("conflicts[0].decisions"));
         assert!(message.contains("is invalid"));
+        Ok(())
     }
 
     #[test]
-    fn blame_reports_missing_and_unsupported_sides() {
-        let fixture = Fixture::new("blame-errors");
+    fn blame_reports_missing_and_unsupported_sides() -> TestResult {
+        let fixture = Fixture::new("blame-errors")?;
         let providers = create_review_providers(fixture.options());
-        let missing = providers.get_blame("missing.txt", "default", "new");
+        let missing = match providers.get_blame("missing.txt", "default", "new") {
+            Ok(_) => return Err(std::io::Error::other("missing blame path was accepted").into()),
+            Err(error) => error,
+        };
         assert_eq!(
-            missing
-                .expect_err("missing blame path must return an actionable error")
-                .to_string(),
+            missing.to_string(),
             "vdiff blame is unavailable for missing.txt in default"
         );
         write_pending(
@@ -2308,13 +2319,18 @@ mod tests {
                 auto: None,
             },
             "default",
-        );
+        )?;
         let unsupported = providers.get_blame("tracked.txt", "default", "unknown");
+        let unsupported = match unsupported {
+            Ok(_) => {
+                return Err(std::io::Error::other("unsupported blame side was accepted").into())
+            }
+            Err(error) => error,
+        };
         assert_eq!(
-            unsupported
-                .expect_err("unsupported blame side must return an actionable error")
-                .to_string(),
+            unsupported.to_string(),
             "vdiff blame is unsupported for unknown side of tracked.txt"
         );
+        Ok(())
     }
 }

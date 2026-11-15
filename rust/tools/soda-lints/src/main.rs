@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,18 +15,10 @@ struct Diagnostic {
     column: usize,
 }
 
-#[derive(Debug, Clone, Eq, Ord, PartialEq, PartialOrd)]
-struct BaselineKey {
-    path: String,
-    rule: String,
-    anchor_hex: String,
-}
-
 #[derive(Debug)]
 struct Finding {
     path: String,
     diagnostic: Diagnostic,
-    baseline_key: BaselineKey,
 }
 
 #[derive(Default)]
@@ -597,30 +589,17 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
     let update_process_path = Path::new("rust").join("src").join("update_process.rs");
     let owned_process_path = Path::new("rust").join("src").join("owned_process.rs");
     let native_vdiff_worker_path = Path::new("rust").join("src").join("review_vdiff.rs");
+    let hook_protocol_path = Path::new("rust").join("src").join("hook_protocol.rs");
     let git_engine_path = Path::new("rust").join("src").join("git_engine.rs");
-    let config_path = Path::new("rust").join("src").join("config.rs");
-    let external_environment_keys: &'static [&'static str] =
-        if path.ends_with(Path::new("rust").join("src").join("sidequest_fold.rs")) {
-            &["EMAIL"]
-        } else if path.ends_with(Path::new("rust").join("src").join("ssh_transport.rs")) {
-            &[
-                "GIT_SSH",
-                "GIT_SSH_COMMAND",
-                "GIT_CONFIG_GLOBAL",
-                "GIT_CONFIG_SYSTEM",
-                "GIT_CONFIG_NOSYSTEM",
-            ]
-        } else {
-            &[]
-        };
     lint_source_with_policy(
         source,
         path.ends_with(update_process_path)
             || path.ends_with(owned_process_path)
-            || path.ends_with(native_vdiff_worker_path),
+            || path.ends_with(native_vdiff_worker_path)
+            || path.ends_with(&hook_protocol_path),
         path.ends_with(git_engine_path),
-        path.ends_with(config_path),
-        external_environment_keys,
+        false,
+        &[],
     )
 }
 
@@ -650,29 +629,6 @@ fn normalized_path(path: &Path) -> String {
         .and_then(|current| path.strip_prefix(current).ok())
         .unwrap_or(path);
     relative.to_string_lossy().replace('\\', "/")
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(DIGITS[(byte >> 4) as usize] as char);
-        encoded.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    encoded
-}
-
-fn baseline_key(path: &Path, source: &str, diagnostic: &Diagnostic) -> BaselineKey {
-    let anchor = source
-        .lines()
-        .nth(diagnostic.line.saturating_sub(1))
-        .unwrap_or_default()
-        .trim();
-    BaselineKey {
-        path: normalized_path(path),
-        rule: diagnostic.rule.to_owned(),
-        anchor_hex: hex_encode(anchor.as_bytes()),
-    }
 }
 
 fn collect_rust_sources(path: &Path, sources: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -716,7 +672,6 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
         for diagnostic in diagnostics {
             findings.push(Finding {
                 path: normalized.clone(),
-                baseline_key: baseline_key(&path, &source, &diagnostic),
                 diagnostic,
             });
         }
@@ -724,87 +679,9 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
-fn baseline_counts(findings: &[Finding]) -> BTreeMap<BaselineKey, usize> {
-    let mut counts = BTreeMap::new();
-    for finding in findings {
-        *counts.entry(finding.baseline_key.clone()).or_insert(0) += 1;
-    }
-    counts
-}
-
-fn render_baseline(findings: &[Finding]) -> String {
-    let mut output = String::from("# soda-lints baseline v1\n");
-    for (key, count) in baseline_counts(findings) {
-        for _ in 0..count {
-            output.push_str(&key.path);
-            output.push('\t');
-            output.push_str(&key.rule);
-            output.push('\t');
-            output.push_str(&key.anchor_hex);
-            output.push('\n');
-        }
-    }
-    output
-}
-
-fn parse_baseline(source: &str) -> Result<BTreeMap<BaselineKey, usize>, String> {
-    let mut counts = BTreeMap::new();
-    for (index, line) in source.lines().enumerate() {
-        if index == 0 {
-            if line != "# soda-lints baseline v1" {
-                return Err("unsupported soda-lints baseline header".to_owned());
-            }
-            continue;
-        }
-        if line.is_empty() {
-            continue;
-        }
-        let mut fields = line.split('\t');
-        let path = fields.next().unwrap_or_default();
-        let rule = fields.next().unwrap_or_default();
-        let anchor_hex = fields.next().unwrap_or_default();
-        if path.is_empty()
-            || rule.is_empty()
-            || anchor_hex.is_empty()
-            || fields.next().is_some()
-            || !anchor_hex.len().is_multiple_of(2)
-            || !anchor_hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(format!("invalid baseline entry at line {}", index + 1));
-        }
-        *counts
-            .entry(BaselineKey {
-                path: path.to_owned(),
-                rule: rule.to_owned(),
-                anchor_hex: anchor_hex.to_owned(),
-            })
-            .or_insert(0) += 1;
-    }
-    Ok(counts)
-}
-
-fn compare_baseline(
-    findings: &[Finding],
-    mut baseline: BTreeMap<BaselineKey, usize>,
-) -> (Vec<usize>, BTreeMap<BaselineKey, usize>) {
-    let mut new_findings = Vec::new();
-    for (index, finding) in findings.iter().enumerate() {
-        let Some(count) = baseline.get_mut(&finding.baseline_key) else {
-            new_findings.push(index);
-            continue;
-        };
-        *count -= 1;
-        if *count == 0 {
-            baseline.remove(&finding.baseline_key);
-        }
-    }
-    (new_findings, baseline)
-}
-
 fn print_usage() {
-    eprintln!(
-        "usage: soda-lints check [--baseline <file>] <rust-source>...\n       soda-lints baseline <output> <rust-source>..."
-    );
+    eprintln!("usage: soda-lints check <rust-source>...");
+    eprintln!("       soda-lints check-env <rust-source>...");
 }
 
 fn main() -> ExitCode {
@@ -815,43 +692,12 @@ fn main() -> ExitCode {
     };
     let arguments = args.collect::<Vec<_>>();
 
-    if command == "baseline" {
-        let Some((output, paths)) = arguments.split_first() else {
-            print_usage();
-            return ExitCode::from(2);
-        };
-        if paths.is_empty() {
-            print_usage();
-            return ExitCode::from(2);
-        }
-        let findings = match collect_findings(paths) {
-            Ok(findings) => findings,
-            Err(error) => {
-                eprintln!("{error}");
-                return ExitCode::from(2);
-            }
-        };
-        if let Err(error) = fs::write(output, render_baseline(&findings)) {
-            eprintln!("{output}: write error: {error}");
-            return ExitCode::from(2);
-        }
-        return ExitCode::SUCCESS;
-    }
-
-    if command != "check" {
+    if command != "check" && command != "check-env" {
         print_usage();
         return ExitCode::from(2);
     }
 
-    let (baseline_path, paths) = if arguments.first().is_some_and(|arg| arg == "--baseline") {
-        if arguments.len() < 3 {
-            print_usage();
-            return ExitCode::from(2);
-        }
-        (Some(arguments[1].as_str()), &arguments[2..])
-    } else {
-        (None, arguments.as_slice())
-    };
+    let paths = arguments.as_slice();
     if paths.is_empty() {
         print_usage();
         return ExitCode::from(2);
@@ -863,29 +709,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-
-    let (new_findings, stale_baseline) = if let Some(path) = baseline_path {
-        let source = match fs::read_to_string(path) {
-            Ok(source) => source,
-            Err(error) => {
-                eprintln!("{path}: read error: {error}");
-                return ExitCode::from(2);
-            }
-        };
-        let baseline = match parse_baseline(&source) {
-            Ok(baseline) => baseline,
-            Err(error) => {
-                eprintln!("{path}: {error}");
-                return ExitCode::from(2);
-            }
-        };
-        compare_baseline(&findings, baseline)
+    let findings = if command == "check-env" {
+        findings
+            .into_iter()
+            .filter(|finding| finding.diagnostic.rule == "no-environment-config")
+            .collect::<Vec<_>>()
     } else {
-        ((0..findings.len()).collect(), BTreeMap::new())
+        findings
     };
 
-    for index in &new_findings {
-        let finding = &findings[*index];
+    for finding in &findings {
         println!(
             "{}:{}:{}: {}: {}",
             finding.path,
@@ -895,14 +728,7 @@ fn main() -> ExitCode {
             finding.diagnostic.message
         );
     }
-    if !stale_baseline.is_empty() {
-        let stale_count: usize = stale_baseline.values().sum();
-        eprintln!(
-            "soda-lints baseline has {stale_count} resolved diagnostic(s); refresh it with `soda-lints baseline`"
-        );
-    }
-
-    if new_findings.is_empty() && stale_baseline.is_empty() {
+    if findings.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -911,24 +737,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        baseline_key, collect_rust_sources, compare_baseline, lint_source, lint_source_at_path,
-        parse_baseline, render_baseline, Diagnostic, Finding,
-    };
+    use super::{collect_rust_sources, lint_source, lint_source_at_path};
     use std::fs;
     use std::path::Path;
-
-    fn findings(path: &Path, source: &str) -> Vec<Finding> {
-        lint_source_at_path(path, source)
-            .expect("baseline fixture parses")
-            .into_iter()
-            .map(|diagnostic| Finding {
-                path: path.to_string_lossy().replace('\\', "/"),
-                baseline_key: baseline_key(path, source, &diagnostic),
-                diagnostic,
-            })
-            .collect()
-    }
 
     #[test]
     fn source_collection_expands_directories_and_ignores_non_rust_files() {
@@ -1173,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn external_environment_contract_literal_reads_are_accepted() {
+    fn external_environment_contract_literal_reads_are_rejected() {
         for (owner, keys) in [
             ("sidequest_fold.rs", &["EMAIL"][..]),
             (
@@ -1192,9 +1003,14 @@ mod tests {
                     let source =
                         format!("fn read() {{ let _ = std::env::{function}(\"{key}\"); }}");
                     let path = Path::new("rust").join("src").join(owner);
+                    let diagnostics =
+                        lint_source_at_path(&path, &source).expect("contract source parses");
                     assert_eq!(
-                        lint_source_at_path(&path, &source).expect("contract source parses"),
-                        Vec::<Diagnostic>::new(),
+                        diagnostics
+                            .iter()
+                            .map(|diagnostic| diagnostic.rule)
+                            .collect::<Vec<_>>(),
+                        ["no-environment-config"],
                         "{owner}: {function}({key})"
                     );
                 }
@@ -1298,14 +1114,20 @@ mod tests {
     }
 
     #[test]
-    fn platform_environment_owner_policy_is_preserved() {
+    fn platform_environment_owner_policy_is_rejected() {
         let path = Path::new("rust").join("src").join("config.rs");
         let diagnostics = lint_source_at_path(
             &path,
             r#"fn read() { std::env::var_os("HOME"); std::env::var_os("USERPROFILE"); }"#,
         )
         .expect("platform source parses");
-        assert_eq!(diagnostics, Vec::<Diagnostic>::new());
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.rule)
+                .collect::<Vec<_>>(),
+            ["no-environment-config", "no-environment-config"]
+        );
     }
 
     #[test]
@@ -1506,39 +1328,5 @@ mod tests {
         assert_eq!(diagnostics[0].column, 15);
         assert_eq!(diagnostics[1].line, 1);
         assert!(diagnostics[1].column > diagnostics[0].column);
-    }
-
-    #[test]
-    fn baseline_accepts_the_exact_diagnostic_multiset_after_line_shifts() {
-        let path = Path::new("rust/src/example.rs");
-        let original = "fn example() {\n    operation().expect(\"classified\");\n}\n";
-        let shifted = "\n\nfn example() {\n    operation().expect(\"classified\");\n}\n";
-        let baseline =
-            parse_baseline(&render_baseline(&findings(path, original))).expect("baseline parses");
-
-        let (new_findings, stale_baseline) = compare_baseline(&findings(path, shifted), baseline);
-
-        assert!(new_findings.is_empty());
-        assert!(stale_baseline.is_empty());
-    }
-
-    #[test]
-    fn baseline_reports_new_and_resolved_diagnostics() {
-        let path = Path::new("rust/src/example.rs");
-        let original = "fn example() {\n    first().expect(\"first\");\n}\n";
-        let baseline =
-            parse_baseline(&render_baseline(&findings(path, original))).expect("baseline parses");
-        let expanded =
-            "fn example() {\n    first().expect(\"first\");\n    second().expect(\"second\");\n}\n";
-
-        let (new_findings, stale_baseline) =
-            compare_baseline(&findings(path, expanded), baseline.clone());
-        assert_eq!(new_findings.len(), 1);
-        assert!(stale_baseline.is_empty());
-
-        let (new_findings, stale_baseline) =
-            compare_baseline(&findings(path, "fn example() {}\n"), baseline);
-        assert!(new_findings.is_empty());
-        assert_eq!(stale_baseline.values().sum::<usize>(), 1);
     }
 }

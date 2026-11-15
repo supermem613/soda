@@ -66,10 +66,16 @@ fn help() {
     );
 }
 
+const CI_TEST_THREAD_CAP: usize = 1;
+
+fn ci_test_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|cpus| cpus.get().clamp(1, CI_TEST_THREAD_CAP))
+        .unwrap_or(1)
+}
+
 fn ci_commands() -> Vec<Vec<String>> {
-    let threads = std::thread::available_parallelism()
-        .map(|cpus| (cpus.get() / 2).max(1))
-        .unwrap_or(1);
+    let threads = ci_test_threads();
     let mut commands: Vec<Vec<String>> = vec![
         vec!["fmt", "--all", "--", "--check"],
         vec![
@@ -91,9 +97,19 @@ fn ci_commands() -> Vec<Vec<String>> {
             "--package",
             "soda-lints",
             "--",
+            "check-env",
+            "rust/src",
+            "rust/tests",
+            "rust/windows-ui",
+            "xtask",
+        ],
+        vec![
+            "run",
+            "--quiet",
+            "--package",
+            "soda-lints",
+            "--",
             "check",
-            "--baseline",
-            "rust/soda-lints-baseline.tsv",
             "rust/src",
         ],
     ]
@@ -110,7 +126,7 @@ fn ci_commands() -> Vec<Vec<String>> {
 
 fn ci(root: &Path) -> Result<i32> {
     catalogs::check(root)?;
-    let cargo = PathBuf::from(std::env::var_os("CARGO").ok_or("Cargo did not supply CARGO")?);
+    let cargo = PathBuf::from("cargo");
     for args in ci_commands() {
         eprintln!("cargo {}", args.join(" "));
         let status = Command::new(&cargo)
@@ -127,6 +143,7 @@ fn ci(root: &Path) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
     use std::process::Command;
     use tempfile::tempdir;
 
@@ -146,7 +163,7 @@ mod tests {
         )
         .expect("write warning fixture source");
 
-        let cargo = std::env::var_os("CARGO").expect("Cargo supplies CARGO");
+        let cargo = PathBuf::from("cargo");
         let warning_status = Command::new(cargo)
             .arg("clippy")
             .arg("--manifest-path")
@@ -170,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_covers_workspace_and_native_semantic_baseline() {
+    fn ci_covers_workspace_and_native_semantic_gate() {
         let commands = super::ci_commands();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -192,10 +209,12 @@ mod tests {
         assert!(clippy.contains(&"git2".to_owned()));
         assert!(clippy.contains(&"-D".to_owned()));
         assert!(clippy.contains(&"warnings".to_owned()));
-        let cpus = std::thread::available_parallelism()
-            .expect("available CPU count")
-            .get();
-        let threads = (cpus / 2).max(1).to_string();
+        let ci_threads = super::ci_test_threads();
+        assert_eq!(
+            ci_threads, 1,
+            "native desktop tests require serialized execution"
+        );
+        let threads = ci_threads.to_string();
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
         assert_eq!(
             commands[2],
@@ -216,9 +235,22 @@ mod tests {
                 "--package",
                 "soda-lints",
                 "--",
+                "check-env",
+                "rust/src",
+                "rust/tests",
+                "rust/windows-ui",
+                "xtask",
+            ]
+        );
+        assert_eq!(
+            commands[4],
+            [
+                "run",
+                "--quiet",
+                "--package",
+                "soda-lints",
+                "--",
                 "check",
-                "--baseline",
-                "rust/soda-lints-baseline.tsv",
                 "rust/src",
             ]
         );

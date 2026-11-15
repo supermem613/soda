@@ -9,7 +9,6 @@ use git2::{Oid, Repository, Signature, Time};
 use serde_json::{json, Value};
 use soda_rs::git_engine::GitRepository;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -121,10 +120,7 @@ fn input_path(fixture: &DisposableFixture) -> Result<PathBuf, String> {
     Ok(parent.join("filter-contract-input.bin"))
 }
 
-fn fixture_environment(
-    fixture: &DisposableFixture,
-    receipt: &Path,
-) -> Result<BTreeMap<String, String>, String> {
+fn fixture_environment(fixture: &DisposableFixture) -> Result<BTreeMap<String, String>, String> {
     let home = portable_canonical(&fixture.home)?;
     let config = portable_canonical(&fixture.home.join("empty.gitconfig"))?;
     let environment = BTreeMap::from([
@@ -147,10 +143,6 @@ fn fixture_environment(
         ),
         ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
         ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
-        (
-            "FILTER_CONTRACT_RECEIPT".to_owned(),
-            receipt.to_string_lossy().into_owned(),
-        ),
         ("NODE_OPTIONS".to_owned(), "<removed>".to_owned()),
         ("NODE_PATH".to_owned(), "<removed>".to_owned()),
         ("GIT_DIR".to_owned(), "<removed>".to_owned()),
@@ -167,55 +159,6 @@ fn apply_environment(command: &mut Command, environment: &BTreeMap<String, Strin
             command.env_remove(name);
         } else {
             command.env(name, value);
-        }
-    }
-}
-
-struct EnvironmentGuard {
-    previous: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvironmentGuard {
-    fn install(environment: &BTreeMap<String, String>) -> Self {
-        let names = [
-            "HOME",
-            "USERPROFILE",
-            "LOCALAPPDATA",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_SYSTEM",
-            "GIT_CONFIG_NOSYSTEM",
-            "GIT_TERMINAL_PROMPT",
-            "FILTER_CONTRACT_RECEIPT",
-            "NODE_OPTIONS",
-            "NODE_PATH",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-        ];
-        let previous = names
-            .into_iter()
-            .map(|name| (name, std::env::var_os(name)))
-            .collect::<Vec<_>>();
-        for (name, value) in environment {
-            if value == "<removed>" {
-                std::env::remove_var(name);
-            } else {
-                std::env::set_var(name, value);
-            }
-        }
-        Self { previous }
-    }
-}
-
-impl Drop for EnvironmentGuard {
-    fn drop(&mut self) {
-        for (name, value) in &self.previous {
-            if let Some(value) = value {
-                std::env::set_var(name, value);
-            } else {
-                std::env::remove_var(name);
-            }
         }
     }
 }
@@ -263,8 +206,19 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy().replace('\\', "/"))
 }
 
-fn filter_command(node: &Path, helper: &Path, arguments: &[&str], pathname: bool) -> String {
-    let mut command = format!("{} {}", quoted(node), quoted(helper));
+fn filter_command(
+    node: &Path,
+    helper: &Path,
+    receipt: &Path,
+    arguments: &[&str],
+    pathname: bool,
+) -> String {
+    let mut command = format!(
+        "{} {} --receipt={}",
+        quoted(node),
+        quoted(helper),
+        quoted(receipt)
+    );
     for argument in arguments {
         command.push(' ');
         command.push_str(argument);
@@ -280,6 +234,7 @@ fn configure_filters(
     case: &Case,
     node: &Path,
     helper: &Path,
+    receipt: &Path,
 ) -> Result<(), String> {
     let mut config = repository
         .config()
@@ -296,6 +251,7 @@ fn configure_filters(
                 let command = filter_command(
                     node,
                     helper,
+                    receipt,
                     &["oneshot", "transform", case.name, direction],
                     true,
                 );
@@ -309,6 +265,7 @@ fn configure_filters(
                 let command = filter_command(
                     node,
                     helper,
+                    receipt,
                     &["oneshot", "identity", case.name, direction],
                     true,
                 );
@@ -319,7 +276,13 @@ fn configure_filters(
         }
         Driver::OneShot(OneShotKind::Failure(tag)) => {
             for direction in ["clean", "smudge"] {
-                let command = filter_command(node, helper, &["oneshot-fail", tag, direction], true);
+                let command = filter_command(
+                    node,
+                    helper,
+                    receipt,
+                    &["oneshot-fail", tag, direction],
+                    true,
+                );
                 config
                     .set_str(&format!("filter.owned.{direction}"), &command)
                     .map_err(|error| format!("configure failing one-shot {direction}: {error}"))?;
@@ -330,7 +293,7 @@ fn configure_filters(
             mode,
             failing_oneshot_precedence,
         } => {
-            let command = filter_command(node, helper, &["process", mode], false);
+            let command = filter_command(node, helper, receipt, &["process", mode], false);
             config
                 .set_str("filter.owned.process", &command)
                 .map_err(|error| format!("configure process filter: {error}"))?;
@@ -341,8 +304,13 @@ fn configure_filters(
                     } else {
                         "precedence-smudge"
                     };
-                    let command =
-                        filter_command(node, helper, &["oneshot-fail", tag, direction], true);
+                    let command = filter_command(
+                        node,
+                        helper,
+                        receipt,
+                        &["oneshot-fail", tag, direction],
+                        true,
+                    );
                     config
                         .set_str(&format!("filter.owned.{direction}"), &command)
                         .map_err(|error| {
@@ -360,6 +328,7 @@ fn seed_fixture(
     case: &Case,
     node: &Path,
     helper: &Path,
+    receipt: &Path,
 ) -> Result<Seeded, String> {
     let repository =
         Repository::open(&fixture.cwd).map_err(|error| format!("open seeded fixture: {error}"))?;
@@ -420,7 +389,7 @@ fn seed_fixture(
         .map_err(|error| format!("write fixture worktree attributes: {error}"))?;
     fs::write(fixture.cwd.join(FILTER_PATH), &case.worktree)
         .map_err(|error| format!("write fixture worktree form: {error}"))?;
-    configure_filters(&repository, case, node, helper)?;
+    configure_filters(&repository, case, node, helper, receipt)?;
     let config_path = repository.path().join("config");
     let config_before =
         fs::read(&config_path).map_err(|error| format!("snapshot seeded Git config: {error}"))?;
@@ -628,7 +597,7 @@ fn run_fixture(case: &Case, frozen: bool, oracle: &VerifiedOracle) -> Value {
             });
         }
     };
-    let environment = match fixture_environment(&fixture, &receipt) {
+    let environment = match fixture_environment(&fixture) {
         Ok(value) => value,
         Err(error) => {
             let cleanup = fixture.cleanup();
@@ -650,7 +619,7 @@ fn run_fixture(case: &Case, frozen: bool, oracle: &VerifiedOracle) -> Value {
     };
     let run = (|| -> Result<Value, String> {
         let node = resolve_node(&fixture, &environment)?;
-        let seeded = seed_fixture(&fixture, case, &node.executable, &helper)?;
+        let seeded = seed_fixture(&fixture, case, &node.executable, &helper, &receipt)?;
         let before_origin = fixture.snapshot_origin();
         let git_dir = Repository::open(&fixture.cwd)
             .map_err(|error| format!("reopen fixture for protected snapshot: {error}"))?
@@ -658,7 +627,6 @@ fn run_fixture(case: &Case, frozen: bool, oracle: &VerifiedOracle) -> Value {
             .to_path_buf();
         let before_controls = snapshot_git_controls(&git_dir)?;
         let config_before = seeded.config_before.clone();
-        let _environment_guard = EnvironmentGuard::install(&environment);
         let observation = if frozen {
             run_reference(
                 &fixture,

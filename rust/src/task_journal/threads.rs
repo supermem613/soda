@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use uuid::Uuid;
 
@@ -147,28 +148,20 @@ pub fn post_review_task(input: PostReviewTaskInput) -> Result<ReviewTask, Review
 
     let event = if tasks.iter().any(|task| task.task_id == task_id) {
         let mut event = base_event("task.message", &timestamp, &task_id, session.manifest.rev);
-        event.insert("role".to_owned(), Value::String("human".to_owned()));
-        event.insert("actor".to_owned(), Value::String(actor));
-        event.insert(
-            "messageId".to_owned(),
-            Value::String(mint_message_id(&timestamp, "h")),
-        );
-        event.insert("message".to_owned(), Value::String(body.clone()));
-        event.insert("body".to_owned(), Value::String(body));
+        event.role = Some(ReviewMessageRole::Human);
+        event.actor = Some(actor);
+        event.message_id = Some(mint_message_id(&timestamp, "h"));
+        event.message = Some(body.clone());
+        event.body = Some(body);
         event
     } else {
         let mut event = base_event("task.created", &timestamp, &task_id, session.manifest.rev);
-        event.insert("role".to_owned(), Value::String("human".to_owned()));
-        event.insert("actor".to_owned(), Value::String(actor));
-        event.insert(
-            "messageId".to_owned(),
-            Value::String(mint_message_id(&timestamp, "h")),
-        );
-        event.insert("message".to_owned(), Value::String(body.clone()));
-        event.insert("body".to_owned(), Value::String(body));
-        if let Some(anchor) = normalize_review_task_anchor(input.anchor)? {
-            event.insert("anchor".to_owned(), anchor);
-        }
+        event.role = Some(ReviewMessageRole::Human);
+        event.actor = Some(actor);
+        event.message_id = Some(mint_message_id(&timestamp, "h"));
+        event.message = Some(body.clone());
+        event.body = Some(body);
+        event.anchor = normalize_review_task_anchor(input.anchor)?;
         event
     };
 
@@ -214,10 +207,7 @@ pub fn claim_review_task(input: ClaimReviewTaskInput) -> Result<ReviewTask, Revi
 
     let task_id = task.task_id.clone();
     let mut event = base_event("task.claimed", &timestamp, &task_id, session.manifest.rev);
-    event.insert(
-        "actor".to_owned(),
-        Value::String(actor_or_default(input.actor.as_deref(), "agent")),
-    );
+    event.actor = Some(actor_or_default(input.actor.as_deref(), "agent"));
     commit_event(
         &session,
         &input.workspace_dir,
@@ -310,10 +300,7 @@ fn mutate_owned_task(
         &task_id,
         session.manifest.rev,
     );
-    event.insert(
-        "actor".to_owned(),
-        Value::String(actor_or_default(input.actor.as_deref(), "agent")),
-    );
+    event.actor = Some(actor_or_default(input.actor.as_deref(), "agent"));
     match mutation {
         OwnedMutation::Release => {
             let reason = nullish_text(input.reason.as_deref(), input.message.as_deref());
@@ -322,8 +309,8 @@ fn mutate_owned_task(
                     "review task release requires -m <reason>".to_owned(),
                 ));
             }
-            event.insert("reason".to_owned(), Value::String(reason.clone()));
-            event.insert("message".to_owned(), Value::String(reason));
+            event.reason = Some(reason.clone());
+            event.message = Some(reason);
         }
         OwnedMutation::Reply => {
             let message = trim_ecmascript(input.message.as_deref().unwrap_or(""));
@@ -332,13 +319,10 @@ fn mutate_owned_task(
                     "review task reply requires -m <text>".to_owned(),
                 ));
             }
-            event.insert("message".to_owned(), Value::String(message.to_owned()));
-            event.insert("body".to_owned(), Value::String(message.to_owned()));
-            event.insert("role".to_owned(), Value::String("agent".to_owned()));
-            event.insert(
-                "messageId".to_owned(),
-                Value::String(mint_message_id(&timestamp, "a")),
-            );
+            event.message = Some(message.to_owned());
+            event.body = Some(message.to_owned());
+            event.role = Some(ReviewMessageRole::Agent);
+            event.message_id = Some(mint_message_id(&timestamp, "a"));
         }
     }
 
@@ -381,18 +365,15 @@ fn mutate_terminal_task(
         &task_id,
         session.manifest.rev,
     );
-    event.insert(
-        "actor".to_owned(),
-        Value::String(actor_or_default(input.actor.as_deref(), "agent")),
-    );
+    event.actor = Some(actor_or_default(input.actor.as_deref(), "agent"));
     let message = trim_ecmascript(input.message.as_deref().unwrap_or(""));
     if !message.is_empty() {
-        event.insert("message".to_owned(), Value::String(message.to_owned()));
+        event.message = Some(message.to_owned());
     }
     if matches!(mutation, TerminalMutation::Abandon) {
         let reason = nullish_text(input.reason.as_deref(), input.message.as_deref());
         if !reason.is_empty() {
-            event.insert("reason".to_owned(), Value::String(reason));
+            event.reason = Some(reason);
         }
     }
 
@@ -444,10 +425,10 @@ fn commit_event(
     session: &ReviewSessionSnapshot,
     workspace_dir: &std::path::Path,
     session_id: &str,
-    event: Map<String, Value>,
+    event: ReviewThreadJournalEvent,
     timestamp: &str,
 ) -> Result<(), ReviewThreadError> {
-    append_event(&session.dir.join("journal.ndjson"), Value::Object(event))?;
+    append_event(&session.dir.join("journal.ndjson"), event)?;
     let tasks = project_tasks(workspace_dir, session_id)?;
     let open_task_count = tasks
         .iter()
@@ -456,7 +437,10 @@ fn commit_event(
     update_manifest(session, open_task_count, timestamp)
 }
 
-fn append_event(path: &std::path::Path, event: Value) -> Result<(), ReviewThreadError> {
+fn append_event(
+    path: &std::path::Path,
+    event: ReviewThreadJournalEvent,
+) -> Result<(), ReviewThreadError> {
     let mut bytes = serde_json::to_vec(&event).map_err(|source| ReviewThreadError::Json {
         path: path.to_path_buf(),
         source,
@@ -509,14 +493,46 @@ fn base_event(
     timestamp: &str,
     task_id: &str,
     revision: u64,
-) -> Map<String, Value> {
-    let mut event = Map::new();
-    event.insert("schemaVersion".to_owned(), Value::from(1_u64));
-    event.insert("type".to_owned(), Value::String(event_type.to_owned()));
-    event.insert("ts".to_owned(), Value::String(timestamp.to_owned()));
-    event.insert("taskId".to_owned(), Value::String(task_id.to_owned()));
-    event.insert("rev".to_owned(), Value::from(revision));
-    event
+) -> ReviewThreadJournalEvent {
+    ReviewThreadJournalEvent {
+        schema_version: 1,
+        event_type: event_type.to_owned(),
+        ts: timestamp.to_owned(),
+        task_id: task_id.to_owned(),
+        rev: revision,
+        actor: None,
+        role: None,
+        message_id: None,
+        message: None,
+        reason: None,
+        body: None,
+        anchor: None,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewThreadJournalEvent {
+    schema_version: u32,
+    #[serde(rename = "type")]
+    event_type: String,
+    ts: String,
+    task_id: String,
+    rev: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<ReviewMessageRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anchor: Option<Value>,
 }
 
 fn assert_if_match(

@@ -29,7 +29,8 @@ use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
@@ -1451,16 +1452,11 @@ mod shell {
             }
             // DefWindowProc paints this one physical-pixel menu rule outside the client area.
             let top = origin.y - window.top - 1;
-            fill(
-                dc,
-                &RECT {
-                    left: origin.x - window.left,
-                    right: origin.x - window.left + client.right,
-                    top,
-                    bottom: top + 1,
-                },
-                palette.border,
-            );
+            let left = origin.x - window.left;
+            let right = left + client.right;
+            for x in left..right {
+                let _ = windows::Win32::Graphics::Gdi::SetPixelV(dc, x, top, palette.border);
+            }
             ReleaseDC(Some(hwnd), dc);
             Ok(())
         }
@@ -4320,7 +4316,7 @@ impl State {
             if !using_test_target && slot.is_none() {
                 self.measured_paint.replace(None);
                 *slot = Some(self.draw.CreateHwndRenderTarget(
-                    &D2D1_RENDER_TARGET_PROPERTIES::default(),
+                    &native_hwnd_render_target_properties(),
                     &D2D1_HWND_RENDER_TARGET_PROPERTIES {
                         hwnd: self.pane,
                         pixelSize: D2D_SIZE_U { width, height },
@@ -8799,6 +8795,14 @@ fn unavailable() -> windows::core::Error {
     windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32))
 }
 
+fn native_hwnd_render_target_properties() -> D2D1_RENDER_TARGET_PROPERTIES {
+    D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        usage: D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
+        ..D2D1_RENDER_TARGET_PROPERTIES::default()
+    }
+}
+
 fn invalid_text(message: impl AsRef<str>) -> windows::core::Error {
     windows::core::Error::new(
         windows::core::HRESULT(0x80004005u32 as i32),
@@ -11069,6 +11073,25 @@ mod tests {
                 .chain(source_rows(new, false))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn hwnd_render_target_properties_force_gdi_compatible_software_rendering(
+    ) -> windows::core::Result<()> {
+        let properties = native_hwnd_render_target_properties();
+        assert_eq!(properties.r#type, D2D1_RENDER_TARGET_TYPE_SOFTWARE);
+        assert_eq!(properties.usage, D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE);
+        Ok(())
+    }
+
+    #[test]
+    fn hwnd_render_target_properties_force_software_rendering() -> windows::core::Result<()> {
+        let properties = native_hwnd_render_target_properties();
+        assert_eq!(
+            properties.r#type,
+            windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_TYPE_SOFTWARE
+        );
+        Ok(())
     }
 
     #[test]

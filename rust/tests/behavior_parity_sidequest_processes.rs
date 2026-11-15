@@ -9,7 +9,6 @@ use git2::{Repository, Signature, Time};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
@@ -119,7 +118,7 @@ struct FixtureTools {
     config: PathBuf,
     log: PathBuf,
     node: PathBuf,
-    path_value: std::ffi::OsString,
+    path_value: String,
     wrappers: BTreeMap<String, PathBuf>,
 }
 
@@ -257,29 +256,66 @@ fn runtime_name(runtime: ControlRuntime) -> &'static str {
 }
 
 fn resolve_node() -> PathBuf {
-    let path = env::var_os("PATH").expect("PATH is present for the verifier");
-    for directory in env::split_paths(&path) {
-        #[cfg(windows)]
-        let candidate = directory.join("node.exe");
-        #[cfg(not(windows))]
-        let candidate = directory.join("node");
-        if candidate.is_file() {
-            fs::canonicalize(&candidate).unwrap_or_else(|error| {
-                panic!(
-                    "canonicalize resolved Node {}: {error}",
-                    candidate.display()
-                )
-            });
-            return if candidate.is_absolute() {
-                candidate
-            } else {
-                env::current_dir()
-                    .expect("absolute Node resolution base")
-                    .join(candidate)
-            };
+    let output = std::process::Command::new("node")
+        .arg("-p")
+        .arg("process.execPath")
+        .output()
+        .expect("resolve Node executable for the parity verifier");
+    assert!(
+        output.status.success(),
+        "Node executable is required for the parity verifier"
+    );
+    let executable = String::from_utf8(output.stdout)
+        .expect("Node executable path is UTF-8")
+        .trim()
+        .to_owned();
+    let candidate = PathBuf::from(executable);
+    assert!(candidate.is_file(), "resolved Node executable exists");
+    let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+    #[cfg(windows)]
+    let canonical = {
+        let text = canonical
+            .to_str()
+            .expect("resolved Node executable path is UTF-8");
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{unc}"))
+        } else if let Some(local) = text.strip_prefix(r"\\?\") {
+            PathBuf::from(local)
+        } else {
+            canonical
         }
-    }
-    panic!("could not resolve the Node executable from PATH");
+    };
+    canonical
+}
+
+fn resolve_git_directory() -> PathBuf {
+    #[cfg(windows)]
+    let output = std::process::Command::new("where.exe")
+        .arg("git.exe")
+        .output()
+        .expect("resolve Git executable for the parity verifier");
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("which")
+        .arg("git")
+        .output()
+        .expect("resolve Git executable for the parity verifier");
+    assert!(
+        output.status.success(),
+        "Git executable is required for the parity verifier"
+    );
+    let executable = String::from_utf8(output.stdout)
+        .expect("Git executable path is UTF-8")
+        .lines()
+        .next()
+        .expect("Git executable lookup returned a path")
+        .trim()
+        .to_owned();
+    let candidate = PathBuf::from(executable);
+    assert!(candidate.is_file(), "resolved Git executable exists");
+    candidate
+        .parent()
+        .expect("resolved Git executable has a parent")
+        .to_path_buf()
 }
 
 fn write_fake_config(path: &Path, exit_code: i32, stdout: &str, stderr: &str) {
@@ -360,12 +396,25 @@ impl FixtureTools {
             wrappers.insert(manager.to_owned(), wrapper);
         }
 
-        let mut child_path = vec![bin.clone()];
-        if let Some(inherited) = env::var_os("PATH") {
-            child_path.extend(env::split_paths(&inherited));
-        }
-        let path_value =
-            env::join_paths(child_path).expect("join owned child-only PATH and inherited PATH");
+        let git_directory = resolve_git_directory();
+        let path_value = {
+            #[cfg(windows)]
+            {
+                format!(
+                    "{};{}",
+                    bin.to_string_lossy(),
+                    git_directory.to_string_lossy()
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                format!(
+                    "{}:{}",
+                    bin.to_string_lossy(),
+                    git_directory.to_string_lossy()
+                )
+            }
+        };
         Self {
             owned_root,
             bin,
@@ -420,10 +469,7 @@ impl FixtureTools {
             ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
             ("NODE_OPTIONS".to_owned(), "<removed>".to_owned()),
             ("NODE_PATH".to_owned(), "<removed>".to_owned()),
-            (
-                "PATH".to_owned(),
-                self.path_value.to_string_lossy().into_owned(),
-            ),
+            ("PATH".to_owned(), self.path_value.clone()),
         ])
     }
 
@@ -607,7 +653,10 @@ fn public_command(
         "public cwd is not owned"
     );
     let args = match runtime {
-        ControlRuntime::Native => public_args.iter().map(|arg| (*arg).to_owned()).collect(),
+        ControlRuntime::Native => std::iter::once("--home".to_owned())
+            .chain(std::iter::once(fixture.home.to_string_lossy().into_owned()))
+            .chain(public_args.iter().map(|arg| (*arg).to_owned()))
+            .collect(),
         ControlRuntime::Oracle => std::iter::once(
             oracle
                 .entrypoint
@@ -671,7 +720,7 @@ fn environment_isolated(
         .to_string_lossy()
         .into_owned();
     let expected_cwd = expected_cwd.to_string_lossy();
-    let expected_path = tools.path_value.to_string_lossy().into_owned();
+    let expected_path = tools.path_value.clone();
     record.cwd == expected_cwd.as_ref()
         && overrides.get("HOME").map(String::as_str) == Some(home.as_str())
         && overrides.get("USERPROFILE").map(String::as_str) == Some(home.as_str())
@@ -1287,6 +1336,14 @@ fn run_bootstrap_case(
     let after = fixture.snapshot_origin();
     let home_after = capture_tree(&fixture.home);
     let start_envelope = parse_envelope(&start.stdout);
+    if let Err(error) = &start_envelope {
+        panic!(
+            "{} {} start envelope failed: {error}; start={:?}",
+            runtime_name(runtime),
+            spec.name,
+            start
+        );
+    }
     let start_data = start_envelope
         .as_ref()
         .ok()
@@ -1510,7 +1567,9 @@ fn stable_finish_envelope(
         value["timingMs"]
             .as_f64()
             .is_some_and(|duration| duration >= 0.0),
-        "public process timing must be a nonnegative measurement"
+        "public process timing must be a nonnegative measurement: timingMs={}, envelope={}",
+        value["timingMs"],
+        value
     );
     value["timingMs"] = json!("<measured-timing>");
     fn remove_duration(value: &mut Value) {

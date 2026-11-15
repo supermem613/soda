@@ -187,7 +187,7 @@ pub fn resolve_review_source(
         return None;
     }
 
-    let target = target.expect("target was checked above");
+    let target = target?;
     if target == "." {
         return Some(ResolvedReviewSource {
             kind: ReviewSourceKind::Stream,

@@ -1112,7 +1112,7 @@ pub fn try_bind_review_session(
     let _writer = acquire_review_writer_guard(&repo_root, &session_id)?;
     create_review_session_inner(
         CreateReviewSessionInput {
-            workspace_dir: workspace_dir.clone(),
+            workspace_dir: workspace_dir.to_path_buf(),
             repo_root: repo_root.clone(),
             session_id: session_id.clone(),
             surface: input.surface,
@@ -1125,7 +1125,7 @@ pub fn try_bind_review_session(
     )?;
     update_review_session_runtime_inner(
         UpdateReviewSessionRuntimeInput {
-            workspace_dir: workspace_dir.clone(),
+            workspace_dir: workspace_dir.to_path_buf(),
             session_id: session_id.clone(),
             runtime: input.runtime,
             now: input.now.clone(),
@@ -1141,7 +1141,7 @@ pub fn try_bind_review_session(
         write_review_session_structure_inner(&workspace_dir, &session_id, &structure)?;
     }
     Ok(Some(BoundReviewSession {
-        workspace_dir: workspace_dir.clone(),
+        workspace_dir: workspace_dir.to_path_buf(),
         session_id,
         session_dir: review_session_dir(workspace_dir, &input.session_id),
     }))
@@ -1581,50 +1581,45 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-    fn workspace(prefix: &str) -> (PathBuf, PathBuf) {
+    fn workspace(prefix: &str) -> TestResult<(PathBuf, PathBuf)> {
         let root = std::env::temp_dir().join(format!(
             "soda-review-{prefix}-{}-{}",
             std::process::id(),
             NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(root.join(".sd")).expect("temporary workspace");
-        git2::Repository::init(&root).expect("initialize temporary repository");
-        (root.clone(), root.join(".sd"))
+        fs::create_dir_all(root.join(".sd"))?;
+        git2::Repository::init(&root)?;
+        Ok((root.clone(), root.join(".sd")))
     }
 
-    fn initialized_repo(prefix: &str) -> (PathBuf, PathBuf) {
-        let (root, workspace_dir) = workspace(prefix);
-        git2::Repository::init(&root).expect("initialize repository");
-        fs::write(workspace_dir.join("meta.json"), b"{\"version\":1}\n").expect("meta");
-        fs::write(workspace_dir.join("repo-id"), b"test-repo\n").expect("repo id");
-        (root, workspace_dir)
+    fn initialized_repo(prefix: &str) -> TestResult<(PathBuf, PathBuf)> {
+        let (root, workspace_dir) = workspace(prefix)?;
+        git2::Repository::init(&root)?;
+        fs::write(workspace_dir.join("meta.json"), b"{\"version\":1}\n")?;
+        fs::write(workspace_dir.join("repo-id"), b"test-repo\n")?;
+        Ok((root, workspace_dir))
     }
 
-    fn linked_initialized_repo(prefix: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let (root, workspace_dir) = workspace(prefix);
-        let repository = git2::Repository::init(&root).expect("initialize repository");
-        fs::write(root.join("tracked.txt"), b"tracked\n").expect("tracked file");
-        let mut index = repository.index().expect("repository index");
-        index
-            .add_path(Path::new("tracked.txt"))
-            .expect("stage tracked file");
-        index.write().expect("write repository index");
-        let tree_id = index.write_tree().expect("write repository tree");
-        let tree = repository.find_tree(tree_id).expect("find repository tree");
-        let signature =
-            git2::Signature::now("Soda Review Test", "review@example.invalid").expect("signature");
-        repository
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .expect("create initial commit");
+    fn linked_initialized_repo(prefix: &str) -> TestResult<(PathBuf, PathBuf, PathBuf)> {
+        let (root, workspace_dir) = workspace(prefix)?;
+        let repository = git2::Repository::init(&root)?;
+        fs::write(root.join("tracked.txt"), b"tracked\n")?;
+        let mut index = repository.index()?;
+        index.add_path(Path::new("tracked.txt"))?;
+        index.write()?;
+        let tree_id = index.write_tree()?;
+        let tree = repository.find_tree(tree_id)?;
+        let signature = git2::Signature::now("Soda Review Test", "review@example.invalid")?;
+        repository.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])?;
         let linked_path = root.join("linked");
-        repository
-            .worktree("linked", &linked_path, None)
-            .expect("create linked worktree");
-        fs::write(workspace_dir.join("meta.json"), b"{\"version\":1}\n").expect("meta");
-        fs::write(workspace_dir.join("repo-id"), b"test-repo\n").expect("repo id");
-        (root, workspace_dir, linked_path)
+        repository.worktree("linked", &linked_path, None)?;
+        fs::write(workspace_dir.join("meta.json"), b"{\"version\":1}\n")?;
+        fs::write(workspace_dir.join("repo-id"), b"test-repo\n")?;
+        Ok((root, workspace_dir, linked_path))
     }
 
     fn assert_iso8601_utc_millis(value: &str) {
@@ -1647,7 +1642,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    fn create(root: &Path, workspace_dir: &Path, id: &str) {
+    fn create(root: &Path, workspace_dir: &Path, id: &str) -> TestResult {
         create_review_session(CreateReviewSessionInput {
             workspace_dir: workspace_dir.to_path_buf(),
             repo_root: root.to_path_buf(),
@@ -1657,53 +1652,58 @@ mod tests {
             open_task_count: 0,
             title: None,
             now: Some("2026-08-14T01:00:00.000Z".to_owned()),
-        })
-        .expect("create review session");
+        })?;
+        Ok(())
     }
 
     #[test]
-    fn quality_review_writer_guard_excludes_concurrent_holder() {
-        let (root, workspace_dir) = initialized_repo("writer-guard");
-        let first = acquire_review_writer_guard(&workspace_dir, "sess-a")
-            .expect("acquire first review writer guard");
-        let second = acquire_review_writer_guard(&workspace_dir, "sess-a")
-            .expect_err("second review writer guard must be busy");
+    fn quality_review_writer_guard_excludes_concurrent_holder() -> TestResult {
+        let (root, workspace_dir) = initialized_repo("writer-guard")?;
+        let first = acquire_review_writer_guard(&workspace_dir, "sess-a")?;
+        let second = match acquire_review_writer_guard(&workspace_dir, "sess-a") {
+            Ok(_) => return Err(std::io::Error::other("second writer guard was not busy").into()),
+            Err(error) => error,
+        };
         assert!(matches!(second, ReviewSessionError::WriterBusy { .. }));
         drop(first);
-        acquire_review_writer_guard(&workspace_dir, "sess-a")
-            .expect("acquire review writer guard after release");
+        acquire_review_writer_guard(&workspace_dir, "sess-a")?;
         cleanup(&root);
+        Ok(())
     }
 
     #[cfg(windows)]
     #[test]
-    fn quality_review_writer_guard_canonicalizes_windows_session_aliases() {
-        let (root, workspace_dir) = initialized_repo("writer-guard-alias");
-        let first = acquire_review_writer_guard(&workspace_dir, "sess")
-            .expect("acquire first review writer guard");
-        let alias = acquire_review_writer_guard(&workspace_dir, "sess.")
-            .expect_err("Windows session alias must share the writer guard");
+    fn quality_review_writer_guard_canonicalizes_windows_session_aliases() -> TestResult {
+        let (root, workspace_dir) = initialized_repo("writer-guard-alias")?;
+        let first = acquire_review_writer_guard(&workspace_dir, "sess")?;
+        let alias = match acquire_review_writer_guard(&workspace_dir, "sess.") {
+            Ok(_) => return Err(std::io::Error::other("Windows alias was not busy").into()),
+            Err(error) => error,
+        };
         assert!(matches!(alias, ReviewSessionError::WriterBusy { .. }));
         drop(first);
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn quality_review_writer_guard_shares_linked_worktree_owner() {
-        let (root, workspace_dir, linked_path) = linked_initialized_repo("writer-guard-linked");
-        let first = acquire_review_writer_guard(&workspace_dir, "sess-linked")
-            .expect("acquire main review writer guard");
-        let linked = acquire_review_writer_guard(&linked_path, "sess-linked")
-            .expect_err("linked worktree must share the authoritative owner guard");
+    fn quality_review_writer_guard_shares_linked_worktree_owner() -> TestResult {
+        let (root, workspace_dir, linked_path) = linked_initialized_repo("writer-guard-linked")?;
+        let first = acquire_review_writer_guard(&workspace_dir, "sess-linked")?;
+        let linked = match acquire_review_writer_guard(&linked_path, "sess-linked") {
+            Ok(_) => return Err(std::io::Error::other("linked worktree guard was not busy").into()),
+            Err(error) => error,
+        };
         assert!(matches!(linked, ReviewSessionError::WriterBusy { .. }));
         drop(first);
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn session_layout_manifest_and_runtime_round_trip() {
-        let (root, workspace_dir) = workspace("layout");
-        create(&root, &workspace_dir, "sess-a");
+    fn session_layout_manifest_and_runtime_round_trip() -> TestResult {
+        let (root, workspace_dir) = workspace("layout")?;
+        create(&root, &workspace_dir, "sess-a")?;
         let dir = review_session_dir(&workspace_dir, "sess-a");
         assert!(dir.join("manifest.json").exists());
         assert!(dir.join("journal.ndjson").exists());
@@ -1711,7 +1711,7 @@ mod tests {
         assert!(dir.join("logs").is_dir());
 
         update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: workspace_dir.clone(),
+            workspace_dir: workspace_dir.to_path_buf(),
             session_id: "sess-a".to_owned(),
             runtime: ReviewSessionRuntimeInput::new(
                 ReviewRuntimeKind::VdiffWorker,
@@ -1720,24 +1720,28 @@ mod tests {
                 "2026-08-14T01:00:05.000Z",
             ),
             now: Some("2026-08-14T01:00:05.000Z".to_owned()),
-        })
-        .expect("write runtime");
+        })?;
         let snapshot = read_review_session_with_liveness(&workspace_dir, "sess-a", |pid| {
             pid == std::process::id()
-        })
-        .expect("read session")
-        .expect("session exists");
+        })?;
+        let snapshot = snapshot.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "review session was not found")
+        })?;
         assert_eq!(snapshot.manifest.rev, 1);
         assert!(snapshot.alive);
         assert_eq!(
-            snapshot.runtime.expect("runtime").kind,
+            snapshot
+                .runtime
+                .ok_or_else(|| std::io::Error::other("session runtime was missing"))?
+                .kind,
             ReviewRuntimeKind::VdiffWorker
         );
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn structure_projection_sorts_and_filters_file_records() {
+    fn structure_projection_sorts_and_filters_file_records() -> TestResult {
         let records = vec![
             serde_json::json!({
                 "kind": "file",
@@ -1771,8 +1775,7 @@ mod tests {
             "s1",
             &records,
             Some("2026-08-14T02:00:00.000Z".to_owned()),
-        )
-        .expect("build structure");
+        )?;
         assert_eq!(structure.files.len(), 3);
         assert_eq!(structure.files[0].path, "src/a.ts");
         assert_eq!(structure.files[1].path, "src\\b.ts");
@@ -1786,17 +1789,18 @@ mod tests {
         assert_eq!(
             filter_review_structure_files(&structure, Some("src/b.ts"))
                 .first()
-                .expect("filtered file")
+                .ok_or_else(|| std::io::Error::other("filtered file was missing"))?
                 .path,
             "src\\b.ts"
         );
+        Ok(())
     }
 
     #[test]
-    fn default_timestamps_match_iso8601_utc_milliseconds() {
-        let (root, workspace_dir) = workspace("timestamps");
+    fn default_timestamps_match_iso8601_utc_milliseconds() -> TestResult {
+        let (root, workspace_dir) = workspace("timestamps")?;
         let created = create_review_session(CreateReviewSessionInput {
-            workspace_dir: workspace_dir.clone(),
+            workspace_dir: workspace_dir.to_path_buf(),
             repo_root: root.clone(),
             session_id: "timestamped".to_owned(),
             surface: ReviewSessionSurface::Vdiff,
@@ -1804,22 +1808,20 @@ mod tests {
             open_task_count: 0,
             title: None,
             now: None,
-        })
-        .expect("create session with default timestamp");
-        let manifest: ReviewSessionManifest =
-            read_json(&manifest_path(&created.dir)).expect("read default timestamp manifest");
+        })?;
+        let manifest: ReviewSessionManifest = read_json(&manifest_path(&created.dir))?;
         assert_iso8601_utc_millis(&manifest.created_at);
         assert_iso8601_utc_millis(&manifest.updated_at);
 
-        let structure = build_review_session_structure("timestamped", &[], None)
-            .expect("build structure with default timestamp");
+        let structure = build_review_session_structure("timestamped", &[], None)?;
         assert_iso8601_utc_millis(&structure.generated_at);
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn linked_worktree_binding_uses_main_repository_workspace() {
-        let (root, workspace_dir, linked_path) = linked_initialized_repo("linked-binding");
+    fn linked_worktree_binding_uses_main_repository_workspace() -> TestResult {
+        let (root, workspace_dir, linked_path) = linked_initialized_repo("linked-binding")?;
         let bound = try_bind_review_session(BindReviewSessionInput {
             session_id: "linked-vdiff".to_owned(),
             surface: ReviewSessionSurface::Vdiff,
@@ -1836,17 +1838,17 @@ mod tests {
             title: None,
             now: Some("2026-08-14T02:00:00.000Z".to_owned()),
             generated_at: None,
-        })
-        .expect("bind linked worktree")
-        .expect("initialized linked worktree binds");
+        })?
+        .ok_or_else(|| std::io::Error::other("initialized linked worktree did not bind"))?;
         assert_eq!(bound.workspace_dir, workspace_dir);
         assert!(bound.session_dir.join("journal.ndjson").exists());
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn initialized_binding_and_dispose_are_ui_scoped() {
-        let (root, _workspace_dir) = initialized_repo("binding");
+    fn initialized_binding_and_dispose_are_ui_scoped() -> TestResult {
+        let (root, _workspace_dir) = initialized_repo("binding")?;
         let bound = try_bind_review_session(BindReviewSessionInput {
             session_id: "vdiff-worker-9".to_owned(),
             surface: ReviewSessionSurface::Vdiff,
@@ -1863,22 +1865,19 @@ mod tests {
             title: None,
             now: Some("2026-08-14T02:00:00.000Z".to_owned()),
             generated_at: None,
-        })
-        .expect("bind")
-        .expect("initialized workspace binds");
+        })?
+        .ok_or_else(|| std::io::Error::other("initialized workspace did not bind"))?;
         assert!(bound.session_dir.join("journal.ndjson").exists());
-        let disposed = try_dispose_bound_review_session(Some(&bound))
-            .expect("dispose")
-            .expect("dispose result");
+        let disposed = try_dispose_bound_review_session(Some(&bound))?;
         assert!(matches!(
             disposed,
-            DisposeReviewSessionOutcome::Deleted { .. }
+            Some(DisposeReviewSessionOutcome::Deleted { .. })
         ));
         assert!(!bound.session_dir.exists());
 
         cleanup(&root);
-        let (root, workspace_dir) = workspace("uninitialized");
-        git2::Repository::init(&root).expect("initialize repository");
+        let (root, workspace_dir) = workspace("uninitialized")?;
+        git2::Repository::init(&root)?;
         assert!(try_bind_review_session(BindReviewSessionInput {
             session_id: "tdiff-1".to_owned(),
             surface: ReviewSessionSurface::Tdiff,
@@ -1895,19 +1894,19 @@ mod tests {
             title: None,
             now: None,
             generated_at: None,
-        })
-        .expect("uninitialized bind")
+        })?
         .is_none());
         assert!(!review_sessions_root(workspace_dir).exists());
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn reclaim_removes_dead_and_malformed_but_keeps_live() {
-        let (root, workspace_dir) = workspace("reclaim");
-        create(&root, &workspace_dir, "live-keep");
+    fn reclaim_removes_dead_and_malformed_but_keeps_live() -> TestResult {
+        let (root, workspace_dir) = workspace("reclaim")?;
+        create(&root, &workspace_dir, "live-keep")?;
         update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: workspace_dir.clone(),
+            workspace_dir: workspace_dir.to_path_buf(),
             session_id: "live-keep".to_owned(),
             runtime: ReviewSessionRuntimeInput::new(
                 ReviewRuntimeKind::VdiffWorker,
@@ -1916,11 +1915,10 @@ mod tests {
                 "2026-08-14T03:00:00.000Z",
             ),
             now: None,
-        })
-        .expect("live runtime");
-        create(&root, &workspace_dir, "dead-delete");
+        })?;
+        create(&root, &workspace_dir, "dead-delete")?;
         update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: workspace_dir.clone(),
+            workspace_dir: workspace_dir.to_path_buf(),
             session_id: "dead-delete".to_owned(),
             runtime: ReviewSessionRuntimeInput::new(
                 ReviewRuntimeKind::VdiffWorker,
@@ -1929,62 +1927,67 @@ mod tests {
                 "2026-08-14T03:00:00.000Z",
             ),
             now: None,
-        })
-        .expect("dead runtime");
+        })?;
         let malformed = review_session_dir(&workspace_dir, "broken");
-        fs::create_dir_all(&malformed).expect("malformed directory");
-        fs::write(malformed.join("manifest.json"), b"{not-json\n").expect("malformed manifest");
+        fs::create_dir_all(&malformed)?;
+        fs::write(malformed.join("manifest.json"), b"{not-json\n")?;
 
         let scan = scan_review_sessions_for_reclaim_with_liveness(&workspace_dir, |pid| {
             pid == std::process::id()
-        })
-        .expect("scan");
+        })?;
         assert_eq!(scan.live_count, 1);
         assert_eq!(scan.dead_count, 1);
         assert_eq!(scan.malformed_count, 1);
         let result = reclaim_review_sessions_with_liveness(&workspace_dir, true, |pid| {
             pid == std::process::id()
-        })
-        .expect("reclaim");
+        })?;
         assert!(result.removed.contains(&"dead-delete".to_owned()));
         assert!(result.removed.contains(&"broken".to_owned()));
         assert!(review_session_dir(&workspace_dir, "live-keep").exists());
         assert!(!review_session_dir(&workspace_dir, "dead-delete").exists());
         assert!(!malformed.exists());
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn reclaim_propagates_manifest_read_errors() {
-        let (root, workspace_dir) = workspace("reclaim-read-error");
-        create(&root, &workspace_dir, "unreadable");
+    fn reclaim_propagates_manifest_read_errors() -> TestResult {
+        let (root, workspace_dir) = workspace("reclaim-read-error")?;
+        create(&root, &workspace_dir, "unreadable")?;
         let session_dir = review_session_dir(&workspace_dir, "unreadable");
-        fs::remove_file(session_dir.join("manifest.json")).expect("remove manifest");
-        fs::create_dir(session_dir.join("manifest.json")).expect("manifest directory");
+        fs::remove_file(session_dir.join("manifest.json"))?;
+        fs::create_dir(session_dir.join("manifest.json"))?;
 
-        let error = reclaim_review_sessions_with_liveness(&workspace_dir, true, |_| false)
-            .expect_err("manifest read error must surface");
+        let error = match reclaim_review_sessions_with_liveness(&workspace_dir, true, |_| false) {
+            Ok(_) => {
+                return Err(std::io::Error::other("manifest read error was not surfaced").into())
+            }
+            Err(error) => error,
+        };
         assert!(matches!(error, ReviewSessionError::Io { .. }));
         assert!(session_dir.exists());
         cleanup(&root);
+        Ok(())
     }
 
     #[test]
-    fn current_pid_liveness_uses_targeted_process_refresh() {
+    fn current_pid_liveness_uses_targeted_process_refresh() -> TestResult {
         assert!(default_is_process_alive(std::process::id()));
         assert!(!default_is_process_alive(0));
+        Ok(())
     }
 
     #[test]
-    fn sanitizer_collapses_disallowed_runs() {
+    fn sanitizer_collapses_disallowed_runs() -> TestResult {
         assert_eq!(sanitize_session_id("a / b"), "a-b");
+        Ok(())
     }
 
     #[test]
-    fn persistence_errors_and_session_paths_are_safe() {
-        let (root, workspace_dir) = workspace("errors");
-        let error = update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: workspace_dir.clone(),
+    fn persistence_errors_and_session_paths_are_safe() -> TestResult {
+        let (root, workspace_dir) = workspace("errors")?;
+        let error = match update_review_session_runtime(UpdateReviewSessionRuntimeInput {
+            workspace_dir: workspace_dir.to_path_buf(),
             session_id: "missing".to_owned(),
             runtime: ReviewSessionRuntimeInput::new(
                 ReviewRuntimeKind::TdiffProcess,
@@ -1993,8 +1996,12 @@ mod tests {
                 "heartbeat",
             ),
             now: None,
-        })
-        .expect_err("missing session must surface");
+        }) {
+            Ok(_) => {
+                return Err(std::io::Error::other("missing session error was not surfaced").into())
+            }
+            Err(error) => error,
+        };
         assert!(error.to_string().contains("manifest"));
         let escaped = review_session_dir(&workspace_dir, "..");
         assert_eq!(
@@ -2002,5 +2009,6 @@ mod tests {
             Some(review_sessions_root(&workspace_dir).as_path())
         );
         cleanup(&root);
+        Ok(())
     }
 }

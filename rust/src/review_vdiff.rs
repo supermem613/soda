@@ -142,8 +142,8 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
     let active_file_identity = snapshot.selected.clone();
     let mut viewer = ViewerAdopt {
         generation: snapshot.generation.max(1),
-        loading: false,
-        error: None,
+        loading: snapshot.loading,
+        error: snapshot.error.clone(),
         files,
         selected,
         destination_line: None,
@@ -206,6 +206,7 @@ fn spawn_native_source_runtime(
             let watcher = watch_root
                 .as_deref()
                 .and_then(|root| crate::review_live_watch::watch_review_path(root).ok());
+            let mut refresh_at = Instant::now();
             loop {
                 let command = match receiver.recv_timeout(Duration::from_millis(50)) {
                     Ok(command) => Some(command),
@@ -215,10 +216,12 @@ fn spawn_native_source_runtime(
                 if let Some(command) = command {
                     match command {
                     SourceLiveCommand::Refresh => {
-                        if session.refresh().is_ok() {
-                            if let Ok(adopt) = native_source_adopt(&mut session) {
-                                pending.lock().expect("native adopt queue").push_back(adopt);
-                            }
+                        let _ = session.refresh();
+                        if let Ok(adopt) = native_source_adopt(&mut session) {
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
                         }
                     }
                     SourceLiveCommand::Select {
@@ -252,10 +255,16 @@ fn spawn_native_source_runtime(
                                 inventory_revision,
                                 generation,
                             );
-                            if matches!(applied, Ok(crate::review_native_session::SourceSelectionOutcome::Applied)) {
-                                if let Ok(adopt) = native_source_adopt(&mut session) {
-                                    pending.lock().expect("native adopt queue").push_back(adopt);
+                            match applied {
+                                Ok(crate::review_native_session::SourceSelectionOutcome::Applied) => {
+                                    let adopt = native_source_adopt(&mut session)?;
+                                    pending
+                                        .lock()
+                                        .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                        .push_back(adopt);
                                 }
+                                Ok(_) => {}
+                                Err(error) => return Err(error.to_string()),
                             }
                         }
                     }
@@ -266,18 +275,29 @@ fn spawn_native_source_runtime(
                         inventory_revision: _,
                         generation: _,
                     } => {
-                        if session.select_history_source(&oid).is_ok() {
-                            if let Ok(adopt) = native_source_adopt(&mut session) {
-                                pending.lock().expect("native adopt queue").push_back(adopt);
-                            }
+                        if session.select_history_source(&oid).is_err() {
+                            let adopt = native_source_adopt(&mut session)?;
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
+                        } else {
+                            let adopt = native_source_adopt(&mut session)?;
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
                         }
                     }
                     SourceLiveCommand::RestoreWorkingSet { .. } => {
-                        if session.restore_history_working_set().is_ok() {
-                            if let Ok(adopt) = native_source_adopt(&mut session) {
-                                pending.lock().expect("native adopt queue").push_back(adopt);
-                            }
+                        if let Err(error) = session.restore_history_working_set() {
+                            return Err(error.to_string());
                         }
+                        let adopt = native_source_adopt(&mut session)?;
+                        pending
+                            .lock()
+                            .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                            .push_back(adopt);
                     }
                     SourceLiveCommand::AcknowledgeNavigation {
                         command_id,
@@ -359,16 +379,60 @@ fn spawn_native_source_runtime(
                     }
                 }
                 if let Some(watcher) = watcher.as_ref() {
-                    if matches!(watcher.poll_ready(), Ok(Some(_))) && session.refresh().is_ok() {
-                        if let Ok(adopt) = native_source_adopt(&mut session) {
-                            pending.lock().expect("native adopt queue").push_back(adopt);
+                    if watcher
+                        .poll_ready()
+                        .map_err(|error| format!("{error:?}"))?
+                        .is_some()
+                    {
+                        match session.refresh() {
+                            Ok(_) => {
+                                let adopt = native_source_adopt(&mut session)?;
+                                pending
+                                    .lock()
+                                    .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                    .push_back(adopt);
+                            }
+                            Err(_) => {
+                                let adopt = native_source_adopt(&mut session)?;
+                                pending
+                                    .lock()
+                                    .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                    .push_back(adopt);
+                            }
                         }
                     }
                 }
-                if let Ok(Some(_)) = session.apply_pending_navigation() {
-                    if let Ok(adopt) = native_source_adopt(&mut session) {
-                        pending.lock().expect("native adopt queue").push_back(adopt);
+                if refresh_at.elapsed()
+                    >= crate::review_live_watch::REVIEW_WATCH_DEBOUNCE
+                {
+                    refresh_at = Instant::now();
+                    match session.refresh() {
+                        Ok(_) => {
+                            let adopt = native_source_adopt(&mut session)?;
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
+                        }
+                        Err(_) => {
+                            let adopt = native_source_adopt(&mut session)?;
+                            pending
+                                .lock()
+                                .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                .push_back(adopt);
+                        }
                     }
+                }
+                if session
+                    .apply_pending_navigation()
+                    .map_err(|error| error.to_string())?
+                    .is_some()
+                {
+                    let adopt = native_source_adopt(&mut session)?;
+                    pending
+                        .lock()
+                        .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                        .push_back(adopt);
                 }
             }
             // Release queued replies before the control ingress joins.
@@ -378,6 +442,18 @@ fn spawn_native_source_runtime(
         })
         .map_err(|error| format!("cannot spawn native vdiff runtime: {error}"))?;
     Ok((sender, worker))
+}
+
+#[cfg(windows)]
+fn append_native_diagnostic(ready_path: &Path, message: &str) -> Result<(), String> {
+    use std::io::Write;
+    let log_path = ready_path.with_extension("log");
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|error| error.to_string())?;
+    writeln!(log, "{message}").map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]
@@ -579,19 +655,14 @@ pub fn run_native_vdiff_worker(
                 Some((path, cl))
             })
             .collect::<Vec<_>>();
+        let diagnostic_ready_path = ready_path.to_path_buf();
         let result = soda_windows_ui::run_captured(
             files,
             identities,
             || write_native_ready(ready_path, None, 1, "captured"),
-            |error| {
-                eprintln!("sd vdiff native worker: {error}");
-                Ok(())
-            },
+            move |error| append_native_diagnostic(&diagnostic_ready_path, error),
         )
         .map_err(|error| error.to_string());
-        if let Err(error) = &result {
-            eprintln!("sd vdiff native worker exited: {error}");
-        }
         return result;
     }
 
@@ -610,7 +681,7 @@ pub fn run_native_vdiff_worker(
     let shutdown = sender.clone();
     let initial_adopt = pending
         .lock()
-        .expect("native source adopt queue")
+        .map_err(|_| "native source adopt queue is poisoned".to_owned())?
         .front()
         .cloned()
         .ok_or("native vdiff has no initial source adopt")?;
@@ -626,6 +697,7 @@ pub fn run_native_vdiff_worker(
         binding_revision: initial_adopt.binding_revision,
         inventory_revision: initial_adopt.inventory_revision,
     };
+    let diagnostic_ready_path = ready_path.to_path_buf();
     let result = soda_windows_ui::run_live_sources_with_repository(
         files,
         generation,
@@ -637,18 +709,12 @@ pub fn run_native_vdiff_worker(
                 "live",
             )
         },
-        |error| {
-            eprintln!("sd vdiff native worker: {error}");
-            Ok(())
-        },
+        move |error| append_native_diagnostic(&diagnostic_ready_path, error),
         runtime,
         Some(&worker),
         repository,
     )
     .map_err(|error| error.to_string());
-    if let Err(error) = &result {
-        eprintln!("sd vdiff native worker exited: {error}");
-    }
     let _ = shutdown.send(SourceLiveCommand::Shutdown);
     let _ = worker.join();
     result

@@ -276,13 +276,12 @@ mod tests {
     }
 
     #[test]
-    fn derives_two_conflicts_with_stable_bytes_and_content_ids() {
+    fn derives_two_conflicts_with_stable_bytes_and_content_ids() -> Result<(), String> {
         let result = chunks_of(
             Some(b"top\nORIG\nmid\nORIG2\nbot\n"),
             Some(b"top\nAAA\nmid\nXXX\nbot\n"),
             Some(b"top\nBBB\nmid\nYYY\nbot\n"),
-        )
-        .unwrap();
+        )?;
 
         assert_eq!(result.marker_size, 7);
         assert_eq!(result.chunks.len(), 5);
@@ -319,12 +318,13 @@ mod tests {
             }
             ConflictChunk::Stable { .. } => panic!("expected second conflict"),
         }
+        Ok(())
     }
 
     #[test]
-    fn preserves_absent_side_and_distinguishes_it_from_empty_present_side() {
-        let absent = chunks_of(Some(b"base\n"), None, Some(b"theirs\n")).unwrap();
-        let empty = chunks_of(Some(b"base\n"), Some(b""), Some(b"theirs\n")).unwrap();
+    fn preserves_absent_side_and_distinguishes_it_from_empty_present_side() -> Result<(), String> {
+        let absent = chunks_of(Some(b"base\n"), None, Some(b"theirs\n"))?;
+        let empty = chunks_of(Some(b"base\n"), Some(b""), Some(b"theirs\n"))?;
 
         assert_eq!(absent.chunks.len(), 1);
         assert_eq!(empty.chunks.len(), 1);
@@ -356,16 +356,16 @@ mod tests {
             ConflictChunk::Stable { .. } => panic!("expected empty-side conflict"),
         };
         assert_ne!(absent_id, empty_id);
+        Ok(())
     }
 
     #[test]
-    fn grows_marker_size_past_marker_like_content() {
+    fn grows_marker_size_past_marker_like_content() -> Result<(), String> {
         let result = chunks_of(
             Some(b"top\nBASE\n"),
             Some(b"top\n========\nAAA\n"),
             Some(b"top\n========\nBBB\n"),
-        )
-        .unwrap();
+        )?;
 
         assert_eq!(result.marker_size, 9);
         assert!(result.chunks.iter().any(|chunk| {
@@ -378,11 +378,12 @@ mod tests {
                 } if ours == b"========\nAAA\n" && theirs == b"========\nBBB\n"
             )
         }));
+        Ok(())
     }
 
     #[test]
-    fn preserves_clean_bytes_without_a_final_newline() {
-        let result = chunks_of(Some(b"same"), Some(b"same"), Some(b"same")).unwrap();
+    fn preserves_clean_bytes_without_a_final_newline() -> Result<(), String> {
+        let result = chunks_of(Some(b"same"), Some(b"same"), Some(b"same"))?;
 
         assert_eq!(
             result.chunks,
@@ -390,25 +391,29 @@ mod tests {
                 bytes: b"same".to_vec()
             }]
         );
+        Ok(())
     }
 
     #[test]
-    fn rejects_marker_sizes_that_do_not_fit_u16() {
+    fn rejects_marker_sizes_that_do_not_fit_u16() -> Result<(), String> {
         let content = vec![b'='; u16::MAX as usize];
-        let error = chunks_of(Some(&content), Some(b"ours\n"), Some(b"theirs\n")).unwrap_err();
+        let error = match chunks_of(Some(&content), Some(b"ours\n"), Some(b"theirs\n")) {
+            Ok(_) => return Err("oversized marker was unexpectedly accepted".to_owned()),
+            Err(error) => error,
+        };
 
         assert!(error.contains("marker size"));
         assert!(error.contains("u16"));
+        Ok(())
     }
 
     #[test]
-    fn partial_and_final_projections_preserve_stable_bytes() {
+    fn partial_and_final_projections_preserve_stable_bytes() -> Result<(), String> {
         let chunks = chunks_of(
             Some(b"top\nORIG\nmid\nORIG2\nbot\n"),
             Some(b"top\nAAA\nmid\nXXX\nbot\n"),
             Some(b"top\nBBB\nmid\nYYY\nbot\n"),
-        )
-        .unwrap();
+        )?;
         let mut decisions = BTreeMap::from([(
             "2aa5a044316fef5200fea83f8712c2fd358fef2d".to_owned(),
             ChunkDecision {
@@ -417,9 +422,7 @@ mod tests {
             },
         )]);
         assert_eq!(
-            chunks
-                .project(&decisions, Some("main"), Some("topic"))
-                .unwrap(),
+            chunks.project(&decisions, Some("main"), Some("topic"))?,
             super::ChunkProjection::Pending(
                 b"top\nAAA\nmid\n<<<<<<< main\nXXX\n=======\nYYY\n>>>>>>> topic\nbot\n".to_vec()
             )
@@ -432,14 +435,15 @@ mod tests {
             },
         );
         assert_eq!(
-            chunks.project(&decisions, None, None).unwrap(),
+            chunks.project(&decisions, None, None)?,
             super::ChunkProjection::Content(b"top\nAAA\nmid\nYYY\nbot\n".to_vec())
         );
+        Ok(())
     }
 
     #[test]
-    fn accepting_an_absent_side_deletes_the_file() {
-        let chunks = chunks_of(Some(b"base\n"), None, Some(b"incoming\n")).unwrap();
+    fn accepting_an_absent_side_deletes_the_file() -> Result<(), String> {
+        let chunks = chunks_of(Some(b"base\n"), None, Some(b"incoming\n"))?;
         let id = match &chunks.chunks[0] {
             ConflictChunk::Conflict { id, .. } => id.clone(),
             _ => panic!("expected one whole-file conflict"),
@@ -452,8 +456,9 @@ mod tests {
             },
         )]);
         assert_eq!(
-            chunks.project(&decisions, None, None).unwrap(),
+            chunks.project(&decisions, None, None)?,
             super::ChunkProjection::Deleted
         );
+        Ok(())
     }
 }

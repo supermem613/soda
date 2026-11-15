@@ -279,9 +279,21 @@ fn javascript_string(value: Option<&Value>) -> String {
         Some(Value::Bool(value)) => value.to_string(),
         Some(Value::Number(value)) => {
             let number = value
-                .to_string()
-                .parse::<f64>()
-                .expect("serde_json numbers must convert to binary64");
+                .as_f64()
+                .or_else(|| value.to_string().parse::<f64>().ok());
+            let Some(number) = number else {
+                return value.to_string();
+            };
+            if number.is_infinite() {
+                return if number.is_sign_negative() {
+                    "-Infinity".to_owned()
+                } else {
+                    "Infinity".to_owned()
+                };
+            }
+            if number.is_nan() {
+                return "NaN".to_owned();
+            }
             let mut buffer = Buffer::new();
             buffer.format(number).to_owned()
         }

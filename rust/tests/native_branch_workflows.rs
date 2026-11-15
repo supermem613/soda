@@ -47,6 +47,8 @@ impl Fixture {
     fn output(&self, cwd: &Path, args: &[&str]) -> TestResult<(Option<i32>, Value)> {
         let output = Command::new(env!("CARGO_BIN_EXE_sd"))
             .current_dir(cwd)
+            .arg("--home")
+            .arg(&self.home)
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", &self.home)

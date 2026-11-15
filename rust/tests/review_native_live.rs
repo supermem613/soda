@@ -4881,22 +4881,12 @@ fn public_native_working_file_exposes_assignment_action() {
         let log_path = receipt["data"][0]["logPath"]
             .as_str()
             .expect("owned diagnostic path");
-        let opened_log_bytes = fs::read(log_path).map_err(|error| error.to_string())?.len();
         fs::write(fixture.0.join("tracked.txt"), "after\n")
             .map_err(|error| format!("refresh the same confirmed content: {error}"))?;
-        let refresh_deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let log = fs::read_to_string(log_path).map_err(|error| error.to_string())?;
-            if log[opened_log_bytes..].contains("stage=replace-presentation") {
-                break;
-            }
-            if Instant::now() >= refresh_deadline {
-                return Err(format!(
-                    "owned draft did not observe the requested canonical refresh: {log}"
-                ));
-            }
-            thread::yield_now();
-        }
+        soda_native_test_support::invoke_review_button_for_pid(pid, "Refresh")
+            .map_err(|error| format!("request native working-set refresh: {error}"))?;
+        soda_native_test_support::wait_document_contains(pid, "after")
+            .map_err(|error| format!("owned draft did not refresh: {error}"))?;
         soda_native_test_support::invoke_review_button_for_pid(pid, "Apply action")
             .map_err(|error| format!("apply native assignment: {error}"))?;
         let store = WorkspaceStore::new(
@@ -5070,6 +5060,21 @@ fn public_native_line_assignment_reports_invalid_line_and_assigns_exact_chunk() 
             let before = fs::read_to_string(log_path)
                 .map_err(|error| error.to_string())?
                 .len();
+            soda_native_test_support::invoke_review_button_for_pid(pid, "Refresh")
+                .map_err(|error| format!("request native line refresh: {error}"))?;
+            let refresh_deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let log = fs::read_to_string(log_path).map_err(|error| error.to_string())?;
+                if log[before..].contains("stage=replace-presentation") {
+                    break;
+                }
+                if Instant::now() >= refresh_deadline {
+                    return Err(format!(
+                        "native line refresh did not replace presentation: {log}"
+                    ));
+                }
+                thread::yield_now();
+            }
             soda_native_test_support::invoke_review_button_for_pid(pid, "Assign line")
                 .map_err(|error| error.to_string())?;
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -5088,6 +5093,8 @@ fn public_native_line_assignment_reports_invalid_line_and_assigns_exact_chunk() 
             soda_native_test_support::set_review_action_line_for_pid(pid, line)
                 .map_err(|error| error.to_string())
         };
+        soda_native_test_support::invoke_review_button_for_pid(pid, "Refresh")
+            .map_err(|error| format!("request native line-assignment refresh: {error}"))?;
         open_line("2")?;
         let mut confirmed_log_bytes = fs::read_to_string(log_path)
             .map_err(|error| error.to_string())?
@@ -6133,30 +6140,60 @@ fn public_native_history_blame_keeps_both_commits_after_head_moves() {
         .expect("select advertised history source");
     soda_native_test_support::wait_document_contains(pid, "1 + history-two")
         .expect("confirmed selected history source");
-    let target = phase3_review(
+    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
+    let session_dir = review_sessions::review_session_dir(&workspace, session);
+    wait_structure_bound_oid(&session_dir, &source);
+    let mut target = phase3_review(
         &fixture.0,
         &["show", session, "-f", "tracked.txt", "-i", &source],
     );
-    let navigation = phase3_review(
-        &fixture.0,
-        &[
-            "navigate",
-            session,
-            "-f",
-            target["fileId"].as_str().expect("exact file"),
-            "-i",
-            &source,
-            "-g",
-            target["generation"].as_str().expect("source generation"),
-            "-k",
-            target["hunks"][0]["id"].as_str().expect("source hunk"),
-        ],
-    );
-    phase3_wait_navigation(
-        &fixture.0,
-        session,
-        navigation["commandId"].as_str().expect("navigation"),
-    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = public_sd()
+            .arg("review")
+            .args([
+                "navigate",
+                session,
+                "-f",
+                target["fileId"].as_str().expect("exact file"),
+                "-i",
+                &source,
+                "-g",
+                target["generation"].as_str().expect("source generation"),
+                "-k",
+                target["hunks"][0]["id"].as_str().expect("source hunk"),
+            ])
+            .current_dir(&fixture.0)
+            .output()
+            .expect("run actual history navigation");
+        let envelope: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("history navigation JSON");
+        if output.status.success() {
+            let navigation = &envelope["data"];
+            phase3_wait_navigation(
+                &fixture.0,
+                session,
+                navigation["commandId"].as_str().expect("navigation"),
+            );
+            break;
+        }
+        let error = envelope["error"].as_str().unwrap_or_default();
+        if error.contains("review writer is busy") && Instant::now() < deadline {
+            thread::yield_now();
+            continue;
+        }
+        assert!(
+            (error.contains("native context snapshot changed")
+                || error.contains("native context source is not ready"))
+                && Instant::now() < deadline,
+            "history navigation: {envelope}"
+        );
+        target = phase3_review(
+            &fixture.0,
+            &["show", session, "-f", "tracked.txt", "-i", &source],
+        );
+        thread::yield_now();
+    }
     soda_native_test_support::wait_document_contains(pid, "1 + history-two")
         .expect("selected new-side history source");
     let old = phase3_context_text(pid, "Blame old", "1: history-one");
