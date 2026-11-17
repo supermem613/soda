@@ -381,6 +381,16 @@ fn finish(
 }
 
 fn restore_origin_git_interlock(origin_path: &Path) -> Result<(), SidequestFoldError> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| SidequestFoldError::Clock("system clock is before Unix epoch".to_owned()))?
+        .as_millis()
+        .to_string();
+    crate::workspace_init::initialize(origin_path, timestamp).map_err(|error| {
+        SidequestFoldError::InvalidInput(format!(
+            "could not restore origin workspace metadata before sidequest cleanup: {error}"
+        ))
+    })?;
     crate::interlock::install_git_interlock(origin_path).map_err(|error| {
         SidequestFoldError::InvalidInput(format!(
             "could not restore origin git interlock before sidequest cleanup: {error}"
@@ -1511,6 +1521,7 @@ mod tests {
                 let tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
                 fixture.set_stream_tip(tip);
             }
+            crate::workspace_init::initialize(&fixture.sidequest, "sidequest-finish")?;
             crate::interlock::ensure_git_interlock(&fixture.sidequest)?;
             let before = crate::interlock::inspect_git_interlock(&fixture.sidequest)?;
             assert!(before.healthy, "sidequest hooks must own shared protection");
@@ -1527,6 +1538,13 @@ mod tests {
             assert!(
                 after.healthy && after.is_managed && after.configured_hooks_path == Some(after.hooks_dir.clone()),
                 "origin hooks must be restored after finish: {after:?}"
+            );
+            let meta = crate::workspace_init::read_repo_meta(&fixture.repo)?
+                .required("origin repository metadata");
+            assert_eq!(
+                meta.repo_path,
+                fixture.repo.to_string_lossy(),
+                "origin metadata must be restored after finish"
             );
         }
         Ok(())
