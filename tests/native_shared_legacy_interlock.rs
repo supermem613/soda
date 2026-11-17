@@ -25,6 +25,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> TestResult<Self> {
+        Self::new_impl(false)
+    }
+
+    fn new_with_origin_provenance() -> TestResult<Self> {
+        Self::new_impl(true)
+    }
+
+    fn new_impl(keep_origin_provenance: bool) -> TestResult<Self> {
         let base = std::env::temp_dir().join(format!("Soda-Shared-Legacy-{}", Uuid::new_v4()));
         let mut fixture = Self {
             origin: base.join("origin"),
@@ -85,7 +93,9 @@ impl Fixture {
             );
             fs::remove_file(&prior_path)?;
         }
-        fs::remove_file(&metadata_path)?;
+        if !keep_origin_provenance {
+            fs::remove_file(&metadata_path)?;
+        }
 
         let repository = Repository::open(&fixture.origin)?;
         let configured = repository.config()?.get_string("core.hooksPath")?;
@@ -310,6 +320,27 @@ fn journal_refusal_is_explicit(fixture: &Fixture, label: &str) -> TestResult {
     );
     let response: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(response["ok"], false, "{label}: {response}");
+    Ok(())
+}
+
+#[test]
+fn native_empty_prior_baseline_survives_linked_worktree_adoption() -> TestResult {
+    let fixture = Fixture::new_with_origin_provenance()?;
+    fixture.cli(&fixture.linked, &["init"])?;
+
+    let origin_opened = fixture.output(&fixture.origin, &["opened"])?;
+    assert_eq!(
+        origin_opened.status.code(),
+        Some(0),
+        "origin opened after linked adoption:\n{}",
+        output_text(&origin_opened)
+    );
+    let response: Value = serde_json::from_slice(&origin_opened.stdout)?;
+    assert_eq!(response["ok"], true, "{response}");
+
+    let linked_status = fixture.cli(&fixture.linked, &["hooks", "status"])?;
+    assert_eq!(linked_status["healthy"], true);
+    assert_eq!(linked_status["protected"], true);
     Ok(())
 }
 
