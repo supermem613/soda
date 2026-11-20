@@ -349,7 +349,7 @@ fn product_files_below(
         let entry = entry?;
         let path = entry.path();
         let relative = path.strip_prefix(root).expect("fixture relative path");
-        if relative == Path::new(".git") {
+        if relative == Path::new(".git") || relative == Path::new(".sd") {
             continue;
         }
         if entry.file_type()?.is_dir() {
@@ -505,6 +505,11 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
         fs::read(fixture.photon.join("teams.txt")).expect("read combined folded content"),
         b"teams\n"
     );
+    let hooks = soda_rs::interlock::inspect_git_interlock(&fixture.photon)
+        .expect("inspect surviving origin hooks");
+    assert!(hooks.healthy && hooks.is_managed, "{hooks:?}");
+    soda_rs::interlock::uninstall_git_interlock(&fixture.photon)
+        .expect("restore main managed hooks");
     soda_rs::interlock::uninstall_git_interlock(&fixture.main)
         .expect("restore combined prior hooks");
     assert_eq!(

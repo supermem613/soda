@@ -20,6 +20,7 @@ cargo test --workspace
 cargo fmt --manifest-path tools\soda-lints\Cargo.toml -- --check
 cargo clippy --manifest-path tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path tools\soda-lints\Cargo.toml
+cargo run --quiet --package soda-lints -- check-tests src tests windows-ui ui-contract xtask
 $sources = Get-ChildItem src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
 cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
 ```
@@ -93,6 +94,139 @@ cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
   to use unsafe blocks, while core Rust policy forbids them. The UI gate rejects
   tree-item prepaint combinations that suppress native icon and label painting,
   and it rejects selected-row accent-bar painting in file-row postpaint. CI fails on any current finding.
+
+## Test-sleep source lint
+
+`no-direct-test-sleep` rejects recognized real-time sleep calls in test code.
+Run the dedicated profile with `cargo run --quiet --package soda-lints --
+check-tests src tests windows-ui ui-contract xtask`. The existing native lint
+runner also invokes this profile. It reports source locations and exits 1 on
+findings, 2 on input/parse errors, and 0 on success.
+
+The checker recognizes `std::thread::{sleep,sleep_until}`,
+`tokio::time::{sleep,sleep_until}`, and `async_std::task::sleep`, including lexical
+import aliases and nested callbacks. It follows directly resolvable same-module
+function wrappers. Local bindings, parameters, and unrelated functions shadow
+imported names. A clock-control call does not exempt the rest of a file.
+
+Source roots are explicit command arguments. Test context includes conventional
+Cargo `tests` directories, `#[test]`, known async test attributes, test-only
+`cfg` expressions on functions, modules, impls, and traits, and external modules
+reached from those contexts, including
+literal `#[path]` attributes. Directory discovery skips `fixtures`, `vendor`,
+`target`, `.git`, and `.sd`. Custom Cargo test layouts need explicit source
+selection and test attributes. This is source analysis, not compiler target or
+type resolution: macro expansion, `include!`, function pointers, wildcard imports
+other than `super::*`, and arbitrary cross-module wrappers are not analyzed.
+
+Production backoff and blocking completion signals are unchanged. Existing
+native-state polling and descendant-survival observation have these reviewed
+rule-and-symbol boundaries. A sleep is allowed only inside a loop that retains
+a recognized `Instant::now()` deadline comparison or deadline assertion. Other
+sleeps in the same function or file still produce findings. This syntax guard
+does not prove the helper's runtime behavior.
+
+| Source | Reviewed symbol | Reason |
+| --- | --- | --- |
+| `src\hook_protocol.rs` | `tests::timeout_kills_hook_descendants` | Observe whether a killed descendant writes during the existing observation window. |
+| `windows-ui\tests\native_row_layout.rs` | `until` | Bounded native-layout condition probes. |
+| `windows-ui\tests\native_usability_shell.rs` | `wait_for` | Bounded native-control state probes. |
+| `windows-ui\tests\native_diff_renderer.rs` | `capture_renderer_matrix_from_receipt_owned_executable` | Bounded native-window, control, and scroll-state probes. |
+| `windows-ui\tests\native_visual_shell.rs` | `native_shell_command_dispatch_obeys_loading_and_restores_source_actions` | Bounded native-source and command-state probes. |
+| `windows-ui\tests\native_visual_shell.rs` | `native_shell_refresh_and_source_controls_keep_filtered_identity` | Bounded native-source adoption probes. |
+
+There are no file-wide suppressions, diagnostic baselines, or new timing limits.
+Changes to these boundaries require review of their wait/observation contract.
+
+## Native source policy lints
+
+`check-policy` runs all ten native source policies. It is an opt-in
+source-lint profile. It does not change `check`, `check-env`, `check-tests`, or
+the existing lint runner. It does not add CI guards or a runtime test harness.
+For example:
+
+```text
+cargo run --locked --offline --quiet --package soda-lints -- check-policy src tests windows-ui ui-contract xtask tools bench build.rs
+```
+
+The command reports `path:line:column: rule: message`. Exit codes are 0 for no
+findings, 1 for policy findings, and 2 for input or parse errors. Source selection,
+test context, aliases, and discovery exclusions follow the test-sleep profile
+above. Pass a configuration directory or file explicitly when it is outside
+the selected roots. Only files named `nextest.toml` receive configuration checks.
+
+| Native rule | Source contract |
+| --- | --- |
+| `no-known-test-doubles` | Reject known behavior-replacing mock attributes, macros, and constructors in test code. Names such as `MockSubject` alone do not trigger findings. |
+| `no-unowned-test-network` | Require recognized test network APIs to use literal loopback destinations or locally traced loopback fixture addresses. |
+| `no-direct-test-sleep` | Preserve the sleep rule and reviewed symbol boundaries above. |
+| `no-recorder-busy-poll` | Reject a loop that observes known local recorder state and calls a recognized sleep or yield. Blocking completion receives remain allowed. |
+| `no-flake-masking` | Reject known retry/timeout attributes, recognized assertion retry loops, and positive nextest retry counts. |
+| `no-prose-comments` | Reject ordinary comments without an explicit rationale or legal marker. Preserve Rust documentation and literal text. |
+| `colocated-test-modules` | Reject absolute or lexically escaping literal `#[path]` values on external test-only modules. Preserve inline modules and Cargo integration tests. |
+| `rust-test-file-names` | Require lowercase ASCII snake_case test-source stems. Digits are allowed after the first character. Preserve `main.rs` and `mod.rs`. |
+| `no-public-glob-reexports` | Reject unrestricted public glob reexports through public inline-module paths. Preserve private/restricted imports and block-local items. |
+| `no-explicit-unit-return` | Reject literal redundant `-> ()` on implemented functions, methods, and trait default bodies. Preserve non-unit types, ABI functions, and bodyless contracts. |
+
+The mock recognizers cover `mockall::automock`, `mocktopus::macros::mockable`,
+`mockall::mock!`, `mockers::mock!`, `mockito::mock`, Mockito server constructors,
+`wiremock::Mock::given`, HTTPMock server constructors, and
+`mockers::Scenario::new`. Test-only `cfg_attr` forms and resolvable import aliases
+are checked. Arbitrary hand-written bindings, fake responses, and observation
+spies cannot be classified from names alone. They are not blanket violations.
+
+Network recognition covers standard/Tokio TCP listener and UDP socket binding,
+TCP `connect`/`connect_timeout`, UDP `connect`/`send_to`, and Tiny HTTP server
+constructors. UDP method calls require a locally recognized socket. Fully
+qualified calls check the destination argument, not the socket argument.
+Literal loopback IP/socket addresses, localhost IP constants, common socket
+address constructors, and local fixture `local_addr`/`server_addr` results are
+recognized. A known assignment, `set_ip`, or mutable-reference borrow invalidates
+the local address evidence. Pattern borrows in local, conditional, and match
+bindings share this check. Invalidation survives nested lexical scopes.
+This does not prove socket ownership, unmatched-request rejection, or runtime
+network isolation. Hostnames, addresses stored in object fields, arbitrary HTTP
+clients, macro expansion, and general interprocedural/type/alias analysis are
+outside this rule's coverage.
+
+Recorder recognition covers local standard atomic counters, mutexes/RwLocks,
+standard/Tokio channels, Crossbeam channels, and recognized `Arc` wrappers.
+The observation methods are `load`, `len`, `is_empty`, and `try_recv`. Sleep and
+yield calls are checked in the same lexical loop. Separate callable bodies do
+not supply evidence for an enclosing loop. Other synchronization APIs and
+unresolved recorder fields are not inferred.
+
+Flake masking covers `test_retry::retry`, `flaky_test::flaky_test`, and
+`ntest::timeout`. The assertion-loop recognizer checks a direct
+`catch_unwind` call containing assertions, an `is_ok` test, and a return/break
+on success inside a loop. It does not infer arbitrary retry helpers or historical
+timeout increases. TOML parsing checks positive integer `retries` and retry-table
+`count` values in nextest profiles and overrides. Strings and unrelated timing
+budgets remain unchanged. Invalid TOML is an input error, not a clean scan.
+
+Comment analysis protects tokenized string/byte/raw/character literals and
+handles nested block comments. Rust doc comments, SPDX/Copyright markers, and
+MIT permission text remain allowed. An ordinary comment block is also allowed
+when a line starts with `WHY:`, `SAFETY:`, `WARNING:`, or `INVARIANT:` after
+whitespace. The marker covers the complete explanation. This is a source-format
+policy, not a judgment that every existing unmarked rationale is bad prose.
+
+Module-path checks include external modules in callable bodies and inherit
+test context from their enclosing items. They normalize separators and dot
+components without resolving
+the filesystem or Cargo metadata. Public-glob checks treat each selected source
+file as an analysis root. They follow public inline modules, not cross-file
+export reachability. Filename checks apply only to discovered test-only sources.
+Return-type findings start at the function signature, including its qualifiers.
+No rule removes required Rust return types or requires JavaScript test suffixes.
+
+The November 19, 2026 adoption scan of the command above reports 379 findings:
+362 ordinary-comment findings, 7 external test-module path findings, 6 recorder
+polling loops, and 4 network calls with unproven local endpoint evidence. These
+are adoption findings, not test failures or proof of unsafe network use. Existing
+source is not rewritten or suppressed to make the new profile pass. Other rules
+have no matches in this selected corpus; their executable fixtures verify the
+recognized good and bad forms. No full semantic-coverage claim is made.
 
 ## Anti-slop provenance and license boundary
 

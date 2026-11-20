@@ -13,7 +13,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FROZEN_MODULE: &str = r"C:\Users\marcusm\repos\soda-rs\tests\fixtures\typescript-oracle\ab5b5bff3dd7531804f720e3f0cbf579a425d67d\dist\bundle\chunk-EV4QPXXP.js";
 const FILTER_PATH: &str = "filter contract 'é.txt";
 const MAX_PACKET_DATA: usize = 65_516;
 
@@ -467,14 +466,14 @@ fn run_reference(
     node: &NodeRuntime,
     helper: &Path,
     environment: &BTreeMap<String, String>,
-    (input, receipts): (&Path, &Path),
+    (input, receipts, module): (&Path, &Path, &Path),
 ) -> Result<RuntimeOutput, String> {
     fs::write(input, &case.worktree)
         .map_err(|error| format!("write owned reference input file: {error}"))?;
     let args = vec![
         helper.to_string_lossy().into_owned(),
         "reference".to_owned(),
-        FROZEN_MODULE.to_owned(),
+        module.to_string_lossy().into_owned(),
         fixture.cwd.to_string_lossy().into_owned(),
         FILTER_PATH.to_owned(),
         seeded.blob.to_string(),
@@ -635,7 +634,15 @@ fn run_fixture(case: &Case, frozen: bool, oracle: &VerifiedOracle) -> Value {
                 &node,
                 &helper,
                 &environment,
-                (&input, &receipt),
+                (
+                    &input,
+                    &receipt,
+                    &oracle
+                        .root
+                        .join("dist")
+                        .join("bundle")
+                        .join("chunk-EV4QPXXP.js"),
+                ),
             )?
         } else {
             run_native(&fixture, case, &seeded, &node, &environment, &receipt)?

@@ -250,7 +250,7 @@ impl Fixture {
             product_files: collect_files(&self.main)
                 .expect("snapshot main product files")
                 .into_iter()
-                .filter(|(path, _)| !path.starts_with(".git"))
+                .filter(|(path, _)| !path.starts_with(".git") && !path.starts_with(".sd"))
                 .collect(),
         }
     }

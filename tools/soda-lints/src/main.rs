@@ -7,6 +7,10 @@ use std::process::ExitCode;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+mod rust_style;
+mod test_policy;
+mod test_sleep;
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct Diagnostic {
     rule: &'static str,
@@ -667,7 +671,7 @@ fn expr_is_positive_tree_equality(expr: &syn::Expr) -> bool {
 
 #[cfg(test)]
 fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
-    lint_source_with_policy(source, false, false, false, false, &[])
+    lint_source_with_policy(source, false, false, false, false, &[], Path::new(""))
 }
 
 fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
@@ -688,6 +692,7 @@ fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, Str
             .replace('\\', "/")
             .contains("windows-ui/src/"),
         &[],
+        path,
     )?;
     Ok(diagnostics)
 }
@@ -699,6 +704,7 @@ fn lint_source_with_policy(
     allow_platform_environment: bool,
     allow_unsafe_code: bool,
     external_environment_keys: &'static [&'static str],
+    path: &Path,
 ) -> Result<Vec<Diagnostic>, String> {
     let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
     let mut visitor = LintVisitor {
@@ -710,6 +716,7 @@ fn lint_source_with_policy(
         ..LintVisitor::default()
     };
     visitor.visit_file(&syntax);
+    visitor.diagnostics.extend(test_sleep::lint(path, &syntax));
     Ok(visitor.diagnostics)
 }
 
@@ -771,7 +778,9 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
 }
 
 fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Finding> {
-    if command == "check-env" {
+    if command == "check-policy" {
+        findings
+    } else if command == "check-env" {
         findings
             .into_iter()
             .filter(|finding| finding.diagnostic.rule == "no-environment-config")
@@ -783,7 +792,9 @@ fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Fin
                 if finding.path.starts_with("windows-ui/src/") {
                     matches!(
                         finding.diagnostic.rule,
-                        "no-native-tree-default-suppression" | "no-selected-tree-accent-bar"
+                        "no-native-tree-default-suppression"
+                            | "no-selected-tree-accent-bar"
+                            | "no-direct-test-sleep"
                     )
                 } else {
                     true
@@ -796,6 +807,8 @@ fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Fin
 fn print_usage() {
     eprintln!("usage: soda-lints check <rust-source>...");
     eprintln!("       soda-lints check-env <rust-source>...");
+    eprintln!("       soda-lints check-tests <rust-source>...");
+    eprintln!("       soda-lints check-policy <source>...");
 }
 
 fn main() -> ExitCode {
@@ -806,7 +819,11 @@ fn main() -> ExitCode {
     };
     let arguments = args.collect::<Vec<_>>();
 
-    if command != "check" && command != "check-env" {
+    if command != "check"
+        && command != "check-env"
+        && command != "check-tests"
+        && command != "check-policy"
+    {
         print_usage();
         return ExitCode::from(2);
     }
@@ -816,7 +833,13 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::from(2);
     }
-    let findings = match collect_findings(paths) {
+    let findings = match if command == "check-policy" {
+        test_sleep::collect_policy_findings(paths)
+    } else if command == "check-tests" {
+        test_sleep::collect_findings(paths)
+    } else {
+        collect_findings(paths)
+    } {
         Ok(findings) => findings,
         Err(error) => {
             eprintln!("{error}");
@@ -1615,5 +1638,24 @@ mod tests {
         assert_eq!(diagnostics[0].column, 15);
         assert_eq!(diagnostics[1].line, 1);
         assert!(diagnostics[1].column > diagnostics[0].column);
+    }
+
+    #[test]
+    fn test_sleep_reports_a_real_delay_at_its_source_location() {
+        let diagnostics = lint_source_at_path(
+            Path::new("src/example.rs"),
+            "#[test]\nfn completes() {\n    std::thread::sleep(std::time::Duration::from_secs(1));\n}",
+        )
+        .expect("test source parses");
+        assert_eq!(
+            diagnostics,
+            vec![Diagnostic {
+                rule: "no-direct-test-sleep",
+                message:
+                    "wait for an operation or completion signal instead of a real-time test sleep",
+                line: 3,
+                column: 5,
+            }]
+        );
     }
 }

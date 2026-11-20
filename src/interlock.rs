@@ -1105,15 +1105,29 @@ fn shared_baseline_protection(
     }
     for metadata in [&own, &owner_metadata] {
         let pointer = metadata.resolved_managed_path.join("prior.path");
-        let contents = fs::read_to_string(&pointer).map_err(|source| io_error(&pointer, source))?;
-        if !paths_equal(
-            Path::new(contents.trim_end_matches(['\r', '\n'])),
-            Path::new(&metadata.prior_hooks_path),
-        ) {
-            return Err(GitInterlockError::Invalid(format!(
-                "invalid fresh-baseline prior pointer: {}",
-                pointer.display()
-            )));
+        if metadata.prior_hooks_path.is_empty() {
+            match fs::symlink_metadata(&pointer) {
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error(&pointer, source)),
+                Ok(_) => {
+                    return Err(GitInterlockError::Invalid(format!(
+                        "unexpected fresh-baseline prior pointer: {}",
+                        pointer.display()
+                    )));
+                }
+            }
+        } else {
+            let contents =
+                fs::read_to_string(&pointer).map_err(|source| io_error(&pointer, source))?;
+            if !paths_equal(
+                Path::new(contents.trim_end_matches(['\r', '\n'])),
+                Path::new(&metadata.prior_hooks_path),
+            ) {
+                return Err(GitInterlockError::Invalid(format!(
+                    "invalid fresh-baseline prior pointer: {}",
+                    pointer.display()
+                )));
+            }
         }
     }
     if developer_disabled_state(&configured)?.disabled {
@@ -1246,7 +1260,14 @@ pub(crate) fn resolve_prior_hooks_policy(
     configured: &str,
     verify_dispatchers: bool,
 ) -> Result<(PathBuf, bool), GitInterlockError> {
-    let mut prior = normalize_configured_path(repository_root, configured);
+    let mut prior = if configured.trim().is_empty() {
+        GitRepository::discover(repository_root)?
+            .info()
+            .common_git_dir
+            .join("hooks")
+    } else {
+        normalize_configured_path(repository_root, configured)
+    };
     let mut visited = std::collections::BTreeSet::new();
     let mut fresh_baseline = false;
     loop {
@@ -1367,7 +1388,10 @@ pub(crate) fn resolve_prior_hooks_policy(
         }
         let pointer_path = owner_workspace.git_interlock_hooks_dir().join("prior.path");
         let resolved = if metadata.prior_hooks_path().is_empty() {
-            owner_root.join(".git").join("hooks")
+            GitRepository::discover(&owner_root)?
+                .info()
+                .common_git_dir
+                .join("hooks")
         } else {
             provenance_prior_path(&metadata, &owner_root)
         };

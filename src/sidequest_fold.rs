@@ -296,6 +296,7 @@ fn finish(
 
     if stream_tip == origin_tip || repository.is_ancestor(stream_tip, origin_tip)? {
         ensure_origin_fold_is_clean(&repository, &name, from_inside, &[])?;
+        restore_origin_git_interlock(&origin_path)?;
         record_finish_bypass(home_dir, &name, bypass.as_deref())?;
         let status = prune_sidequest(PruneSidequestInput {
             repository: &repository,
@@ -332,6 +333,7 @@ fn finish(
     ensure_origin_fold_is_clean(&repository, &name, from_inside, &merge.touched_paths)?;
 
     repository.require_commit_allowed()?;
+    restore_origin_git_interlock(&origin_path)?;
     let signature = current_signature(
         home_dir,
         Path::new(&entry.repo_root),
@@ -376,6 +378,25 @@ fn finish(
         status,
         bypass.as_deref(),
     ))
+}
+
+fn restore_origin_git_interlock(origin_path: &Path) -> Result<(), SidequestFoldError> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| SidequestFoldError::Clock("system clock is before Unix epoch".to_owned()))?
+        .as_millis()
+        .to_string();
+    crate::workspace_init::initialize(origin_path, timestamp).map_err(|error| {
+        SidequestFoldError::InvalidInput(format!(
+            "could not restore origin workspace metadata before sidequest cleanup: {error}"
+        ))
+    })?;
+    crate::interlock::install_git_interlock(origin_path).map_err(|error| {
+        SidequestFoldError::InvalidInput(format!(
+            "could not restore origin git interlock before sidequest cleanup: {error}"
+        ))
+    })?;
+    Ok(())
 }
 
 fn preview_finish(
@@ -1488,6 +1509,46 @@ mod tests {
         assert_eq!(fixture.origin_head(), before_head);
         assert!(read_global_sidequests(&fixture.home)?.sidequests.is_empty());
         assert!(!fixture.sidequest.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn finish_restores_origin_managed_hooks_before_pruning_sidequest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for merge in [false, true] {
+            let fixture = Fixture::new(if merge { "merge-hooks" } else { "no-op-hooks" })?;
+            if merge {
+                let tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
+                fixture.set_stream_tip(tip);
+            }
+            crate::workspace_init::initialize(&fixture.sidequest, "sidequest-finish")?;
+            crate::interlock::ensure_git_interlock(&fixture.sidequest)?;
+            let before = crate::interlock::inspect_git_interlock(&fixture.sidequest)?;
+            assert!(before.healthy, "sidequest hooks must own shared protection");
+
+            let result = run(
+                &args("finish", &fixture.name),
+                Some(&fixture.repo),
+                &fixture.home,
+            )?;
+
+            assert_eq!(result[0]["status"], "finished");
+            assert!(!fixture.sidequest.exists());
+            let after = crate::interlock::inspect_git_interlock(&fixture.repo)?;
+            assert!(
+                after.healthy
+                    && after.is_managed
+                    && after.configured_hooks_path == Some(after.hooks_dir.clone()),
+                "origin hooks must be restored after finish: {after:?}"
+            );
+            let meta = crate::workspace_init::read_repo_meta(&fixture.repo)?
+                .required("origin repository metadata");
+            assert_eq!(
+                meta.repo_path,
+                fixture.repo.to_string_lossy(),
+                "origin metadata must be restored after finish"
+            );
+        }
         Ok(())
     }
 
