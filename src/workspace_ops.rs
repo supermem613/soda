@@ -401,7 +401,7 @@ pub fn remove_submitted_files_with_consumed_siblings(
     value.updated_at = timestamp.to_owned();
     if let Some(ownership) = state.chunk_ownership.as_mut() {
         for depot_path in &removed_depot_paths {
-            drop_assignments(ownership, &depot_path, changelist);
+            drop_assignments(ownership, depot_path, changelist);
         }
     }
     if let Some(ownership) = state.ownership.as_mut() {

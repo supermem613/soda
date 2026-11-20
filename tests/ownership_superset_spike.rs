@@ -198,9 +198,6 @@ fn transition() -> OwnershipTransition {
 }
 
 fn typescript_cli_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("SODA_TYPESCRIPT_ORACLE") {
-        return PathBuf::from(path);
-    }
     behavior_parity::frozen_oracle_root()
         .join("dist")
         .join("bundle")
@@ -208,10 +205,6 @@ fn typescript_cli_path() -> PathBuf {
 }
 
 fn live_typescript_cli_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SODA_TYPESCRIPT_ORACLE") {
-        let path = PathBuf::from(path);
-        return path.is_file().then_some(path);
-    }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("Rust repository parent")
@@ -219,6 +212,17 @@ fn live_typescript_cli_path() -> Option<PathBuf> {
         .join("dist")
         .join("bundle")
         .join("cli.js");
+    path.is_file().then_some(path)
+}
+
+fn live_typescript_checkpoint_module() -> Option<PathBuf> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("Rust repository parent")
+        .join("soda")
+        .join("dist")
+        .join("chunks")
+        .join("checkpoint.js");
     path.is_file().then_some(path)
 }
 
@@ -407,9 +411,7 @@ fn typed_checkpoints_and_transition_round_trip_with_typescript() {
             process.stdout.write(JSON.stringify(pending));
         })().catch((error) => { console.error(error); process.exitCode = 1; });
     "#;
-    if let Some(checkpoint_module) =
-        std::env::var_os("SODA_TYPESCRIPT_CHECKPOINT_MODULE").map(PathBuf::from)
-    {
+    if let Some(checkpoint_module) = live_typescript_checkpoint_module() {
         let output = Command::new("node")
             .arg("-e")
             .arg(script)
