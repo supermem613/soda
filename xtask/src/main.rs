@@ -66,16 +66,15 @@ fn help() {
     );
 }
 
-const CI_TEST_THREAD_CAP: usize = 1;
-
-fn ci_test_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|cpus| cpus.get().clamp(1, CI_TEST_THREAD_CAP))
-        .unwrap_or(1)
+fn ci_commands() -> Vec<Vec<String>> {
+    let available_cpus = std::thread::available_parallelism()
+        .map(|cpus| cpus.get())
+        .unwrap_or(1);
+    ci_commands_for_cpu_count(available_cpus)
 }
 
-fn ci_commands() -> Vec<Vec<String>> {
-    let threads = ci_test_threads();
+fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
+    let threads = (available_cpus / 2).max(1);
     let mut commands: Vec<Vec<String>> = vec![
         vec!["fmt", "--all", "--", "--check"],
         vec![
@@ -231,24 +230,7 @@ mod tests {
         assert!(clippy.contains(&"git2".to_owned()));
         assert!(clippy.contains(&"-D".to_owned()));
         assert!(clippy.contains(&"warnings".to_owned()));
-        let ci_threads = super::ci_test_threads();
-        assert_eq!(
-            ci_threads, 1,
-            "native desktop tests require serialized execution"
-        );
-        let threads = ci_threads.to_string();
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
-        assert_eq!(
-            commands[2],
-            [
-                "test",
-                "--workspace",
-                "--no-fail-fast",
-                "--",
-                "--test-threads",
-                &threads,
-            ]
-        );
         assert_eq!(
             commands[3],
             [
@@ -288,6 +270,24 @@ mod tests {
                 "windows-ui/src",
             ]
         );
+    }
+
+    #[test]
+    fn ci_uses_half_available_cpus_for_test_threads() {
+        let actual =
+            [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[2].clone());
+        // CI uses half the logical CPUs, rounded down, with at least one worker.
+        let expected = ["1", "1", "1", "2", "7", "8", "16"].map(|threads| {
+            [
+                "test",
+                "--workspace",
+                "--no-fail-fast",
+                "--",
+                "--test-threads",
+                threads,
+            ]
+        });
+        assert_eq!(actual, expected);
     }
 
     #[test]
