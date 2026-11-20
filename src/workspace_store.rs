@@ -2161,7 +2161,7 @@ mod tests {
         let unresolved = crate::sidecar::OwnershipCheckpoint::UnresolvedFile(unresolved);
         let revision = unresolved
             .digest()
-            .expect("compute unresolved checkpoint revision");
+            .required("compute unresolved checkpoint revision");
         let unresolved = match unresolved {
             crate::sidecar::OwnershipCheckpoint::UnresolvedFile(mut unresolved) => {
                 unresolved.revision = revision;
@@ -2219,7 +2219,7 @@ mod tests {
         );
         let revision = unresolved
             .digest()
-            .expect("compute unresolved checkpoint revision");
+            .required("compute unresolved checkpoint revision");
         let unresolved = match unresolved {
             crate::sidecar::OwnershipCheckpoint::UnresolvedFile(mut unresolved) => {
                 unresolved.revision = revision;

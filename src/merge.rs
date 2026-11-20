@@ -85,7 +85,7 @@ struct StreamEntry {
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     crate::snapshot::assert_native_ownership_before_context(requested_root)
-        .map_err(|reason| MergeError::Failed(reason))?;
+        .map_err(MergeError::Failed)?;
     let mode = parse_mode(args)?;
     let timestamp = timestamp_now()?;
     let context = crate::workspace_init::cli_workspace_for_transaction_recovery(

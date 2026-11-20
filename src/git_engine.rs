@@ -2487,6 +2487,14 @@ impl GitRepository {
         self.commit_start(head).map(|_| head)
     }
 
+    pub fn optional_head_commit(&self) -> Result<Option<Oid>, GitRepositoryError> {
+        match self.head_commit() {
+            Ok(head) => Ok(Some(head)),
+            Err(GitRepositoryError::Reference(details)) if details.code == "UnbornHead" => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn resolve_commitish(&self, name: &str) -> Result<Oid, GitRepositoryError> {
         if name.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -5988,19 +5996,21 @@ impl GitRepository {
         author: &GitSignature,
         committer: &GitSignature,
     ) -> Result<Oid, GitRepositoryError> {
-        let parent = self.head_commit()?;
-        let parent_commit = self
-            ._repository
-            .find_commit(parent)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let parent_tree = parent_commit
-            .tree()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let parent = self.optional_head_commit()?;
         let mut index =
             git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        index
-            .read_tree(&parent_tree)
-            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if let Some(parent) = parent {
+            let parent_commit = self
+                ._repository
+                .find_commit(parent)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let parent_tree = parent_commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            index
+                .read_tree(&parent_tree)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
 
         for file in files {
             match file {
@@ -6051,7 +6061,8 @@ impl GitRepository {
         let tree = index
             .write_tree_to(&self._repository)
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-        self.commit_object(tree, &[parent], message, author, committer)
+        let parent_oids = parent.into_iter().collect::<Vec<_>>();
+        self.commit_object(tree, &parent_oids, message, author, committer)
     }
 
     pub fn require_commit_allowed(&self) -> Result<(), GitRepositoryError> {
