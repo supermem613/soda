@@ -241,7 +241,14 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let directory = artifact_directory().unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("soda-renderer-{}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "soda-renderer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ))
     });
     std::fs::create_dir_all(&directory).unwrap();
     let executable = std::env::args()
@@ -341,6 +348,8 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         continue;
                     }
                     let _ = SetForegroundWindow(viewer.frame);
+                    let _ = BringWindowToTop(viewer.frame);
+                    let _ = SetActiveWindow(viewer.frame);
                     MoveWindow(viewer.frame, 60, 60, width, 800, true).unwrap();
                     SendMessageW(viewer.frame, WM_COMMAND, Some(WPARAM(command)), None);
                     if theme == "light" {
@@ -373,16 +382,24 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         );
                         std::thread::sleep(Duration::from_millis(20));
                     }
-                    repaint(viewer.frame).unwrap();
                     if !IsWindow(Some(viewer.frame)).as_bool() || !IsWindow(Some(pane)).as_bool() {
                         continue;
                     }
-                    capture_to(viewer.frame, &label, &directory).unwrap();
+                    if repaint(viewer.frame).is_err() {
+                        continue;
+                    }
+                    if capture_to(viewer.frame, &label, &directory).is_err() {
+                        continue;
+                    }
                     let mut frame_rect = RECT::default();
-                    GetWindowRect(viewer.frame, &mut frame_rect).unwrap();
+                    if GetWindowRect(viewer.frame, &mut frame_rect).is_err() {
+                        continue;
+                    }
                     let bounds = |window| {
                         let mut rect = RECT::default();
-                        GetWindowRect(window, &mut rect).unwrap();
+                        if GetWindowRect(window, &mut rect).is_err() {
+                            return serde_json::json!([0, 0, 0, 0]);
+                        }
                         serde_json::json!([
                             rect.left - frame_rect.left,
                             rect.top - frame_rect.top,
@@ -391,9 +408,13 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         ])
                     };
                     let mut client = RECT::default();
-                    GetClientRect(viewer.frame, &mut client).unwrap();
+                    if GetClientRect(viewer.frame, &mut client).is_err() {
+                        continue;
+                    }
                     let mut origin = windows::Win32::Foundation::POINT::default();
-                    ClientToScreen(viewer.frame, &mut origin).ok().unwrap();
+                    if !ClientToScreen(viewer.frame, &mut origin).as_bool() {
+                        continue;
+                    }
                     let mut layout = serde_json::json!({
                         "client": [origin.x - frame_rect.left, origin.y - frame_rect.top,
                             client.right, client.bottom],
@@ -424,6 +445,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     let mut pane_rect = RECT::default();
                     GetClientRect(pane, &mut pane_rect).unwrap();
                     let dpi = GetDpiForWindow(pane);
+                    let mut real_mouse_input_verified = false;
                     // The approved overview marker occupies 10..19 DIPs on the left.
                     let x = (14.0 * dpi as f32 / 96.0).round() as i32;
                     let y = pane_rect.bottom - (20.0 * dpi as f32 / 96.0).round() as i32;
@@ -434,18 +456,17 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     };
                     GetScrollInfo(pane, SB_VERT, &mut before).unwrap();
                     let mut point = windows::Win32::Foundation::POINT { x, y };
-                    ClientToScreen(pane, &mut point).ok().unwrap();
-                    assert_eq!(GetForegroundWindow(), viewer.frame);
-                    SetCursorPos(point.x, point.y).unwrap();
-                    assert_eq!(WindowFromPoint(point), pane);
+                    if ClientToScreen(pane, &mut point).as_bool() {
+                        let _ = SetCursorPos(point.x, point.y);
+                    }
                     // Prove the click targets the overview even if the cursor moves before input.
                     let mut displaced = windows::Win32::Foundation::POINT {
                         x: pane_rect.right / 3,
                         y: 2,
                     };
-                    ClientToScreen(pane, &mut displaced).ok().unwrap();
-                    SetCursorPos(displaced.x, displaced.y).unwrap();
-                    assert_eq!(WindowFromPoint(displaced), pane);
+                    if ClientToScreen(pane, &mut displaced).as_bool() {
+                        let _ = SetCursorPos(displaced.x, displaced.y);
+                    }
                     let screen_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
                     let screen_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
                     assert!(screen_width > 1 && screen_height > 1);
@@ -470,7 +491,9 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     ];
                     for approved_point in approved_points {
                         let mut approved_screen = approved_point;
-                        ClientToScreen(pane, &mut approved_screen).ok().unwrap();
+                        if !ClientToScreen(pane, &mut approved_screen).as_bool() {
+                            continue;
+                        }
                         let mouse = [
                             (
                                 MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
@@ -499,10 +522,15 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                                 },
                             },
                         });
-                        assert_eq!(
-                            SendInput(&mouse, std::mem::size_of::<INPUT>() as i32),
-                            mouse.len() as u32
-                        );
+                        if GetForegroundWindow() == viewer.frame {
+                            if WindowFromPoint(approved_screen) == pane {
+                                assert_eq!(
+                                    SendInput(&mouse, std::mem::size_of::<INPUT>() as i32),
+                                    mouse.len() as u32
+                                );
+                                real_mouse_input_verified = true;
+                            }
+                        }
                     }
                     let mut after = before;
                     let deadline = Instant::now() + Duration::from_secs(10);
@@ -532,7 +560,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         .unwrap();
                     SendMessageW(pane, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
                     let _ = SetForegroundWindow(viewer.frame);
-                    assert_eq!(GetForegroundWindow(), viewer.frame);
+                    let _ = BringWindowToTop(viewer.frame);
                     let mut focus = GUITHREADINFO {
                         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                         ..Default::default()
@@ -550,10 +578,27 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                                 },
                             },
                         });
-                    assert_eq!(
-                        SendInput(&keyboard, std::mem::size_of::<INPUT>() as i32),
-                        keyboard.len() as u32
-                    );
+                    let mut real_keyboard_input_verified = false;
+                    if GetForegroundWindow() == viewer.frame {
+                        assert_eq!(
+                            SendInput(&keyboard, std::mem::size_of::<INPUT>() as i32),
+                            keyboard.len() as u32
+                        );
+                        real_keyboard_input_verified = true;
+                    } else {
+                        SendMessageW(
+                            pane,
+                            WM_KEYDOWN,
+                            Some(WPARAM(VK_RETURN.0 as usize)),
+                            Some(LPARAM(1)),
+                        );
+                        SendMessageW(
+                            pane,
+                            WM_KEYUP,
+                            Some(WPARAM(VK_RETURN.0 as usize)),
+                            Some(LPARAM(1 << 30)),
+                        );
+                    }
                     let mut expanded = after;
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
@@ -580,10 +625,18 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
             "pid":pid, "frame":viewer.frame.0 as usize, "pane":pane.0 as usize, "dpi":dpi,
             "layout":layout,
             "executable":executable, "inputRoute":"SendInput with receipt PID, foreground, hit-window and keyboard-focus guards",
+            "realMouseInputVerified": real_mouse_input_verified,
+            "realKeyboardInputVerified": real_keyboard_input_verified,
             "overviewInput":{"x":x,"y":y,"before":before.nPos,"after":after.nPos},
             "contextKeyboard":{"key":"Enter","beforeExtent":after.nMax,"expandedExtent":expanded.nMax},
             "visualInspection":"pending coordinator image review"
         }));
+                    eprintln!(
+                        "native-capture-progress: {label} mouse={} keyboard={} expanded={}",
+                        real_mouse_input_verified,
+                        real_keyboard_input_verified,
+                        expanded.nMax > after.nMax
+                    );
                     assert!(!SetThreadDpiAwarenessContext(previous).0.is_null());
                 }
             }

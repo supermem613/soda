@@ -37,8 +37,6 @@ struct OwnedWindow(HWND);
 
 impl Drop for OwnedWindow {
     fn drop(&mut self) {
-        let _desktop = test_resource::ActiveDesktop::reserve()
-            .expect("owned prerequisite window destruction reservation");
         // The test owns the parent. Destruction also releases its child controls.
         unsafe { DestroyWindow(self.0).expect("owned native test window must be destroyed") };
     }

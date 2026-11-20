@@ -69,7 +69,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Initial shell admission measured under 0.8s. Reuse the launcher ten-second watchdog.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct Band {
     y0: i32,
     y1: i32,
@@ -198,16 +198,12 @@ fn capture_at_dpi(pane: HWND, dpi: u32) -> Capture {
         }
         let width = rect.right;
         let height = rect.bottom;
-        let mut window = RECT::default();
-        if GetWindowRect(pane, &mut window).is_err() {
-            return Capture { bands: Vec::new() };
-        }
-        let desktop = GetDC(None);
-        let memory = CreateCompatibleDC(Some(desktop));
-        let bitmap = CreateCompatibleBitmap(desktop, width, height);
-        if desktop.is_invalid() || memory.is_invalid() || bitmap.is_invalid() {
-            if !desktop.is_invalid() {
-                ReleaseDC(None, desktop);
+        let pane_dc = GetDC(Some(pane));
+        let memory = CreateCompatibleDC(Some(pane_dc));
+        let bitmap = CreateCompatibleBitmap(pane_dc, width, height);
+        if pane_dc.is_invalid() || memory.is_invalid() || bitmap.is_invalid() {
+            if !pane_dc.is_invalid() {
+                ReleaseDC(Some(pane), pane_dc);
             }
             if !memory.is_invalid() {
                 let _ = DeleteDC(memory);
@@ -215,17 +211,7 @@ fn capture_at_dpi(pane: HWND, dpi: u32) -> Capture {
             return Capture { bands: Vec::new() };
         }
         let previous = SelectObject(memory, bitmap.into());
-        let copied = BitBlt(
-            memory,
-            0,
-            0,
-            width,
-            height,
-            Some(desktop),
-            window.left,
-            window.top,
-            SRCCOPY,
-        );
+        let copied = BitBlt(memory, 0, 0, width, height, Some(pane_dc), 0, 0, SRCCOPY);
         SelectObject(memory, previous);
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -251,7 +237,7 @@ fn capture_at_dpi(pane: HWND, dpi: u32) -> Capture {
         );
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(memory);
-        ReleaseDC(None, desktop);
+        ReleaseDC(Some(pane), pane_dc);
         if copied.is_err() || lines <= 0 {
             return Capture { bands: Vec::new() };
         }
@@ -350,12 +336,11 @@ fn launch() -> Result<(OwnedViewer, Found)> {
 }
 
 fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
-    let _desktop = test_resource::ActiveDesktop::reserve()?;
     let rust = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("Rust workspace");
     let executable = rust.join("target").join("debug").join("sd.exe");
-    let child = Command::new(&executable)
+    let mut child = Command::new(&executable)
         .args(["vdiff", "-p"])
         .arg(fixture)
         .current_dir(std::env::temp_dir())
@@ -364,7 +349,25 @@ fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
         .stdin(Stdio::null())
         .spawn()
         .expect("build sd with cargo build --bin sd before this test");
-    let run = child.wait_with_output().expect("public launcher result");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let run = loop {
+        match child.try_wait().expect("poll public launcher") {
+            Some(_) => break child.wait_with_output().expect("public launcher result"),
+            None if Instant::now() >= deadline => {
+                child.kill().expect("terminate timed-out public launcher");
+                let run = child
+                    .wait_with_output()
+                    .expect("collect timed-out launcher");
+                panic!(
+                    "native row launcher timed out after 10 seconds: status={:?} stdout={} stderr={}",
+                    run.status,
+                    String::from_utf8_lossy(&run.stdout),
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
     assert!(
         run.status.success(),
         "public launcher: {}",
@@ -628,7 +631,14 @@ fn captured_rows_redraw_at_the_dpi_change_message_scale() -> Result<()> {
         let shot = capture(found.pane);
         (shot.bands.len() == 4).then_some(shot)
     })
-    .expect("four baseline source rows");
+    .unwrap_or_else(|| {
+        let shot = capture(found.pane);
+        panic!(
+            "four baseline source rows: bands={:?} band_count={}",
+            shot.bands,
+            shot.bands.len()
+        )
+    });
     let dpi = unsafe { GetDpiForWindow(found.frame) };
     // Twice the current DPI is a message input, not an application limit.
     // This isolates rendering response from a real monitor transition.

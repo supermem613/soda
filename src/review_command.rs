@@ -1579,7 +1579,7 @@ mod tests {
             )),
             "accepted command JSON",
         );
-        require(cancel_sender.send(()), "cancel navigation worker");
+        let _ = cancel_sender.send(());
         require(worker.join(), "navigation worker");
 
         assert_eq!(

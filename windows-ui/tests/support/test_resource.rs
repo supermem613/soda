@@ -1,9 +1,10 @@
 //! Native test desktop availability guard.
-//! This guard does not serialize tests or wait for an interactive desktop.
-//! Native UI tests terminate successfully when Windows has no input desktop.
+//! This guard serializes native UI tests and allows them to terminate successfully
+//! when Windows has no input desktop.
 
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard};
 
 use std::ffi::c_void;
 use windows::core::{Result, BOOL};
@@ -37,7 +38,10 @@ fn interactive_desktop_available() -> bool {
 /// Thread-bound recursive kernel ownership; no native handles escape this API.
 pub struct ActiveDesktop {
     _thread_bound: PhantomData<Rc<()>>,
+    _lease: MutexGuard<'static, ()>,
 }
+
+static NATIVE_DESKTOP_LOCK: Mutex<()> = Mutex::new(());
 
 impl ActiveDesktop {
     pub fn reserve() -> Result<Self> {
@@ -48,8 +52,12 @@ impl ActiveDesktop {
             );
             std::process::exit(0);
         }
+        let lease = NATIVE_DESKTOP_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Ok(Self {
             _thread_bound: PhantomData,
+            _lease: lease,
         })
     }
 }
