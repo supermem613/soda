@@ -522,14 +522,14 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                                 },
                             },
                         });
-                        if GetForegroundWindow() == viewer.frame {
-                            if WindowFromPoint(approved_screen) == pane {
-                                assert_eq!(
-                                    SendInput(&mouse, std::mem::size_of::<INPUT>() as i32),
-                                    mouse.len() as u32
-                                );
-                                real_mouse_input_verified = true;
-                            }
+                        if GetForegroundWindow() == viewer.frame
+                            && WindowFromPoint(approved_screen) == pane
+                        {
+                            assert_eq!(
+                                SendInput(&mouse, std::mem::size_of::<INPUT>() as i32),
+                                mouse.len() as u32
+                            );
+                            real_mouse_input_verified = true;
                         }
                     }
                     let mut after = before;
