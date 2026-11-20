@@ -2314,10 +2314,7 @@ fn reject_history_target_typed_ownership(
         Some("redo") => HistoryDirection::Redo,
         _ => return Ok(()),
     };
-    let (event_id, _dry_run) = match parse_history_move_args(&args[1..], direction) {
-        Ok(parsed) => parsed,
-        Err(error) => return Err(error),
-    };
+    let (event_id, _dry_run) = parse_history_move_args(&args[1..], direction)?;
     let context = match crate::workspace_init::resolve_diagnostic_repository_context(repo_root) {
         Ok(Some(context)) => context,
         Ok(None) => {
