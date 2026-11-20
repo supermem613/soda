@@ -2364,16 +2364,19 @@ fn canonicalize_submit_paths(
 ) -> Result<(), CliCommandError> {
     let head = context
         .repository
-        .head_commit()
+        .optional_head_commit()
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let head_paths = context
-        .repository
-        .list_tree(head)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?
-        .into_iter()
-        .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
-        .map(|entry| entry.path)
-        .collect::<Vec<_>>();
+    let head_paths = match head {
+        Some(head) => context
+            .repository
+            .list_tree(head)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            .into_iter()
+            .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
     let repository = Repository::open(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let mut head_keys = None;
@@ -2418,9 +2421,13 @@ fn canonicalize_submit_paths(
             .collect::<std::collections::BTreeSet<_>>();
         let Some(canonical) = matches.pop_first() else {
             if file.action == "add" {
-                if head_keys.is_none() {
+                if head_keys.is_none() && head.is_some() {
                     let head_tree = repository
-                        .find_commit(head)
+                        .find_commit(head.ok_or_else(|| {
+                            CliCommandError::Failed(
+                                "Git HEAD path identities were not loaded".to_owned(),
+                            )
+                        })?)
                         .and_then(|commit| commit.tree())
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let mut keys = BTreeSet::new();
@@ -3806,10 +3813,15 @@ fn run_submit(
 
             let head = context
                 .repository
-                .head_commit()
+                .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let submit_target = crate::stream::submit_target(&context, &timestamp)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            if submit_target.named_stream.is_some() && head.is_none() {
+                return Err(CliCommandError::Failed(
+                    "named stream submit requires a committed HEAD".to_owned(),
+                ));
+            }
             let reference = submit_target.reference.as_str();
             let name = context
                 .repository
@@ -4002,7 +4014,9 @@ fn run_submit(
                 .repository
                 .commit_files(&changes, &message, &signature, &signature)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let old_oid = head.to_string();
+            let old_oid = head
+                .map(|oid| oid.to_string())
+                .unwrap_or_else(|| git2::Oid::ZERO_SHA1.to_string());
             let new_oid = commit.to_string();
             if let Err(error) = run_reference_transaction_phase(
                 repo_root,
@@ -4026,7 +4040,7 @@ fn run_submit(
             if let Err(error) =
                 context
                     .repository
-                    .update_reference_cas(reference, commit, Some(head))
+                    .update_reference_cas(reference, commit, head)
             {
                 let error = format!("reference-transaction CAS update failed: {error}");
                 return Err(CliCommandError::Failed(
@@ -4042,7 +4056,9 @@ fn run_submit(
             }
             if submit_target.named_stream.is_none() {
                 submitted_commit = Some(commit.to_string());
-            } else if let Some(stream_name) = submit_target.named_stream.as_deref() {
+            } else if let (Some(stream_name), Some(head)) =
+                (submit_target.named_stream.as_deref(), head)
+            {
                 if let Err(error) = crate::stream::record_submitted_head(
                     &context,
                     &timestamp,

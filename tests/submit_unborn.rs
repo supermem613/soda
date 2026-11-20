@@ -129,8 +129,8 @@ fn submit_creates_root_commit_and_allows_sidequest_start() -> TestResult {
     );
 
     let started = fixture.success(&["sidequest", "start", "root-submit", "-s", "off"])?;
-    assert_eq!(started[0]["stream"], "root-submit");
-    assert_eq!(started[0]["bootstrapStatus"], "skipped");
+    assert_eq!(started["data"][0]["stream"], "root-submit");
+    assert_eq!(started["data"][0]["bootstrapStatus"], "skipped");
 
     Ok(())
 }
