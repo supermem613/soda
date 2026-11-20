@@ -92,6 +92,10 @@ fn run_pack(
     journal_event_id: Option<&str>,
 ) -> Result<Value, DpkOpsError> {
     let options = parse_pack_options(args)?;
+    if options.inspect.is_none() && options.verify.is_none() {
+        crate::snapshot::assert_native_ownership_before_context(repo_root)
+            .map_err(DpkOpsError::Failed)?;
+    }
     if let Some(sidequest) = options.sidequest.as_deref() {
         let output = options.output.as_deref().ok_or_else(|| {
             DpkOpsError::Invalid("pack -s requires -o <external-file.dpk>".to_owned())
@@ -130,6 +134,8 @@ fn run_pack(
         .store
         .read(timestamp.clone())
         .map_err(store_failed)?;
+    crate::snapshot::assert_native_ownership_supported(&pending)
+        .map_err(DpkOpsError::Failed)?;
     let requested = options
         .changelist
         .as_deref()
@@ -341,6 +347,7 @@ pub(crate) fn assert_pending_serializable(
     changelist: &str,
     operation: &str,
 ) -> Result<(), String> {
+    crate::snapshot::assert_native_ownership_supported(pending)?;
     let paths = crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root());
     if crate::conflicts::read_carry_journal(&paths.carry_journal_path(&context.worktree))
         .map_err(|error| error.to_string())?
@@ -427,6 +434,8 @@ fn run_pack_from_diff(
 
 fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
     let options = parse_apply_options(args, repo_root)?;
+    crate::snapshot::assert_native_ownership_before_context(repo_root)
+        .map_err(DpkOpsError::Failed)?;
     let archive = read_archive(&options.archive).map_err(|error| {
         DpkOpsError::Invalid(format!(
             "invalid .dpk archive {}: {error}",
@@ -439,6 +448,7 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
         .store
         .read(timestamp.clone())
         .map_err(store_failed)?;
+    crate::snapshot::assert_native_ownership_supported(&pending).map_err(DpkOpsError::Failed)?;
     crate::reconcile_auto_discovered_files(&context, &mut pending, &timestamp).map_err(
         |error| {
             DpkOpsError::Failed(match error {
@@ -478,6 +488,8 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
         .unwrap_or_else(|| format!("Apply of {}", options.archive.display()));
     let mut backups = Vec::new();
     let mutation = context.store.with_pending_lock(&timestamp, |state| {
+        crate::snapshot::assert_native_ownership_supported(state)
+            .map_err(WorkspaceStoreError::Reconcile)?;
         for step in &plan {
             if pending_owner(state, &context.repo_root, &step.rel_path).is_some() {
                 return Err(DpkOpsError::Invalid(format!(

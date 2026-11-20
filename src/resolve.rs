@@ -38,6 +38,8 @@ pub fn run_chunk(
     reference: &str,
     requested_root: &Path,
 ) -> Result<Value, ResolveError> {
+    crate::snapshot::assert_native_ownership_before_context(requested_root)
+        .map_err(ResolveError::Failed)?;
     let repository = GitRepository::discover(requested_root)
         .map_err(|error| ResolveError::Failed(error.to_string()))?;
     let repo_root = repository.info().worktree.as_deref().ok_or_else(|| {
@@ -490,6 +492,8 @@ fn restore_legacy_worktree_snapshot(
 }
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, ResolveError> {
+    crate::snapshot::assert_native_ownership_before_context(requested_root)
+        .map_err(ResolveError::Failed)?;
     let request = parse_request(args)?;
     if let Choice::Chunk { id, reference } = &request.choice {
         return run_chunk(&request.file, id, reference, requested_root);

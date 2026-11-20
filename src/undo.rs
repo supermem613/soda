@@ -627,11 +627,11 @@ pub fn recover_history_restore(
     history_path: impl AsRef<Path>,
     lock_dir: impl AsRef<Path>,
 ) -> Result<HistoryRestoreRecoveryOutcome, HistoryRestoreTransactionError> {
-    let mut lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
     let history_path = history_path.as_ref().to_path_buf();
+    read_supported_history_restore_journal(&history_path)?;
+    let mut lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
     let journal_path = history_restore_journal_path(&history_path);
-    let journal = read_history_restore_journal(&journal_path)
-        .map_err(HistoryRestoreTransactionError::Journal)?;
+    let journal = read_supported_history_restore_journal(&history_path)?;
     let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
 
     if journal.phase != HistoryRestoreJournalPhase::PayloadApplied {
@@ -863,8 +863,11 @@ pub fn begin_history_restore(
     direction: HistoryDirection,
     event_id: &str,
 ) -> Result<HistoryRestoreTransaction, HistoryRestoreTransactionError> {
-    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
     let history_path = history_path.as_ref().to_path_buf();
+    preflight_history_ownership(&history_path, direction, event_id)?;
+    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
+    assert_history_workspace_ownership_supported(&history_path)
+        .map_err(HistoryRestoreTransactionError::History)?;
     let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
     let plan = prepare_history_restore(&history, direction, event_id)
         .map_err(HistoryRestoreTransactionError::Plan)?;
@@ -905,8 +908,11 @@ pub fn begin_history_restore_with_drift(
     current_state_hash: &str,
     current_snapshot: Option<UndoSnapshotRef>,
 ) -> Result<HistoryRestoreTransaction, HistoryRestoreTransactionError> {
-    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
     let history_path = history_path.as_ref().to_path_buf();
+    preflight_history_ownership(&history_path, direction, event_id)?;
+    let lock = LockGuard::acquire(lock_dir).map_err(HistoryRestoreTransactionError::Acquire)?;
+    assert_history_workspace_ownership_supported(&history_path)
+        .map_err(HistoryRestoreTransactionError::History)?;
     let history = read_history(&history_path).map_err(HistoryRestoreTransactionError::History)?;
     let mut history_after = history.clone();
     let transition = move_history_entry_with_drift(
@@ -1071,6 +1077,9 @@ fn history_restore_plan(
     let manifest = read_snapshot_manifest(&snapshot_dir)
         .map_err(HistoryRestorePlanError::Manifest)
         .map_err(HistoryRestoreTransactionError::Plan)?;
+    assert_snapshot_ownership_for_restore(&snapshot_dir, &manifest)
+        .map_err(HistoryRestorePlanError::Manifest)
+        .map_err(HistoryRestoreTransactionError::Plan)?;
     Ok(HistoryRestorePlan {
         direction,
         operation,
@@ -1091,12 +1100,75 @@ pub fn prepare_history_restore(
     };
     let snapshot_dir = PathBuf::from(&snapshot_ref.file);
     let manifest = read_snapshot_manifest(&snapshot_dir)?;
+    assert_snapshot_ownership_for_restore(&snapshot_dir, &manifest)?;
+    if direction == HistoryDirection::Redo {
+        if let Some(stash) = &operation.stash {
+            let stash_dir = Path::new(&stash.file);
+            let stash_manifest = read_snapshot_manifest(stash_dir)?;
+            assert_snapshot_ownership_for_restore(stash_dir, &stash_manifest)?;
+        }
+    }
     Ok(HistoryRestorePlan {
         direction,
         operation,
         snapshot_dir,
         manifest,
     })
+}
+
+fn assert_history_workspace_ownership_supported(history_path: &Path) -> Result<(), UndoError> {
+    if history_path.ends_with(Path::new("journal").join("undo").join("history.json")) {
+        if let Some(workspace) = history_path.ancestors().nth(3) {
+            crate::snapshot::assert_workspace_ownership_supported(workspace)
+                .map_err(|reason| validation(history_path, "ownership", reason))?;
+        }
+    }
+    Ok(())
+}
+
+fn assert_snapshot_ownership_for_restore(
+    snapshot_dir: &Path,
+    manifest: &SnapshotManifest,
+) -> Result<(), UndoError> {
+    crate::snapshot::assert_snapshot_ownership_supported(snapshot_dir, manifest)
+        .map_err(|reason| validation(snapshot_dir, "ownership", reason))
+}
+
+fn preflight_history_ownership(
+    history_path: &Path,
+    direction: HistoryDirection,
+    event_id: &str,
+) -> Result<(), HistoryRestoreTransactionError> {
+    assert_history_workspace_ownership_supported(history_path)
+        .map_err(HistoryRestoreTransactionError::History)?;
+    let history = read_history(history_path).map_err(HistoryRestoreTransactionError::History)?;
+    let operation =
+        history_top(&history, direction, event_id).map_err(HistoryRestoreTransactionError::Move)?;
+    // Missing-image validation stays with the plan so drift conflicts keep their error order.
+    for snapshot in [&operation.before, &operation.after]
+        .into_iter()
+        .chain(operation.stash.as_ref())
+    {
+        let workspace = Path::new(&snapshot.file).join("workspace");
+        crate::snapshot::assert_workspace_ownership_supported(&workspace)
+            .map_err(|reason| validation(&workspace, "ownership", reason))
+            .map_err(HistoryRestoreTransactionError::History)?;
+    }
+    Ok(())
+}
+
+fn read_supported_history_restore_journal(
+    history_path: &Path,
+) -> Result<HistoryRestoreJournal, HistoryRestoreTransactionError> {
+    assert_history_workspace_ownership_supported(history_path)
+        .map_err(HistoryRestoreTransactionError::History)?;
+    let journal = read_history_restore_journal(history_restore_journal_path(history_path))
+        .map_err(HistoryRestoreTransactionError::Journal)?;
+    let workspace = Path::new(&journal.snapshot_dir).join("workspace");
+    crate::snapshot::assert_workspace_ownership_supported(&workspace)
+        .map_err(|reason| validation(&workspace, "ownership", reason))
+        .map_err(HistoryRestoreTransactionError::History)?;
+    Ok(journal)
 }
 
 pub fn move_history_entry(

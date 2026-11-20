@@ -241,6 +241,10 @@ pub fn run_with_hook_journal(
             )))
         }
     };
+    if matches!(operation, Operation::Pull | Operation::Sync) {
+        crate::snapshot::assert_native_ownership_before_context(requested_root)
+            .map_err(RemoteSyncError::Failed)?;
+    }
     crate::progress::phase("Inspecting workspace");
     let timestamp = timestamp_now()?;
     let context = cli_workspace_for_transaction_recovery(requested_root, timestamp.clone())
@@ -368,6 +372,8 @@ fn force_pull_locked(
     target: &StreamTarget,
     theirs: Oid,
 ) -> Result<Value, RemoteSyncError> {
+    crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
+        .map_err(RemoteSyncError::Failed)?;
     let id = Uuid::new_v4().to_string();
     let head_ref = format!("refs/sd/recovery/force-pull/{id}/head");
     let stash_ref = format!("refs/sd/recovery/force-pull/{id}/stash");
@@ -498,6 +504,8 @@ fn pull_core(
     timestamp: &str,
     options: &PullOptions,
 ) -> Result<Outcome, RemoteSyncError> {
+    crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
+        .map_err(RemoteSyncError::Failed)?;
     let binding = stream::current_binding(context, timestamp)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     if binding.name != DEFAULT_STREAM
@@ -1147,6 +1155,7 @@ fn capture_carried_worktree(
     context: &WorkspaceContext,
     pending: &PendingState,
 ) -> Result<Vec<CarriedWorktreeFile>, RemoteSyncError> {
+    crate::snapshot::assert_native_ownership_supported(pending).map_err(RemoteSyncError::Failed)?;
     let mut carried = Vec::new();
     for entry in context.repository.worktree_status().map_err(git_error)? {
         if entry.ignored {
@@ -1872,6 +1881,8 @@ fn merge_remote_locked(
     theirs: Oid,
     pulled: usize,
 ) -> Result<Outcome, RemoteSyncError> {
+    crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
+        .map_err(RemoteSyncError::Failed)?;
     crate::progress::phase("Merging remote changes");
     let base = context
         .repository

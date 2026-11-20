@@ -116,6 +116,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ShelfRestoreError
             "-d <text> requires -n.".to_owned(),
         ));
     }
+    crate::snapshot::assert_native_ownership_before_context(repo_root).map_err(failed)?;
     let context = cli_workspace(repo_root, timestamp_now()).map_err(failed)?;
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let lock_path = context.store.lock_path();
@@ -198,6 +199,7 @@ fn restore_locked(
     paths: &WorkspacePaths,
     options: RestoreOptions,
 ) -> Result<Value, String> {
+    crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())?;
     let timestamp = timestamp_now();
     let manifest = shelf_manifest::read_manifest(paths).map_err(|error| error.to_string())?;
     let (shelf_id, inferred) = resolve_shelf_id(options.shelf_id.as_deref(), &manifest)?;
@@ -212,6 +214,7 @@ fn restore_locked(
         .store
         .read(timestamp.clone())
         .map_err(|error| error.to_string())?;
+    crate::snapshot::assert_native_ownership_supported(&pending_before)?;
     let conflicts_path = paths.conflicts_path(&context.worktree);
     let existing_conflicts =
         read_carried_conflicts(&conflicts_path).map_err(|error| error.to_string())?;
