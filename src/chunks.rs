@@ -3,6 +3,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use sha1::{Digest, Sha1};
 
 pub use crate::sidecar::ChunkAssignment;
+use crate::sidecar::{OwnershipCheckpoint, OwnershipClaim, OwnershipRegion};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypedOwnershipRegionKind {
+    Keep,
+    Edit { cl: String },
+    Unresolved { claims: Vec<OwnershipClaim> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedOwnershipRegion {
+    pub base_start: u64,
+    pub base_lines: u64,
+    pub work_start: u64,
+    pub work_lines: u64,
+    pub kind: TypedOwnershipRegionKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedOwnershipResolution {
+    pub base: Vec<u8>,
+    pub work: Vec<u8>,
+    pub regions: Vec<TypedOwnershipRegion>,
+}
 
 pub const DEFAULT_CL: &str = "default";
 
@@ -164,6 +188,242 @@ pub fn join_lines<T: AsRef<[u8]>>(lines: &[T]) -> Vec<u8> {
         joined.extend_from_slice(line.as_ref());
     }
     joined
+}
+
+/// Resolves a validated text ownership checkpoint against decoded Rust base/work images.
+///
+/// # Errors
+/// Returns an error for unresolved-file checkpoints, mismatched revisions or images,
+/// invalid region and claim identities, or region partitions that do not reconstruct
+/// the text images.
+pub fn resolve_typed_ownership_checkpoint(
+    checkpoint: &OwnershipCheckpoint,
+    head: &[u8],
+    work: &[u8],
+) -> Result<TypedOwnershipResolution, String> {
+    const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+    let revision = match checkpoint {
+        OwnershipCheckpoint::Text(checkpoint) => &checkpoint.revision,
+        OwnershipCheckpoint::UnresolvedFile(checkpoint) => &checkpoint.revision,
+    };
+    let calculated = checkpoint
+        .digest()
+        .map_err(|error| format!("could not hash checkpoint: {error}"))?;
+    if calculated != *revision {
+        return Err("checkpoint revision does not match its contents".to_owned());
+    }
+
+    let text = match checkpoint {
+        OwnershipCheckpoint::Text(checkpoint) => checkpoint,
+        OwnershipCheckpoint::UnresolvedFile(_) => {
+            return Err("unresolved-file checkpoints cannot be resolved".to_owned());
+        }
+    };
+
+    let checkpoint_base = crate::resolution_cache::decode_base64(&text.base)
+        .map_err(|error| format!("invalid base image: {error}"))?;
+    let checkpoint_work = crate::resolution_cache::decode_base64(&text.work)
+        .map_err(|error| format!("invalid work image: {error}"))?;
+    if crate::conflicts::encode_base64(&checkpoint_base) != text.base {
+        return Err("non-canonical base64 base image".to_owned());
+    }
+    if crate::conflicts::encode_base64(&checkpoint_work) != text.work {
+        return Err("non-canonical base64 work image".to_owned());
+    }
+    if checkpoint_base.as_slice() != head {
+        return Err("base image does not match the supplied Rust head image".to_owned());
+    }
+    if checkpoint_work.as_slice() != work {
+        return Err("work image does not match the supplied Rust work image".to_owned());
+    }
+
+    let base_lines = split_lines(head);
+    let work_lines = split_lines(work);
+    let mut region_ids = BTreeSet::new();
+    let mut base_end = 0_u64;
+    let mut work_end = 0_u64;
+    let mut regions = Vec::with_capacity(text.regions.len());
+
+    for region in &text.regions {
+        let (id, base_start, base_count, work_start, work_count, kind) = match region {
+            OwnershipRegion::Keep {
+                id,
+                base_start,
+                base_lines,
+                work_start,
+                work_lines,
+            } => (
+                id,
+                *base_start,
+                *base_lines,
+                *work_start,
+                *work_lines,
+                TypedOwnershipRegionKind::Keep,
+            ),
+            OwnershipRegion::Edit {
+                id,
+                base_start,
+                base_lines,
+                work_start,
+                work_lines,
+                cl,
+            } => {
+                if cl.is_empty() {
+                    return Err("edit owner must not be empty".to_owned());
+                }
+                (
+                    id,
+                    *base_start,
+                    *base_lines,
+                    *work_start,
+                    *work_lines,
+                    TypedOwnershipRegionKind::Edit { cl: cl.clone() },
+                )
+            }
+            OwnershipRegion::Unresolved {
+                id,
+                base_start,
+                base_lines,
+                work_start,
+                work_lines,
+                claims,
+            } => {
+                if claims.is_empty() {
+                    return Err("claims must not be empty".to_owned());
+                }
+                let mut claim_ids = BTreeSet::new();
+                for claim in claims {
+                    if claim.id.is_empty() || claim.cl.is_empty() {
+                        return Err("claim id and cl must not be empty".to_owned());
+                    }
+                    if !claim_ids.insert(&claim.id) {
+                        return Err("duplicate claim identity".to_owned());
+                    }
+                }
+                (
+                    id,
+                    *base_start,
+                    *base_lines,
+                    *work_start,
+                    *work_lines,
+                    TypedOwnershipRegionKind::Unresolved {
+                        claims: claims.clone(),
+                    },
+                )
+            }
+        };
+
+        if id.is_empty() {
+            return Err("region id must not be empty".to_owned());
+        }
+        if !region_ids.insert(id) {
+            return Err("duplicate region identity".to_owned());
+        }
+        if [base_start, base_count, work_start, work_count]
+            .iter()
+            .any(|offset| *offset > MAX_SAFE_INTEGER)
+        {
+            return Err("region offset is not a safe integer".to_owned());
+        }
+        if base_start != base_end || work_start != work_end {
+            return Err("region does not continue the ordered partition".to_owned());
+        }
+        if base_count == 0 && work_count == 0 {
+            return Err("region has no extent".to_owned());
+        }
+
+        base_end = base_end
+            .checked_add(base_count)
+            .ok_or_else(|| "region base extent overflow".to_owned())?;
+        work_end = work_end
+            .checked_add(work_count)
+            .ok_or_else(|| "region work extent overflow".to_owned())?;
+
+        let base_start_index = usize::try_from(base_start)
+            .map_err(|_| "region base start exceeds supported size".to_owned())?;
+        let base_end_index = usize::try_from(base_end)
+            .map_err(|_| "region base end exceeds supported size".to_owned())?;
+        let work_start_index = usize::try_from(work_start)
+            .map_err(|_| "region work start exceeds supported size".to_owned())?;
+        let work_end_index = usize::try_from(work_end)
+            .map_err(|_| "region work end exceeds supported size".to_owned())?;
+        let base_range = base_lines
+            .get(base_start_index..base_end_index)
+            .ok_or_else(|| "region exceeds its base image".to_owned())?;
+        let work_range = work_lines
+            .get(work_start_index..work_end_index)
+            .ok_or_else(|| "region exceeds its work image".to_owned())?;
+        if matches!(kind, TypedOwnershipRegionKind::Keep) && base_range != work_range {
+            return Err("keep region changes bytes".to_owned());
+        }
+
+        regions.push(TypedOwnershipRegion {
+            base_start,
+            base_lines: base_count,
+            work_start,
+            work_lines: work_count,
+            kind,
+        });
+    }
+
+    if usize::try_from(base_end).ok() != Some(base_lines.len())
+        || usize::try_from(work_end).ok() != Some(work_lines.len())
+    {
+        return Err("region tape does not reconstruct the complete images".to_owned());
+    }
+
+    Ok(TypedOwnershipResolution {
+        base: head.to_vec(),
+        work: work.to_vec(),
+        regions,
+    })
+}
+
+/// Projects a validated checkpoint into native regions without legacy chunk assignments.
+/// Preserves the partition and explicit owners without a default or whole-file fallback.
+///
+/// # Errors
+/// Returns an error for invalid checkpoints, stale images, or unresolved ownership.
+pub fn resolve_typed_ownership_regions(
+    checkpoint: &OwnershipCheckpoint,
+    head: &[u8],
+    work: &[u8],
+) -> Result<Vec<Region>, String> {
+    let resolved = resolve_typed_ownership_checkpoint(checkpoint, head, work)?;
+    let base_lines = split_lines(&resolved.base);
+    let work_lines = split_lines(&resolved.work);
+    let region_lines = |lines: &[Vec<u8>], start: u64, count: u64| {
+        let end = start
+            .checked_add(count)
+            .ok_or_else(|| "region extent overflow".to_owned())?;
+        let start =
+            usize::try_from(start).map_err(|_| "region start exceeds supported size".to_owned())?;
+        let end =
+            usize::try_from(end).map_err(|_| "region end exceeds supported size".to_owned())?;
+        lines
+            .get(start..end)
+            .map(<[Vec<u8>]>::to_vec)
+            .ok_or_else(|| "region exceeds its image".to_owned())
+    };
+    resolved
+        .regions
+        .into_iter()
+        .map(|region| match region.kind {
+            TypedOwnershipRegionKind::Keep => Ok(Region::Keep {
+                lines: region_lines(&base_lines, region.base_start, region.base_lines)?,
+            }),
+            TypedOwnershipRegionKind::Edit { cl } => Ok(Region::Edit {
+                cl,
+                head_lines: region_lines(&base_lines, region.base_start, region.base_lines)?,
+                new_lines: region_lines(&work_lines, region.work_start, region.work_lines)?,
+            }),
+            TypedOwnershipRegionKind::Unresolved { .. } => Err(format!(
+                "unsupported unresolved region at base line {}, work line {}",
+                region.base_start, region.work_start
+            )),
+        })
+        .collect()
 }
 
 pub fn align_lines(head: &[u8], work: &[u8]) -> Vec<DiffSegment> {
