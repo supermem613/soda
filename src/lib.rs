@@ -269,7 +269,8 @@ use crate::shelf::{ShelfAction, ShelfArchive, ShelfFileRecord, ShelfFileType, Sh
 use crate::shelf_manifest::ShelfManifestEntry;
 use crate::sidecar::{OpenedFile, PendingState};
 use crate::snapshot::{
-    capture_snapshot, capture_snapshot_scoped, read_scoped_sidequests, SnapshotCaptureInput,
+    assert_snapshot_ownership_supported, capture_snapshot, capture_snapshot_scoped,
+    read_scoped_sidequests, SnapshotCaptureInput,
 };
 use crate::undo::{
     begin_history_restore_with_drift, history_restore_journal_path, prepare_history_restore,
@@ -691,6 +692,70 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             }
         }
     }
+    if args
+        .first()
+        .is_some_and(|command| matches!(command.as_str(), "submit" | "revert"))
+    {
+        let allow_resolved_text_revert = args
+            .first()
+            .is_some_and(|command| matches!(command.as_str(), "submit" | "revert"));
+        if let Err(error) = reject_native_typed_ownership_before_context(
+            repo_root.as_ref(),
+            allow_resolved_text_revert,
+        ) {
+            let command = args.first().map_or("", String::as_str);
+            let message = match error {
+                CliCommandError::Invalid(message) => message,
+                CliCommandError::Failed(message) => message,
+                CliCommandError::FailedWithHint { error, hint: _ } => error,
+            };
+            return CliOutput {
+                stdout: error_envelope(
+                    command,
+                    &format!("soda: {message}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+    }
+    if lifecycle_requires_typed_ownership_guard(&args) {
+        if let Err(error) =
+            crate::snapshot::assert_native_ownership_before_context(repo_root.as_ref())
+        {
+            let command = args.first().map_or("", String::as_str);
+            return CliOutput {
+                stdout: error_envelope(
+                    command,
+                    &format!("soda: {error}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+        if let Err(error) = reject_history_target_typed_ownership(repo_root.as_ref(), &args) {
+            let command = args.first().map_or("", String::as_str);
+            let message = match error {
+                CliCommandError::Invalid(message) => message,
+                CliCommandError::Failed(message) => message,
+                CliCommandError::FailedWithHint { error, hint: _ } => error,
+            };
+            return CliOutput {
+                stdout: error_envelope(
+                    command,
+                    &format!("soda: {message}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            };
+        }
+    }
     let staging_read_only = match staging_is_read_only(&args) {
         Ok(read_only) => read_only,
         Err(error) => {
@@ -1066,7 +1131,8 @@ fn manages_staged_index(args: &[String], read_only: bool) -> bool {
         return true;
     }
     match (args[0].as_str(), args.get(1).map(String::as_str)) {
-        ("submit" | "resolve" | "revert", _) | ("doctor", Some("fix")) => false,
+        ("submit" | "resolve" | "revert" | "merge" | "abort" | "continue" | "conflicts", _)
+        | ("doctor", Some("fix")) => false,
         ("stream", Some("bind")) => false,
         ("recovery", Some("import")) => false,
         ("pull", _) if args.iter().any(|arg| arg == "-f") => false,
@@ -2225,6 +2291,61 @@ fn collect_git_tree_path_keys(
     Ok(())
 }
 
+fn lifecycle_requires_typed_ownership_guard(args: &[String]) -> bool {
+    let Some(command) = args.first().map(String::as_str) else {
+        return false;
+    };
+    match command {
+        "pull" | "sync" | "apply" | "undo" | "redo" | "rewind" | "resolve" | "merge" | "abort"
+        | "continue" => true,
+        "pack" => !args.iter().any(|arg| arg == "-i" || arg == "-v"),
+        "shelf" => matches!(args.get(1).map(String::as_str), Some("save" | "restore")),
+        "assign" | "chunk" => true,
+        _ => false,
+    }
+}
+
+fn reject_history_target_typed_ownership(
+    repo_root: &Path,
+    args: &[String],
+) -> Result<(), CliCommandError> {
+    let direction = match args.first().map(String::as_str) {
+        Some("undo") => HistoryDirection::Undo,
+        Some("redo") => HistoryDirection::Redo,
+        _ => return Ok(()),
+    };
+    let (event_id, _dry_run) = match parse_history_move_args(&args[1..], direction) {
+        Ok(parsed) => parsed,
+        Err(error) => return Err(error),
+    };
+    let context = match crate::workspace_init::resolve_diagnostic_repository_context(repo_root) {
+        Ok(Some(context)) => context,
+        Ok(None) => {
+            return Err(CliCommandError::Failed(
+                "could not resolve the Soda workspace for history restore".to_owned(),
+            ));
+        }
+        Err(error) => return Err(CliCommandError::Failed(error.to_string())),
+    };
+    let history_path = context.paths.journal_undo_history_path();
+    let history =
+        read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let plan = match prepare_history_restore(&history, direction, &event_id) {
+        Ok(plan) => plan,
+        Err(crate::undo::HistoryRestorePlanError::History(_)) => return Ok(()),
+        Err(error) => return Err(CliCommandError::Failed(error.to_string())),
+    };
+    let source_snapshot = match direction {
+        HistoryDirection::Undo => &plan.operation.after,
+        HistoryDirection::Redo => &plan.operation.before,
+    };
+    let manifest = read_snapshot_manifest(Path::new(&source_snapshot.file))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    assert_snapshot_ownership_supported(Path::new(&source_snapshot.file), &manifest)
+        .map_err(CliCommandError::Failed)?;
+    Ok(())
+}
+
 fn matching_git_path_keys(keys: &BTreeSet<Vec<u8>>, folded: &str) -> Vec<Vec<u8>> {
     keys.iter()
         .filter_map(|key| {
@@ -2506,11 +2627,106 @@ fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
 }
 
+fn reject_native_typed_ownership(
+    state: &PendingState,
+    allow_resolved_text_revert: bool,
+) -> Result<(), CliCommandError> {
+    if state.transition.is_some() {
+        return Err(CliCommandError::Failed(
+            "native typed ownership support is required for native submit and revert: an ownership transition is still pending".to_owned(),
+        ));
+    }
+    if let Some(ownership) = &state.ownership {
+        for (path, checkpoint) in ownership {
+            let crate::sidecar::OwnershipCheckpoint::Text(text) = checkpoint else {
+                return Err(CliCommandError::Failed(format!(
+                    "unsupported unresolved-file checkpoint for {path}; resolve its ownership claims with current TypeScript Soda before native submit or revert"
+                )));
+            };
+            let decode = |image: &str| {
+                crate::resolution_cache::decode_base64(image).map_err(|error| {
+                    CliCommandError::Failed(format!(
+                        "unsupported typed text regions for {path}: {error}"
+                    ))
+                })
+            };
+            let base = decode(&text.base)?;
+            let work = decode(&text.work)?;
+            crate::chunks::resolve_typed_ownership_regions(checkpoint, &base, &work).map_err(
+                |error| {
+                    CliCommandError::Failed(format!(
+                        "unsupported typed text regions for {path}: {error}"
+                    ))
+                },
+            )?;
+            if allow_resolved_text_revert {
+                continue;
+            }
+        }
+        if allow_resolved_text_revert {
+            return Ok(());
+        }
+        let path = ownership
+            .keys()
+            .next()
+            .map_or("<empty ownership>", String::as_str);
+        return Err(CliCommandError::Failed(format!(
+            "unsupported typed text regions for {path}: native submit and revert undo snapshots cannot preserve ownership checkpoints; keep ownership unchanged and use current TypeScript Soda"
+        )));
+    }
+    Ok(())
+}
+
+fn reject_native_typed_ownership_before_context(
+    repo_root: &Path,
+    allow_resolved_text_revert: bool,
+) -> Result<(), CliCommandError> {
+    let worktrees = WorkspacePaths::from_repo_root(repo_root).worktrees_root();
+    let entries = match fs::read_dir(worktrees) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(CliCommandError::Failed(format!(
+                "cannot inspect pending typed ownership: {error}"
+            )));
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                return Err(CliCommandError::Failed(format!(
+                    "cannot inspect pending typed ownership: {error}"
+                )));
+            }
+        };
+        if !entry
+            .file_type()
+            .map(|file_type| file_type.is_dir())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let pending_path = entry.path().join("pending.json");
+        if !pending_path.is_file() {
+            continue;
+        }
+        let (state, _) = crate::sidecar::read_pending(
+            &pending_path,
+            crate::workspace::default_pending_state("early typed ownership guard"),
+        )
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        reject_native_typed_ownership(&state, allow_resolved_text_revert)?;
+    }
+    Ok(())
+}
+
 fn run_revert(
     args: &[String],
     repo_root: &Path,
     journal_event_id: Option<&str>,
 ) -> Result<Value, CliCommandError> {
+    reject_native_typed_ownership_before_context(repo_root, true)?;
     let mut all = false;
     let mut force = false;
     let mut changelist = None;
@@ -2558,6 +2774,11 @@ fn run_revert(
 
     let context = workspace_context(repo_root)?;
     let timestamp = timestamp_now()?;
+    let guard_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    reject_native_typed_ownership(&guard_state, true)?;
     if !all && changelist.is_none() && paths.len() == 1 {
         let candidate = &paths[0];
         let mut state = context
@@ -2628,6 +2849,7 @@ fn run_revert(
         .store
         .read(timestamp.clone())
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    reject_native_typed_ownership(&before_state, true)?;
     let planned_targets =
         crate::workspace_ops::select_revert_targets(&before_state, &paths, changelist, all)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
@@ -2868,12 +3090,20 @@ fn run_history_move(
 ) -> Result<Value, CliCommandError> {
     let (event_id, dry_run) = parse_history_move_args(args, direction)?;
     let context = workspace_context(repo_root)?;
-    let timestamp = timestamp_now()?;
     let history_path = context.store.undo_history_path();
     let history =
         read_history(&history_path).map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let plan = prepare_history_restore(&history, direction, &event_id)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let source_snapshot = match direction {
+        HistoryDirection::Undo => &plan.operation.after,
+        HistoryDirection::Redo => &plan.operation.before,
+    };
+    let manifest = read_snapshot_manifest(Path::new(&source_snapshot.file))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    assert_snapshot_ownership_supported(Path::new(&source_snapshot.file), &manifest)
+        .map_err(CliCommandError::Failed)?;
+    let timestamp = timestamp_now()?;
     let pending = context
         .store
         .read(timestamp.clone())
@@ -3317,6 +3547,7 @@ fn run_submit(
     journal_event_id: Option<&str>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, CliCommandError> {
+    reject_native_typed_ownership_before_context(repo_root, true)?;
     let mut changelist = DEFAULT_CHANGELIST;
     let mut description = None;
     let mut index = 0;
@@ -3354,6 +3585,11 @@ fn run_submit(
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let repo_root = context.repo_root.as_path();
     let timestamp = timestamp_now()?;
+    let guard_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    reject_native_typed_ownership(&guard_state, true)?;
     let merge_paths = WorkspacePaths::new(context.store.workspace_root());
     let unsubmit_path = context.store.unsubmit_transaction_path();
     if unsubmit_path.exists() {
@@ -3380,6 +3616,7 @@ fn run_submit(
     let submit_result = context
         .store
         .with_submit_lock(&timestamp, |state, submit| {
+            reject_native_typed_ownership(state, true)?;
             if changelist == DEFAULT_CHANGELIST {
                 reconcile_auto_discovered_submit_files(&context, state, &timestamp)?;
             }
@@ -3444,6 +3681,60 @@ fn run_submit(
                 .iter()
                 .map(|target| target.file.workspace_path.clone())
                 .collect::<Vec<_>>();
+            for target in &targets {
+                if let Some(checkpoint) = state
+                    .ownership
+                    .as_ref()
+                    .and_then(|ownership| ownership.get(&target.file.depot_path))
+                {
+                    let path = PathBuf::from(git_relative_path(
+                        repo_root,
+                        &target.file.workspace_path,
+                    ));
+                    let head_form = context
+                        .repository
+                        .read_head_worktree_form(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliCommandError::Failed(format!(
+                                "opened file has no HEAD version for typed ownership submit: {}",
+                                target.file.workspace_path
+                            ))
+                        })?;
+                    let worktree = context
+                        .repository
+                        .read_worktree_bytes(&path)
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliCommandError::Failed(format!(
+                                "opened file is missing: {}",
+                                target.file.workspace_path
+                            ))
+                        })?;
+                    let regions = crate::chunks::resolve_typed_ownership_regions(
+                        checkpoint,
+                        &head_form,
+                        &worktree,
+                    )
+                    .map_err(|error| {
+                        CliCommandError::Failed(format!(
+                            "unsupported typed text regions for {}: {error}",
+                            target.file.depot_path
+                        ))
+                    })?;
+                    if regions.iter().any(|region| {
+                        matches!(
+                            region,
+                            crate::chunks::Region::Edit { cl, .. } if cl != changelist
+                        )
+                    }) {
+                        return Err(CliCommandError::Failed(format!(
+                            "unsupported typed text regions for {}: native submit cannot yet consume a checkpoint with edits owned by another changelist",
+                            target.file.depot_path
+                        )));
+                    }
+                }
+            }
             let already_at_head = targets.iter().zip(paths.iter()).try_fold(
                 true,
                 |all_match, (target, path)| {
@@ -3561,6 +3852,55 @@ fn run_submit(
                     continue;
                 }
                 let contents = if target.file.action == "edit" {
+                    if let Some(checkpoint) = state
+                        .ownership
+                        .as_ref()
+                        .and_then(|ownership| ownership.get(&target.file.depot_path))
+                    {
+                        let head_form = context
+                            .repository
+                            .read_head_worktree_form(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file has no HEAD version for typed ownership submit: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        let worktree = context
+                            .repository
+                            .read_worktree_bytes(&path)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                            .ok_or_else(|| {
+                                CliCommandError::Failed(format!(
+                                    "opened file is missing: {}",
+                                    target.file.workspace_path
+                                ))
+                            })?;
+                        let regions = crate::chunks::resolve_typed_ownership_regions(
+                            checkpoint,
+                            &head_form,
+                            &worktree,
+                        )
+                        .map_err(|error| {
+                            CliCommandError::Failed(format!(
+                                "unsupported typed text regions for {}: {error}",
+                                target.file.depot_path
+                            ))
+                        })?;
+                        if regions.iter().any(|region| {
+                            matches!(
+                                region,
+                                crate::chunks::Region::Edit { cl, .. } if cl != changelist
+                            )
+                        }) {
+                            return Err(CliCommandError::Failed(format!(
+                                "unsupported typed text regions for {}: native submit cannot yet consume a checkpoint with edits owned by another changelist",
+                                target.file.depot_path
+                            )));
+                        }
+                        crate::chunks::materialize_cl_blob(&regions, changelist)
+                    } else {
                     let assignments = state
                         .chunk_ownership
                         .as_ref()
@@ -3606,6 +3946,7 @@ fn run_submit(
                             changelist,
                             DEFAULT_CHANGELIST,
                         )
+                    }
                     }
                 } else {
                     context
@@ -5448,6 +5789,7 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
                 .store
                 .read(timestamp.clone())
                 .map_err(|error| error.to_string())?;
+            crate::snapshot::assert_native_ownership_supported(&state)?;
             let archive = build_shelf_archive(&context, &state, &source_cl)?;
             if archive.files.is_empty() {
                 return Err(format!("changelist '{source_cl}' has no opened files"));
@@ -11814,6 +12156,26 @@ mod tests {
                 .required("read final undo operation")
                 .event_id,
             event_id
+        );
+    }
+
+    #[test]
+    fn history_move_resolves_repository_from_subdirectory() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        cli_workspace(root, "seed").required("initialize subdirectory history workspace");
+        let subdir = root.join("src");
+        fs::create_dir_all(&subdir).required("create repository subdirectory");
+
+        let rejected = assert_failed(
+            &render_at(&subdir, ["undo", "unknown-history-event"]),
+            "undo",
+        );
+        assert!(
+            rejected["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("nothing to undo")),
+            "subdirectory undo must resolve repository history: {rejected}"
         );
     }
 
