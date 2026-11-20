@@ -21,7 +21,6 @@ use windows::Win32::Foundation::WAIT_OBJECT_0;
 use windows::Win32::Foundation::WAIT_TIMEOUT;
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::BitBlt;
 use windows::Win32::Graphics::Gdi::CreateCompatibleBitmap;
 use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
 use windows::Win32::Graphics::Gdi::DeleteDC;
@@ -35,7 +34,6 @@ use windows::Win32::Graphics::Gdi::BITMAPINFO;
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::Graphics::Gdi::BI_RGB;
 use windows::Win32::Graphics::Gdi::DIB_RGB_COLORS;
-use windows::Win32::Graphics::Gdi::SRCCOPY;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::OpenProcess;
 use windows::Win32::System::Threading::TerminateProcess;
@@ -68,6 +66,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 /// Initial shell admission measured under 0.8s. Reuse the launcher ten-second watchdog.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
+const PW_CLIENTONLY: u32 = 1;
+const PW_RENDERFULLCONTENT: u32 = 2;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> windows::core::BOOL;
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Band {
@@ -211,7 +216,7 @@ fn capture_at_dpi(pane: HWND, dpi: u32) -> Capture {
             return Capture { bands: Vec::new() };
         }
         let previous = SelectObject(memory, bitmap.into());
-        let copied = BitBlt(memory, 0, 0, width, height, Some(pane_dc), 0, 0, SRCCOPY);
+        let copied = PrintWindow(pane, memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT).as_bool();
         SelectObject(memory, previous);
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -238,7 +243,7 @@ fn capture_at_dpi(pane: HWND, dpi: u32) -> Capture {
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(memory);
         ReleaseDC(Some(pane), pane_dc);
-        if copied.is_err() || lines <= 0 {
+        if !copied || lines <= 0 {
             return Capture { bands: Vec::new() };
         }
         let mut histogram = vec![0usize; 4096];
