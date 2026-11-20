@@ -35,7 +35,6 @@ export interface SdClientOptions {
   cwd: string;
   executable?: string;
   platform?: NodeJS.Platform;
-  homedir?: string;
   pathExists?: (filePath: string) => boolean;
   runner?: ProcessRunner;
 }

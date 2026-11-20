@@ -212,13 +212,7 @@ function Set-EnvVar {
         return
     }
 
-    $sdCommand = $null
-    foreach ($sdName in @('sd.cmd', 'sd')) {
-        $sdCommand = Get-Command -Name $sdName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($null -ne $sdCommand) {
-            break
-        }
-    }
+    $sdCommand = Get-Command -Name 'sd' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $sdCommand) {
         return
     }

@@ -65,6 +65,21 @@ test("sd client rejects malformed and failed envelopes without trusting exit cod
   }
 });
 
+test("sd client uses PATH on Windows even when an npm shim exists", async () => {
+  const fake = queued(output(schemaText));
+  await createSdClient({
+    cwd: process.cwd(),
+    platform: "win32",
+    pathExists: () => true,
+    runner: fake.runner,
+  }).checkCapabilities();
+  assert.deepEqual(fake.commands, [{
+    executable: "sd",
+    args: ["schema", "-s"],
+    cwd: process.cwd(),
+  }]);
+});
+
 test("sd client resolves Windows command shims and reports missing configured paths", async () => {
   const fake = queued(output(schemaText));
   const client = createSdClient({ cwd: process.cwd(), executable: "C:\\tools\\sd.cmd", platform: "win32", pathExists: () => true, runner: fake.runner });

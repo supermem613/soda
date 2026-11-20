@@ -1,6 +1,5 @@
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
@@ -1087,21 +1086,7 @@ interface SdSpawnCommand {
 }
 
 function getSdPath(): string {
-  const configured = vscode.workspace.getConfiguration("soda").get("sdPath", "sd");
-  if (configured !== "sd") {
-    return configured;
-  }
-
-  return getDefaultWindowsSdShim() ?? configured;
-}
-
-function getDefaultWindowsSdShim(): string | undefined {
-  if (process.platform !== "win32") {
-    return undefined;
-  }
-
-  const npmShim = path.join(os.homedir(), "AppData", "Roaming", "npm", "sd.cmd");
-  return fs.existsSync(npmShim) ? npmShim : undefined;
+  return vscode.workspace.getConfiguration("soda").get("sdPath", "sd");
 }
 
 function submitViewHtml(

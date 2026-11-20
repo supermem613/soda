@@ -225,6 +225,7 @@
     "compile": "tsc -p ./",
     "dogfood": "node ./scripts/install-local.mjs",
     "package": "vsce package --out dist/soda.vsix --allow-missing-repository",
+    "test": "node --test test/*.test.mjs",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run compile"
   },

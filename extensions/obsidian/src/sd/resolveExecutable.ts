@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type { ProcessCommand, SdClientOptions, SdFailure, SdResult } from "./types.ts";
 
@@ -22,13 +21,9 @@ export function resolveExecutable(
 ): SdResult<ResolvedExecutable> {
   const platform = options.platform ?? process.platform;
   const exists = options.pathExists ?? fs.existsSync;
-  let configured = options.executable?.trim() || "sd";
+  const configured = options.executable?.trim() || "sd";
   const isPath = path.isAbsolute(configured) || /[\\/]/.test(configured);
 
-  if (configured === "sd" && platform === "win32") {
-    const shim = path.join(options.homedir ?? os.homedir(), "AppData", "Roaming", "npm", "sd.cmd");
-    if (exists(shim)) configured = shim;
-  }
   if (isPath && !exists(configured)) {
     return {
       ok: false,
