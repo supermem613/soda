@@ -3739,7 +3739,12 @@ fn run_submit(
                     }
                 }
             }
-            let already_at_head = targets.iter().zip(paths.iter()).try_fold(
+            let has_committed_head = context
+                .repository
+                .optional_head_commit()
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                .is_some();
+            let already_at_head = has_committed_head && targets.iter().zip(paths.iter()).try_fold(
                 true,
                 |all_match, (target, path)| {
                     let path = Path::new(path);

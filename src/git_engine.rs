@@ -2536,9 +2536,7 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<GitFileMode, GitRepositoryError> {
-        let Some(head) = self.optional_head_commit()? else {
-            return Ok(GitFileMode::Missing);
-        };
+        let head = self.head_commit()?;
         self.read_file_mode_at(head, path)
     }
 
@@ -3296,9 +3294,7 @@ impl GitRepository {
         &self,
         path: P,
     ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
-        let Some(head) = self.optional_head_commit()? else {
-            return Ok(None);
-        };
+        let head = self.head_commit()?;
         self.lookup_blob_at(head, path)?
             .map(|oid| self.read_blob(oid))
             .transpose()
