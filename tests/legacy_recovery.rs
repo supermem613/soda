@@ -132,6 +132,8 @@ mod windows {
             version: PENDING_VERSION,
             changelists,
             chunk_ownership: Some(chunk_ownership),
+            ownership: None,
+            transition: None,
         }
     }
 

@@ -924,6 +924,8 @@ fn capture_state(
                 version: crate::sidecar::PENDING_VERSION,
                 changelists: Default::default(),
                 chunk_ownership: None,
+                ownership: None,
+                transition: None,
             },
         )
         .map_err(|error| error.to_string())?;

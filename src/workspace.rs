@@ -129,6 +129,8 @@ pub fn default_pending_state(timestamp: impl Into<String>) -> PendingState {
         version: PENDING_VERSION,
         changelists,
         chunk_ownership: None,
+        ownership: None,
+        transition: None,
     }
 }
 

@@ -11,8 +11,9 @@ use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::locks::{LockError, LockGuard, LockReleaseError};
 use crate::sidecar::{self, PendingState, SidecarError};
 use crate::snapshot::{
-    capture_snapshot, collect_workspace_entries, read_scoped_sidequests, SnapshotCaptureError,
-    SnapshotCaptureInput,
+    assert_native_ownership_supported, assert_snapshot_ownership_supported,
+    assert_workspace_ownership_supported, capture_snapshot, collect_workspace_entries,
+    read_scoped_sidequests, SnapshotCaptureError, SnapshotCaptureInput,
 };
 use crate::undo::{
     read_snapshot_manifest, snapshot_path, validate_archive_path, HistoryRestoreTransaction,
@@ -62,6 +63,7 @@ pub enum SnapshotRestoreError {
     SidequestsWrite(SidecarError),
     Manifest(crate::undo::UndoError),
     Snapshot(SnapshotCaptureError),
+    Ownership(String),
 }
 
 impl fmt::Display for SnapshotRestoreError {
@@ -100,6 +102,7 @@ impl fmt::Display for SnapshotRestoreError {
             Self::SidequestsWrite(error) => error.fmt(formatter),
             Self::Manifest(error) => error.fmt(formatter),
             Self::Snapshot(error) => error.fmt(formatter),
+            Self::Ownership(reason) => formatter.write_str(reason),
         }
     }
 }
@@ -117,7 +120,8 @@ impl std::error::Error for SnapshotRestoreError {
             Self::InvalidReference { .. }
             | Self::InvalidGitState { .. }
             | Self::StreamState { .. }
-            | Self::Sidequests { .. } => None,
+            | Self::Sidequests { .. }
+            | Self::Ownership(_) => None,
         }
     }
 }
@@ -176,7 +180,12 @@ pub fn restore_snapshot_payload_with_options(
     input: &SnapshotRestoreInput<'_>,
     preserve_unscoped_worktree: bool,
 ) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
+    assert_native_ownership_supported(input.pending).map_err(SnapshotRestoreError::Ownership)?;
+    assert_workspace_ownership_supported(input.workspace_root)
+        .map_err(SnapshotRestoreError::Ownership)?;
     let manifest = read_snapshot_manifest(input.snapshot_dir)?;
+    assert_snapshot_ownership_supported(input.snapshot_dir, &manifest)
+        .map_err(SnapshotRestoreError::Ownership)?;
     let current_stream_refs = read_stream_refs(&input.workspace_root.join("streams.json"))?;
     let restored_stream_refs = read_snapshot_stream_refs(input.snapshot_dir, &manifest)?;
     let git_repository = if manifest.head.is_some()
@@ -304,6 +313,13 @@ pub fn restore_history_transaction_with_options(
             actual: input.snapshot_dir.to_path_buf(),
         });
     }
+    assert_native_ownership_supported(input.pending)
+        .and_then(|()| assert_workspace_ownership_supported(input.workspace_root))
+        .and_then(|()| {
+            assert_snapshot_ownership_supported(input.snapshot_dir, &transaction.plan().manifest)
+        })
+        .map_err(SnapshotRestoreError::Ownership)
+        .map_err(HistoryRestoreExecutionError::Snapshot)?;
     if transaction.requires_drift_snapshot() {
         let current_snapshot = capture_current_drift_snapshot(&transaction, input)?;
         transaction
@@ -722,6 +738,8 @@ mod tests {
                 },
             )]),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         }
     }
 
@@ -1482,6 +1500,8 @@ mod tests {
                 version: 2,
                 changelists: IndexMap::new(),
                 chunk_ownership: None,
+                ownership: None,
+                transition: None,
             },
             sidequests_path: Some(&sidequests),
         })
@@ -1591,6 +1611,8 @@ mod tests {
                 version: 2,
                 changelists: IndexMap::new(),
                 chunk_ownership: None,
+                ownership: None,
+                transition: None,
             },
             sidequests_path: None,
         })
@@ -1667,6 +1689,8 @@ mod tests {
             version: 2,
             changelists: IndexMap::new(),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         }
     }
 

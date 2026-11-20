@@ -29,6 +29,7 @@ pub enum SnapshotCaptureError {
     Io { path: PathBuf, source: io::Error },
     NonUtf8Path { path: PathBuf },
     Sidequests { path: PathBuf, reason: String },
+    Ownership(String),
     Git(GitRepositoryError),
     Undo(UndoError),
 }
@@ -57,6 +58,7 @@ impl fmt::Display for SnapshotCaptureError {
                     path.display()
                 )
             }
+            Self::Ownership(reason) => formatter.write_str(reason),
             Self::Git(error) => error.fmt(formatter),
             Self::Undo(error) => error.fmt(formatter),
         }
@@ -69,7 +71,7 @@ impl std::error::Error for SnapshotCaptureError {
             Self::Io { source, .. } => Some(source),
             Self::Git(error) => Some(error),
             Self::Undo(error) => Some(error),
-            Self::NonUtf8Path { .. } | Self::Sidequests { .. } => None,
+            Self::NonUtf8Path { .. } | Self::Sidequests { .. } | Self::Ownership(_) => None,
         }
     }
 }
@@ -90,6 +92,180 @@ pub struct SnapshotCaptureInput<'a> {
     pub pending: &'a PendingState,
     pub sidequests_json: &'a [u8],
     pub state_info: Option<&'a str>,
+}
+
+// Lifecycle writers must not transport typed state through the older whole-file/chunk model.
+pub(crate) fn assert_native_ownership_supported(pending: &PendingState) -> Result<(), String> {
+    assert_native_ownership_fields(pending.ownership.is_some(), pending.transition.is_some())
+}
+
+pub(crate) fn assert_typed_snapshot_ownership_supported(
+    pending: &PendingState,
+) -> Result<(), String> {
+    if pending.transition.is_some() {
+        return Err(
+            "native typed ownership support is required for this snapshot: an ownership transition is still pending"
+                .to_owned(),
+        );
+    }
+    if let Some(ownership) = &pending.ownership {
+        for (path, checkpoint) in ownership {
+            if matches!(
+                checkpoint,
+                crate::sidecar::OwnershipCheckpoint::UnresolvedFile(_)
+            ) {
+                return Err(format!(
+                    "native typed ownership support is required for this snapshot: unresolved-file checkpoint for {path}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn assert_native_ownership_fields(ownership: bool, transition: bool) -> Result<(), String> {
+    if ownership || transition {
+        return Err(
+            "native typed ownership support is required for this operation. Keep the ownership data unchanged and use current TypeScript Soda to complete or recover the operation."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn assert_native_ownership_before_context(repo_root: &Path) -> Result<(), String> {
+    if let Some(context) = crate::workspace_init::resolve_diagnostic_repository_context(repo_root)
+        .map_err(|error| error.to_string())?
+    {
+        assert_workspace_ownership_supported(context.paths.root())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn assert_workspace_ownership_supported(workspace_root: &Path) -> Result<(), String> {
+    let worktrees = workspace_root.join("worktrees");
+    let entries = match fs::read_dir(&worktrees) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", worktrees.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        for name in ["pending.json", "carry-journal.json"] {
+            assert_ownership_file_supported(&entry.path().join(name), true)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn assert_workspace_typed_snapshot_supported(
+    workspace_root: &Path,
+) -> Result<(), String> {
+    let worktrees = workspace_root.join("worktrees");
+    let entries = match fs::read_dir(&worktrees) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", worktrees.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        for name in ["pending.json", "carry-journal.json"] {
+            assert_typed_snapshot_file_supported(&entry.path().join(name), true)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn assert_snapshot_ownership_supported(
+    snapshot_dir: &Path,
+    manifest: &SnapshotManifest,
+) -> Result<(), String> {
+    for reference in &manifest.workspace_files {
+        let parts = reference.rel.split('/').collect::<Vec<_>>();
+        if matches!(
+            parts.as_slice(),
+            [
+                "workspace",
+                "worktrees",
+                _,
+                "pending.json" | "carry-journal.json"
+            ]
+        ) {
+            validate_archive_path(&reference.rel).map_err(|error| error.to_string())?;
+            let path = snapshot_dir.join(parts.iter().collect::<PathBuf>());
+            assert_ownership_file_supported(&path, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn assert_ownership_file_supported(path: &Path, optional: bool) -> Result<(), String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if optional && error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
+    };
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+    assert_native_ownership_fields(
+        value.get("ownership").is_some(),
+        value.get("transition").is_some(),
+    )
+    .map_err(|error| format!("{}: {error}", path.display()))?;
+    if path
+        .file_name()
+        .is_some_and(|name| name == "carry-journal.json")
+    {
+        if let Some(pending) = value.get("pending") {
+            assert_native_ownership_fields(
+                pending.get("ownership").is_some(),
+                pending.get("transition").is_some(),
+            )
+            .map_err(|error| format!("{}:pending: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn assert_typed_snapshot_file_supported(path: &Path, optional: bool) -> Result<(), String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if optional && error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("cannot inspect {}: {error}", path.display())),
+    };
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+    if path
+        .file_name()
+        .is_some_and(|name| name == "carry-journal.json")
+    {
+        if let Some(pending) = value.get("pending") {
+            let pending: PendingState = serde_json::from_value(pending.clone())
+                .map_err(|error| format!("{}:pending: {error}", path.display()))?;
+            assert_typed_snapshot_ownership_supported(&pending)
+                .map_err(|error| format!("{}:pending: {error}", path.display()))?;
+        }
+    } else {
+        let pending: PendingState = serde_json::from_value(value)
+            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+        assert_typed_snapshot_ownership_supported(&pending)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 pub fn read_scoped_sidequests(
@@ -281,6 +457,10 @@ fn capture_snapshot_with_worktree_filter(
     input: &SnapshotCaptureInput<'_>,
     worktree_paths: Option<&[String]>,
 ) -> Result<SnapshotManifest, SnapshotCaptureError> {
+    assert_typed_snapshot_ownership_supported(input.pending)
+        .map_err(SnapshotCaptureError::Ownership)?;
+    assert_workspace_typed_snapshot_supported(input.workspace_root)
+        .map_err(SnapshotCaptureError::Ownership)?;
     let snapshot_dir = snapshot_dir.as_ref();
     if snapshot_dir.exists() {
         fs::remove_dir_all(snapshot_dir).map_err(|source| io_error(snapshot_dir, source))?;
@@ -857,6 +1037,8 @@ mod tests {
                 },
             )]),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         };
         fs::write(
             root.parent().required("root parent").join("outside.rs"),
@@ -906,6 +1088,8 @@ mod tests {
                 },
             )]),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         };
         let input = SnapshotCaptureInput {
             workspace_root: &workspace,
@@ -985,6 +1169,8 @@ mod tests {
             version: 2,
             changelists: IndexMap::new(),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         };
         let sidequests = br#"{"version":1,"sidequests":{}}"#;
         let first_input = SnapshotCaptureInput {
@@ -1063,6 +1249,8 @@ mod tests {
             version: 2,
             changelists: IndexMap::new(),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         };
         let manifest = capture_snapshot(
             &snapshot,
@@ -1133,6 +1321,8 @@ mod tests {
             version: 2,
             changelists: IndexMap::new(),
             chunk_ownership: None,
+            ownership: None,
+            transition: None,
         };
 
         let manifest = capture_snapshot(
