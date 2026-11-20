@@ -113,6 +113,18 @@ struct StatusSnapshotToken<'a> {
 }
 
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
+    run_internal(args, requested_root, true)
+}
+
+pub(crate) fn run_for_opened(args: &[String], requested_root: &Path) -> Result<Value, StatusError> {
+    run_internal(args, requested_root, false)
+}
+
+fn run_internal(
+    args: &[String],
+    requested_root: &Path,
+    expose_phantom_health: bool,
+) -> Result<Value, StatusError> {
     let summary_only = match args {
         [] => false,
         [flag] if flag == "-s" || flag == "--summary" => true,
@@ -127,8 +139,6 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         discovered.info().worktree.clone().ok_or_else(|| {
             StatusError::Failed("the current repository has no worktree".to_owned())
         })?;
-    let repository = Repository::open(&repo_root)
-        .map_err(|error| StatusError::Failed(format!("could not open repository: {error}")))?;
     let repo_info = discovered.info();
     let worktree = worktree_name(
         repo_info.git_dir.as_path(),
@@ -140,6 +150,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
     let workspace = WorkspacePaths::new(workspace_root.join(".sd"));
     let meta =
         read_repo_meta(&repo_root).map_err(|error| StatusError::Failed(error.to_string()))?;
+    let initialized = meta.is_some();
     let pending = read_pending(&workspace, &worktree)?;
     let state = read_state(&workspace, &worktree);
     let streams = read_streams(&workspace)?;
@@ -155,6 +166,22 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
         diagnostics.push(warning);
     }
 
+    if expose_phantom_health && initialized {
+        match crate::reconcile::phantom_dirty_paths(&discovered) {
+            Ok(paths) if !paths.is_empty() => diagnostics.push(format!(
+                "Git reports unchanged path(s) as modified from stale index metadata: {}; `sd sync` will refresh them, or run `sd doctor fix` now",
+                paths.join(", ")
+            )),
+            Ok(_) => {}
+            Err(error) => {
+                diagnostics.push(format!(
+                    "could not inspect phantom worktree health: {error}"
+                ));
+            }
+        }
+    }
+    let repository = Repository::open(&repo_root)
+        .map_err(|error| StatusError::Failed(format!("could not open repository: {error}")))?;
     let native_files = read_native_files(&repository, &discovered, &repo_root, &mut diagnostics)?;
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
@@ -173,7 +200,6 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StatusError>
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(&worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
     let conflicts = project_conflicts(&native_files, &carried, &pending);
-    let initialized = meta.is_some();
     let case_collisions = case_collisions(&files);
     let default_opened = if initialized {
         files
