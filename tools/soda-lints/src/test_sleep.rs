@@ -370,6 +370,7 @@ impl SleepVisitor<'_> {
                 "tests::timeout_kills_hook_descendants",
             ),
             ("windows-ui/tests", "native_row_layout.rs", "until"),
+            ("windows-ui/tests", "native_row_layout.rs", "launch_capture"),
             ("windows-ui/tests", "native_usability_shell.rs", "wait_for"),
             (
                 "windows-ui/tests",
@@ -1168,6 +1169,12 @@ fn run() {
                 fn bad() {
                     receiver.recv_timeout(budget);
                     std::thread::sleep(1);
+                }
+                fn launch_capture() {
+                    loop {
+                        if Instant::now() >= deadline { break; }
+                        std::thread::sleep(1);
+                    }
                 }
             "#;
         assert_eq!(

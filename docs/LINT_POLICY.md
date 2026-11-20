@@ -129,7 +129,7 @@ does not prove the helper's runtime behavior.
 | Source | Reviewed symbol | Reason |
 | --- | --- | --- |
 | `src\hook_protocol.rs` | `tests::timeout_kills_hook_descendants` | Observe whether a killed descendant writes during the existing observation window. |
-| `windows-ui\tests\native_row_layout.rs` | `until` | Bounded native-layout condition probes. |
+| `windows-ui\tests\native_row_layout.rs` | `until`, `launch_capture` | Bounded native-layout condition and launcher process probes. |
 | `windows-ui\tests\native_usability_shell.rs` | `wait_for` | Bounded native-control state probes. |
 | `windows-ui\tests\native_diff_renderer.rs` | `capture_renderer_matrix_from_receipt_owned_executable` | Bounded native-window, control, and scroll-state probes. |
 | `windows-ui\tests\native_visual_shell.rs` | `native_shell_command_dispatch_obeys_loading_and_restores_source_actions` | Bounded native-source and command-state probes. |
