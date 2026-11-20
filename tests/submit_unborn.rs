@@ -16,8 +16,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> TestResult<Self> {
-        let directory =
-            std::env::temp_dir().join(format!("soda-submit-unborn-{}", Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("soda-submit-unborn-{}", Uuid::new_v4()));
         let root = directory.join("repo");
         let home = directory.join("home");
         fs::create_dir_all(&root)?;
@@ -109,7 +108,11 @@ fn submit_creates_root_commit_and_allows_sidequest_start() -> TestResult {
 
     let repository = Repository::open(&fixture.root)?;
     let head = repository.head()?.peel_to_commit()?;
-    assert_eq!(head.parent_count(), 0, "submit must create a parentless root commit");
+    assert_eq!(
+        head.parent_count(),
+        0,
+        "submit must create a parentless root commit"
+    );
 
     let mut revwalk = repository.revwalk()?;
     revwalk.push(head.id())?;
