@@ -37,6 +37,18 @@ pub struct ReconcileReport {
     pub stale_checkout_refreshed: bool,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PhantomRepairReport {
+    pub healed: Vec<String>,
+    pub unresolved: Vec<PhantomRepairFailure>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PhantomRepairFailure {
+    pub path: String,
+    pub error: String,
+}
+
 #[derive(Debug)]
 pub enum ReconcileError {
     Git(GitRepositoryError),
@@ -93,7 +105,6 @@ pub fn reconcile(
     let stale_checkout_refreshed = refresh_stale_checkout(repository, state)?;
     let (drift, before, after, message) = reconcile_head(repository, state, timestamp)?;
     let observation = observe_worktree(repository, false)?;
-    let phantom_healed = heal_phantom_dirty_paths(repository, after.as_deref())?;
     let (missing_workspace_opened, _) =
         workspace_repair::reconcile_state(pending, repository, timestamp)?;
     let consumed_opened = retire_consumed_opened(pending, repository, after.as_deref(), timestamp)?;
@@ -105,7 +116,7 @@ pub fn reconcile(
         message,
         staged_paths: observation.staged_paths,
         worktree_paths: observation.worktree_paths,
-        phantom_healed,
+        phantom_healed: Vec::new(),
         missing_workspace_opened,
         consumed_opened,
         stale_checkout_refreshed,
@@ -329,10 +340,49 @@ fn observe_worktree(
 }
 
 fn heal_phantom_dirty_paths(
-    _repository: &GitRepository,
-    _head: Option<&str>,
-) -> Result<Vec<String>, ReconcileError> {
-    Ok(Vec::new())
+    repository: &GitRepository,
+    head: Option<&str>,
+) -> Result<PhantomRepairReport, ReconcileError> {
+    let paths = phantom_dirty_paths(repository)?;
+    Ok(heal_phantom_dirty_path_candidates(repository, head, &paths))
+}
+
+pub(crate) fn repair_phantom_dirty_paths(
+    repository: &GitRepository,
+) -> Result<PhantomRepairReport, ReconcileError> {
+    heal_phantom_dirty_paths(repository, repository.info().head.as_deref())
+}
+
+fn heal_phantom_dirty_path_candidates(
+    repository: &GitRepository,
+    head: Option<&str>,
+    paths: &[String],
+) -> PhantomRepairReport {
+    if paths.is_empty() {
+        return PhantomRepairReport::default();
+    }
+    let target = match head {
+        Some(head) => Oid::from_str(head).ok(),
+        None => None,
+    };
+    let mut report = PhantomRepairReport::default();
+    for path in paths {
+        let Some(target) = target else {
+            report.unresolved.push(PhantomRepairFailure {
+                path: path.clone(),
+                error: "repository HEAD is not a valid commit id".to_owned(),
+            });
+            continue;
+        };
+        match repository.refresh_phantom_path(target, Path::new(path)) {
+            Ok(()) => report.healed.push(path.clone()),
+            Err(error) => report.unresolved.push(PhantomRepairFailure {
+                path: path.clone(),
+                error: error.to_string(),
+            }),
+        }
+    }
+    report
 }
 
 fn refresh_stale_checkout(
@@ -624,6 +674,7 @@ mod tests {
         index
             .add_path(Path::new(path))
             .required("stage reconcile fixture file");
+        index.write().required("persist reconcile fixture index");
         let tree_id = index.write_tree().required("write reconcile fixture tree");
         let tree = repository
             .find_tree(tree_id)
@@ -673,6 +724,85 @@ mod tests {
             b"head\n"
         );
         fs::remove_dir_all(root).required("remove no phantom checkout fixture");
+    }
+
+    #[test]
+    fn reconcile_heals_selected_phantom_path() {
+        let (root, head, repository) = fixture("heal-phantom-index-stat");
+        let raw_repository = Repository::open(&root).required("open phantom fixture repository");
+        let path = Path::new("tracked.txt");
+        let before = fs::read(root.join(path)).required("read fixture bytes before reconcile");
+        let selected = vec!["tracked.txt".to_owned()];
+
+        let report =
+            heal_phantom_dirty_path_candidates(&repository, Some(&head.to_string()), &selected);
+
+        assert_eq!(report.healed, selected);
+        assert!(report.unresolved.is_empty());
+        assert_eq!(
+            fs::read(root.join(path)).required("read fixture bytes after repair"),
+            before,
+            "metadata repair must not change worktree bytes"
+        );
+        let refreshed_index = raw_repository
+            .index()
+            .required("read refreshed fixture index");
+        assert_eq!(
+            refreshed_index
+                .get_path(path, 0)
+                .required("read refreshed fixture entry")
+                .id,
+            head_blob_id(&repository, head, path)
+        );
+        assert!(
+            phantom_dirty_paths(&repository)
+                .required("recheck repaired fixture")
+                .is_empty(),
+            "reconcile must leave the exact Git path operationally clean"
+        );
+        let second = heal_phantom_dirty_paths(&repository, Some(&head.to_string()))
+            .required("reconcile repaired fixture again");
+        assert!(
+            second.healed.is_empty(),
+            "a repaired phantom must not be reported twice"
+        );
+        fs::remove_dir_all(root).required("remove phantom reconcile fixture");
+    }
+
+    #[test]
+    fn reconcile_reports_unresolved_phantom_repair() {
+        let (root, head, repository) = fixture("blocked-phantom-index-stat");
+        let index_path = root.join(".git").join("index");
+        let before_index = fs::read(&index_path).required("read blocked fixture index");
+        let lock_path = root.join(".git").join("index.lock");
+        fs::write(&lock_path, b"test owns this lock").required("lock phantom fixture index");
+
+        let report = heal_phantom_dirty_path_candidates(
+            &repository,
+            Some(&head.to_string()),
+            &["tracked.txt".to_owned()],
+        );
+
+        assert!(report.healed.is_empty());
+        assert_eq!(report.unresolved.len(), 1);
+        assert_eq!(report.unresolved[0].path, "tracked.txt");
+        assert!(
+            report.unresolved[0].error.contains("Locked"),
+            "unexpected repair failure: {}",
+            report.unresolved[0].error
+        );
+        assert_eq!(
+            fs::read(&index_path).required("read blocked fixture index after repair"),
+            before_index
+        );
+        fs::remove_dir_all(root).required("remove blocked phantom fixture");
+    }
+
+    fn head_blob_id(repository: &GitRepository, head: Oid, path: &Path) -> Oid {
+        repository
+            .lookup_blob_at(head, path)
+            .required("read fixture HEAD blob")
+            .required("fixture HEAD blob must exist")
     }
 
     fn pending_edit(have_rev: &str) -> PendingState {

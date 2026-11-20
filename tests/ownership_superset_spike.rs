@@ -215,6 +215,17 @@ fn live_typescript_cli_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+fn live_typescript_checkpoint_module() -> Option<PathBuf> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("Rust repository parent")
+        .join("soda")
+        .join("dist")
+        .join("chunks")
+        .join("checkpoint.js");
+    path.is_file().then_some(path)
+}
+
 fn run_current_typescript(fixture: &DisposableFixture, args: &[&str]) -> Output {
     let mut command = Command::new("node");
     command
@@ -380,12 +391,46 @@ fn typed_checkpoints_and_transition_round_trip_with_typescript() {
         .expect("ownership")
         .insert("//depot/conflicted.bin".to_owned(), unresolved);
     pending.transition = Some(transition());
+    let expected = serde_json::to_value(&pending).expect("encode typed pending");
     let pending_path = fixture.cwd.join("pending.json");
     write_pending(&pending_path, &pending).expect("write valid typed pending");
     let (decoded, existed) =
         read_pending(&pending_path, pending.clone()).expect("read typed pending");
     assert!(existed);
     assert_eq!(decoded, pending);
+    let script = r#"
+        const { pathToFileURL } = require("node:url");
+        (async () => {
+            const { parseOwnershipCheckpoint, parseOwnershipTransition } =
+                await import(pathToFileURL(process.argv[1]));
+            const pending = JSON.parse(process.argv[2]);
+            for (const [path, checkpoint] of Object.entries(pending.ownership)) {
+                pending.ownership[path] = parseOwnershipCheckpoint(checkpoint);
+            }
+            pending.transition = parseOwnershipTransition(pending.transition);
+            process.stdout.write(JSON.stringify(pending));
+        })().catch((error) => { console.error(error); process.exitCode = 1; });
+    "#;
+    if let Some(checkpoint_module) = live_typescript_checkpoint_module() {
+        let output = Command::new("node")
+            .arg("-e")
+            .arg(script)
+            .arg(checkpoint_module)
+            .arg(serde_json::to_string(&pending).expect("pending JSON"))
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_PATH")
+            .output()
+            .expect("run live TypeScript checkpoint parser");
+        assert!(
+            output.status.success(),
+            "TypeScript rejected typed data: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).expect("TypeScript parsed pending"),
+            expected
+        );
+    }
 }
 
 #[test]
