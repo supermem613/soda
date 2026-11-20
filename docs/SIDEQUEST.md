@@ -358,6 +358,9 @@ sd config set sidequest.setup off                # default off for this repo
 
 ## Lifecycle walkthrough ✅
 
+For an unborn repository, land one baseline changelist with `sd submit` first.
+This creates the repository root commit; `sd sidequest start` then works normally.
+
 ```bash
 # On main (the default stream). Fork a sidequest at the current HEAD.
 sd sidequest start feature-x -o worker-a
