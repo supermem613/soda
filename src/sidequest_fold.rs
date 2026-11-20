@@ -1536,7 +1536,9 @@ mod tests {
             assert!(!fixture.sidequest.exists());
             let after = crate::interlock::inspect_git_interlock(&fixture.repo)?;
             assert!(
-                after.healthy && after.is_managed && after.configured_hooks_path == Some(after.hooks_dir.clone()),
+                after.healthy
+                    && after.is_managed
+                    && after.configured_hooks_path == Some(after.hooks_dir.clone()),
                 "origin hooks must be restored after finish: {after:?}"
             );
             let meta = crate::workspace_init::read_repo_meta(&fixture.repo)?
