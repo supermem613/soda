@@ -649,6 +649,32 @@ impl WorkspaceStore {
             || {
                 let (mut state, _) = sidecar::read_pending(&pending_path, fallback)
                     .map_err(MutationError::Sidecar)?;
+                if state.transition.is_some() {
+                    return Err(MutationError::Reconcile(
+                        "unsupported pending ownership transition for native revert".to_owned(),
+                    ));
+                }
+                if let Some(ownership) = &state.ownership {
+                    for (path, checkpoint) in ownership {
+                        match checkpoint {
+                            sidecar::OwnershipCheckpoint::UnresolvedFile(_) => {
+                                return Err(MutationError::Reconcile(format!(
+                                    "unsupported unresolved-file checkpoint for {path}"
+                                )));
+                            }
+                            sidecar::OwnershipCheckpoint::Text(text)
+                                if text.regions.iter().any(|region| {
+                                    matches!(region, sidecar::OwnershipRegion::Unresolved { .. })
+                                }) =>
+                            {
+                                return Err(MutationError::Reconcile(format!(
+                                    "unsupported unresolved text region for {path}"
+                                )));
+                            }
+                            sidecar::OwnershipCheckpoint::Text(_) => {}
+                        }
+                    }
+                }
                 let targets =
                     workspace_ops::select_revert_targets(&state, paths, changelist, options.all)
                         .map_err(MutationError::Workspace)?;
@@ -858,7 +884,86 @@ impl WorkspaceStore {
                         .get(&path)
                         .or_else(|| original_files.get(&path))
                         .and_then(Option::as_deref);
-                    let replacement = if target.file.action == "add" {
+                    let typed_checkpoint = planned_state
+                        .ownership
+                        .as_ref()
+                        .and_then(|ownership| ownership.get(&target.file.depot_path));
+                    let replacement = if let Some(checkpoint) = typed_checkpoint {
+                        if target.file.action != "edit" || target.file.file_type != "text" {
+                            return Err(MutationError::Reconcile(format!(
+                                "unsupported typed ownership regions for {}: native revert requires a text edit",
+                                target.file.depot_path
+                            )));
+                        }
+                        if options.shelved_archive.is_some() {
+                            return Err(MutationError::Reconcile(format!(
+                                "unsupported typed text regions for {}: shelf cleanup cannot preserve ownership checkpoints",
+                                target.file.depot_path
+                            )));
+                        }
+                        let repository = repository.as_ref().ok_or_else(|| {
+                            MutationError::Git(
+                                "could not restore typed text regions without a repository."
+                                    .to_owned(),
+                            )
+                        })?;
+                        let head = repository
+                            .read_head_worktree_form(&repository_path)
+                            .map_err(|error| MutationError::Git(error.to_string()))?
+                            .ok_or_else(|| {
+                                MutationError::Reconcile(format!(
+                                    "unsupported typed text regions for {}: HEAD has no file content",
+                                    target.file.depot_path
+                                ))
+                            })?;
+                        let current = current.ok_or_else(|| MutationError::Filesystem {
+                            path: path.clone(),
+                            source: io::Error::new(
+                                io::ErrorKind::NotFound,
+                                "workspace file does not exist",
+                            ),
+                        })?;
+                        let regions = crate::chunks::resolve_typed_ownership_regions(
+                            checkpoint, &head, current,
+                        )
+                        .map_err(|error| {
+                            MutationError::Reconcile(format!(
+                                "unsupported typed text regions for {}: {error}",
+                                target.file.depot_path
+                            ))
+                        })?;
+                        if regions.iter().any(|region| {
+                            matches!(region, crate::chunks::Region::Edit { cl, .. } if cl != &target.changelist)
+                        }) {
+                            return Err(MutationError::Reconcile(format!(
+                                "unsupported typed text regions for {}: native revert cannot yet rewrite a checkpoint with edits owned by another changelist",
+                                target.file.depot_path
+                            )));
+                        }
+                        if planned_state.changelists.iter().any(|(name, changelist)| {
+                            name != &target.changelist
+                                && changelist.files.iter().any(|file| {
+                                    normalize_workspace_path(&file.depot_path)
+                                        == normalize_workspace_path(&target.file.depot_path)
+                                })
+                        }) {
+                            return Err(MutationError::Reconcile(format!(
+                                "unsupported typed text regions for {}: native revert cannot yet consume a checkpoint opened by another changelist",
+                                target.file.depot_path
+                            )));
+                        }
+                        let replacement = crate::chunks::materialize_excluding_cl_blob(
+                            &regions,
+                            &target.changelist,
+                        );
+                        if let Some(ownership) = planned_state.ownership.as_mut() {
+                            ownership.remove(&target.file.depot_path);
+                            if ownership.is_empty() {
+                                planned_state.ownership = None;
+                            }
+                        }
+                        Some(replacement)
+                    } else if target.file.action == "add" {
                         if options.shelved_archive.is_some() {
                             None
                         } else {
@@ -1041,6 +1146,7 @@ impl WorkspaceStore {
                         });
                     }
                 }
+                state.ownership = planned_state.ownership;
                 if let Err(error) =
                     workspace_ops::remove_reverted_files(&mut state, &targets, timestamp)
                 {
@@ -1598,6 +1704,9 @@ impl WorkspaceStore {
 
         self.validate_assign_git_paths(workspace_paths)?;
         self.mutate(timestamp, |state| {
+            if state.ownership.is_some() || state.transition.is_some() {
+                return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
+            }
             if let Some(source) = source {
                 let selected = state
                     .changelists
@@ -1697,6 +1806,9 @@ impl WorkspaceStore {
         source: Option<&str>,
     ) -> Result<ChunkView, WorkspaceStoreError> {
         self.mutate(request.timestamp, |state| {
+            if state.ownership.is_some() || state.transition.is_some() {
+                return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
+            }
             if let Some(source) = source {
                 Self::check_chunk_source(state, &request, source)?;
             }
@@ -1753,6 +1865,9 @@ impl WorkspaceStore {
         timestamp: &str,
     ) -> Result<usize, WorkspaceStoreError> {
         self.mutate(timestamp, |state| {
+            if state.ownership.is_some() || state.transition.is_some() {
+                return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
+            }
             workspace_ops::assign_chunks(
                 state,
                 depot_path,
@@ -1786,6 +1901,9 @@ impl WorkspaceStore {
         timestamp: &str,
     ) -> Result<(), WorkspaceStoreError> {
         self.mutate(timestamp, |state| {
+            if state.ownership.is_some() || state.transition.is_some() {
+                return Err(WorkspaceOpError::TypeScriptOwnershipUnsupported);
+            }
             if let Some(source) = source {
                 Self::check_chunk_source(
                     state,
@@ -1821,9 +1939,10 @@ mod tests {
     use super::*;
     use crate::shelf::{ShelfAction, ShelfFileType, ShelfMetadata};
     use crate::sidecar::{self, ChunkAssignment, PENDING_VERSION};
-    use crate::test_support::Required;
+    use crate::test_support::{Required, RequiredErr};
     use crate::workspace::DEFAULT_CHANGELIST;
     use git2::{Repository, Signature};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2019,6 +2138,117 @@ mod tests {
                 .required("create initial test commit"),
         };
         commit
+    }
+
+    #[test]
+    fn typescript_ownership_state_blocks_native_chunk_mutation() {
+        let (store, root) = test_store("typescript-ownership-guard");
+        let mut state = store
+            .read("2026-11-15T20:42:00.000Z")
+            .required("read defaults");
+        let mut ownership = BTreeMap::new();
+        let unresolved = crate::sidecar::UnresolvedFileCheckpoint {
+            base_identity: None,
+            base: None,
+            work: None,
+            claims: vec![crate::sidecar::OwnershipClaim {
+                id: "claim-1".to_owned(),
+                cl: "feature".to_owned(),
+            }],
+            archive: None,
+            revision: String::new(),
+        };
+        let unresolved = crate::sidecar::OwnershipCheckpoint::UnresolvedFile(unresolved);
+        let revision = unresolved
+            .digest()
+            .expect("compute unresolved checkpoint revision");
+        let unresolved = match unresolved {
+            crate::sidecar::OwnershipCheckpoint::UnresolvedFile(mut unresolved) => {
+                unresolved.revision = revision;
+                crate::sidecar::OwnershipCheckpoint::UnresolvedFile(unresolved)
+            }
+            crate::sidecar::OwnershipCheckpoint::Text(_) => unreachable!(),
+        };
+        ownership.insert("//depot/src/main.rs".to_owned(), unresolved);
+        state.ownership = Some(ownership);
+        sidecar::write_pending(&store.pending_path(), &state)
+            .required("write TypeScript ownership state");
+
+        let error = store
+            .assign_chunk(ChunkAssignmentRequest {
+                depot_path: "//depot/src/main.rs",
+                head: b"a\n",
+                work: b"A\n",
+                index: 0,
+                changelist: "feature",
+                fallback_cl: DEFAULT_CHANGELIST,
+                timestamp: "guarded",
+            })
+            .required_err("native chunk mutation must fail for TypeScript ownership");
+
+        assert!(
+            error
+                .to_string()
+                .contains("TypeScript ownership state requires the native ownership semantic port"),
+            "unexpected guard error: {error}"
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn typescript_ownership_state_blocks_native_file_assignment() {
+        let (store, root) = test_store("typescript-file-assign-guard");
+        store
+            .open_file(DEFAULT_CHANGELIST, opened_file(), "opened")
+            .required("open file");
+        let mut state = store
+            .read("2026-11-15T20:42:00.000Z")
+            .required("read defaults");
+        let unresolved = crate::sidecar::OwnershipCheckpoint::UnresolvedFile(
+            crate::sidecar::UnresolvedFileCheckpoint {
+                base_identity: None,
+                base: None,
+                work: None,
+                claims: vec![crate::sidecar::OwnershipClaim {
+                    id: "claim-1".to_owned(),
+                    cl: "feature".to_owned(),
+                }],
+                archive: None,
+                revision: String::new(),
+            },
+        );
+        let revision = unresolved
+            .digest()
+            .expect("compute unresolved checkpoint revision");
+        let unresolved = match unresolved {
+            crate::sidecar::OwnershipCheckpoint::UnresolvedFile(mut unresolved) => {
+                unresolved.revision = revision;
+                crate::sidecar::OwnershipCheckpoint::UnresolvedFile(unresolved)
+            }
+            crate::sidecar::OwnershipCheckpoint::Text(_) => unreachable!(),
+        };
+        state.ownership = Some(BTreeMap::from([(
+            "//depot/src/main.rs".to_owned(),
+            unresolved,
+        )]));
+        sidecar::write_pending(&store.pending_path(), &state)
+            .required("write TypeScript ownership state");
+        let before = fs::read(store.pending_path()).required("read pending after guard setup");
+
+        let error = store
+            .assign_file("src/main.rs", "feature", "guarded")
+            .required_err("native file assignment must fail for TypeScript ownership");
+        assert!(
+            error
+                .to_string()
+                .contains("TypeScript ownership state requires the native ownership semantic port"),
+            "unexpected guard error: {error}"
+        );
+        assert_eq!(
+            fs::read(store.pending_path()).required("read pending after rejection"),
+            before
+        );
+        remove_test_workspace(root);
     }
 
     #[test]

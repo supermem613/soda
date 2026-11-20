@@ -48,6 +48,10 @@ pub enum ShelfManifestError {
         path: PathBuf,
         source: serde_json::Error,
     },
+    InvalidOwnership {
+        path: PathBuf,
+        detail: String,
+    },
     MissingFormatVersion {
         path: PathBuf,
     },
@@ -80,6 +84,13 @@ impl fmt::Display for ShelfManifestError {
                 write!(
                     formatter,
                     "could not parse shelf manifest {}: {source}",
+                    path.display()
+                )
+            }
+            Self::InvalidOwnership { path, detail } => {
+                write!(
+                    formatter,
+                    "invalid ownership state at {}: {detail}",
                     path.display()
                 )
             }
@@ -123,6 +134,7 @@ impl std::error::Error for ShelfManifestError {
         match self {
             Self::Read { source, .. } => Some(source),
             Self::Parse { source, .. } => Some(source),
+            Self::InvalidOwnership { .. } => None,
             Self::Write { source, .. } => Some(source.as_ref()),
             Self::Rename { source, .. } => Some(source),
             Self::MissingFormatVersion { .. } | Self::UnsupportedFormatVersion { .. } => None,
@@ -219,6 +231,9 @@ fn map_write_error(error: SidecarError) -> ShelfManifestError {
         },
         SidecarError::Read { path, source } => ShelfManifestError::Read { path, source },
         SidecarError::Parse { path, source } => ShelfManifestError::Parse { path, source },
+        SidecarError::InvalidOwnership { path, detail } => {
+            ShelfManifestError::InvalidOwnership { path, detail }
+        }
         SidecarError::UnsupportedVersion {
             path,
             expected: _,

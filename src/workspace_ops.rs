@@ -17,6 +17,7 @@ use crate::workspace::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkspaceOpError {
     Changelist(ChangelistError),
+    TypeScriptOwnershipUnsupported,
     MissingChangelist(String),
     AlreadyOpened(String),
     FileNotOpened(String),
@@ -44,6 +45,9 @@ impl fmt::Display for WorkspaceOpError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Changelist(error) => error.fmt(formatter),
+            Self::TypeScriptOwnershipUnsupported => formatter.write_str(
+                "TypeScript ownership state requires the native ownership semantic port; chunk mutation is not yet supported",
+            ),
             Self::MissingChangelist(name) => {
                 write!(formatter, "changelist '{name}' does not exist")
             }
@@ -396,8 +400,16 @@ pub fn remove_submitted_files_with_consumed_siblings(
     }
     value.updated_at = timestamp.to_owned();
     if let Some(ownership) = state.chunk_ownership.as_mut() {
-        for depot_path in removed_depot_paths {
+        for depot_path in &removed_depot_paths {
             drop_assignments(ownership, &depot_path, changelist);
+        }
+    }
+    if let Some(ownership) = state.ownership.as_mut() {
+        for depot_path in &removed_depot_paths {
+            ownership.remove(depot_path);
+        }
+        if ownership.is_empty() {
+            state.ownership = None;
         }
     }
     if !normalized_consumed_sibling_paths.is_empty() {
