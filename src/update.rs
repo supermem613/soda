@@ -315,18 +315,36 @@ mod tests {
     }
 
     #[test]
-    fn resolves_the_soda_checkout_outside_the_launch_directory() {
+    fn resolves_the_main_soda_checkout_from_a_linked_worktree_executable() {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let outside =
             std::env::temp_dir().join(format!("soda-update-outside-{}-{id}", std::process::id()));
         fs::create_dir_all(&outside).required("create launch directory outside checkout");
-        let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let source = TestSodaRepository::new();
+        let repository = git2::Repository::open(&source.root).required("open source repository");
+        let mut index = repository.index().required("open source index");
+        index
+            .add_path(Path::new("Cargo.toml"))
+            .required("stage source manifest");
+        index.write().required("write source index");
+        let tree_id = index.write_tree().required("write source tree");
+        let tree = repository.find_tree(tree_id).required("read source tree");
+        let signature = git2::Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create source signature");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "source", &tree, &[])
+            .required("commit source manifest");
+        let worktree = source.root.join("worktree");
+        repository
+            .worktree("update-source", &worktree, None)
+            .required("create linked source worktree");
+        let expected = source
+            .root
             .canonicalize()
             .required("canonicalize source checkout");
 
-        let executable = std::env::current_exe().required("locate native executable");
-        let result = resolve_soda_root(&outside, &executable);
+        let result = resolve_soda_root(&outside, &worktree.join("sd.exe"));
 
         fs::remove_dir_all(&outside).required("remove launch directory outside checkout");
         assert_eq!(result, Ok(expected));

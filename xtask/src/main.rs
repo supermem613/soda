@@ -121,6 +121,19 @@ fn ci_commands() -> Vec<Vec<String>> {
             "check",
             "windows-ui/src",
         ],
+        vec![
+            "run",
+            "--quiet",
+            "--package",
+            "soda-lints",
+            "--",
+            "check-tests",
+            "src",
+            "tests",
+            "windows-ui",
+            "ui-contract",
+            "xtask",
+        ],
     ]
     .into_iter()
     .map(|args| args.into_iter().map(str::to_owned).collect())
@@ -274,6 +287,31 @@ mod tests {
                 "check",
                 "windows-ui/src",
             ]
+        );
+    }
+
+    #[test]
+    fn ci_runs_the_test_sleep_source_lint() {
+        let commands = super::ci_commands();
+        let expected = [
+            "run",
+            "--quiet",
+            "--package",
+            "soda-lints",
+            "--",
+            "check-tests",
+            "src",
+            "tests",
+            "windows-ui",
+            "ui-contract",
+            "xtask",
+        ];
+        let actual = commands
+            .iter()
+            .find(|command| command.iter().any(|arg| arg == "check-tests"));
+        assert_eq!(
+            actual.map(|command| command.iter().map(String::as_str).collect::<Vec<_>>()),
+            Some(expected.to_vec())
         );
     }
 }

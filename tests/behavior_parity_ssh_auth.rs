@@ -135,7 +135,10 @@ impl Server {
         .expect("owned isolated SSH client configuration");
         let node = success(
             Command::new("node")
-                .args(["-p", "process.execPath"])
+                .args([
+                    "-p",
+                    "require('node:fs').realpathSync.native(process.execPath)",
+                ])
                 .output()
                 .expect("resolve Node executable"),
             "resolve Node",
