@@ -3597,11 +3597,18 @@ fn run_submit(
     let merge_paths = WorkspacePaths::new(context.store.workspace_root());
     let unsubmit_path = context.store.unsubmit_transaction_path();
     if unsubmit_path.exists() {
-        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
-            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-        return Err(CliCommandError::Failed(
-            "an unsubmit transaction is in progress; resume it with 'sd unsubmit'".to_owned(),
-        ));
+        match crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        {
+            crate::unsubmit::UnsubmitTransactionState::Active => {
+                return Err(CliCommandError::Failed(
+                    "an unsubmit transaction is in progress; resume it with 'sd unsubmit'"
+                        .to_owned(),
+                ));
+            }
+            crate::unsubmit::UnsubmitTransactionState::Complete
+            | crate::unsubmit::UnsubmitTransactionState::Missing => {}
+        }
     }
     if merge_paths
         .merge_transaction_path(&context.worktree)
@@ -6662,6 +6669,81 @@ mod tests {
         )
         .required("write seeded recovery transaction");
         (parent, old_tip, transaction_path)
+    }
+
+    #[test]
+    fn complete_unsubmit_receipt_allows_normal_command_routes() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        seed_changed_unsubmit_transaction(&repository, "complete");
+
+        crate::workspace_init::cli_workspace(root, "verify")
+            .required("complete receipt must allow workspace startup");
+
+        let submit = render_at(root, ["submit", "-d", "Complete receipt submit"]);
+        let submit_text = format!("{}{}", submit.stdout, submit.stderr);
+        assert!(
+            !submit_text.contains("unsubmit transaction"),
+            "completed receipt blocked submit: {submit_text}"
+        );
+
+        let ancestry = render_at(root, ["merge", "ancestry", "origin/main", "-n"]);
+        let ancestry_text = format!("{}{}", ancestry.stdout, ancestry.stderr);
+        assert!(
+            !ancestry_text.contains("unsubmit transaction"),
+            "completed receipt blocked ancestry merge: {ancestry_text}"
+        );
+
+        let merge = render_at(root, ["merge", "missing-source"]);
+        let merge_text = format!("{}{}", merge.stdout, merge.stderr);
+        assert!(
+            !merge_text.contains("unsubmit transaction"),
+            "completed receipt blocked merge start: {merge_text}"
+        );
+
+        let unsubmit = render_at(root, ["unsubmit", "-a", "-n"]);
+        let unsubmit_text = format!("{}{}", unsubmit.stdout, unsubmit.stderr);
+        assert!(
+            !unsubmit_text.contains("cannot preview while an unsubmit transaction exists"),
+            "completed receipt resumed as an active unsubmit: {unsubmit_text}"
+        );
+    }
+
+    #[test]
+    fn active_unsubmit_receipt_keeps_command_barriers() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        seed_changed_unsubmit_transaction(&repository, "prepared");
+
+        let submit = assert_failed(
+            &render_at(root, ["submit", "-d", "Active receipt submit"]),
+            "submit",
+        );
+        assert!(submit["error"]
+            .as_str()
+            .required("active receipt submit error")
+            .contains("unsubmit transaction"));
+
+        let ancestry = assert_failed(
+            &render_at(root, ["merge", "ancestry", "origin/main", "-n"]),
+            "merge",
+        );
+        assert!(ancestry["error"]
+            .as_str()
+            .required("active receipt ancestry error")
+            .contains("unsubmit transaction"));
+
+        let merge = assert_failed(&render_at(root, ["merge", "missing-source"]), "merge");
+        assert!(merge["error"]
+            .as_str()
+            .required("active receipt merge error")
+            .contains("unsubmit transaction"));
+
+        let unsubmit = assert_failed(&render_at(root, ["unsubmit", "-a", "-n"]), "unsubmit");
+        assert!(unsubmit["error"]
+            .as_str()
+            .required("active receipt unsubmit error")
+            .contains("unsubmit"));
     }
 
     #[test]

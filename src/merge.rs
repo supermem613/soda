@@ -127,12 +127,18 @@ fn ancestry_locked(
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let unsubmit_path = paths.unsubmit_transaction_path(&context.worktree);
     if unsubmit_path.exists() {
-        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
-            .map_err(|error| MergeError::Failed(error.to_string()))?;
-        return Err(MergeError::Failed(
-            "an unsubmit transaction is in progress; resume it before recording ancestry"
-                .to_owned(),
-        ));
+        match crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| MergeError::Failed(error.to_string()))?
+        {
+            crate::unsubmit::UnsubmitTransactionState::Active => {
+                return Err(MergeError::Failed(
+                    "an unsubmit transaction is in progress; resume it before recording ancestry"
+                        .to_owned(),
+                ));
+            }
+            crate::unsubmit::UnsubmitTransactionState::Complete
+            | crate::unsubmit::UnsubmitTransactionState::Missing => {}
+        }
     }
     assert_no_active_merge(context)?;
     let pending = context
@@ -500,11 +506,18 @@ fn start_locked(
     }
     let unsubmit_path = paths.unsubmit_transaction_path(&context.worktree);
     if unsubmit_path.exists() {
-        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
-            .map_err(|error| MergeError::Failed(error.to_string()))?;
-        return Err(MergeError::Failed(
-            "an unsubmit transaction is in progress; resume it before starting a merge".to_owned(),
-        ));
+        match crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+            .map_err(|error| MergeError::Failed(error.to_string()))?
+        {
+            crate::unsubmit::UnsubmitTransactionState::Active => {
+                return Err(MergeError::Failed(
+                    "an unsubmit transaction is in progress; resume it before starting a merge"
+                        .to_owned(),
+                ));
+            }
+            crate::unsubmit::UnsubmitTransactionState::Complete
+            | crate::unsubmit::UnsubmitTransactionState::Missing => {}
+        }
     }
     assert_no_active_merge(context)?;
     if !force {
