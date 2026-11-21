@@ -445,3 +445,104 @@ fn unsubmit_minus_text_new_file() {
         "unsubmit -text no longer matches old tip"
     );
 }
+
+#[test]
+fn completed_range_unsubmit_receipt_allows_pull_after_head_advances() {
+    let repository = DisposableRepository::with_initial_files(&[
+        (".gitattributes", b"tracked.txt -text\n"),
+        ("tracked.txt", b"base\n"),
+    ]);
+    let base = repository.head();
+    repository.advance_head_for_path("tracked.txt", b"first unpublished change\n");
+    repository.advance_head_for_path("tracked.txt", b"second unpublished change\n");
+    let old_tip = repository.head();
+    let git = Repository::open(&repository.root).expect("open receipt fixture");
+    git.find_reference("refs/heads/main")
+        .expect("find branch before completed unsubmit")
+        .set_target(base, "completed unsubmit fixture")
+        .expect("restore unsubmit base");
+    repository.advance_head_for_path("tracked.txt", b"later local commit\n");
+    git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("check out later local commit");
+
+    let upstream = DisposableRepository {
+        root: std::env::temp_dir().join(format!("soda-recovery-upstream-{}", Uuid::new_v4())),
+    };
+    Repository::clone(
+        repository.root.to_str().expect("fixture clone source"),
+        &upstream.root,
+    )
+    .expect("clone local upstream");
+    upstream.advance_head_for_path("tracked.txt", b"incoming remote change\n");
+    let incoming = upstream.head();
+    git.remote(
+        "origin",
+        upstream.root.to_str().expect("local upstream path"),
+    )
+    .expect("configure local upstream")
+    .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+    .expect("fetch local upstream");
+    git.find_branch("main", git2::BranchType::Local)
+        .expect("find local branch")
+        .set_upstream(Some("origin/main"))
+        .expect("bind local upstream");
+    repository.initialize_soda();
+
+    let operation_id = "e715b81c-4bb7-4706-ad90-39f46f7c8d59";
+    let recovery_ref = format!("refs/sd/recovery/unsubmit/{operation_id}");
+    git.reference(
+        &recovery_ref,
+        old_tip,
+        false,
+        "retain completed unsubmit tip",
+    )
+    .expect("create recovery ref");
+    let blob_at = |commit| {
+        git.find_commit(commit)
+            .expect("find receipt commit")
+            .tree()
+            .expect("read receipt commit tree")
+            .get_path(Path::new("tracked.txt"))
+            .expect("find receipt path")
+            .id()
+            .to_string()
+    };
+    let receipt = serde_json::json!({
+        "version": 2,
+        "operationId": operation_id,
+        "mode": "range",
+        "base": base.to_string(),
+        "removedCommits": 2,
+        "expected": [{
+            "path": "tracked.txt",
+            "action": "edit",
+            "oldBlob": blob_at(old_tip),
+            "parentBlob": blob_at(base),
+            "type": "text"
+        }],
+        "changelist": "a4e6.1",
+        "recoveryRef": recovery_ref,
+        "targetRef": "refs/heads/main",
+        "stream": null,
+        "oldTip": old_tip.to_string(),
+        "phase": "complete",
+        "createdAt": "2026-10-01T23:13:53.166Z",
+        "updatedAt": "2026-10-01T23:13:55.448Z"
+    });
+    let paths = WorkspacePaths::from_repo_root(&repository.root);
+    sidecar::write_json_atomic(&paths.unsubmit_transaction_path("main"), &receipt)
+        .expect("write retained completed receipt");
+
+    let pull = repository.invoke(&["pull"]);
+    assert_eq!(
+        (
+            pull.exit_code,
+            repository.head(),
+            fs::read(repository.root.join("tracked.txt")).expect("read pulled file")
+        ),
+        (0, incoming, b"incoming remote change\n".to_vec()),
+        "a completed unsubmit receipt must allow the later pull: {}{}",
+        pull.stdout,
+        pull.stderr
+    );
+}

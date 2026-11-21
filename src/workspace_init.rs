@@ -625,10 +625,16 @@ fn cli_workspace_impl(
         repair_profile_sidequest_identities(profile_dir, &identity)?;
     }
     recover_workspace_transactions(&store)?;
-    if !store.unsubmit_transaction_path().exists()
-        && !WorkspacePaths::new(store.workspace_root())
-            .merge_transaction_path(&worktree)
-            .exists()
+    let unsubmit_state =
+        crate::unsubmit::inspect_unsubmit_transaction(&store.unsubmit_transaction_path())
+            .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
+    if matches!(
+        unsubmit_state,
+        crate::unsubmit::UnsubmitTransactionState::Missing
+            | crate::unsubmit::UnsubmitTransactionState::Complete
+    ) && !WorkspacePaths::new(store.workspace_root())
+        .merge_transaction_path(&worktree)
+        .exists()
     {
         store
             .reconcile(&repository, &timestamp)
@@ -796,15 +802,21 @@ fn reject_incomplete_transactions(context: &WorkspaceContext) -> Result<(), Work
 
     let unsubmit_path = paths.unsubmit_transaction_path(&context.worktree);
     if unsubmit_path.exists() {
-        crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
+        match crate::unsubmit::validate_restart_transaction(&context.repository, &unsubmit_path)
             .map_err(|error| {
                 WorkspaceInitError::Recovery(format!(
                     "unsubmit recovery evidence is invalid: {error}"
                 ))
-            })?;
-        return Err(WorkspaceInitError::Recovery(
-            "an unsubmit transaction is in progress; resume it with 'sd unsubmit'".to_owned(),
-        ));
+            })? {
+            crate::unsubmit::UnsubmitTransactionState::Active => {
+                return Err(WorkspaceInitError::Recovery(
+                    "an unsubmit transaction is in progress; resume it with 'sd unsubmit'"
+                        .to_owned(),
+                ));
+            }
+            crate::unsubmit::UnsubmitTransactionState::Complete
+            | crate::unsubmit::UnsubmitTransactionState::Missing => {}
+        }
     }
     Ok(())
 }

@@ -103,6 +103,13 @@ struct UnsubmitTransaction {
     updated_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum UnsubmitTransactionState {
+    Missing,
+    Active,
+    Complete,
+}
+
 #[derive(Debug)]
 struct UnsubmitContext {
     repo_root: PathBuf,
@@ -177,13 +184,22 @@ fn run_locked(
     let transaction_path = context
         .workspace
         .unsubmit_transaction_path(&context.worktree);
-    if let Some(transaction) = read_transaction(&transaction_path)? {
-        if dry_run {
-            return Err(UnsubmitError::Failed(
-                "cannot preview while an unsubmit transaction exists".to_owned(),
-            ));
+    match inspect_unsubmit_transaction(&transaction_path)? {
+        UnsubmitTransactionState::Active => {
+            let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
+                UnsubmitError::Failed(format!(
+                    "unsubmit recovery marker {} disappeared during startup",
+                    transaction_path.display()
+                ))
+            })?;
+            if dry_run {
+                return Err(UnsubmitError::Failed(
+                    "cannot preview while an unsubmit transaction exists".to_owned(),
+                ));
+            }
+            return resume_transaction(repository, context, &transaction_path, transaction);
         }
-        return resume_transaction(repository, context, &transaction_path, transaction);
+        UnsubmitTransactionState::Complete | UnsubmitTransactionState::Missing => {}
     }
 
     if repository.info().detached {
@@ -967,6 +983,10 @@ fn validate_transaction_shape(transaction: &UnsubmitTransaction) -> Result<(), U
     if transaction.operation_id.trim().is_empty()
         || transaction.target_ref.trim().is_empty()
         || !transaction.target_ref.starts_with("refs/heads/")
+        || transaction.recovery_ref.trim().is_empty()
+        || !transaction
+            .recovery_ref
+            .starts_with("refs/sd/recovery/unsubmit/")
         || transaction.created_at.trim().is_empty()
         || transaction.updated_at.trim().is_empty()
         || transaction
@@ -1000,6 +1020,21 @@ fn validate_transaction_shape(transaction: &UnsubmitTransaction) -> Result<(), U
                 ))
             })?;
         }
+    }
+    Oid::from_str(&transaction.old_tip).map_err(|error| {
+        UnsubmitError::Failed(format!(
+            "unsubmit transaction has an invalid old tip: {error}"
+        ))
+    })?;
+    for oid in [transaction.parent.as_deref(), transaction.base.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        Oid::from_str(oid).map_err(|error| {
+            UnsubmitError::Failed(format!(
+                "unsubmit transaction has an invalid base or parent: {error}"
+            ))
+        })?;
     }
     let valid = match transaction.version {
         TRANSACTION_VERSION => {
@@ -1150,10 +1185,20 @@ fn opened_file(context: &UnsubmitContext, entry: &ExpectedPath, timestamp: &str)
     }
 }
 
-pub fn validate_restart_transaction(
+pub(crate) fn validate_restart_transaction(
     repository: &GitRepository,
     path: &Path,
-) -> Result<(), UnsubmitError> {
+) -> Result<UnsubmitTransactionState, UnsubmitError> {
+    match inspect_unsubmit_transaction(path)? {
+        UnsubmitTransactionState::Missing => {
+            return Err(UnsubmitError::Failed(format!(
+                "unsubmit recovery marker {} disappeared during startup",
+                path.display()
+            )));
+        }
+        UnsubmitTransactionState::Complete => return Ok(UnsubmitTransactionState::Complete),
+        UnsubmitTransactionState::Active => {}
+    }
     let transaction = read_transaction(path)?.ok_or_else(|| {
         UnsubmitError::Failed(format!(
             "unsubmit recovery marker {} disappeared during startup",
@@ -1162,7 +1207,22 @@ pub fn validate_restart_transaction(
     })?;
     let old_tip = parse_transaction_oid(&transaction.old_tip, "old tip")?;
     let base = parse_transaction_oid(transaction_base_ref(&transaction)?, "base")?;
-    validate_transaction(repository, &transaction, old_tip, base)
+    validate_transaction(repository, &transaction, old_tip, base)?;
+    Ok(UnsubmitTransactionState::Active)
+}
+
+pub(crate) fn inspect_unsubmit_transaction(
+    path: &Path,
+) -> Result<UnsubmitTransactionState, UnsubmitError> {
+    let Some(transaction) = read_transaction(path)? else {
+        return Ok(UnsubmitTransactionState::Missing);
+    };
+    validate_transaction_shape(&transaction)?;
+    if transaction.phase == TransactionPhase::Complete {
+        Ok(UnsubmitTransactionState::Complete)
+    } else {
+        Ok(UnsubmitTransactionState::Active)
+    }
 }
 
 fn read_transaction(path: &Path) -> Result<Option<UnsubmitTransaction>, UnsubmitError> {
@@ -1350,9 +1410,9 @@ mod tests {
             operation_id: "operation".to_owned(),
             target_ref: "refs/heads/main".to_owned(),
             stream: None,
-            old_tip: "old".to_owned(),
+            old_tip: "1111111111111111111111111111111111111111".to_owned(),
             parent: None,
-            base: Some("base".to_owned()),
+            base: Some("2222222222222222222222222222222222222222".to_owned()),
             expected: Vec::new(),
             changelist: None,
             removed_commits: 2,
@@ -1371,8 +1431,8 @@ mod tests {
                 "operationId": "operation",
                 "targetRef": "refs/heads/main",
                 "stream": null,
-                "oldTip": "old",
-                "base": "base",
+                "oldTip": "1111111111111111111111111111111111111111",
+                "base": "2222222222222222222222222222222222222222",
                 "expected": [],
                 "changelist": null,
                 "removedCommits": 2,
@@ -1392,8 +1452,8 @@ mod tests {
             operation_id: "operation".to_owned(),
             target_ref: "refs/heads/main".to_owned(),
             stream: None,
-            old_tip: "old".to_owned(),
-            parent: Some("parent".to_owned()),
+            old_tip: "1111111111111111111111111111111111111111".to_owned(),
+            parent: Some("2222222222222222222222222222222222222222".to_owned()),
             base: None,
             expected: Vec::new(),
             changelist: Some("unsubmit-operation".to_owned()),
@@ -1412,8 +1472,8 @@ mod tests {
                 "operationId": "operation",
                 "targetRef": "refs/heads/main",
                 "stream": null,
-                "oldTip": "old",
-                "parent": "parent",
+                "oldTip": "1111111111111111111111111111111111111111",
+                "parent": "2222222222222222222222222222222222222222",
                 "expected": [],
                 "changelist": "unsubmit-operation",
                 "recoveryRef": "refs/sd/recovery/unsubmit/operation",
@@ -1431,8 +1491,8 @@ mod tests {
             "operationId": "single-operation",
             "targetRef": "refs/heads/main",
             "stream": null,
-            "oldTip": "old",
-            "parent": "parent",
+            "oldTip": "1111111111111111111111111111111111111111",
+            "parent": "2222222222222222222222222222222222222222",
             "expected": [],
             "changelist": "unsubmit-single-operation",
             "recoveryRef": "refs/sd/recovery/unsubmit/single-operation",
@@ -1444,14 +1504,14 @@ mod tests {
             "version": 2,
             "operationId": "range-operation",
             "mode": "range",
-            "base": "base",
+            "base": "2222222222222222222222222222222222222222",
             "removedCommits": 2,
             "expected": [],
             "changelist": null,
             "recoveryRef": "refs/sd/recovery/unsubmit/range-operation",
             "targetRef": "refs/heads/main",
             "stream": null,
-            "oldTip": "old",
+            "oldTip": "1111111111111111111111111111111111111111",
             "phase": "prepared",
             "createdAt": "created",
             "updatedAt": "updated",
@@ -1466,12 +1526,161 @@ mod tests {
         assert_eq!(transaction_mode(&v1), UnsubmitMode::Single);
         assert_eq!(
             transaction_base_ref(&v1).required("read version-1 base"),
-            "parent"
+            "2222222222222222222222222222222222222222"
         );
         assert_eq!(transaction_mode(&v2), UnsubmitMode::Range);
         assert_eq!(
             transaction_base_ref(&v2).required("read version-2 base"),
-            "base"
+            "2222222222222222222222222222222222222222"
         );
+    }
+
+    #[test]
+    fn transaction_inspector_classifies_complete_active_and_missing_receipts() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .required("system clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "soda-unsubmit-state-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).required("create lifecycle test directory");
+
+        let complete_v1 = root.join("complete-v1.json");
+        fs::write(
+            &complete_v1,
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "operationId": "complete-v1",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "1111111111111111111111111111111111111111",
+                "parent": "2222222222222222222222222222222222222222",
+                "expected": [],
+                "recoveryRef": "refs/sd/recovery/unsubmit/complete-v1",
+                "phase": "complete",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            }))
+            .required("serialize complete v1 receipt"),
+        )
+        .required("write complete v1 receipt");
+        assert_eq!(
+            inspect_unsubmit_transaction(&complete_v1).required("inspect complete v1 receipt"),
+            UnsubmitTransactionState::Complete
+        );
+
+        let complete_v2 = root.join("complete-v2.json");
+        fs::write(
+            &complete_v2,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "mode": "range",
+                "operationId": "complete-v2",
+                "base": "2222222222222222222222222222222222222222",
+                "removedCommits": 2,
+                "expected": [],
+                "recoveryRef": "refs/sd/recovery/unsubmit/complete-v2",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "1111111111111111111111111111111111111111",
+                "phase": "complete",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            }))
+            .required("serialize complete v2 receipt"),
+        )
+        .required("write complete v2 receipt");
+        assert_eq!(
+            inspect_unsubmit_transaction(&complete_v2).required("inspect complete v2 receipt"),
+            UnsubmitTransactionState::Complete
+        );
+
+        let active = root.join("active.json");
+        fs::write(
+            &active,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "mode": "range",
+                "operationId": "active",
+                "base": "2222222222222222222222222222222222222222",
+                "removedCommits": 1,
+                "expected": [],
+                "recoveryRef": "refs/sd/recovery/unsubmit/active",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "1111111111111111111111111111111111111111",
+                "phase": "prepared",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            }))
+            .required("serialize active receipt"),
+        )
+        .required("write active receipt");
+        assert_eq!(
+            inspect_unsubmit_transaction(&active).required("inspect active receipt"),
+            UnsubmitTransactionState::Active
+        );
+
+        assert_eq!(
+            inspect_unsubmit_transaction(&root.join("missing.json"))
+                .required("inspect missing receipt"),
+            UnsubmitTransactionState::Missing
+        );
+
+        let malformed = root.join("malformed.json");
+        fs::write(
+            &malformed,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "mode": "range",
+                "operationId": "",
+                "base": "2222222222222222222222222222222222222222",
+                "removedCommits": 1,
+                "expected": [],
+                "recoveryRef": "refs/sd/recovery/unsubmit/malformed",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "1111111111111111111111111111111111111111",
+                "phase": "complete",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            }))
+            .required("serialize malformed complete receipt"),
+        )
+        .required("write malformed complete receipt");
+        assert!(inspect_unsubmit_transaction(&malformed)
+            .expect_err("malformed complete receipt must remain strict")
+            .to_string()
+            .contains("invalid recovery metadata"));
+
+        let invalid_oid = root.join("invalid-oid.json");
+        fs::write(
+            &invalid_oid,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "mode": "range",
+                "operationId": "invalid-oid",
+                "base": "2222222222222222222222222222222222222222",
+                "removedCommits": 1,
+                "expected": [],
+                "recoveryRef": "refs/sd/recovery/unsubmit/invalid-oid",
+                "targetRef": "refs/heads/main",
+                "stream": null,
+                "oldTip": "not-an-oid",
+                "phase": "complete",
+                "createdAt": "created",
+                "updatedAt": "updated",
+            }))
+            .required("serialize invalid-old-tip complete receipt"),
+        )
+        .required("write invalid-old-tip complete receipt");
+        assert!(inspect_unsubmit_transaction(&invalid_oid)
+            .expect_err("invalid old tip must remain strict")
+            .to_string()
+            .contains("invalid old tip"));
+
+        fs::remove_dir_all(root).required("cleanup lifecycle test directory");
     }
 }
