@@ -1115,3 +1115,53 @@ fn doctor_fix_clears_phantom_status_and_preserves_real_edits() {
         CONTENT.len()
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn phantom_classification_reads_candidates_without_opening_clean_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = DoctorRepo::new();
+    let raw = Repository::open(&fixture.main).expect("open candidate fixture");
+    fs::write(fixture.main.join("clean.txt"), "unchanged\n").expect("write clean tracked file");
+    let mut index = raw.index().expect("read candidate fixture index");
+    index
+        .add_path(Path::new("clean.txt"))
+        .expect("stage clean file");
+    index.write().expect("persist clean file stat metadata");
+    let tree = raw
+        .find_tree(index.write_tree().expect("write candidate fixture tree"))
+        .expect("read candidate fixture tree");
+    let parent = raw
+        .head()
+        .expect("candidate fixture HEAD")
+        .peel_to_commit()
+        .expect("candidate fixture parent");
+    let signature = parent.author();
+    raw.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "clean file",
+        &tree,
+        &[&parent],
+    )
+    .expect("commit clean tracked file");
+    fixture.seed_phantom();
+    fs::write(fixture.main.join("real-edit.txt"), "keep this edit\n")
+        .expect("seed real candidate alongside phantom");
+    let busy = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(fixture.main.join("clean.txt"))
+        .expect("hold unchanged tracked content unavailable");
+    let repository = GitRepository::discover(&fixture.main).expect("discover phantom fixture");
+    let result =
+        soda_rs::reconcile::phantom_dirty_paths(&repository).map_err(|error| error.to_string());
+    drop(busy);
+    assert_eq!(
+        result,
+        Ok(vec![TRACKED.to_owned()]),
+        "phantom classification must compare only modified candidates and retain real edits"
+    );
+}

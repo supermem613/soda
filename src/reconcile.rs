@@ -203,17 +203,10 @@ struct WorktreeObservation {
     phantom_paths: Vec<String>,
 }
 
-fn worktree_diff_paths(
-    repository: &GitRepository,
-    commit: Oid,
-) -> Result<BTreeSet<String>, ReconcileError> {
-    worktree_diff_paths_scoped(repository, commit, None)
-}
-
 fn worktree_diff_paths_scoped(
     repository: &GitRepository,
     commit: Oid,
-    path: Option<&str>,
+    paths: &[&str],
 ) -> Result<BTreeSet<String>, ReconcileError> {
     let worktree = repository.info().worktree.as_deref().ok_or_else(|| {
         GitRepositoryError::Status(GitErrorDetails {
@@ -240,9 +233,12 @@ fn worktree_diff_paths_scoped(
         })
     })?;
     let mut options = git2::DiffOptions::new();
-    options.include_untracked(true).recurse_untracked_dirs(true);
-    if let Some(path) = path {
-        options.disable_pathspec_match(true).pathspec(path);
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .disable_pathspec_match(true);
+    for path in paths {
+        options.pathspec(path);
     }
     let diff = raw
         .diff_tree_to_workdir(Some(&tree), Some(&mut options))
@@ -289,8 +285,8 @@ fn observe_worktree(
                     && !entry.worktree.contains(&ChangeKind::Renamed)
                     && !entry.worktree.contains(&ChangeKind::TypeChanged)
             })
-            .map(|entry| entry.path.clone())
-            .collect::<BTreeSet<_>>();
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>();
         if candidate_paths.is_empty() {
             None
         } else {
@@ -300,7 +296,7 @@ fn observe_worktree(
                 .as_deref()
                 .map(|head| -> Result<BTreeSet<String>, ReconcileError> {
                     let head = parse_commit_id("HEAD", head)?;
-                    let paths = worktree_diff_paths(repository, head)?;
+                    let paths = worktree_diff_paths_scoped(repository, head, &candidate_paths)?;
                     Ok(paths)
                 })
                 .transpose()?
@@ -599,7 +595,7 @@ fn is_consumed_opened(
                 }
             }
             // Only retirement candidates need content comparison. Unrelated files may be busy.
-            Ok(!worktree_diff_paths_scoped(repository, head, Some(relative))?.contains(relative))
+            Ok(!worktree_diff_paths_scoped(repository, head, &[relative])?.contains(relative))
         }
         _ => Ok(false),
     }
