@@ -1,0 +1,586 @@
+use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature, WorktreeAddOptions};
+use serde_json::{json, Value};
+use soda_rs::hook_protocol::{
+    lifecycle_hook_path, run_guard_hook_result, run_lifecycle_hook, HookOutcome,
+};
+use soda_rs::interlock::hook_body;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::SystemTime;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+const MANAGED_HOOK_NAMES: [&str; 3] = ["pre-commit", "pre-push", "reference-transaction"];
+
+struct Fixture {
+    base: PathBuf,
+    origin: PathBuf,
+    linked: PathBuf,
+    home: PathBuf,
+    common_hooks: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> TestResult<Self> {
+        Self::new_impl(false)
+    }
+
+    fn new_with_origin_provenance() -> TestResult<Self> {
+        Self::new_impl(true)
+    }
+
+    fn new_impl(keep_origin_provenance: bool) -> TestResult<Self> {
+        let base = std::env::temp_dir().join(format!("Soda-Shared-Legacy-{}", Uuid::new_v4()));
+        let mut fixture = Self {
+            origin: base.join("origin"),
+            linked: base.join("linked"),
+            home: base.join("home"),
+            common_hooks: base.join("origin").join(".git").join("hooks"),
+            base,
+        };
+        fs::create_dir_all(&fixture.home)?;
+        fs::write(fixture.global_config(), b"")?;
+
+        let mut options = RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = Repository::init_opts(&fixture.origin, &options)?;
+        {
+            let mut config = repository.config()?;
+            config.set_str("user.name", "Soda shared legacy fixture")?;
+            config.set_str("user.email", "shared-legacy@example.invalid")?;
+            config.set_bool("core.autocrlf", false)?;
+        }
+        fs::write(fixture.origin.join("tracked.txt"), "original\n")?;
+        let mut index = repository.index()?;
+        index.add_all(["tracked.txt"], IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        let tree = repository.find_tree(index.write_tree()?)?;
+        let signature = Signature::now(
+            "Soda shared legacy fixture",
+            "shared-legacy@example.invalid",
+        )?;
+        repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Seed shared legacy fixture",
+            &tree,
+            &[],
+        )?;
+        drop(tree);
+        drop(repository);
+
+        fixture.cli(&fixture.origin, &["init"])?;
+        let managed_dir = Self::managed_hooks_dir(&fixture.origin);
+        let metadata_path = Self::interlock_metadata_path(&fixture.origin);
+        let metadata: Value = serde_json::from_slice(&fs::read(&metadata_path)?)?;
+        let captured_prior = metadata["priorHooksPath"]
+            .as_str()
+            .ok_or("origin init priorHooksPath")?;
+        assert_eq!(
+            captured_prior, "",
+            "fixture must begin with no configured prior hooks path"
+        );
+        let prior_path = managed_dir.join("prior.path");
+        if prior_path.is_file() {
+            let pointer = fs::read_to_string(&prior_path)?;
+            assert!(
+                pointer.is_empty() || pointer == "\n" || pointer == "\r\n",
+                "do not remove a nonempty prior.path pointer: {pointer:?}"
+            );
+            fs::remove_file(&prior_path)?;
+        }
+        if !keep_origin_provenance {
+            fs::remove_file(&metadata_path)?;
+        }
+
+        let repository = Repository::open(&fixture.origin)?;
+        let configured = repository.config()?.get_string("core.hooksPath")?;
+        assert_eq!(configured, slash_path(&managed_dir));
+        for (name, blocked_verb, guidance) in [
+            ("pre-commit", "commit", "sd submit"),
+            ("reference-transaction", "commit", "sd submit"),
+            ("pre-push", "push", "sd push"),
+        ] {
+            assert_eq!(
+                fs::read(managed_dir.join(name))?,
+                hook_body(blocked_verb, guidance).as_bytes(),
+                "origin managed guard {name}"
+            );
+        }
+
+        let origin_repository = Repository::open(&fixture.origin)?;
+        let common_hooks = origin_repository.path().join("hooks");
+        let commit = origin_repository.head()?.peel_to_commit()?;
+        let branch = origin_repository.branch("linked", &commit, false)?;
+        let mut worktree_options = WorktreeAddOptions::new();
+        worktree_options.reference(Some(branch.get()));
+        origin_repository.worktree("linked", &fixture.linked, Some(&worktree_options))?;
+        fixture.prepare_linked_hook_lease()?;
+
+        fixture.common_hooks = common_hooks;
+        Ok(fixture)
+    }
+
+    fn global_config(&self) -> PathBuf {
+        self.home.join("gitconfig")
+    }
+
+    fn shared_git_config(&self) -> PathBuf {
+        self.origin.join(".git").join("config")
+    }
+
+    fn managed_hooks_dir(root: &Path) -> PathBuf {
+        root.join(".sd").join("git-hooks")
+    }
+
+    fn interlock_metadata_path(root: &Path) -> PathBuf {
+        root.join(".sd").join("git-hooks-meta.json")
+    }
+
+    fn prepare_linked_hook_lease(&self) -> TestResult {
+        let hooks_dir = self.linked.join(".sd").join("git-hooks");
+        fs::create_dir_all(&hooks_dir)?;
+        fs::write(hooks_dir.join(".lock"), b"")?;
+        let mut entries = fs::read_dir(hooks_dir)?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.sort();
+        assert_eq!(entries, [".lock"]);
+        Ok(())
+    }
+
+    fn output(&self, root: &Path, args: &[&str]) -> TestResult<Output> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
+            .current_dir(root)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("LOCALAPPDATA", &self.home)
+            .env("GIT_CONFIG_GLOBAL", self.global_config())
+            .env("GIT_CONFIG_SYSTEM", self.global_config())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()?)
+    }
+
+    fn cli(&self, root: &Path, args: &[&str]) -> TestResult<Value> {
+        let output = self.output(root, args)?;
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(response["ok"], true, "{response}");
+        Ok(response["data"].clone())
+    }
+
+    fn policy_snapshot(&self) -> TestResult<PolicySnapshot> {
+        let managed_dir = Self::managed_hooks_dir(&self.origin);
+        let mut manifest = Vec::new();
+        let mut managed_files = Vec::new();
+        for entry in fs::read_dir(&managed_dir)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if !file_type.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unexpected managed hook entry: {}", entry.path().display()),
+                )
+                .into());
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let metadata = entry.metadata()?;
+            managed_files.push(ManagedFileSnapshot {
+                name: name.clone(),
+                bytes: fs::read(entry.path())?,
+                modified: metadata.modified()?,
+            });
+            manifest.push(name);
+        }
+        manifest.sort();
+        managed_files.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(PolicySnapshot {
+            shared_git_config: fs::read(self.shared_git_config())?,
+            interlock_metadata: optional_file(&Self::interlock_metadata_path(&self.origin))?,
+            managed_files,
+            manifest,
+        })
+    }
+
+    fn set_linked_repo_path_for_doctor(&self) -> TestResult {
+        let path = self.origin.join(".sd").join("meta.json");
+        let mut metadata: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let root = slash_path(&self.linked);
+        metadata["repoPath"] = json!(format!("{root}/"));
+        fs::write(path, serde_json::to_vec(&metadata)?)?;
+        Ok(())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.base) {
+            eprintln!(
+                "failed to remove shared legacy fixture {}: {error}",
+                self.base.display()
+            );
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ManagedFileSnapshot {
+    name: String,
+    bytes: Vec<u8>,
+    modified: SystemTime,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct PolicySnapshot {
+    shared_git_config: Vec<u8>,
+    interlock_metadata: Option<Vec<u8>>,
+    managed_files: Vec<ManagedFileSnapshot>,
+    manifest: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RefusalState {
+    StaleGuard,
+    MissingGuard,
+    PriorPathPointer,
+    DeveloperDisabled,
+}
+
+impl RefusalState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::StaleGuard => "stale guard content",
+            Self::MissingGuard => "missing guard",
+            Self::PriorPathPointer => "prior.path pointer",
+            Self::DeveloperDisabled => ".developer-disabled",
+        }
+    }
+}
+
+fn optional_file(path: &Path) -> TestResult<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn output_text(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn has_true_field(value: &Value, field: &str) -> bool {
+    match value {
+        Value::Object(object) => {
+            object.get(field) == Some(&Value::Bool(true))
+                || object.values().any(|child| has_true_field(child, field))
+        }
+        Value::Array(values) => values.iter().any(|child| has_true_field(child, field)),
+        _ => false,
+    }
+}
+
+fn write_hook(path: &Path, body: &[u8]) -> TestResult {
+    fs::write(path, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+fn journal_refusal_is_explicit(fixture: &Fixture, label: &str) -> TestResult {
+    let output = fixture.output(&fixture.linked, &["journal", "-m", "5"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{label}: journal must refuse\n{}",
+        output_text(&output)
+    );
+    let response: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(response["ok"], false, "{label}: {response}");
+    Ok(())
+}
+
+#[test]
+fn native_empty_prior_baseline_survives_linked_worktree_adoption() -> TestResult {
+    let fixture = Fixture::new_with_origin_provenance()?;
+    fixture.cli(&fixture.linked, &["init"])?;
+
+    let origin_opened = fixture.output(&fixture.origin, &["opened"])?;
+    assert_eq!(
+        origin_opened.status.code(),
+        Some(0),
+        "origin opened after linked adoption:\n{}",
+        output_text(&origin_opened)
+    );
+    let response: Value = serde_json::from_slice(&origin_opened.stdout)?;
+    assert_eq!(response["ok"], true, "{response}");
+
+    let linked_status = fixture.cli(&fixture.linked, &["hooks", "status"])?;
+    assert_eq!(linked_status["healthy"], true);
+    assert_eq!(linked_status["protected"], true);
+    Ok(())
+}
+
+#[test]
+fn healthy_legacy_origin_supports_sidequest_commands_without_policy_change() -> TestResult {
+    let fixture = Fixture::new()?;
+
+    let origin_status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
+    assert!(
+        has_true_field(&origin_status, "healthy"),
+        "origin hooks status must report healthy: {origin_status}"
+    );
+    assert!(
+        has_true_field(&origin_status, "protected"),
+        "origin hooks status must report protected: {origin_status}"
+    );
+
+    let policy_before = fixture.policy_snapshot()?;
+    let mut guard_names = policy_before
+        .managed_files
+        .iter()
+        .filter(|file| MANAGED_HOOK_NAMES.contains(&file.name.as_str()))
+        .map(|file| file.name.clone())
+        .collect::<Vec<_>>();
+    guard_names.sort();
+    let mut expected_guards = MANAGED_HOOK_NAMES.map(str::to_owned).to_vec();
+    expected_guards.sort();
+    assert_eq!(
+        guard_names, expected_guards,
+        "origin generated guard inventory"
+    );
+    assert_eq!(
+        guard_names.len(),
+        MANAGED_HOOK_NAMES.len(),
+        "three generated guards must remain installed"
+    );
+    let lock_sentinel = policy_before
+        .manifest
+        .iter()
+        .find(|name| name.as_str() == ".lock")
+        .cloned()
+        .ok_or("origin managed hook directory lock sentinel")?;
+    let mut expected_manifest = MANAGED_HOOK_NAMES.map(str::to_owned).to_vec();
+    expected_manifest.push(lock_sentinel);
+    expected_manifest.sort();
+    assert_eq!(
+        policy_before.manifest, expected_manifest,
+        "origin managed hook directory manifest"
+    );
+
+    let journal = fixture.output(&fixture.linked, &["journal", "-m", "5"])?;
+    assert_eq!(
+        journal.status.code(),
+        Some(0),
+        "shared legacy sidequest journal must succeed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&journal.stdout),
+        String::from_utf8_lossy(&journal.stderr)
+    );
+    let journal_response: Value = serde_json::from_slice(&journal.stdout)?;
+    assert_eq!(journal_response["ok"], true, "{journal_response}");
+
+    fixture.cli(&fixture.linked, &["change", "legacy-reuse"])?;
+    fs::write(fixture.linked.join("tracked.txt"), "changed\n")?;
+    fixture.cli(
+        &fixture.linked,
+        &["assign", "-c", "legacy-reuse", "tracked.txt"],
+    )?;
+
+    let pre_commit = fixture.common_hooks.join("pre-commit");
+    let post_commit = fixture.common_hooks.join("post-commit");
+    write_hook(&pre_commit, b"#!/bin/sh\nprintf 'original:%s\\n' \"$1\"\n")?;
+    write_hook(&post_commit, b"#!/bin/sh\nprintf 'original:%s\\n' \"$1\"\n")?;
+    assert_eq!(
+        lifecycle_hook_path(&fixture.linked, "pre-commit")?,
+        Some(pre_commit.clone()),
+        "linked guard must resolve the common Git hook path"
+    );
+    let guard = run_guard_hook_result(
+        &fixture.linked,
+        "pre-commit",
+        ["prepared"],
+        Vec::<u8>::new(),
+    )
+    .expect("original linked guard result");
+    assert_eq!(guard.outcome, HookOutcome::Success, "{guard:?}");
+    assert_eq!(guard.exit_code, 0, "{guard:?}");
+    assert_eq!(guard.output_preview.trim(), "original:prepared");
+    assert_eq!(
+        lifecycle_hook_path(&fixture.linked, "post-commit")?,
+        Some(post_commit),
+        "linked lifecycle hook must resolve the common Git hook path"
+    );
+    let lifecycle = run_lifecycle_hook(&fixture.linked, "post-commit", ["committed"], false, false)
+        .expect("original linked lifecycle result");
+    assert_eq!(lifecycle.outcome, HookOutcome::Success, "{lifecycle:?}");
+    assert_eq!(lifecycle.exit_code, 0, "{lifecycle:?}");
+    assert_eq!(lifecycle.output_preview.trim(), "original:committed");
+
+    let description = "Reuse the healthy legacy origin dispatcher";
+    let submitted = fixture.cli(
+        &fixture.linked,
+        &["submit", "-c", "legacy-reuse", "-d", description],
+    )?;
+    let repository = Repository::open(&fixture.linked)?;
+    let commit = repository.head()?.peel_to_commit()?;
+    let commit_id = commit.id().to_string();
+    assert_eq!(
+        submitted[0]["commit"].as_str(),
+        Some(commit_id.as_str()),
+        "submitted commit must match linked HEAD"
+    );
+    assert_eq!(commit.message()?, description);
+    let tree = commit.tree()?;
+    let tracked = repository.find_blob(tree.get_path(Path::new("tracked.txt"))?.id())?;
+    assert_eq!(tracked.content(), b"changed\n");
+
+    fixture.cli(&fixture.linked, &["change", "legacy-rejection"])?;
+    fs::write(fixture.linked.join("tracked.txt"), "rejected edit\n")?;
+    fixture.cli(
+        &fixture.linked,
+        &["assign", "-c", "legacy-rejection", "tracked.txt"],
+    )?;
+    write_hook(
+        &pre_commit,
+        b"#!/bin/sh\nprintf 'original rejection\\n' >&2\nexit 9\n",
+    )?;
+    let rejecting_guard = run_guard_hook_result(
+        &fixture.linked,
+        "pre-commit",
+        ["prepared"],
+        Vec::<u8>::new(),
+    )
+    .expect("original rejecting guard result");
+    assert_eq!(
+        rejecting_guard.outcome,
+        HookOutcome::Failed,
+        "{rejecting_guard:?}"
+    );
+    assert_eq!(rejecting_guard.exit_code, 9, "{rejecting_guard:?}");
+    assert_eq!(rejecting_guard.output_preview.trim(), "original rejection");
+
+    let head_before_rejection = repository.head()?.target().ok_or("linked HEAD")?;
+    let rejection = fixture.output(
+        &fixture.linked,
+        &[
+            "submit",
+            "-c",
+            "legacy-rejection",
+            "-d",
+            "Retain rejected legacy-origin edit",
+        ],
+    )?;
+    assert_eq!(
+        rejection.status.code(),
+        Some(1),
+        "rejecting original guard must block the second submission\n{}",
+        output_text(&rejection)
+    );
+    assert!(
+        output_text(&rejection).contains("original rejection"),
+        "second submission must report original guard rejection:\n{}",
+        output_text(&rejection)
+    );
+    let rejection_response: Value = serde_json::from_slice(&rejection.stdout)?;
+    assert_eq!(rejection_response["ok"], false, "{rejection_response}");
+    assert_eq!(
+        Repository::open(&fixture.linked)?.head()?.target(),
+        Some(head_before_rejection)
+    );
+    assert_eq!(
+        fs::read(fixture.linked.join("tracked.txt"))?,
+        b"rejected edit\n"
+    );
+
+    fixture.set_linked_repo_path_for_doctor()?;
+    let doctor = fixture.output(&fixture.linked, &["doctor"])?;
+    assert_eq!(
+        doctor.status.code(),
+        Some(1),
+        "linked doctor must report the invalidated index stat cache:\n{}",
+        output_text(&doctor)
+    );
+    let doctor_response: Value = serde_json::from_slice(&doctor.stdout)?;
+    assert_eq!(doctor_response["ok"], true, "{doctor_response}");
+    let issues = doctor_response["data"]
+        .as_array()
+        .ok_or("doctor records")?
+        .iter()
+        .map(|record| (record["name"].clone(), record["issueKind"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        issues,
+        [(json!("index-stat-cache"), json!("missing-stat-cache"))],
+        "linked doctor must preserve the healthy shared hook policy"
+    );
+
+    assert_eq!(
+        fixture.policy_snapshot()?,
+        policy_before,
+        "linked commands must preserve exact shared Git configuration, origin provenance, managed guard bytes, modification times and manifest"
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_origin_refusals_preserve_exact_policy() -> TestResult {
+    for state in [
+        RefusalState::StaleGuard,
+        RefusalState::MissingGuard,
+        RefusalState::PriorPathPointer,
+        RefusalState::DeveloperDisabled,
+    ] {
+        let fixture = Fixture::new()?;
+        let hooks_dir = Fixture::managed_hooks_dir(&fixture.origin);
+        match state {
+            RefusalState::StaleGuard => {
+                fs::write(hooks_dir.join("pre-commit"), b"#!/bin/sh\nexit 0\n")?;
+            }
+            RefusalState::MissingGuard => {
+                fs::remove_file(hooks_dir.join("pre-commit"))?;
+            }
+            RefusalState::PriorPathPointer => {
+                fs::write(
+                    hooks_dir.join("prior.path"),
+                    format!("{}\n", slash_path(&fixture.common_hooks)),
+                )?;
+            }
+            RefusalState::DeveloperDisabled => {
+                fs::write(hooks_dir.join(".developer-disabled"), b"fixture refusal")?;
+            }
+        }
+
+        let before = fixture.policy_snapshot()?;
+        journal_refusal_is_explicit(&fixture, state.label())?;
+        assert_eq!(
+            fixture.policy_snapshot()?,
+            before,
+            "{}: linked journal must preserve the exact shared Git configuration and hook policy",
+            state.label()
+        );
+    }
+    Ok(())
+}

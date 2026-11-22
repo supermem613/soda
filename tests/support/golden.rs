@@ -1,3 +1,4 @@
+use crate::support::native_cli;
 use git2::{Commit, Repository, RepositoryInitOptions, Signature, Time};
 use serde_json::Value;
 use std::cell::Cell;
@@ -6,9 +7,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-#[path = "native_cli.rs"]
-mod native_cli;
 
 pub struct RunResult {
     pub status: i32,

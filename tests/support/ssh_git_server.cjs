@@ -39,6 +39,7 @@ const child = spawn("git", [service, bare], {
   env,
   stdio: "inherit",
   shell: false,
+  windowsHide: true,
 });
 child.on("error", (error) => {
   record({ request, status: "spawn-error", message: error.message });

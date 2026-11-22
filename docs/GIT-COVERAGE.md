@@ -429,6 +429,14 @@ not clear Git staging.
 
 ## Phantom-dirty paths and fast-forward
 
+`sd doctor` first checks for erased Git index stat metadata. It reports an
+`index-stat-cache` issue without reading file contents and defers content checks
+until repair. `sd doctor fix` verifies file contents once with libgit2 and refreshes
+the cache under the index writer lock. It preserves indexed content and real edits,
+refuses staged content, and shows terminal progress during verification. Whole
+checkouts preserve valid stat metadata for unchanged files so later status checks
+do not repeat this work.
+
 A **phantom-dirty** path is one `git status` reports as worktree-modified while
 its content is byte-identical to HEAD once git's clean filters and
 `.gitattributes` are applied. It appears under `core.autocrlf=true` when the

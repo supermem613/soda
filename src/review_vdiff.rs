@@ -519,11 +519,7 @@ fn write_native_ready(
         "generation": generation,
         "source": source
     }]);
-    fs::write(
-        ready_path,
-        serde_json::to_vec(&ready).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())
+    crate::sidecar::write_json_atomic(ready_path, &ready).map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]
@@ -613,6 +609,8 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
     let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
     let _ = fs::remove_file(&ready_path);
     if ready.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = fs::remove_file(&log_path);
     }
     ready
@@ -663,6 +661,8 @@ fn spawn_native_captured_worker(
     let _ = fs::remove_file(&ready_path);
     let _ = fs::remove_file(&capture_path);
     if ready.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = fs::remove_file(&log_path);
     }
     ready

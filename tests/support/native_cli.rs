@@ -11,7 +11,7 @@ struct Replacement {
     after: String,
 }
 
-pub(super) fn expected(text: &str) -> String {
+pub(crate) fn expected(text: &str) -> String {
     let overrides: NativeOverrides =
         serde_json::from_str(include_str!("../fixtures/native-cli-overrides.json"))
             .expect("parse reviewed native CLI changes");

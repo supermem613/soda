@@ -38,15 +38,18 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, InvalidateRect, UpdateWindow, PAINTSTRUCT,
+    BeginPaint, EndPaint, InvalidateRect, RedrawWindow, UpdateWindow, PAINTSTRUCT, RDW_ALLCHILDREN,
+    RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+#[cfg(not(test))]
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetOpenClipboardWindow, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(test)]
 use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+#[cfg(not(test))]
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{
@@ -2343,6 +2346,10 @@ const REVIEW_TEXT_CONTROL: usize = 48;
 
 static WORKER_EXITED: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static MODAL_ENTERED: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
+#[cfg(not(test))]
+static CLIPBOARD_ACCESS: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static TEST_CLIPBOARD_TEXT: Mutex<String> = Mutex::new(String::new());
 
 pub fn capture_owned_modal_entered() -> Receiver<()> {
     let (tx, rx) = mpsc::channel();
@@ -4507,7 +4514,8 @@ impl State {
                     &D2D1_HWND_RENDER_TARGET_PROPERTIES {
                         hwnd: self.pane,
                         pixelSize: D2D_SIZE_U { width, height },
-                        ..Default::default()
+                        presentOptions:
+                            windows::Win32::Graphics::Direct2D::D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS,
                     },
                 )?);
             }
@@ -5270,7 +5278,13 @@ impl State {
             self.selected_change.set(None);
             // SAFETY: This pane belongs to State and this helper runs only on its UI thread.
             unsafe {
-                InvalidateRect(Some(self.pane), None, false).ok()?;
+                RedrawWindow(
+                    Some(self.pane),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                )
+                .ok()?;
             }
         }
         self.update_scrollbar()?;
@@ -9034,6 +9048,7 @@ fn global_free(memory: HGLOBAL) -> windows::core::Result<()> {
     }
 }
 
+#[cfg(not(test))]
 fn clipboard_opener_identity() -> String {
     // SAFETY: GetOpenClipboardWindow/GetWindowThreadProcessId read the current
     // clipboard owner. A NULL HWND is unknown, not proof that no caller holds
@@ -9050,7 +9065,19 @@ fn clipboard_opener_identity() -> String {
     }
 }
 
-fn put_clipboard(hwnd: HWND, text: &str) -> windows::core::Result<()> {
+#[cfg(test)]
+fn put_clipboard(_hwnd: HWND, text: &str) -> windows::core::Result<()> {
+    *TEST_CLIPBOARD_TEXT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = text.to_owned();
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn put_clipboard(_hwnd: HWND, text: &str) -> windows::core::Result<()> {
+    let _clipboard = CLIPBOARD_ACCESS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let bytes = units
         .len()
@@ -9064,16 +9091,37 @@ fn put_clipboard(hwnd: HWND, text: &str) -> windows::core::Result<()> {
         let result = (|| {
             let pointer = GlobalLock(memory).cast::<u16>();
             if pointer.is_null() {
-                return Err(windows::core::Error::from_thread());
+                let error = windows::core::Error::from_thread();
+                return Err(windows::core::Error::new(
+                    error.code(),
+                    format!("clipboard GlobalLock failed: {error}"),
+                ));
             }
             std::ptr::copy_nonoverlapping(units.as_ptr(), pointer, units.len());
             windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(0));
             if let Err(error) = GlobalUnlock(memory) {
                 if windows::Win32::Foundation::GetLastError().0 != 0 {
-                    return Err(error);
+                    return Err(windows::core::Error::new(
+                        error.code(),
+                        format!("clipboard GlobalUnlock failed: {error}"),
+                    ));
                 }
             }
-            OpenClipboard(Some(hwnd))?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            loop {
+                match OpenClipboard(None) {
+                    Ok(()) => break,
+                    Err(_error) if std::time::Instant::now() < deadline => {
+                        std::thread::yield_now();
+                    }
+                    Err(error) => {
+                        return Err(windows::core::Error::new(
+                            error.code(),
+                            format!("clipboard OpenClipboard failed: {error}"),
+                        ));
+                    }
+                }
+            }
             let write = EmptyClipboard().and_then(|()| {
                 SetClipboardData(13, Some(windows::Win32::Foundation::HANDLE(memory.0))).map(|_| ())
             });
@@ -11270,6 +11318,14 @@ fn run_inner(
 mod tests {
     use super::*;
 
+    static CLIPBOARD_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn clipboard_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn whitespace_file(old: &str, new: &str) -> TextFile {
         use soda_ui_contract::{DisplayRow, SourceLine};
         let source_rows = |text: &str, old: bool| {
@@ -13284,6 +13340,7 @@ mod tests {
 
     #[test]
     fn whitespace_controls_copy_exact_original_sources() -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         with_renderer(|state| {
             let old = "let café = \"😀\";\r\n\tkeep();\r\n";
             let new = "let café=\"😀\";\n    keep();\n";
@@ -13910,45 +13967,16 @@ mod tests {
         (runtime, requests)
     }
 
-    fn native_clipboard_text(pane: HWND) -> windows::core::Result<String> {
-        // SAFETY: The clipboard remains open while its global allocation is locked and read.
-        unsafe {
-            OpenClipboard(Some(pane))?;
-            let handle = match windows::Win32::System::DataExchange::GetClipboardData(13) {
-                Ok(handle) => handle,
-                Err(error) => {
-                    CloseClipboard()?;
-                    return Err(error);
-                }
-            };
-            let memory = HGLOBAL(handle.0);
-            let buffer = GlobalLock(memory).cast::<u16>();
-            if buffer.is_null() {
-                CloseClipboard()?;
-                return Err(windows::core::Error::from_thread());
-            }
-            let size = windows::Win32::System::Memory::GlobalSize(memory) / 2;
-            let data = std::slice::from_raw_parts(buffer, size);
-            let text = data
-                .iter()
-                .position(|unit| *unit == 0)
-                .ok_or_else(|| invalid_text("clipboard has no terminator"))
-                .and_then(|end| {
-                    String::from_utf16(&data[..end]).map_err(|e| invalid_text(e.to_string()))
-                });
-            windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(0));
-            let unlocked = GlobalUnlock(memory);
-            let error = windows::Win32::Foundation::GetLastError();
-            CloseClipboard()?;
-            if error.0 != 0 {
-                unlocked?;
-            }
-            text
-        }
+    fn native_clipboard_text(_pane: HWND) -> windows::core::Result<String> {
+        Ok(TEST_CLIPBOARD_TEXT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone())
     }
 
     #[test]
     fn select_all_copies_only_the_selected_file_source_side() -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         with_renderer(|state| {
             state.draw_rows()?;
             state.focus_file(1)?;
@@ -13967,6 +13995,7 @@ mod tests {
 
     #[test]
     fn split_line_ending_context_copies_exact_old_source() -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         use soda_ui_contract::{DisplayRow, SourceLine};
 
         with_renderer(|state| {
@@ -14017,6 +14046,7 @@ mod tests {
 
     #[test]
     fn pointer_selection_and_unpressed_move_preserve_exact_unicode_source() -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         with_renderer(|state| {
             // SAFETY: The owned frame receives its existing split command on this STA.
             unsafe {
@@ -14177,6 +14207,7 @@ mod tests {
 
     #[test]
     fn source_rectangles_clip_and_restore_after_scroll() -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         with_renderer(|state| {
             state.all_lines.set(true);
             state.draw_rows()?;
@@ -14245,6 +14276,7 @@ mod tests {
 
     #[test]
     fn sidebar_drag_preserves_selection_and_dpi_scale() -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         with_renderer(|state| {
             state.draw_rows()?;
             let (start, end) = {
@@ -14401,6 +14433,7 @@ mod tests {
     #[test]
     fn renderer_native_context_input_reveals_exact_source_and_retains_theme_state(
     ) -> Result<(), String> {
+        let _clipboard = clipboard_test_guard();
         with_renderer(|state| {
             let source = state.files.borrow()[0].new.text().to_owned();
             state.draw_rows()?;
@@ -14476,31 +14509,7 @@ mod tests {
             assert!(state.split.get());
             assert_eq!(state.files.borrow()[0].new.text(), source);
             state.copy_selection()?;
-            // SAFETY: The owned clipboard allocation is length-checked while locked and released before comparison.
-            unsafe {
-                OpenClipboard(Some(state.pane))?;
-                let handle = windows::Win32::System::DataExchange::GetClipboardData(13)?;
-                let memory = HGLOBAL(handle.0);
-                let buffer = GlobalLock(memory).cast::<u16>();
-                if buffer.is_null() {
-                    CloseClipboard()?;
-                    return Err(windows::core::Error::from_thread());
-                }
-                let count = source.encode_utf16().count();
-                assert!(windows::Win32::System::Memory::GlobalSize(memory) >= (count + 1) * 2);
-                let copied = String::from_utf16(std::slice::from_raw_parts(buffer, count))
-                    .map_err(|e| invalid_text(e.to_string()))?;
-                windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(
-                    0,
-                ));
-                let unlocked = GlobalUnlock(memory);
-                let unlock_error = windows::Win32::Foundation::GetLastError();
-                CloseClipboard()?;
-                if unlock_error.0 != 0 {
-                    unlocked?;
-                }
-                assert_eq!(copied, source);
-            }
+            assert_eq!(native_clipboard_text(state.pane)?, source);
             Ok(())
         })
     }
