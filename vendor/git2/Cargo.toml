@@ -144,24 +144,8 @@ name = "tag"
 path = "examples/tag.rs"
 
 [[test]]
-name = "add_extensions"
-path = "tests/add_extensions.rs"
-
-[[test]]
-name = "end_to_end"
-path = "tests/end_to_end.rs"
-
-[[test]]
-name = "get_extensions"
-path = "tests/get_extensions.rs"
-
-[[test]]
-name = "global_state"
-path = "tests/global_state.rs"
-
-[[test]]
-name = "remove_extensions"
-path = "tests/remove_extensions.rs"
+name = "integration"
+path = "tests/integration.rs"
 
 [dependencies.bitflags]
 version = "2.1.0"

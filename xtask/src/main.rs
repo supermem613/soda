@@ -35,6 +35,11 @@ fn run(args: Vec<String>) -> Result<i32> {
             println!("Validated {commands} native command contracts.");
             Ok(0)
         }
+        "check-test-targets" if rest.is_empty() => {
+            check_test_targets(root)?;
+            println!("Validated workspace integration-test targets.");
+            Ok(0)
+        }
         "capture-cli-reference" => {
             println!(
                 "{}",
@@ -62,8 +67,131 @@ fn run(args: Vec<String>) -> Result<i32> {
 
 fn help() {
     println!(
-        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  check-catalogs    Validate the native schema and command contracts\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]\n  ditl --left <sd-binary> --right <sd-binary> [--gaps <json>]\n  vcs-mode [--cwd <path>] [--sd <native-sd>]"
+        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  check-catalogs    Validate the native schema and command contracts
+  check-test-targets    Reject direct workspace integration-test targets
+  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]\n  ditl --left <sd-binary> --right <sd-binary> [--gaps <json>]\n  vcs-mode [--cwd <path>] [--sd <native-sd>]"
     );
+}
+
+fn validate_test_targets(metadata: &serde_json::Value) -> std::result::Result<(), String> {
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or_else(|| "cargo metadata missing packages".to_string())?;
+    let approved = [
+        ("soda-rs", "integration"),
+        ("soda-lints", "integration"),
+        ("soda-windows-ui", "integration"),
+        ("git2", "integration"),
+    ];
+
+    for package in packages {
+        let package_name = package["name"].as_str().unwrap_or("<unknown>");
+        let test_targets: Vec<_> = package["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|target| {
+                target["kind"]
+                    .as_array()
+                    .is_some_and(|kind| kind.iter().any(|value| value == "test"))
+            })
+            .collect();
+        if test_targets.is_empty() {
+            continue;
+        }
+        let approved_name = approved
+            .iter()
+            .find_map(|(name, target)| (*name == package_name).then_some(*target));
+        let Some(approved_name) = approved_name else {
+            return Err(format!(
+                "workspace package {package_name} owns direct test targets outside an approved umbrella"
+            ));
+        };
+        if test_targets.len() != 1 {
+            return Err(format!(
+                "workspace package {package_name} owns {} test targets; expected one {approved_name}",
+                test_targets.len()
+            ));
+        }
+        let target = test_targets[0];
+        if target["name"].as_str() != Some(approved_name) {
+            return Err(format!(
+                "workspace package {package_name} test target must be named {approved_name}"
+            ));
+        }
+        let src_path = target["src_path"].as_str().unwrap_or("");
+        let normalized = src_path.replace('\\', "/");
+        if !normalized.ends_with("/tests/integration.rs") {
+            return Err(format!(
+                "workspace package {package_name} test target must use tests/integration.rs"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_test_targets(root: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata failed: {}", output.status).into());
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    validate_test_targets(&metadata).map_err(std::io::Error::other)?;
+
+    let approved_roots = [
+        (root.to_path_buf(), "soda-rs"),
+        (root.join("tools").join("soda-lints"), "soda-lints"),
+        (root.join("windows-ui"), "soda-windows-ui"),
+        (root.join("vendor").join("git2"), "git2"),
+    ];
+    for (package_root, package_name) in approved_roots {
+        let tests = package_root.join("tests");
+        let mut direct_rs = std::fs::read_dir(&tests)?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let path = entry.path();
+                (path.is_file() && path.extension().is_some_and(|ext| ext == "rs")).then(|| {
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                })
+            })
+            .collect::<Vec<_>>();
+        direct_rs.sort();
+        if direct_rs != ["integration.rs"] {
+            return Err(format!(
+                "package {package_name} must own only tests/integration.rs; found {direct_rs:?}"
+            )
+            .into());
+        }
+    }
+
+    let windows_tests = root.join("windows-ui").join("tests");
+    for entry in std::fs::read_dir(windows_tests)? {
+        let path = entry?.path();
+        if path.is_file()
+            && path.extension().is_some_and(|ext| ext == "rs")
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("native_"))
+        {
+            let source = std::fs::read_to_string(&path)?;
+            let test_count = source.matches("#[test]").count();
+            let reservation_count = source.matches("ActiveDesktop::reserve").count();
+            if test_count > 0 && reservation_count == 0 {
+                return Err(format!(
+                    "native GUI test file {} is missing ActiveDesktop::reserve serialization",
+                    path.display()
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ci_commands() -> Vec<Vec<String>> {
@@ -89,7 +217,39 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
             "-D",
             "warnings",
         ],
-        vec!["test", "--workspace", "--no-fail-fast"],
+        vec!["test", "--workspace", "--lib", "--bins", "--no-fail-fast"],
+        vec![
+            "test",
+            "-p",
+            "soda-rs",
+            "--test",
+            "integration",
+            "--no-fail-fast",
+        ],
+        vec![
+            "test",
+            "-p",
+            "soda-lints",
+            "--test",
+            "integration",
+            "--no-fail-fast",
+        ],
+        vec![
+            "test",
+            "-p",
+            "soda-windows-ui",
+            "--test",
+            "integration",
+            "--no-fail-fast",
+        ],
+        vec![
+            "test",
+            "-p",
+            "git2",
+            "--test",
+            "integration",
+            "--no-fail-fast",
+        ],
         vec![
             "run",
             "--quiet",
@@ -142,10 +302,18 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
         "--test-threads".to_owned(),
         threads.to_string(),
     ]);
+    for index in [3, 4, 5, 6] {
+        commands[index].extend([
+            "--".to_owned(),
+            "--test-threads".to_owned(),
+            threads.to_string(),
+        ]);
+    }
     commands
 }
 
 fn ci(root: &Path) -> Result<i32> {
+    check_test_targets(root)?;
     catalogs::check(root)?;
     let cargo = PathBuf::from("cargo");
     for args in ci_commands() {
@@ -232,7 +400,7 @@ mod tests {
         assert!(clippy.contains(&"warnings".to_owned()));
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
         assert_eq!(
-            commands[3],
+            commands[7],
             [
                 "run",
                 "--quiet",
@@ -247,7 +415,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            commands[4],
+            commands[8],
             [
                 "run",
                 "--quiet",
@@ -259,7 +427,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            commands[5],
+            commands[9],
             [
                 "run",
                 "--quiet",
@@ -273,6 +441,153 @@ mod tests {
     }
 
     #[test]
+    fn ci_rejects_direct_integration_test_targets() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        super::check_test_targets(root).expect("workspace integration targets must be grouped");
+    }
+
+    #[test]
+    fn ci_serializes_every_native_live_test() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let source = fs::read_to_string(
+            root.join("tests")
+                .join("cases")
+                .join("review_native_live.rs"),
+        )
+        .expect("read native live integration tests");
+        let mut missing = Vec::new();
+        let lines = source.lines().collect::<Vec<_>>();
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].trim() == "#[test]" {
+                let mut j = i + 1;
+                while j < lines.len() && !lines[j].trim().starts_with("fn ") {
+                    j += 1;
+                }
+                if j < lines.len() {
+                    let name = lines[j]
+                        .trim()
+                        .strip_prefix("fn ")
+                        .and_then(|rest| rest.split(['(', '<']).next())
+                        .unwrap_or("<unknown>")
+                        .to_owned();
+                    let mut k = j + 1;
+                    while k < lines.len() && lines[k].trim() != "#[test]" {
+                        k += 1;
+                    }
+                    let block = lines[j..k].join("\n");
+                    if !block.contains("ActiveDesktop::reserve") {
+                        missing.push(name);
+                    }
+                    i = k;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        assert!(
+            missing.is_empty(),
+            "native live tests missing ActiveDesktop::reserve: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn ci_hides_owned_ssh_test_processes() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let support = std::fs::read_to_string(
+            root.join("tests")
+                .join("support")
+                .join("ssh_owned_endpoint.rs"),
+        )
+        .expect("read owned SSH endpoint support");
+        assert!(
+            support.contains("CREATE_NO_WINDOW") && support.contains("hide_console"),
+            "owned SSH server launches must hide Windows consoles"
+        );
+        let helper = std::fs::read_to_string(
+            root.join("tests")
+                .join("support")
+                .join("ssh_git_server.cjs"),
+        )
+        .expect("read owned SSH CJS force helper");
+        assert!(
+            helper.contains("SSH_ORIGINAL_COMMAND") && helper.contains("windowsHide: true"),
+            "owned SSH CJS force helper must read the SSH command and hide child consoles"
+        );
+        for path in [
+            "tests/cases/behavior_parity_ssh_auth.rs",
+            "tests/support/ssh_owned_endpoint.rs",
+        ] {
+            let source =
+                std::fs::read_to_string(root.join(path)).expect("read owned SSH fixture source");
+            assert!(
+                source.contains("ssh_git_server.cjs"),
+                "owned SSH fixture must use the Unix CJS git force helper: {path}"
+            );
+        }
+        for path in [
+            "tests/cases/behavior_parity_ssh_auth.rs",
+            "tests/cases/behavior_parity_ssh_agent.rs",
+            "tests/cases/behavior_parity_ssh_config.rs",
+        ] {
+            let source =
+                std::fs::read_to_string(root.join(path)).expect("read owned SSH parity source");
+            assert!(
+                source.contains("#![cfg(not(windows))]"),
+                "owned SSH parity tests must be excluded on Windows: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_target_guard_accepts_approved_umbrella_shapes() {
+        let metadata = serde_json::json!({
+            "workspace_members": ["soda-rs"],
+            "packages": [{
+                "id": "soda-rs",
+                "name": "soda-rs",
+                "targets": [{
+                    "kind": ["test"],
+                    "name": "integration",
+                    "src_path": "C:\\repo\\tests\\integration.rs"
+                }]
+            }]
+        });
+        assert_eq!(super::validate_test_targets(&metadata), Ok(()));
+    }
+
+    #[test]
+    fn test_target_guard_rejects_direct_test_shapes() {
+        let metadata = serde_json::json!({
+            "workspace_members": ["soda-rs"],
+            "packages": [{
+                "id": "soda-rs",
+                "name": "soda-rs",
+                "targets": [
+                    {
+                        "kind": ["test"],
+                        "name": "first",
+                        "src_path": "C:\\repo\\tests\\first.rs"
+                    },
+                    {
+                        "kind": ["test"],
+                        "name": "second",
+                        "src_path": "C:\\repo\\tests\\second.rs"
+                    }
+                ]
+            }]
+        });
+        let error = super::validate_test_targets(&metadata).expect_err("direct targets must fail");
+        assert!(error.contains("2 test targets"));
+    }
+
+    #[test]
     fn ci_uses_half_available_cpus_for_test_threads() {
         let actual =
             [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[2].clone());
@@ -281,6 +596,8 @@ mod tests {
             [
                 "test",
                 "--workspace",
+                "--lib",
+                "--bins",
                 "--no-fail-fast",
                 "--",
                 "--test-threads",
@@ -288,6 +605,18 @@ mod tests {
             ]
         });
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn ci_uses_cpu_half_for_all_test_buckets() {
+        let commands = super::ci_commands_for_cpu_count(32);
+        for index in [2, 3, 4, 5, 6] {
+            assert_eq!(
+                &commands[index][commands[index].len() - 1],
+                "16",
+                "test bucket must use CPU/2"
+            );
+        }
     }
 
     #[test]
