@@ -203,6 +203,16 @@ fn newly_started_sidequest_submits_all_pending_content_to_its_registered_stream(
 }
 
 #[test]
+fn status_exposes_repo_sidequests_array() {
+    let fixture = Fixture::new();
+    let status = successful(&fixture.origin, &["status"]);
+    let sidequests = status["data"]["sidequests"]
+        .as_array()
+        .expect("full status must include sidequests");
+    assert!(sidequests.is_empty());
+}
+
+#[test]
 fn refreshed_sidequest_submits_after_fast_forward_and_merge() {
     for (diverged, conflict) in [(false, false), (true, false), (true, true)] {
         let mut fixture = Fixture::new();

@@ -327,12 +327,17 @@ fn run_internal(
     if summary_only {
         Ok(json!({ "summary": summary }))
     } else if initialized {
+        let home_dir = crate::config::platform_home_dir()
+            .map_err(|error| StatusError::Failed(error.to_string()))?;
+        let sidequests = crate::sidequest_query::list_for_repo(&repo_root, &home_dir)
+            .map_err(|error| StatusError::Failed(error.to_string()))?;
         Ok(json!({
             "summary": summary,
             "files": files,
             "conflicts": conflicts,
             "caseCollisions": case_collisions,
             "diagnostics": diagnostics,
+            "sidequests": sidequests,
         }))
     } else {
         Ok(json!({
@@ -340,6 +345,7 @@ fn run_internal(
             "files": files,
             "conflicts": conflicts,
             "diagnostics": diagnostics,
+            "sidequests": Vec::<Value>::new(),
         }))
     }
 }
