@@ -175,6 +175,88 @@ fn head(path: &Path) -> Oid {
 }
 
 #[test]
+fn doctor_reports_missing_index_stat_cache_without_changing_the_index() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open stat-cache fixture");
+    let mut index = repository.index().expect("read fixture index");
+    let mut entry = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("tracked entry");
+    entry.ctime = git2::IndexTime::new(0, 0);
+    entry.mtime = git2::IndexTime::new(0, 0);
+    entry.file_size = 0;
+    index.add(&entry).expect("erase tracked stat cache");
+    index.write().expect("persist erased cache");
+    let before = fs::read(repository.path().join("index")).expect("save index");
+    #[cfg(windows)]
+    let _busy = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(fixture.main.join(TRACKED))
+            .expect("hold file contents unavailable during metadata-only diagnosis")
+    };
+    let audit = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    let issue = audit["data"]
+        .as_array()
+        .expect("doctor records")
+        .iter()
+        .find(|record| record["name"] == "index-stat-cache")
+        .map(|record| (record["recordType"].clone(), record["action"].clone()));
+    let after = fs::read(repository.path().join("index")).expect("read audited index");
+    assert_eq!(
+        (issue, after),
+        (Some((json!("issue"), json!("run sd doctor fix"))), before)
+    );
+}
+
+#[test]
+fn doctor_fix_restores_clean_index_stat_cache_without_staging_content() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open stat-cache fixture");
+    let mut index = repository.index().expect("read fixture index");
+    let before = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("tracked entry");
+    let mut erased = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("tracked entry");
+    erased.ctime = git2::IndexTime::new(0, 0);
+    erased.mtime = git2::IndexTime::new(0, 0);
+    erased.file_size = 0;
+    index.add(&erased).expect("erase tracked stat cache");
+    index.write().expect("persist erased cache");
+    drop(index);
+    let fixed = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let after = Repository::open(&fixture.main)
+        .expect("reopen repaired repository")
+        .index()
+        .expect("read repaired index")
+        .get_path(Path::new(TRACKED), 0)
+        .expect("repaired tracked entry");
+    assert_eq!(
+        (
+            after.id,
+            after.mode,
+            after.flags,
+            after.flags_extended,
+            after.mtime,
+            after.file_size
+        ),
+        (
+            before.id,
+            before.mode,
+            before.flags,
+            before.flags_extended,
+            before.mtime,
+            before.file_size
+        ),
+        "doctor fix must restore native metadata while preserving indexed content: {fixed}"
+    );
+}
+
+#[test]
 fn doctor_fix_reclaims_native_profile_orphans_and_then_reports_healthy() {
     let fixture = DoctorRepo::new();
     let profile = fixture.home.join(".sd");
