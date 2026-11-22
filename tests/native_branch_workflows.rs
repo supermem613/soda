@@ -178,6 +178,34 @@ fn bind_only_changes_the_remote_target() -> TestResult {
 }
 
 #[test]
+fn status_uses_the_bound_stream_remote_for_divergence() -> TestResult {
+    let fixture = Fixture::new()?;
+    let client = fixture.client()?;
+    fixture.cli(&client, &["stream", "bind", "origin/feature/topic"])?;
+
+    let status = fixture.cli(&client, &["status"])?;
+    let summary = &status["data"]["summary"];
+    let upstream = fixture.topic.to_string();
+    assert_eq!(
+        (
+            summary["remote"].as_str(),
+            summary["remoteBranch"].as_str(),
+            summary["upstream"].as_str(),
+            summary["ahead"].as_u64(),
+            summary["behind"].as_u64(),
+        ),
+        (
+            Some("origin"),
+            Some("feature/topic"),
+            Some(upstream.as_str()),
+            Some(0),
+            Some(1),
+        )
+    );
+    Ok(())
+}
+
+#[test]
 fn bind_only_preserves_unpublished_and_pending_work_for_new_remote_branches() -> TestResult {
     for named in [false, true] {
         let fixture = Fixture::new()?;

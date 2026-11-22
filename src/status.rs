@@ -195,7 +195,17 @@ fn run_internal(
         .as_deref()
         .and_then(|name| name.strip_prefix("refs/heads/"))
         .map(str::to_owned);
-    let remote_info = read_remote_info(&repository, &branch)?;
+    let remote = binding
+        .and_then(|entry| entry.remote.as_deref())
+        .unwrap_or("");
+    let remote_branch = binding
+        .and_then(|entry| entry.remote_branch.as_deref())
+        .unwrap_or("");
+    let remote_info = read_remote_info(
+        &repository,
+        &branch,
+        initialized.then_some((remote, remote_branch)),
+    )?;
     let files = project_files(&pending, &native_files, &repo_root);
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(&worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
@@ -232,12 +242,6 @@ fn run_internal(
         0
     };
     let blocked_submit = blocked_submit_changelists(&pending);
-    let remote = binding
-        .and_then(|entry| entry.remote.as_deref())
-        .unwrap_or("");
-    let remote_branch = binding
-        .and_then(|entry| entry.remote_branch.as_deref())
-        .unwrap_or("");
     let pr = binding.and_then(|entry| entry.pr.as_ref());
     let pr_source_ref = pr
         .and_then(|value| value.source_ref.as_deref())
@@ -349,7 +353,11 @@ struct RemoteInfo {
     behind: usize,
 }
 
-fn read_remote_info(repository: &Repository, branch: &str) -> Result<RemoteInfo, StatusError> {
+fn read_remote_info(
+    repository: &Repository,
+    branch: &str,
+    stream_binding: Option<(&str, &str)>,
+) -> Result<RemoteInfo, StatusError> {
     let config = repository.config().map_err(|error| {
         StatusError::Failed(format!("could not read repository config: {error}"))
     })?;
@@ -365,20 +373,25 @@ fn read_remote_info(repository: &Repository, branch: &str) -> Result<RemoteInfo,
     } else {
         config.get_string(&branch_merge_key).ok()
     };
-    let remote = configured_remote
-        .filter(|value| !value.is_empty() && value != ".")
-        .or_else(|| {
-            repository
-                .find_remote("origin")
-                .ok()
-                .map(|_| "origin".to_owned())
-        })
-        .unwrap_or_default();
-    let remote_branch = configured_merge
-        .as_deref()
-        .and_then(|value| value.strip_prefix("refs/heads/"))
-        .unwrap_or_default()
-        .to_owned();
+    let (remote, remote_branch) = stream_binding
+        .map(|(remote, branch)| (remote.to_owned(), branch.to_owned()))
+        .unwrap_or_else(|| {
+            let remote = configured_remote
+                .filter(|value| !value.is_empty() && value != ".")
+                .or_else(|| {
+                    repository
+                        .find_remote("origin")
+                        .ok()
+                        .map(|_| "origin".to_owned())
+                })
+                .unwrap_or_default();
+            let branch = configured_merge
+                .as_deref()
+                .and_then(|value| value.strip_prefix("refs/heads/"))
+                .unwrap_or_default()
+                .to_owned();
+            (remote, branch)
+        });
     let remote_reference = if remote.is_empty() || remote_branch.is_empty() {
         None
     } else {
