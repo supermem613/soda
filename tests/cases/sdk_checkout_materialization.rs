@@ -182,6 +182,46 @@ fn commit_modes(repository: &Repository, files: &[(&str, &[u8], u32)], parent: O
 }
 
 #[test]
+fn sdk_whole_checkout_preserves_unchanged_file_stat_cache() {
+    let fixture = Fixture::new(
+        &[("selected.txt", b"old\n"), ("keep.txt", b"keep\n")],
+        &[("selected.txt", b"new\n"), ("keep.txt", b"keep\n")],
+    );
+    let mut index = fixture.repository.index().unwrap();
+    index.add_path(Path::new("keep.txt")).unwrap();
+    index.write().unwrap();
+    let before = index.get_path(Path::new("keep.txt"), 0).unwrap();
+    drop(index);
+    let sdk = GitRepository::discover(fixture.root()).unwrap();
+    sdk.checkout_detached(fixture.target).unwrap();
+    let after = Repository::open(fixture.root())
+        .unwrap()
+        .index()
+        .unwrap()
+        .get_path(Path::new("keep.txt"), 0)
+        .unwrap();
+    let stat = |entry: &IndexEntry| {
+        (
+            entry.ctime,
+            entry.mtime,
+            entry.dev,
+            entry.ino,
+            entry.uid,
+            entry.gid,
+            entry.file_size,
+        )
+    };
+    let actual = stat(&after);
+    let expected = stat(&before);
+    drop(sdk);
+    fixture.cleanup();
+    assert_eq!(
+        actual, expected,
+        "unchanged files must keep their validated stat cache after checkout"
+    );
+}
+
+#[test]
 fn sdk_path_at_missing_target_deletion_and_noop() {
     let fixture = Fixture::new(
         &[("selected.txt", b"old\n"), ("keep.txt", b"keep\n")],

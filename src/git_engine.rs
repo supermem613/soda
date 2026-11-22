@@ -4443,11 +4443,20 @@ impl GitRepository {
             .find_commit(target)
             .and_then(|commit| commit.tree())
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut target_index =
-            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut target_index = materialization_scratch(&original, None)?;
         target_index
             .read_tree(&tree)
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for mut entry in target_index
+            .iter()
+            .filter(|entry| entry.flags & git2::IndexEntryFlag::VALID.bits() != 0)
+            .collect::<Vec<_>>()
+        {
+            entry.flags &= !git2::IndexEntryFlag::VALID.bits();
+            target_index
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
         let attributes = match attribute_commit {
             Some(commit) => self.checkout_form_reader_at(commit)?,
             None => Self::discover(&self.info.git_dir)?,
@@ -5119,6 +5128,70 @@ impl GitRepository {
 
     pub(crate) fn raw_worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
         self.worktree_status_with_normalization(false)
+    }
+
+    pub(crate) fn missing_index_stat_paths(&self) -> Result<Vec<String>, GitRepositoryError> {
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        index
+            .iter()
+            .filter(|entry| {
+                matches!(entry.mode, 0o100644 | 0o100755)
+                    && entry.flags & 0x3000 == 0
+                    && entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits()
+                        == 0
+                    && entry.ctime == git2::IndexTime::new(0, 0)
+                    && entry.mtime == git2::IndexTime::new(0, 0)
+                    && entry.file_size == 0
+            })
+            .map(|entry| String::from_utf8(entry.path).map_err(|_| GitRepositoryError::NonUtf8Path))
+            .collect()
+    }
+
+    pub(crate) fn refresh_index_stat_cache(&self) -> Result<(usize, usize), GitRepositoryError> {
+        self.with_index_transaction(|| {
+            if !self.staged_index_paths()?.is_empty() {
+                return Err(index_input_error(
+                    "inspect staged content before refreshing index stat data",
+                ));
+            }
+            let paths = self.missing_index_stat_paths()?;
+            if paths.is_empty() {
+                return Ok((0, 0));
+            }
+            let before = self.list_index_entries()?;
+            let mut options = StatusOptions::new();
+            options
+                .show(git2::StatusShow::Workdir)
+                .include_untracked(false)
+                .update_index(true);
+            let statuses = self
+                ._repository
+                .statuses(Some(&mut options))
+                .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+            let dirty = statuses
+                .iter()
+                .map(|entry| {
+                    std::str::from_utf8(entry.path_bytes())
+                        .map(str::to_owned)
+                        .map_err(|_| GitRepositoryError::NonUtf8Path)
+                })
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            if self.list_index_entries()? != before {
+                return Err(index_input_error(
+                    "index content changed during stat refresh",
+                ));
+            }
+            let remaining = self.missing_index_stat_paths()?;
+            if remaining.iter().any(|path| !dirty.contains(path)) {
+                return Err(index_input_error(
+                    "clean index stat data could not be refreshed",
+                ));
+            }
+            Ok((paths.len() - remaining.len(), remaining.len()))
+        })
     }
 
     fn worktree_status_with_normalization(

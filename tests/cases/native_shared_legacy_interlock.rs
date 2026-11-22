@@ -519,12 +519,23 @@ fn healthy_legacy_origin_supports_sidequest_commands_without_policy_change() -> 
     let doctor = fixture.output(&fixture.linked, &["doctor"])?;
     assert_eq!(
         doctor.status.code(),
-        Some(0),
-        "linked doctor must succeed:\n{}",
+        Some(1),
+        "linked doctor must report the invalidated index stat cache:\n{}",
         output_text(&doctor)
     );
     let doctor_response: Value = serde_json::from_slice(&doctor.stdout)?;
     assert_eq!(doctor_response["ok"], true, "{doctor_response}");
+    let issues = doctor_response["data"]
+        .as_array()
+        .ok_or("doctor records")?
+        .iter()
+        .map(|record| (record["name"].clone(), record["issueKind"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        issues,
+        [(json!("index-stat-cache"), json!("missing-stat-cache"))],
+        "linked doctor must preserve the healthy shared hook policy"
+    );
 
     assert_eq!(
         fixture.policy_snapshot()?,

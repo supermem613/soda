@@ -135,7 +135,26 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         });
     }
 
-    let mut checks = Vec::new();
+    let git_index = git_index_check(repo_root, fix);
+    let stat_cache = if git_index.ok {
+        index_stat_cache_check(repo_root, fix)
+    } else {
+        Check::ok("index-stat-cache", "deferred until the index is repaired")
+    };
+    if !fix
+        && stat_cache
+            .records
+            .iter()
+            .any(|record| record["issueKind"] == "missing-stat-cache")
+    {
+        return Ok(DoctorResult {
+            failed: true,
+            data: Value::Array(stat_cache.records),
+        });
+    }
+    let inspect_contents = git_index.ok && stat_cache.ok;
+    let mut checks = vec![git_index, stat_cache];
+    crate::progress::phase("Checking repository health");
     checks.extend(stream_diagnostics(repo_root, fix));
 
     checks.push(node_check());
@@ -157,8 +176,9 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(stale_opened_check(repo_root, fix));
     checks.push(sidecar_opened_check(repo_root, fix));
     checks.push(missing_workspace_opened_check(repo_root, fix));
-    checks.push(git_index_check(repo_root, fix));
-    checks.push(phantom_dirty_check(repo_root, fix));
+    if inspect_contents {
+        checks.push(phantom_dirty_check(repo_root, fix));
+    }
     checks.push(case_collision_check(repo_root, fix));
     checks.push(ignored_opened_check(repo_root, fix));
     checks.push(git_interlock_check(
@@ -2616,6 +2636,60 @@ fn missing_workspace_opened_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
+fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => return Check::ok("index-stat-cache", "not in a repo; skipped"),
+    };
+    let paths = match context.repository.missing_index_stat_paths() {
+        Ok(paths) => paths,
+        Err(error) => return error_check("index-stat-cache", error),
+    };
+    if paths.is_empty() {
+        return Check::ok("index-stat-cache", "index stat metadata is present");
+    }
+    if !fix {
+        return Check::issue(
+            "index-stat-cache",
+            format!(
+                "{} index entries have no stat cache; status must verify their contents",
+                paths.len()
+            ),
+            "run sd doctor fix",
+            CheckRecord::new(
+                "issue",
+                "index-stat-cache",
+                false,
+                Some("missing-stat-cache"),
+                &format!(
+                    "{} index entries have no stat cache; content checks deferred until repair",
+                    paths.len()
+                ),
+                "run sd doctor fix",
+                None,
+            ),
+        );
+    }
+    crate::progress::phase("Verifying file contents to rebuild Git index metadata");
+    match context.repository.refresh_index_stat_cache() {
+        Ok((refreshed, dirty)) => Check {
+            name: "index-stat-cache",
+            ok: true,
+            detail: "verified index stat metadata".to_owned(),
+            hint: None,
+            records: vec![fixed_record(
+                "index-stat-cache",
+                Some("missing-stat-cache"),
+                &format!("refreshed {refreshed} index stat entries; preserved {dirty} paths with worktree changes"),
+                "refreshed",
+                None,
+                "refreshed",
+            )],
+        },
+        Err(error) => error_check("index-stat-cache", error),
+    }
+}
+
 fn phantom_dirty_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) => context,
@@ -2780,6 +2854,13 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     }
     let unreadable = match context.repository.list_index_entries() {
         Ok(_) => {
+            match context.repository.staged_index_paths() {
+                Ok(paths) if paths.is_empty() => {
+                    return Check::ok("git-index", "git index is readable");
+                }
+                Ok(_) => {}
+                Err(error) => return error_check("git-index-staged", error),
+            }
             let issues = match context.repository.staged_index_issues() {
                 Ok(issues) => issues,
                 Err(error) => return error_check("git-index-staged", error),
