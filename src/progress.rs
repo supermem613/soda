@@ -8,14 +8,14 @@ use std::time::Duration;
 const FRAME_INTERVAL: Duration = Duration::from_millis(80);
 const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Event {
-    command: &'static str,
+    command: String,
     message: &'static str,
 }
 
 struct Sink {
-    command: &'static str,
+    command: String,
     sender: Sender<Event>,
 }
 
@@ -26,8 +26,11 @@ thread_local! {
 struct SinkGuard(Option<Sink>);
 
 impl SinkGuard {
-    fn install(command: &'static str, sender: Sender<Event>) -> Self {
-        Self(SINK.replace(Some(Sink { command, sender })))
+    fn install(command: &str, sender: Sender<Event>) -> Self {
+        Self(SINK.replace(Some(Sink {
+            command: command.to_owned(),
+            sender,
+        })))
     }
 }
 
@@ -42,14 +45,14 @@ pub(crate) fn phase(message: &'static str) {
         if let Some(sink) = sink {
             // The joined renderer reports any I/O failure to the CLI.
             let _ = sink.sender.send(Event {
-                command: sink.command,
+                command: sink.command.clone(),
                 message,
             });
         }
     });
 }
 
-pub(crate) fn terminal<T>(command: &'static str, run: impl FnOnce() -> T) -> io::Result<T> {
+pub(crate) fn terminal<T>(command: &str, run: impl FnOnce() -> T) -> io::Result<T> {
     let stderr = io::stderr();
     if !stderr.is_terminal() {
         return Ok(run());
@@ -59,7 +62,7 @@ pub(crate) fn terminal<T>(command: &'static str, run: impl FnOnce() -> T) -> io:
 }
 
 fn with_writer<T, W: Write + Send>(
-    command: &'static str,
+    command: &str,
     writer: W,
     columns: usize,
     run: impl FnOnce() -> T,
@@ -110,13 +113,15 @@ impl<W: Write> Renderer<W> {
     }
 
     fn tick(&mut self) -> io::Result<()> {
-        let Some(event) = self.current else {
+        let Some(event) = self.current.as_ref() else {
             return Ok(());
         };
-        let mut line = format!(
-            "{} sd {} {}",
-            FRAMES[self.frame], event.command, event.message
-        );
+        let command = if event.command == "sd" {
+            "sd".to_owned()
+        } else {
+            format!("sd {}", event.command)
+        };
+        let mut line = format!("{} {} {}", FRAMES[self.frame], command, event.message);
         // Leave the final column free so redraws cannot wrap onto another row.
         let width = self.columns.saturating_sub(1);
         if line.chars().count() > width {
@@ -205,7 +210,7 @@ mod tests {
         let mut bytes = Vec::new();
         let mut renderer = Renderer::new(&mut bytes, 80);
         renderer.current = Some(Event {
-            command: "clone",
+            command: "clone".to_owned(),
             message: "Cloning repository",
         });
         renderer.tick()?;
@@ -214,6 +219,23 @@ mod tests {
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
             "\r\x1b[2K⠋ sd clone Cloning repository\r\x1b[2K⠙ sd clone Cloning repository\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn progress_does_not_duplicate_the_program_name() -> io::Result<()> {
+        let mut bytes = Vec::new();
+        let mut renderer = Renderer::new(&mut bytes, 80);
+        renderer.current = Some(Event {
+            command: "sd".to_owned(),
+            message: "Comparing local and remote history",
+        });
+        renderer.tick()?;
+        renderer.finish()?;
+        assert_eq!(
+            String::from_utf8(bytes).expect("UTF-8 progress"),
+            "\r\x1b[2K⠋ sd Comparing local and remote history\n"
         );
         Ok(())
     }
@@ -253,7 +275,7 @@ mod tests {
         let mut bytes = Vec::new();
         let mut renderer = Renderer::new(&mut bytes, 14);
         renderer.current = Some(Event {
-            command: "clone",
+            command: "clone".to_owned(),
             message: "Cloning repository",
         });
         renderer.tick()?;

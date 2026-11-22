@@ -1181,7 +1181,12 @@ fn prepare_staged_index(
 }
 
 pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
-    progress::terminal("sd", || render(args)).map_err(|error| error.to_string())
+    let command = progress_command(&args);
+    progress::terminal(&command, || render(args)).map_err(|error| error.to_string())
+}
+
+fn progress_command(args: &[String]) -> String {
+    command_name_from_args(args).unwrap_or("sd").to_owned()
 }
 
 fn unknown_command_output(command: &str, started_at: Instant) -> CliOutput {
@@ -6203,10 +6208,10 @@ mod tests {
 
     use super::{
         attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,
-        read_repository_head, render, render_at, workspace_context, Classification, CliOutput,
-        GitRepository, LifecycleDispatch, RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE,
-        INVALID_INPUT_EXIT_CODE, SPECIAL_PUBLIC_COMMANDS, SUCCESS_EXIT_CODE, VERSION,
-        WORKSPACE_COMMANDS,
+        progress_command, read_repository_head, render, render_at, workspace_context,
+        Classification, CliOutput, GitRepository, LifecycleDispatch, RuntimeJournalCapture,
+        COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SPECIAL_PUBLIC_COMMANDS,
+        SUCCESS_EXIT_CODE, VERSION, WORKSPACE_COMMANDS,
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
@@ -8694,6 +8699,14 @@ mod tests {
             classify(["status", "--json"]),
             Classification::UnsupportedCommand("status".to_owned())
         );
+    }
+
+    #[test]
+    fn progress_command_ignores_leading_global_perf_flags() {
+        let args = |flag: &str| vec![flag.to_owned(), "sync".to_owned()];
+
+        assert_eq!(progress_command(&args("-z")), "sync");
+        assert_eq!(progress_command(&args("-Z")), "sync");
     }
 
     #[test]
