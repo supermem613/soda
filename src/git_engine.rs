@@ -2487,6 +2487,76 @@ impl GitRepository {
         self.commit_start(head).map(|_| head)
     }
 
+    pub fn reword_head_commit(&self, description: &str) -> Result<Oid, GitRepositoryError> {
+        let head = self.head_commit()?;
+
+        for entry in self.raw_worktree_status()? {
+            if entry.conflicted
+                || (!entry.ignored && (!entry.staged.is_empty() || !entry.worktree.is_empty()))
+            {
+                return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                    code: "DirtyWorktree".to_owned(),
+                    message: "cannot reword HEAD: worktree is dirty".to_owned(),
+                }));
+            }
+        }
+
+        if description.as_bytes().contains(&0) {
+            return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "InvalidCommitMessage".to_owned(),
+                message: "commit message contains a NUL byte".to_owned(),
+            }));
+        }
+
+        self.require_commit_allowed()?;
+
+        let object = self
+            ._repository
+            .find_object(head, None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
+                code: "InvalidCommitObject".to_owned(),
+                message: "HEAD object is not a commit".to_owned(),
+            }));
+        }
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let raw = odb
+            .read(head)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let separator = raw
+            .data()
+            .windows(2)
+            .position(|window| window == b"\n\n")
+            .ok_or_else(|| {
+                GitRepositoryError::InvalidInput(GitErrorDetails {
+                    code: "InvalidCommitObject".to_owned(),
+                    message: "HEAD commit has no header/message separator".to_owned(),
+                })
+            })?;
+
+        let mut rewritten = raw.data()[..separator + 2].to_vec();
+        rewritten.extend_from_slice(description.as_bytes());
+        let new_head = odb
+            .write(git2::ObjectType::Commit, &rewritten)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let head_reference = self
+            ._repository
+            .find_reference("HEAD")
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let resolved = head_reference
+            .resolve()
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let direct_name = reference_name(&resolved)?;
+        self.update_reference_cas(&direct_name, new_head, Some(head))?;
+
+        Ok(new_head)
+    }
+
     pub fn optional_head_commit(&self) -> Result<Option<Oid>, GitRepositoryError> {
         match self.head_commit() {
             Ok(head) => Ok(Some(head)),

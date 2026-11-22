@@ -2611,28 +2611,59 @@ fn run_change(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 }
 
 fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let [changelist_flag, name, description_flag, description] = args else {
-        return Err(CliCommandError::Invalid(
-            "usage: reword -c <changelist> -d <description>".to_owned(),
-        ));
-    };
-    if changelist_flag != "-c" || description_flag != "-d" {
-        return Err(CliCommandError::Invalid(
-            "usage: reword -c <changelist> -d <description>".to_owned(),
-        ));
-    }
+    const USAGE: &str =
+        "usage: reword [HEAD] -d <description> | reword -c <changelist> -d <description>";
 
-    let context = workspace_context(repo_root)?;
-    let timestamp = timestamp_now()?;
-    match context
-        .store
-        .reword_changelist(name, description, &timestamp)
-    {
-        Ok(()) => Ok(json!([{ "cl": name, "description": description }])),
-        Err(WorkspaceStoreError::Workspace(WorkspaceOpError::MissingChangelist(_))) => {
-            Err(CliCommandError::Failed(format!("Change {name} unknown.")))
+    match args {
+        [description_flag, description] if description_flag == "-d" => {
+            let repository = GitRepository::discover(repo_root)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let rewritten = repository
+                .reword_head_commit(description)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            Ok(json!([{
+                "commit": "HEAD",
+                "oid": rewritten.to_string(),
+                "description": description
+            }]))
         }
-        Err(error) => Err(CliCommandError::Failed(error.to_string())),
+        [commitish, description_flag, description] if description_flag == "-d" => {
+            if commitish == "HEAD" {
+                let repository = GitRepository::discover(repo_root)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                let rewritten = repository
+                    .reword_head_commit(description)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                Ok(json!([{
+                    "commit": "HEAD",
+                    "oid": rewritten.to_string(),
+                    "description": description
+                }]))
+            } else if commitish == "-c" || commitish == "-d" {
+                Err(CliCommandError::Invalid(USAGE.to_owned()))
+            } else {
+                Err(CliCommandError::Failed(
+                    "reword commit mode only accepts HEAD".to_owned(),
+                ))
+            }
+        }
+        [changelist_flag, name, description_flag, description]
+            if changelist_flag == "-c" && description_flag == "-d" =>
+        {
+            let context = workspace_context(repo_root)?;
+            let timestamp = timestamp_now()?;
+            match context
+                .store
+                .reword_changelist(name, description, &timestamp)
+            {
+                Ok(()) => Ok(json!([{ "cl": name, "description": description }])),
+                Err(WorkspaceStoreError::Workspace(WorkspaceOpError::MissingChangelist(_))) => {
+                    Err(CliCommandError::Failed(format!("Change {name} unknown.")))
+                }
+                Err(error) => Err(CliCommandError::Failed(error.to_string())),
+            }
+        }
+        _ => Err(CliCommandError::Invalid(USAGE.to_owned())),
     }
 }
 
