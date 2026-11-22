@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
@@ -71,6 +73,17 @@ pub fn ssh_tool(name: &str) -> PathBuf {
     }
 }
 
+pub fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DETACHED_PROCESS: u32 = 0x00000008;
+        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 fn quote(path: &Path) -> String {
     format!("\"{}\"", path.display().to_string().replace('\\', "\\\\"))
 }
@@ -92,10 +105,11 @@ pub fn helper() -> PathBuf {
 }
 
 pub fn pageant_absent() {
+    let mut probe = Command::new("node");
+    probe.arg(helper()).arg("--probe");
+    hide_console(&mut probe);
     let output = success(
-        Command::new("node")
-            .arg(helper())
-            .arg("--probe")
+        probe
             .output()
             .expect("SSH_AGENT_SETUP: Pageant safety probe"),
         "Pageant absence",
@@ -177,23 +191,22 @@ impl Endpoint {
             ),
         )
         .expect("owned server config");
+        let mut validation = Command::new(ssh_tool("sshd"));
+        validation.arg("-t").arg("-f").arg(&server_config);
+        hide_console(&mut validation);
         success(
-            Command::new(ssh_tool("sshd"))
-                .arg("-t")
-                .arg("-f")
-                .arg(&server_config)
-                .output()
-                .expect("validate owned server"),
+            validation.output().expect("validate owned server"),
             "owned server validation",
         );
-        let mut child = Command::new(ssh_tool("sshd"))
+        let mut server_command = Command::new(ssh_tool("sshd"));
+        server_command
             .args(["-D", "-e", "-f"])
             .arg(&server_config)
             .current_dir(&fixture.home)
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start owned SSH server");
+            .stderr(Stdio::piped());
+        hide_console(&mut server_command);
+        let mut child = server_command.spawn().expect("start owned SSH server");
         let stderr = child.stderr.take().expect("owned server stderr");
         let mut endpoint = Self {
             child: OwnedChild::new(child),
@@ -312,14 +325,13 @@ mod tests {
     fn owned_endpoint_setup_failure_reaps_child() {
         let pid = AtomicU32::new(0);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let owner = OwnedChild::new(
-                Command::new("node")
-                    .args(["-e", "setInterval(() => {}, 1000)"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .expect("start setup-failure child"),
-            );
+            let mut child_command = Command::new("node");
+            child_command
+                .args(["-e", "setInterval(() => {}, 1000)"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            hide_console(&mut child_command);
+            let owner = OwnedChild::new(child_command.spawn().expect("start setup-failure child"));
             pid.store(owner.id().expect("owned setup child pid"), Ordering::SeqCst);
             panic!("simulated owned endpoint setup failure");
         }));

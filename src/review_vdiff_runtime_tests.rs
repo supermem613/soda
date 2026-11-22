@@ -1,6 +1,6 @@
 #[cfg(all(test, windows))]
 mod tests {
-    use super::super::{native_source_adopt, spawn_native_source_runtime};
+    use super::super::{native_source_adopt, spawn_native_source_runtime, write_native_ready};
     use crate::review_native_session::NativeReviewSession;
     use crate::sidecar::OpenedFile;
     use crate::test_support::Required;
@@ -10,8 +10,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
-        Arc, Mutex,
+        Arc, Barrier, Mutex,
     };
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
@@ -20,6 +21,48 @@ mod tests {
     const REFRESHED_BODY: &str = "WATCHER-REFRESHED-BODY-ORACLE-7A31";
     // The full watcher-to-presentation test took 0.72 s; keep the existing 10 s STA margin.
     const NATIVE_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn native_ready_replacement_never_exposes_partial_json() {
+        let root = std::env::temp_dir().join(format!("soda-native-ready-race-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).required("create ready race directory");
+        let ready_path = root.join("ready.json");
+        write_native_ready(&ready_path, Some("initial"), 1, "live")
+            .required("write initial ready file");
+
+        let start = Arc::new(Barrier::new(2));
+        let finished = Arc::new(AtomicBool::new(false));
+        let reader_path = ready_path.clone();
+        let reader_start = start.clone();
+        let reader_finished = finished.clone();
+        let reader = thread::spawn(move || {
+            reader_start.wait();
+            let mut invalid = None;
+            while !reader_finished.load(Ordering::Acquire) {
+                let bytes = fs::read(&reader_path).required("read ready file during replacement");
+                if let Err(error) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    invalid = Some(format!("{error}; bytes={}", bytes.len()));
+                    break;
+                }
+                thread::yield_now();
+            }
+            invalid
+        });
+
+        start.wait();
+        let large_session_id = "replacement".repeat(1_000_000);
+        write_native_ready(&ready_path, Some(&large_session_id), 2, "live")
+            .required("replace ready file");
+        finished.store(true, Ordering::Release);
+        let invalid = reader.join().required("ready observer did not panic");
+        fs::remove_dir_all(&root).required("remove ready race directory");
+
+        assert!(
+            invalid.is_none(),
+            "ready path exposed partial JSON during replacement: {}",
+            invalid.unwrap_or_default()
+        );
+    }
 
     struct Fixture(PathBuf);
 

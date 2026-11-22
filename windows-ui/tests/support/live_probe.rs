@@ -4,6 +4,8 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+const NATIVE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
 use windows::core::{Result, HRESULT, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, RECT, WAIT_TIMEOUT, WPARAM,
@@ -34,6 +36,14 @@ struct NativeCopyData {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn IsWindowEnabled(hwnd: HWND) -> windows::core::BOOL;
+}
+
+fn utf16_lossy<T>(text: &[u16], size: T) -> String
+where
+    T: TryInto<isize>,
+{
+    let length = size.try_into().unwrap_or(0).max(0) as usize;
+    String::from_utf16_lossy(&text[..length.min(text.len())])
 }
 
 struct Found {
@@ -101,7 +111,7 @@ fn choose_frame_candidate(expected_pid: u32, candidate_pid: u32) -> Option<Frame
 }
 
 fn locate(pid: u32) -> Result<Found> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
         let mut found = Found {
             pid,
@@ -194,7 +204,7 @@ fn native_pane_text(pane: HWND, kind: usize) -> Result<String> {
             Some(LPARAM((&mut copy as *mut NativeCopyData) as isize)),
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
         if let Ok(text) = std::fs::read_to_string(&response) {
             let _ = std::fs::remove_file(&response);
@@ -362,7 +372,7 @@ pub fn send_split_command_for_pid(pid: u32) -> Result<()> {
 
 /// Read History source ComboBox item labels for `pid`.
 pub fn history_combo_labels_for_pid(pid: u32) -> Result<Vec<String>> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
         let found = locate(pid)?;
         if found.combo.is_invalid() {
@@ -400,7 +410,7 @@ pub fn history_combo_labels_for_pid(pid: u32) -> Result<Vec<String>> {
                 if copied < 0 {
                     continue;
                 }
-                labels.push(String::from_utf16_lossy(&text[..copied as usize]));
+                labels.push(utf16_lossy(&text, copied));
             }
         }
         if !labels.is_empty() || Instant::now() >= deadline {
@@ -445,14 +455,14 @@ pub fn current_history_source_label_for_pid(pid: u32) -> Result<String> {
         if copied < 0 {
             return Ok(String::new());
         }
-        Ok(String::from_utf16_lossy(&text[..copied as usize]))
+        Ok(utf16_lossy(&text, copied))
     }
 }
 
 /// Select a History source ComboBox item whose label contains `oid_prefix`.
 /// Uses the owned ComboBox strings and posts CBN_SELCHANGE to the frame.
 pub fn select_history_source_for_pid(pid: u32, oid_prefix: &str) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
         let found = locate(pid)?;
         if found.combo.is_invalid() {
@@ -491,7 +501,7 @@ pub fn select_history_source_for_pid(pid: u32, oid_prefix: &str) -> Result<()> {
                     if copied < 0 {
                         continue;
                     }
-                    let label = String::from_utf16_lossy(&text[..copied as usize]);
+                    let label = utf16_lossy(&text, copied);
                     if label.contains(oid_prefix) {
                         SendMessageW(
                             found.combo,
@@ -568,7 +578,7 @@ pub fn visible_text_for_pid(pid: u32) -> Result<String> {
 
 /// Poll the live pane until `needle` is visible or the admission deadline elapses.
 pub fn wait_document_contains(pid: u32, needle: &str) -> Result<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     let mut last_error = None;
     loop {
         match document_text_for_pid(pid) {
@@ -612,7 +622,7 @@ unsafe extern "system" fn named_control(hwnd: HWND, data: LPARAM) -> windows::co
         let mut text = [0u16; 256];
         let size = GetWindowTextW(hwnd, &mut text);
         if size > 0 {
-            let label = String::from_utf16_lossy(&text[..size as usize]);
+            let label = utf16_lossy(&text, size);
             let label = label.split('\t').next().unwrap_or(&label).replace('&', "");
             if label.trim() == target.name {
                 target.found = hwnd;
@@ -669,7 +679,7 @@ fn find_menu_command(menu: HMENU, name: &str) -> Result<Option<(u32, bool)>> {
         let length = unsafe { GetMenuStringW(menu, index as u32, None, MF_BYPOSITION) };
         let mut text = vec![0u16; length as usize + 1];
         let length = unsafe { GetMenuStringW(menu, index as u32, Some(&mut text), MF_BYPOSITION) };
-        let label = String::from_utf16_lossy(&text[..length as usize]);
+        let label = utf16_lossy(&text, length);
         let label = label.split('\t').next().unwrap_or(&label).replace('&', "");
         if label.trim() == name {
             let state = unsafe { GetMenuState(menu, index as u32, MF_BYPOSITION) };
@@ -685,7 +695,7 @@ fn find_menu_command(menu: HMENU, name: &str) -> Result<Option<(u32, bool)>> {
 
 pub fn invoke_review_button_for_pid(pid: u32, name: &str) -> Result<()> {
     let found = locate(pid)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
         if let Ok(control) = find_named_control(found.frame, name) {
             if unsafe { IsWindowEnabled(control).as_bool() } {
@@ -757,7 +767,7 @@ fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
                 "owned native action input is not an EDIT control",
             ));
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
         while !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(input).as_bool()
             || !IsWindowEnabled(input).as_bool()
         {
@@ -824,7 +834,7 @@ fn review_action_value_for_pid(pid: u32, control: i32) -> Result<(String, bool)>
             Some(LPARAM(text.as_mut_ptr() as isize)),
         )
         .0;
-        let value = String::from_utf16_lossy(&text[..size.max(0) as usize]);
+        let value = utf16_lossy(&text, size);
         let readonly = GetWindowLongW(input, GWL_STYLE) & ES_READONLY != 0;
         Ok((value, readonly))
     }
@@ -841,7 +851,7 @@ pub fn select_review_merge_target_for_pid(
             let Some(index) = index else { continue };
             let combo =
                 windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), control)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
             while !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(combo).as_bool() {
                 if Instant::now() >= deadline {
                     return Err(windows::core::Error::new(
@@ -884,7 +894,7 @@ pub fn review_action_status_for_pid(pid: u32) -> Result<String> {
         let status = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), 14)?;
         let mut text = [0u16; 4096];
         let size = GetWindowTextW(status, &mut text);
-        Ok(String::from_utf16_lossy(&text[..size.max(0) as usize]))
+        Ok(utf16_lossy(&text, size))
     }
 }
 
@@ -928,7 +938,7 @@ pub fn select_file_and_document_text(pid: u32, file_name: &str) -> Result<String
         SendMessageW(found.frame, WM_NULL, None, None);
         SendMessageW(found.pane, WM_NULL, None, None);
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     let mut last_error = None;
     loop {
         match document_text(found.pane) {

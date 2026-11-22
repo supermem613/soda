@@ -1,3 +1,4 @@
+use crate::support::native_cli;
 use git2::{Repository, RepositoryInitOptions, Signature, Time};
 use serde::Deserialize;
 use serde_json::Value;
@@ -5,9 +6,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-#[path = "native_cli.rs"]
-mod native_cli;
 
 #[derive(Deserialize)]
 struct Reference {
