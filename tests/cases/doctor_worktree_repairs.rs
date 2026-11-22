@@ -1,9 +1,10 @@
 use git2::{IndexAddOption, Oid, Repository, RepositoryInitOptions, Signature, Status};
 use serde_json::{json, Value};
 use soda_rs::git_engine::GitRepository;
-use std::fs;
+use std::fs::{self, FileTimes, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
 const TRACKED: &str = "tracked.json";
@@ -153,6 +154,119 @@ fn envelope(output: &Output) -> Value {
             String::from_utf8_lossy(&output.stderr)
         )
     })
+}
+
+#[test]
+fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
+    let fixture = DoctorRepo::new();
+    let git_dir = fixture.main.join(".git");
+    let index_path = git_dir.join("index");
+    let index_lock = git_dir.join("index.lock");
+    fs::copy(&index_path, &index_lock).expect("seed stale Git index lock");
+    OpenOptions::new()
+        .write(true)
+        .open(&index_lock)
+        .expect("open stale Git index lock")
+        .set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60)),
+        )
+        .expect("age stale Git index lock");
+
+    let workspace = fixture.main.join(".sd");
+    let sentinel = workspace.join(".lock");
+    fs::write(&sentinel, []).expect("seed persistent workspace lock sentinel");
+    let pending_temp = workspace
+        .join("worktrees")
+        .join("main")
+        .join("pending.json.tmp.4294967295.1793388819515");
+    fs::write(
+        workspace
+            .join("worktrees")
+            .join("main")
+            .join("pending.json"),
+        br#"{"version":2,"changelists":{}}"#,
+    )
+    .expect("seed canonical pending state");
+    fs::write(&pending_temp, b"{ \"version\": 2 }").expect("seed orphaned atomic temp");
+
+    let diagnosis = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    let records = diagnosis["data"]
+        .as_array()
+        .expect("doctor records must be an array");
+    for expected in ["git-index-lock", "registered-temp-residue"] {
+        assert!(
+            records
+                .iter()
+                .any(|record| { record["name"] == expected && record["ok"] == false }),
+            "doctor must reproduce {expected}: {diagnosis}"
+        );
+    }
+    assert!(
+        !records
+            .iter()
+            .any(|record| record["name"] == "repo-sd-structure"),
+        "persistent zero-byte lock sentinel must not be reported as residue: {diagnosis}"
+    );
+
+    require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(!index_lock.exists(), "stale Git index lock must be removed");
+    assert!(
+        sentinel.is_file(),
+        "the persistent workspace lock sentinel must remain"
+    );
+    assert!(
+        !pending_temp.exists(),
+        "dead-writer atomic temp residue must be removed"
+    );
+}
+
+#[test]
+fn doctor_fix_preserves_live_or_unverified_residue() {
+    let fixture = DoctorRepo::new();
+    let git_dir = fixture.main.join(".git");
+    let index_path = git_dir.join("index");
+    let index_lock = git_dir.join("index.lock");
+    fs::copy(&index_path, &index_lock).expect("seed fresh Git index lock");
+
+    let workspace = fixture.main.join(".sd");
+    let sentinel = workspace.join(".lock");
+    fs::write(&sentinel, b"not a lock sentinel").expect("seed invalid workspace sentinel");
+    let worktree = workspace.join("worktrees").join("main");
+    let canonical = worktree.join("pending.json");
+    fs::write(&canonical, br#"{"version":2,"changelists":{}}"#)
+        .expect("seed canonical pending state");
+    let live_temp = worktree.join(format!(
+        "pending.json.tmp.{}.1793388819515",
+        std::process::id()
+    ));
+    fs::write(&live_temp, b"{ \"version\": 2 }").expect("seed live-owner atomic temp");
+    fs::write(worktree.join("state.json"), b"{invalid").expect("seed invalid canonical state");
+    let invalid_temp = worktree.join("state.json.tmp.4294967295.1793388819515");
+    fs::write(&invalid_temp, b"{ \"version\": 1 }")
+        .expect("seed temp with invalid canonical state");
+    fs::write(worktree.join("extra.json"), b"{}").expect("seed extra canonical state");
+    let directory_temp = worktree.join("extra.json.tmp.4294967295.1793388819515");
+    fs::create_dir(&directory_temp).expect("seed nonregular temp residue");
+
+    let fix = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    assert!(
+        !fix.status.success(),
+        "unverified residue must keep doctor fix unsuccessful"
+    );
+    assert!(index_lock.exists(), "fresh index lock must be retained");
+    assert!(live_temp.exists(), "live-owner temp must be retained");
+    assert!(
+        invalid_temp.exists(),
+        "temp with invalid canonical state must be retained"
+    );
+    assert!(
+        directory_temp.is_dir(),
+        "nonregular temp residue must be retained and reported"
+    );
+    assert_eq!(
+        fs::read(&sentinel).expect("read retained invalid sentinel"),
+        b"not a lock sentinel"
+    );
 }
 
 fn require_ok(output: Output) -> Value {
