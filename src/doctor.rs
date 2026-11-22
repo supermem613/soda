@@ -2759,12 +2759,34 @@ fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
     if paths.is_empty() {
         return Check::ok("index-stat-cache", "index stat metadata is present");
     }
+    let dirty = match context.repository.raw_worktree_status() {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|entry| !entry.worktree.is_empty() || entry.conflicted)
+            .map(|entry| entry.path)
+            .collect::<BTreeSet<_>>(),
+        Err(_) => BTreeSet::new(),
+    };
+    let actionable = paths
+        .iter()
+        .filter(|path| !dirty.contains(*path))
+        .cloned()
+        .collect::<Vec<_>>();
+    if actionable.is_empty() {
+        return Check::ok(
+            "index-stat-cache",
+            format!(
+                "{} missing stat cache entries retained for verified dirty worktree paths",
+                paths.len()
+            ),
+        );
+    }
     if !fix {
         return Check::issue(
             "index-stat-cache",
             format!(
                 "{} index entries have no stat cache; status must verify their contents",
-                paths.len()
+                actionable.len()
             ),
             "run sd doctor fix",
             CheckRecord::new(
@@ -2774,7 +2796,7 @@ fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
                 Some("missing-stat-cache"),
                 &format!(
                     "{} index entries have no stat cache; content checks deferred until repair",
-                    paths.len()
+                    actionable.len()
                 ),
                 "run sd doctor fix",
                 None,
@@ -2944,11 +2966,15 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     };
     let index_path = context.repository.info().git_dir.join("index");
     let lock_path = context.repository.info().git_dir.join("index.lock");
+    let mut preceding = None;
     if let Some(check) = git_index_lock_check(repo_root, &lock_path, fix) {
-        return check;
+        if !check.ok {
+            return check;
+        }
+        preceding = Some(check);
     }
     if !index_path.exists() {
-        return Check::ok("git-index", "no git index; skipped");
+        return merge_git_index_check(preceding, Check::ok("git-index", "no git index; skipped"));
     }
 
     fn git_index_lock_check(repo_root: &Path, lock_path: &Path, fix: bool) -> Option<Check> {
@@ -3098,19 +3124,83 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     }
     let unreadable = match context.repository.list_index_entries() {
         Ok(_) => {
-            match context.repository.staged_index_paths() {
+            let staged_paths = match context.repository.staged_index_paths() {
                 Ok(paths) if paths.is_empty() => {
-                    return Check::ok("git-index", "git index is readable");
+                    return merge_git_index_check(
+                        preceding,
+                        Check::ok("git-index", "git index is readable"),
+                    );
                 }
-                Ok(_) => {}
+                Ok(paths) => paths,
                 Err(error) => return error_check("git-index-staged", error),
-            }
+            };
             let issues = match context.repository.staged_index_issues() {
                 Ok(issues) => issues,
                 Err(error) => return error_check("git-index-staged", error),
             };
             if issues.is_empty() {
                 return Check::ok("git-index", "git index is readable");
+            }
+            if fix {
+                let backup_path = match context.repository.unstage_index_paths(&staged_paths) {
+                    Ok(path) => path,
+                    Err(error) => return error_check("git-index-staged", error),
+                };
+                let remaining = match context.repository.staged_index_paths() {
+                    Ok(paths) => paths,
+                    Err(error) => {
+                        return error_check(
+                            "git-index-staged",
+                            format!("{error}; original index backup: {}", backup_path.display()),
+                        )
+                    }
+                };
+                if !remaining.is_empty() {
+                    return error_check(
+                        "git-index-staged",
+                        format!(
+                            "index unstaging left staged paths: {}; original index backup: {}",
+                            remaining.join(", "),
+                            backup_path.display()
+                        ),
+                    );
+                }
+                return merge_git_index_check(
+                    preceding,
+                    Check {
+                    name: "git-index-staged",
+                    ok: true,
+                    detail: format!(
+                        "unstaged {} path(s); original index saved at {}",
+                        issues.len(),
+                        backup_path.display()
+                    ),
+                    hint: None,
+                    records: issues
+                        .into_iter()
+                        .map(|(path, issue)| {
+                            let mut repair = fixed_record(
+                                "git-index-staged",
+                                Some(issue),
+                                &format!(
+                                    "unstaged index content without changing worktree files; original index saved at {}",
+                                    backup_path.display()
+                                ),
+                                "unstaged",
+                                Some(&repo_root.join(&path)),
+                                "unstaged",
+                            );
+                            if let Some(object) = repair.as_object_mut() {
+                                object.insert(
+                                    "backupPath".to_owned(),
+                                    Value::String(backup_path.to_string_lossy().into_owned()),
+                                );
+                            }
+                            repair
+                        })
+                        .collect(),
+                    },
+                );
             }
             return Check {
                 name: "git-index-staged",
@@ -3129,7 +3219,7 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
                             false,
                             Some(issue),
                             &crate::git_engine::staged_index_detail(&path, issue),
-                            "inspect staged content before changing the index; sd doctor fix preserves staged changes",
+                            "run `sd doctor fix` to back up and unstage this index path without changing worktree files",
                             Some(&repo_root.join(&path)),
                         )
                     })
@@ -3192,23 +3282,36 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         }
     }
     match context.repository.read_tree(tree) {
-        Ok(()) if context.repository.list_index_entries().is_ok() => Check {
-            name: "git-index",
-            ok: true,
-            detail: "rebuilt the git index from HEAD".to_owned(),
-            hint: None,
-            records: vec![fixed_record(
-                "git-index",
-                Some("git-index-unreadable"),
-                "rebuilt the git index from HEAD without changing the worktree",
-                "rebuilt",
-                Some(&index_path),
-                "rebuilt",
-            )],
-        },
+        Ok(()) if context.repository.list_index_entries().is_ok() => merge_git_index_check(
+            preceding,
+            Check {
+                name: "git-index",
+                ok: true,
+                detail: "rebuilt the git index from HEAD".to_owned(),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-index",
+                    Some("git-index-unreadable"),
+                    "rebuilt the git index from HEAD without changing the worktree",
+                    "rebuilt",
+                    Some(&index_path),
+                    "rebuilt",
+                )],
+            },
+        ),
         Ok(()) => error_check("git-index", "git index rebuild left the index unreadable"),
         Err(error) => error_check("git-index", error),
     }
+}
+
+fn merge_git_index_check(prefix: Option<Check>, mut current: Check) -> Check {
+    let Some(mut prefix) = prefix else {
+        return current;
+    };
+    current.detail = format!("{}; {}", prefix.detail, current.detail);
+    prefix.records.append(&mut current.records);
+    current.records = prefix.records;
+    current
 }
 
 fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
