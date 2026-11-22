@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
 use serde_json::{Map, Value};
 
+use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 use crate::interlock;
 use crate::reconcile;
@@ -768,6 +769,13 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
+            if name == ".lock" {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file())
+                    || match entry.metadata() {
+                        Ok(metadata) => metadata.len() != 0,
+                        Err(_) => true,
+                    };
+            }
             name != "journal" && !known.contains(name.as_ref()) && !name.contains(".tmp.")
         })
         .collect::<Vec<_>>();
@@ -827,7 +835,7 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
     }
 }
 
-fn registered_temp_residue_check(repo_root: &Path, _fix: bool) -> Check {
+fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) if workspace_present(&context) => context,
         Ok(_) => {
@@ -852,27 +860,130 @@ fn registered_temp_residue_check(repo_root: &Path, _fix: bool) -> Check {
         );
     }
     residue.sort();
-    let records = residue
-        .iter()
-        .map(|path| {
-            record(
+    let mut records = Vec::new();
+    let mut retained = 0;
+    for path in residue {
+        let Some((canonical, pid)) = legacy_atomic_temp_owner(&path) else {
+            retained += 1;
+            records.push(unverified_temp_record(&path));
+            continue;
+        };
+        let canonical_valid = canonical_atomic_target_is_valid(&canonical);
+        if crate::review_sessions::default_is_process_alive(pid) || !canonical_valid {
+            retained += 1;
+            records.push(unverified_temp_record(&path));
+            continue;
+        }
+        let parent = path
+            .parent()
+            .expect("temporary file must have a parent")
+            .to_path_buf();
+        let removed = if fix {
+            crate::locks::run_guarded(
+                &parent,
+                crate::locks::LockOptions::default().with_max_retries(0),
+                || -> Result<(), String> {
+                    if crate::review_sessions::default_is_process_alive(pid) {
+                        return Err("temporary-file owner is now alive".to_owned());
+                    }
+                    if !canonical_atomic_target_is_valid(&canonical) {
+                        return Err("canonical target changed before cleanup".to_owned());
+                    }
+                    let metadata =
+                        fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+                    if !metadata.is_file() || metadata.file_type().is_symlink() {
+                        return Err("temporary file changed type before cleanup".to_owned());
+                    }
+                    fs::remove_file(&path).map_err(|error| error.to_string())
+                },
+            )
+            .is_ok()
+        } else {
+            false
+        };
+        if removed {
+            records.push(fixed_record(
+                "registered-temp-residue",
+                Some("registered-temp-residue"),
+                &format!("removed orphaned atomic temp file {}", path.display()),
+                "removed",
+                Some(&path),
+                "removed",
+            ));
+        } else {
+            retained += 1;
+            records.push(record(
                 "issue",
                 "registered-temp-residue",
                 false,
                 Some("registered-temp-residue"),
-                &format!("retained unverified atomic temp file at {}", path.display()),
-                "inspect the writer before removing this file; its name does not prove it is stale",
-                Some(path),
-            )
-        })
-        .collect();
+                &format!(
+                    "orphaned atomic temp file at {} was retained; run fix to remove it",
+                    path.display()
+                ),
+                if fix {
+                    "writer lease changed or cleanup failed; inspect before retrying"
+                } else {
+                    "run `sd doctor fix` to remove this dead-writer temporary file"
+                },
+                Some(&path),
+            ));
+        }
+    }
     Check {
         name: "registered-temp-residue",
-        ok: false,
-        detail: format!("{} unverified atomic temp file(s) retained", residue.len()),
-        hint: Some("inspect the writer before removing unverified temp files".to_owned()),
+        ok: retained == 0,
+        detail: if fix {
+            format!(
+                "registered atomic temp residue: removed {}, retained {retained}",
+                records.len() - retained
+            )
+        } else {
+            format!(
+                "{} atomic temp file(s) require repair or inspection",
+                retained
+            )
+        },
+        hint: (!fix || retained > 0).then(|| {
+            "inspect retained temp files and retry safe cleanup after the writer stops".to_owned()
+        }),
         records,
     }
+}
+
+fn legacy_atomic_temp_owner(path: &Path) -> Option<(PathBuf, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let (canonical_name, suffix) = name.rsplit_once(".tmp.")?;
+    if canonical_name.is_empty() {
+        return None;
+    }
+    let (pid, timestamp) = suffix.split_once('.')?;
+    if timestamp.len() != 13 || !timestamp.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let pid = pid.parse::<u32>().ok()?;
+    Some((path.parent()?.join(canonical_name), pid))
+}
+
+fn canonical_atomic_target_is_valid(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        && fs::read_to_string(path)
+            .ok()
+            .and_then(|contents| serde_json::from_str::<Value>(&contents).ok())
+            .is_some()
+}
+
+fn unverified_temp_record(path: &Path) -> Value {
+    record(
+        "issue",
+        "registered-temp-residue",
+        false,
+        Some("registered-temp-residue"),
+        &format!("retained unverified atomic temp file at {}", path.display()),
+        "inspect the writer before removing this file; ownership is not proven",
+        Some(path),
+    )
 }
 
 fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
@@ -885,7 +996,7 @@ fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if file_type.is_file() && name.contains(".tmp.") {
+        if name.contains(".tmp.") {
             output.push(path);
         } else if file_type.is_dir() && name != "journal" {
             collect_temp_files(&path, output);
@@ -2648,12 +2759,34 @@ fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
     if paths.is_empty() {
         return Check::ok("index-stat-cache", "index stat metadata is present");
     }
+    let dirty = match context.repository.raw_worktree_status() {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|entry| !entry.worktree.is_empty() || entry.conflicted)
+            .map(|entry| entry.path)
+            .collect::<BTreeSet<_>>(),
+        Err(_) => BTreeSet::new(),
+    };
+    let actionable = paths
+        .iter()
+        .filter(|path| !dirty.contains(*path))
+        .cloned()
+        .collect::<Vec<_>>();
+    if actionable.is_empty() {
+        return Check::ok(
+            "index-stat-cache",
+            format!(
+                "{} missing stat cache entries retained for verified dirty worktree paths",
+                paths.len()
+            ),
+        );
+    }
     if !fix {
         return Check::issue(
             "index-stat-cache",
             format!(
                 "{} index entries have no stat cache; status must verify their contents",
-                paths.len()
+                actionable.len()
             ),
             "run sd doctor fix",
             CheckRecord::new(
@@ -2663,7 +2796,7 @@ fn index_stat_cache_check(repo_root: &Path, fix: bool) -> Check {
                 Some("missing-stat-cache"),
                 &format!(
                     "{} index entries have no stat cache; content checks deferred until repair",
-                    paths.len()
+                    actionable.len()
                 ),
                 "run sd doctor fix",
                 None,
@@ -2833,40 +2966,241 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     };
     let index_path = context.repository.info().git_dir.join("index");
     let lock_path = context.repository.info().git_dir.join("index.lock");
-    if lock_path.exists() {
-        return Check::issue(
-            "git-index",
-            "git index is locked",
-            "remove or wait for the other Git writer, then rerun `sd doctor fix`",
-            CheckRecord::new(
-                "issue",
-                "git-index",
-                false,
-                Some("inspection-error"),
-                "the git index is locked by another Git writer",
-                "wait for or stop the other Git writer; do not remove valid index state",
-                Some(&lock_path),
-            ),
-        );
+    let mut preceding = None;
+    if let Some(check) = git_index_lock_check(repo_root, &lock_path, fix) {
+        if !check.ok {
+            return check;
+        }
+        preceding = Some(check);
     }
     if !index_path.exists() {
-        return Check::ok("git-index", "no git index; skipped");
+        return merge_git_index_check(preceding, Check::ok("git-index", "no git index; skipped"));
+    }
+
+    fn git_index_lock_check(repo_root: &Path, lock_path: &Path, fix: bool) -> Option<Check> {
+        let metadata = match fs::symlink_metadata(lock_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => return Some(error_check("git-index", error)),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Some(Check::issue(
+                "git-index",
+                "git index lock is not a regular file",
+                "inspect the unsupported index lock entry manually",
+                CheckRecord::new(
+                    "issue",
+                    "git-index-lock",
+                    false,
+                    Some("unsupported-index-lock"),
+                    "the Git index lock is not a non-redirected regular file",
+                    "inspect and remove only after proving no Git writer owns it",
+                    Some(lock_path),
+                ),
+            ));
+        }
+        let resolver =
+            match ConfigResolver::from_platform(Some(repo_root.to_path_buf()), BTreeMap::new()) {
+                Ok(resolver) => resolver,
+                Err(error) => return Some(error_check("git-index", error)),
+            };
+        let resolved = match resolver.resolve(ConfigKey::DoctorIndexLockStaleHours) {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => {
+                return Some(error_check(
+                    "git-index",
+                    "doctor.indexLockStaleHours has no effective value",
+                ))
+            }
+            Err(error) => return Some(error_check("git-index", error)),
+        };
+        let stale_after = match parse_index_lock_stale_age(&resolved.value) {
+            Ok(value) => value,
+            Err(error) => return Some(error_check("git-index", error)),
+        };
+        let modified = match metadata.modified() {
+            Ok(modified) => modified,
+            Err(error) => return Some(error_check("git-index", error)),
+        };
+        let stale = lock_is_stale(modified, stale_after);
+        if !stale {
+            return Some(Check::issue(
+                "git-index",
+                "git index is locked by a recent writer",
+                "wait for or stop the other Git writer; do not remove valid index state",
+                CheckRecord::new(
+                    "issue",
+                    "git-index",
+                    false,
+                    Some("inspection-error"),
+                    &format!(
+                        "the git index is locked by a writer newer than doctor.indexLockStaleHours={}",
+                        resolved.value
+                    ),
+                    "wait for or stop the other Git writer; do not remove valid index state",
+                    Some(lock_path),
+                ),
+            ));
+        }
+        if !fix {
+            return Some(Check::issue(
+                "git-index",
+                "git index lock is stale by configured age",
+                "run `sd doctor fix` to recheck and remove the stale index lock",
+                CheckRecord::new(
+                    "issue",
+                    "git-index-lock",
+                    false,
+                    Some("stale-index-lock"),
+                    &format!(
+                        "the git index lock is at least doctor.indexLockStaleHours={} old",
+                        resolved.value
+                    ),
+                    "run `sd doctor fix`",
+                    Some(lock_path),
+                ),
+            ));
+        }
+        let unchanged = match fs::symlink_metadata(lock_path) {
+            Ok(current) => {
+                current.is_file()
+                    && !current.file_type().is_symlink()
+                    && current.len() == metadata.len()
+                    && current.modified().is_ok_and(|value| value == modified)
+                    && lock_is_stale(modified, stale_after)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Some(error_check("git-index", error)),
+        };
+        if !unchanged {
+            return Some(Check::issue(
+                "git-index",
+                "git index lock changed during inspection",
+                "leave the replacement lock intact and rerun doctor",
+                CheckRecord::new(
+                    "issue",
+                    "git-index-lock",
+                    false,
+                    Some("changed-index-lock"),
+                    "the git index lock changed after stale-age inspection",
+                    "leave the replacement lock intact and rerun `sd doctor`",
+                    Some(lock_path),
+                ),
+            ));
+        }
+        match fs::remove_file(lock_path) {
+            Ok(()) => Some(Check {
+                name: "git-index",
+                ok: true,
+                detail: format!(
+                    "removed stale git index lock at doctor.indexLockStaleHours={}",
+                    resolved.value
+                ),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-index-lock",
+                    Some("stale-index-lock"),
+                    &format!(
+                        "removed stale git index lock after doctor.indexLockStaleHours={}",
+                        resolved.value
+                    ),
+                    "removed",
+                    Some(lock_path),
+                    "removed",
+                )],
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Check::ok(
+                "git-index",
+                "stale git index lock disappeared during repair; preserved replacement state",
+            )),
+            Err(error) => Some(error_check("git-index", error)),
+        }
+    }
+
+    fn lock_is_stale(modified: SystemTime, stale_after: Duration) -> bool {
+        SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age >= stale_after)
     }
     let unreadable = match context.repository.list_index_entries() {
         Ok(_) => {
-            match context.repository.staged_index_paths() {
+            let staged_paths = match context.repository.staged_index_paths() {
                 Ok(paths) if paths.is_empty() => {
-                    return Check::ok("git-index", "git index is readable");
+                    return merge_git_index_check(
+                        preceding,
+                        Check::ok("git-index", "git index is readable"),
+                    );
                 }
-                Ok(_) => {}
+                Ok(paths) => paths,
                 Err(error) => return error_check("git-index-staged", error),
-            }
+            };
             let issues = match context.repository.staged_index_issues() {
                 Ok(issues) => issues,
                 Err(error) => return error_check("git-index-staged", error),
             };
             if issues.is_empty() {
                 return Check::ok("git-index", "git index is readable");
+            }
+            if fix {
+                let backup_path = match context.repository.unstage_index_paths(&staged_paths) {
+                    Ok(path) => path,
+                    Err(error) => return error_check("git-index-staged", error),
+                };
+                let remaining = match context.repository.staged_index_paths() {
+                    Ok(paths) => paths,
+                    Err(error) => {
+                        return error_check(
+                            "git-index-staged",
+                            format!("{error}; original index backup: {}", backup_path.display()),
+                        )
+                    }
+                };
+                if !remaining.is_empty() {
+                    return error_check(
+                        "git-index-staged",
+                        format!(
+                            "index unstaging left staged paths: {}; original index backup: {}",
+                            remaining.join(", "),
+                            backup_path.display()
+                        ),
+                    );
+                }
+                return merge_git_index_check(
+                    preceding,
+                    Check {
+                    name: "git-index-staged",
+                    ok: true,
+                    detail: format!(
+                        "unstaged {} path(s); original index saved at {}",
+                        issues.len(),
+                        backup_path.display()
+                    ),
+                    hint: None,
+                    records: issues
+                        .into_iter()
+                        .map(|(path, issue)| {
+                            let mut repair = fixed_record(
+                                "git-index-staged",
+                                Some(issue),
+                                &format!(
+                                    "unstaged index content without changing worktree files; original index saved at {}",
+                                    backup_path.display()
+                                ),
+                                "unstaged",
+                                Some(&repo_root.join(&path)),
+                                "unstaged",
+                            );
+                            if let Some(object) = repair.as_object_mut() {
+                                object.insert(
+                                    "backupPath".to_owned(),
+                                    Value::String(backup_path.to_string_lossy().into_owned()),
+                                );
+                            }
+                            repair
+                        })
+                        .collect(),
+                    },
+                );
             }
             return Check {
                 name: "git-index-staged",
@@ -2885,7 +3219,7 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
                             false,
                             Some(issue),
                             &crate::git_engine::staged_index_detail(&path, issue),
-                            "inspect staged content before changing the index; sd doctor fix preserves staged changes",
+                            "run `sd doctor fix` to back up and unstage this index path without changing worktree files",
                             Some(&repo_root.join(&path)),
                         )
                     })
@@ -2948,23 +3282,36 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
         }
     }
     match context.repository.read_tree(tree) {
-        Ok(()) if context.repository.list_index_entries().is_ok() => Check {
-            name: "git-index",
-            ok: true,
-            detail: "rebuilt the git index from HEAD".to_owned(),
-            hint: None,
-            records: vec![fixed_record(
-                "git-index",
-                Some("git-index-unreadable"),
-                "rebuilt the git index from HEAD without changing the worktree",
-                "rebuilt",
-                Some(&index_path),
-                "rebuilt",
-            )],
-        },
+        Ok(()) if context.repository.list_index_entries().is_ok() => merge_git_index_check(
+            preceding,
+            Check {
+                name: "git-index",
+                ok: true,
+                detail: "rebuilt the git index from HEAD".to_owned(),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-index",
+                    Some("git-index-unreadable"),
+                    "rebuilt the git index from HEAD without changing the worktree",
+                    "rebuilt",
+                    Some(&index_path),
+                    "rebuilt",
+                )],
+            },
+        ),
         Ok(()) => error_check("git-index", "git index rebuild left the index unreadable"),
         Err(error) => error_check("git-index", error),
     }
+}
+
+fn merge_git_index_check(prefix: Option<Check>, mut current: Check) -> Check {
+    let Some(mut prefix) = prefix else {
+        return current;
+    };
+    current.detail = format!("{}; {}", prefix.detail, current.detail);
+    prefix.records.append(&mut current.records);
+    current.records = prefix.records;
+    current
 }
 
 fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
