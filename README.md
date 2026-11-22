@@ -100,7 +100,8 @@ sd push                      # publish to the bound remote branch
 ```
 
 `sd push main` and `sd pull main` on `default` refuse. `sd status` shows the
-attached git `branch`, the soda `remote`/`remoteBranch` bind, and Git `upstream`.
+attached git `branch`, the soda `remote`/`remoteBranch` bind, and the bound
+stream `upstream` with its divergence counts.
 `sd doctor` does not rewrite a valid bind that differs from the attached branch.
 
 ### PR-backed sidequests
@@ -374,7 +375,7 @@ remains blocked while that data is present.
 | --- | --- |
 | `sd stream` / `sd stream create|switch|delete <name>` / `sd stream bind <remote>/<branch>` / `sd stream unbind` / `sd stream compact` | List or manage streams. `bind` changes remote metadata only. It preserves local files, staged content, and commits, and permits a new remote branch. It does not write Git `@{u}`. |
 | `sd history` | Stream-first history view: the current stream and the other streams, with their unpushed stacks. |
-| `sd status` | Unified working-tree view: current stream identity; on `default`, attached git `branch`, soda `remote`/`remoteBranch` bind, and Git `upstream` as three identities; opened files grouped by CL; and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false` and creates no `.sd`. `sd status -s` (alias `sd status -s`) returns only the `data.summary` object without the per-file arrays, for cheap prompt/scripting use. |
+| `sd status` | Unified working-tree view: current stream identity; on `default`, attached git `branch`, soda `remote`/`remoteBranch` bind, and bound stream `upstream` with divergence counts; opened files grouped by CL; and a `summary.blockedSubmit` list for CLs protected from submit. Carries `summary.initialized`; on an un-adopted repo it degrades to a git-only snapshot with `initialized: false`, reports Git `@{u}` divergence, and creates no `.sd`. `sd status -s` (alias `sd status -s`) returns only the `data.summary` object without the per-file arrays, for cheap prompt/scripting use. |
 | `sd pull [<remote-branch>] [-r <remote>] [-n] [-f]` | Reconcile inbound without publishing. On `default`, omit the branch and use the Soda bind. Normal pull can merge or report conflicts. Explicit `-f` instead backs up local commits, staged and unstaged content, untracked files, and pending metadata, then replaces the current stream with its bound remote tip without a merge. Backup failure stops replacement. `-n` previews and `-e` only fetches. |
 | `sd merge <stream> [-f]` | Merge another local stream into the current one (no remote round-trip): records the union merge as a pending transaction, leaves the source stream untouched, and `sd submit` finalizes a 2-parent merge commit. Use `sd merge abort` / `sd merge continue` for an in-flight merge. |
 | `sd conflicts [-c]` | List carried conflicts as data. `-c` lists one record per conflict chunk with role-labeled `base`, `current`, and `incoming` data plus advice. See [`docs/CONFLICTS.md`](./docs/CONFLICTS.md). |

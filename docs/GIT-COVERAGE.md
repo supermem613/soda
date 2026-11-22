@@ -143,7 +143,7 @@ into named changelists with `sd assign` when you want more than one in flight.
 
 | You know (git) | sd | Coverage |
 | --- | --- | --- |
-| `git status` | `sd status` | ✅ Branch, upstream divergence, and opened files grouped by changelist. |
+| `git status` | `sd status` | ✅ Attached branch, Soda-bound upstream divergence, and opened files grouped by changelist. Un-adopted repositories use Git `@{u}`. |
 | `git remote get-url origin` | `sd status` | ✅ `data.summary.remoteUrl` carries the raw origin URL and `data.summary.repository` the normalized `owner/name`; both are `null` when no remote is configured. |
 | `git add <f>` (stage an edit) | (just edit the file) | ✅ Auto-discovered into the `default` changelist on the next `sd` command. No mark step. |
 | `git add <new-file>` | (just create the file) | ✅ Auto-discovered as an add. |
