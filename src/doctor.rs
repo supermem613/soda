@@ -177,6 +177,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(stale_opened_check(repo_root, fix));
     checks.push(sidecar_opened_check(repo_root, fix));
     checks.push(missing_workspace_opened_check(repo_root, fix));
+    checks.push(ownership_transition_check(repo_root, fix));
     if inspect_contents {
         checks.push(phantom_dirty_check(repo_root, fix));
     }
@@ -291,6 +292,158 @@ fn fixed_record(
         object.insert("fixStatus".to_owned(), Value::String(fix_status.to_owned()));
     }
     value
+}
+
+fn ownership_transition_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("ownership-transition", "not a soda workspace; skipped"),
+        Err(_) => return Check::ok("ownership-transition", "not in a repo; skipped"),
+    };
+    let (store, state) = match pending_state(&context) {
+        Ok(value) => value,
+        Err(error) => return error_check("ownership-transition", error),
+    };
+    let Some(transition) = state.transition.as_ref() else {
+        return Check::ok("ownership-transition", "no ownership transition is pending");
+    };
+    let operation_id = transition.operation_id.clone();
+    match completed_ownership_transition(&context.repository, transition) {
+        Ok(()) => {}
+        Err(error) => {
+            return Check::issue(
+                "ownership-transition",
+                "ownership transition is active or unproven",
+                "preserve the transition and recover it with the current owner",
+                CheckRecord::new(
+                    "issue",
+                    "ownership-transition",
+                    false,
+                    Some("ownership-transition-unproven"),
+                    &format!("ownership transition {operation_id} is not proven complete: {error}"),
+                    "preserve the transition and use the TypeScript ownership recovery path",
+                    Some(&store.pending_path()),
+                ),
+            );
+        }
+    }
+    if !fix {
+        return Check::issue(
+            "ownership-transition",
+            "completed ownership transition is retained",
+            "run `sd doctor fix` to reclaim the completed transition marker",
+            CheckRecord::new(
+                "issue",
+                "ownership-transition",
+                false,
+                Some("completed-ownership-transition"),
+                &format!(
+                    "ownership transition {operation_id} completed at the recorded after-state but remains in pending.json"
+                ),
+                "run `sd doctor fix`",
+                Some(&store.pending_path()),
+            ),
+        );
+    }
+    let pending_path = store.pending_path();
+    let reclaimed = crate::locks::run_guarded(
+        store.lock_path(),
+        crate::locks::LockOptions::default(),
+        || -> Result<String, String> {
+            let mut raw = read_json(&pending_path)?
+                .ok_or_else(|| format!("missing pending state at {}", pending_path.display()))?;
+            let current: PendingState = sidecar::parse_json_value(&pending_path, &raw)
+                .map_err(|error| error.to_string())?;
+            let transition = current
+                .transition
+                .as_ref()
+                .ok_or_else(|| "ownership transition changed before recovery".to_owned())?;
+            completed_ownership_transition(&context.repository, transition)?;
+            let operation_id = transition.operation_id.clone();
+            raw.as_object_mut()
+                .ok_or_else(|| "pending state must contain a JSON object".to_owned())?
+                .remove("transition")
+                .ok_or_else(|| "pending transition disappeared before recovery".to_owned())?;
+            write_json(&pending_path, &raw)?;
+            Ok(operation_id)
+        },
+    );
+    let reclaimed = match reclaimed {
+        Ok(operation_id) => operation_id,
+        Err(error) => return error_check("ownership-transition", error),
+    };
+    Check {
+        name: "ownership-transition",
+        ok: true,
+        detail: format!("reclaimed completed ownership transition {reclaimed}"),
+        hint: None,
+        records: vec![fixed_record(
+            "ownership-transition",
+            Some("completed-ownership-transition"),
+            &format!("reclaimed completed ownership transition {reclaimed}"),
+            "reclaimed",
+            Some(&store.pending_path()),
+            "reclaimed",
+        )],
+    }
+}
+
+fn completed_ownership_transition(
+    repository: &GitRepository,
+    transition: &sidecar::OwnershipTransition,
+) -> Result<(), String> {
+    if transition.refs.is_empty() {
+        return Err("the transition recorded no references".to_owned());
+    }
+    let mut proved = BTreeSet::new();
+    for reference in &transition.refs {
+        let after = reference
+            .after
+            .as_deref()
+            .ok_or_else(|| format!("reference {} has no after-state", reference.name))?;
+        let actual = repository
+            .resolve_reference_oid(&reference.name)
+            .map_err(|error| {
+                format!(
+                    "could not resolve transition reference {}: {error}",
+                    reference.name
+                )
+            })?;
+        if actual.to_string() != after {
+            return Err(format!(
+                "reference {} is at {actual}, expected recorded after-state {after}",
+                reference.name
+            ));
+        }
+        let commit = repository
+            .resolve_commitish(after)
+            .map_err(|error| format!("could not resolve after commit {after}: {error}"))?;
+        if commit.to_string() != after {
+            return Err(format!(
+                "recorded after-state {after} did not name that commit"
+            ));
+        }
+        proved.insert(reference.name.clone());
+    }
+    if let Some(reference) = transition.head.reference.as_deref() {
+        if !proved.contains(reference) {
+            return Err(format!(
+                "HEAD reference {reference} is not part of the transition proof"
+            ));
+        }
+        let after_head = repository
+            .resolve_reference_oid(reference)
+            .map_err(|error| format!("could not re-resolve HEAD reference {reference}: {error}"))?;
+        let actual_head = repository
+            .resolve_reference_oid("HEAD")
+            .map_err(|error| format!("could not resolve current HEAD: {error}"))?;
+        if actual_head != after_head {
+            return Err(format!(
+                "current HEAD is {actual_head}, not transition reference {reference}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn error_check(name: &'static str, error: impl ToString) -> Check {

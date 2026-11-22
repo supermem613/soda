@@ -221,6 +221,174 @@ fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
 }
 
 #[test]
+fn doctor_fix_reclaims_completed_ownership_transition_before_submit() {
+    let fixture = DoctorRepo::new();
+    fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
+        .expect("write post-transition work");
+    let repository = Repository::open(&fixture.main).expect("open ownership repository");
+    let head = repository
+        .head()
+        .expect("ownership fixture HEAD")
+        .target()
+        .expect("ownership fixture HEAD target")
+        .to_string();
+    let pending_path = fixture
+        .main
+        .join(".sd")
+        .join("worktrees")
+        .join("main")
+        .join("pending.json");
+    fs::create_dir_all(pending_path.parent().expect("pending parent"))
+        .expect("create pending directory");
+    let pending = json!({
+        "version": 3,
+        "changelists": {
+            "default": {
+                "description": "<created by soda; use 'sd change' to add description>",
+                "files": [{
+                    "workspacePath": fixture.main.join(TRACKED),
+                    "depotPath": "//depot/tracked.json",
+                    "action": "edit",
+                    "type": "text",
+                    "haveRev": head,
+                    "openedAt": "2026-11-22T00:00:00.000Z",
+                    "auto": true
+                }],
+                "createdAt": "1970-01-01T00:00:00.000Z",
+                "updatedAt": "2026-11-22T00:00:00.000Z"
+            }
+        },
+        "transition": {
+        "version": 1,
+        "operationId": "completed-submit",
+        "command": "submit",
+        "args": ["-c", "default", "-d", "completed"],
+        "sourcePending": "0".repeat(64),
+        "stagedPending": "1".repeat(64),
+        "head": {
+            "sha": head,
+            "ref": "refs/heads/main"
+        },
+        "refs": [{
+            "kind": "ref",
+            "name": "refs/heads/main",
+            "before": head,
+            "after": head
+        }],
+        "files": []
+        }
+    });
+    fs::write(
+        &pending_path,
+        serde_json::to_vec_pretty(&pending).expect("serialize completed transition"),
+    )
+    .expect("seed completed ownership transition");
+    let fixed = require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let transition_fix = fixed["data"]
+        .as_array()
+        .expect("doctor fix records")
+        .iter()
+        .find(|record| record["name"] == "ownership-transition")
+        .expect("completed transition must have a doctor fix record");
+    assert_eq!(transition_fix["recordType"], "fix");
+    assert_eq!(transition_fix["ok"], true);
+    assert_eq!(transition_fix["fixStatus"], "reclaimed");
+
+    let reclaimed: Value =
+        serde_json::from_slice(&fs::read(&pending_path).expect("read reclaimed pending"))
+            .expect("parse reclaimed pending");
+    let mut expected = pending.clone();
+    expected
+        .as_object_mut()
+        .expect("pending object")
+        .remove("transition");
+    assert!(
+        reclaimed == expected,
+        "doctor must preserve every pending field except the completed transition marker: {reclaimed}"
+    );
+
+    let submit = fixture.run_sd(&fixture.main, &["submit", "-d", "post-transition"]);
+    require_ok(submit);
+}
+
+#[test]
+fn doctor_preserves_unproven_ownership_transition() {
+    let fixture = DoctorRepo::new();
+    fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
+        .expect("write transition work");
+    let repository = Repository::open(&fixture.main).expect("open ownership repository");
+    let before = repository
+        .head()
+        .expect("fixture HEAD")
+        .target()
+        .expect("fixture HEAD target")
+        .to_string();
+    let pending_path = fixture
+        .main
+        .join(".sd")
+        .join("worktrees")
+        .join("main")
+        .join("pending.json");
+    fs::create_dir_all(pending_path.parent().expect("pending parent"))
+        .expect("create pending directory");
+    let pending = json!({
+        "version": 3,
+        "changelists": {
+            "default": {
+                "description": "<created by soda; use 'sd change' to add description>",
+                "files": [],
+                "createdAt": "1970-01-01T00:00:00.000Z",
+                "updatedAt": "2026-11-22T00:00:00.000Z"
+            }
+        },
+        "transition": {
+            "version": 1,
+            "operationId": "active-submit",
+            "command": "submit",
+            "args": [],
+            "sourcePending": "0".repeat(64),
+            "stagedPending": "1".repeat(64),
+            "head": {
+                "sha": before,
+                "ref": "refs/heads/main"
+            },
+            "refs": [{
+                "kind": "ref",
+                "name": "refs/heads/main",
+                "before": before,
+                "after": "f".repeat(40)
+            }],
+            "files": []
+        }
+    });
+    let pending_bytes = serde_json::to_vec_pretty(&pending).expect("serialize active transition");
+    fs::write(&pending_path, &pending_bytes).expect("seed active transition");
+
+    let diagnosis = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    let issue = diagnosis["data"]
+        .as_array()
+        .expect("doctor records")
+        .iter()
+        .find(|record| record["name"] == "ownership-transition")
+        .expect("doctor must report unproven transition");
+    assert_eq!(issue["ok"], false);
+    assert_eq!(issue["issueKind"], "ownership-transition-unproven");
+
+    let fix = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert_eq!(fix["ok"], true);
+    assert_eq!(
+        fs::read(&pending_path).expect("read preserved active transition"),
+        pending_bytes,
+        "doctor fix must preserve unproven transition bytes"
+    );
+    let submit = fixture.run_sd(&fixture.main, &["submit", "-d", "blocked"]);
+    assert!(
+        !submit.status.success(),
+        "unproven transition must continue to block native submit"
+    );
+}
+
+#[test]
 fn doctor_fix_preserves_live_or_unverified_residue() {
     let fixture = DoctorRepo::new();
     let git_dir = fixture.main.join(".git");
