@@ -79,6 +79,26 @@ fn list_sidequests(
     Ok(Value::Array(records))
 }
 
+pub(crate) fn list_for_repo(
+    repo_root: &Path,
+    home_dir: &Path,
+) -> Result<Vec<Value>, SidequestQueryError> {
+    let registry = read_global_sidequests(home_dir)?;
+    let scope = caller_scope(Some(repo_root))?;
+    Ok(registry
+        .sidequests
+        .values()
+        .filter(|entry| entry_in_scope(entry, &scope))
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "state": entry.state,
+                "path": entry.path,
+            })
+        })
+        .collect())
+}
+
 fn path_sidequest(args: &[String], home_dir: &Path) -> Result<Value, SidequestQueryError> {
     let name = required_name(args, "path")?;
     let registry = read_global_sidequests(home_dir)?;
@@ -634,6 +654,17 @@ mod tests {
         assert_eq!(records[0]["name"], "alpha");
         assert_eq!(records[0]["scope"], "repo-local");
         assert_eq!(records[0]["repoRoot"], "D:\\moved-root");
+
+        let status_records = list_for_repo(&repo, &home).required("status list");
+        assert_eq!(status_records.len(), 1);
+        assert_eq!(
+            status_records[0],
+            json!({
+                "name": "alpha",
+                "state": "active",
+                "path": records[0]["path"],
+            })
+        );
     }
 
     #[test]
