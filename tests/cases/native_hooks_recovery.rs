@@ -564,6 +564,46 @@ fn missing_provenance_is_rejected_without_rewriting_hooks() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn doctor_fix_preserves_explicitly_disabled_hooks_without_provenance() -> TestResult {
+    let fixture = Fixture::new()?;
+    let target = &fixture.linked;
+    soda_rs::interlock::disable_developer_git_interlock(
+        target,
+        "history rewrite outside managed hook policy",
+    )?;
+    let disabled = soda_rs::interlock::inspect_git_interlock(target)?;
+    assert!(disabled.is_managed);
+    assert!(disabled.developer_disabled);
+    fs::remove_file(Fixture::metadata_path(target))?;
+
+    let marker = Fixture::hooks_dir(target).join(".developer-disabled");
+    let fix = fixture.output(target, &["doctor", "fix"])?;
+    assert_eq!(
+        fix.status.code(),
+        Some(0),
+        "doctor fix must accept an explicit developer bypass without provenance: {}",
+        output_text(&fix)
+    );
+    assert!(
+        marker.is_file(),
+        "doctor fix must preserve the developer bypass marker"
+    );
+    assert!(
+        !Fixture::metadata_path(target).exists(),
+        "doctor fix must not invent missing hook provenance"
+    );
+
+    let journal = fixture.output(target, &["journal", "-m", "1"])?;
+    assert_eq!(
+        journal.status.code(),
+        Some(0),
+        "normal commands must run while interlock is explicitly disabled: {}",
+        output_text(&journal)
+    );
+    Ok(())
+}
+
 fn has_true_field(value: &Value, field: &str) -> bool {
     match value {
         Value::Object(object) => {

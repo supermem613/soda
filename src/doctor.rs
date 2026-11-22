@@ -3119,6 +3119,17 @@ fn git_interlock_check(
         Ok(inspection) => inspection,
         Err(error) => return error_check("git-interlock", error),
     };
+    if inspection.is_managed && inspection.developer_disabled {
+        return Check::ok(
+            "git-interlock",
+            inspection.developer_disabled_reason.map_or_else(
+                || "managed git interlock is explicitly developer-disabled".to_owned(),
+                |reason| {
+                    format!("managed git interlock is explicitly developer-disabled: {reason}")
+                },
+            ),
+        );
+    }
     if inspection.healthy {
         return Check::ok("git-interlock", "git interlock hooks are healthy");
     }

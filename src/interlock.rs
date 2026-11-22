@@ -845,7 +845,8 @@ fn inspect_repository(
         Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             let inherited_legacy = legacy_hooks_dir(repo_root)?
                 .is_some_and(|path| paths_equal(&path, &inspection.hooks_dir));
-            if !inherited_legacy {
+            let explicitly_disabled = inspection.is_managed && inspection.developer_disabled;
+            if !inherited_legacy && !explicitly_disabled {
                 preflight_managed_installation_provenance(&workspace)?;
             }
         }
@@ -1878,15 +1879,14 @@ pub(crate) mod tests {
 
     #[test]
     fn no_prior_healthy_use_does_not_authorize_provenance_loss_repair() {
-        for damage in ["missing-hook", "stale-hook", "prior-pointer", "disabled"] {
+        for damage in ["missing-hook", "stale-hook", "prior-pointer"] {
             let repository = TestRepository::new();
             let workspace = no_prior_managed_hooks(&repository);
             let hooks = workspace.git_interlock_hooks_dir();
             match damage {
                 "missing-hook" => fs::remove_file(hooks.join("pre-push")),
                 "stale-hook" => fs::write(hooks.join("pre-push"), b"stale\n"),
-                "prior-pointer" => fs::write(hooks.join("prior.path"), b"prior-hooks\n"),
-                _ => fs::write(hooks.join(".developer-disabled"), b"explicit bypass"),
+                _ => fs::write(hooks.join("prior.path"), b"prior-hooks\n"),
             }
             .required("prepare installation requiring ownership history");
             let config = fs::read(repository.root.join(".git").join("config"))
@@ -1909,6 +1909,29 @@ pub(crate) mod tests {
             .expect_err("explicit repair still needs provenance")
             .to_string()
             .contains("missing Git interlock provenance"));
+
+        let repository = TestRepository::new();
+        let workspace = no_prior_managed_hooks(&repository);
+        fs::write(
+            workspace
+                .git_interlock_hooks_dir()
+                .join(".developer-disabled"),
+            b"explicit bypass",
+        )
+        .required("record developer bypass without provenance");
+        let disabled = ensure_git_interlock(&repository.root)
+            .required("preserve explicit developer bypass without provenance");
+        assert_eq!(disabled.status, GitInterlockStatus::DeveloperDisabled);
+        assert!(disabled.developer_disabled);
+        assert_eq!(
+            fs::read(
+                workspace
+                    .git_interlock_hooks_dir()
+                    .join(".developer-disabled"),
+            )
+            .required("read preserved developer bypass"),
+            b"explicit bypass"
+        );
     }
 
     #[test]

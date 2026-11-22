@@ -134,6 +134,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
     };
     let mut adopted = Vec::new();
     let mut validated_legacy_roots = BTreeSet::new();
+    let mut explicitly_disabled_roots = BTreeSet::new();
     let mut issue = None;
     for root in &roots {
         let workspace = WorkspacePaths::from_repo_root(&root.repo_root);
@@ -207,6 +208,23 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
         let configured_here = configured.as_deref().is_some_and(|value| {
             paths_equal(&absolute_config_path(&root.repo_root, value), &hooks_dir)
         });
+        let explicitly_disabled_managed = if metadata_missing {
+            match interlock::inspect_git_interlock(&root.repo_root) {
+                Ok(inspection) => {
+                    let disabled = inspection.is_managed && inspection.developer_disabled;
+                    if disabled {
+                        explicitly_disabled_roots.insert(root.repo_root.clone());
+                    }
+                    disabled
+                }
+                Err(error) => {
+                    issue.get_or_insert_with(|| error.to_string());
+                    false
+                }
+            }
+        } else {
+            false
+        };
         let has_dispatcher = hooks_exist
             && ["pre-commit", "reference-transaction", "pre-push"]
                 .iter()
@@ -222,6 +240,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
             });
             if !metadata_exists
                 && !validated_legacy
+                && !explicitly_disabled_managed
                 && (has_dispatcher || configured_here || inherited_managed)
             {
                 issue.get_or_insert_with(|| {
@@ -240,6 +259,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 .iter()
                 .any(|worktree| worktree.repo_root == root.repo_root)
                 && !validated_legacy_roots.contains(&root.repo_root)
+                && !explicitly_disabled_roots.contains(&root.repo_root)
             {
                 if let Err(error) = validate_prior_graph(root) {
                     issue = Some(error);
