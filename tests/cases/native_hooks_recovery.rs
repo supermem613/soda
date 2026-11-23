@@ -601,6 +601,34 @@ fn doctor_fix_preserves_explicitly_disabled_hooks_without_provenance() -> TestRe
         "normal commands must run while interlock is explicitly disabled: {}",
         output_text(&journal)
     );
+
+    fs::write(
+        target.join("tracked.txt"),
+        b"submit while hooks are disabled\n",
+    )?;
+    let submitted = fixture.cli(
+        target,
+        &[
+            "submit",
+            "-d",
+            "Submit while the managed interlock is disabled",
+        ],
+    )?;
+    let commit = submitted[0]["commit"]
+        .as_str()
+        .ok_or("missing submit commit")?;
+    assert_eq!(
+        Repository::open(target)?
+            .head()?
+            .peel_to_commit()?
+            .id()
+            .to_string(),
+        commit
+    );
+    assert!(
+        !fixture.prior.join("guard.log").exists(),
+        "developer-disabled submit must not dispatch the prior guard hook"
+    );
     Ok(())
 }
 

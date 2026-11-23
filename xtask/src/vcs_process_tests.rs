@@ -28,6 +28,27 @@ fn stable_sd(destination: &Path) -> PathBuf {
     target
 }
 
+fn sd() -> PathBuf {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace");
+    ["debug", "release"]
+        .into_iter()
+        .map(|profile| {
+            workspace
+                .join("target")
+                .join(profile)
+                .join(if cfg!(windows) { "sd.exe" } else { "sd" })
+        })
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            workspace
+                .join("target")
+                .join("debug")
+                .join(if cfg!(windows) { "sd.exe" } else { "sd" })
+        })
+}
+
 fn invoke(program: &Path, args: &[&str], cwd: &Path, home: &Path) -> Output {
     Command::new(program)
         .args(args)
@@ -56,7 +77,33 @@ fn resolve(cwd: &Path, native: &Path) -> (Value, u8) {
             cwd.to_str().expect("fixture path").to_owned(),
         ],
     )
-    .expect("native resolver")
+    .unwrap_or_else(|error| {
+        panic!(
+            "native resolver failed: {error}; executable={} exists={}; cwd={} exists={}",
+            native.display(),
+            native.is_file(),
+            cwd.display(),
+            cwd.is_dir()
+        )
+    })
+}
+
+#[test]
+fn resolver_tests_prefer_the_current_debug_sd_binary() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace");
+    let debug = workspace
+        .join("target")
+        .join("debug")
+        .join(if cfg!(windows) { "sd.exe" } else { "sd" });
+
+    assert!(debug.is_file(), "workspace cargo test must build debug sd");
+    assert_eq!(
+        sd(),
+        debug,
+        "resolver tests must exercise the current cargo-built binary"
+    );
 }
 
 #[test]

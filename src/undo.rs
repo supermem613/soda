@@ -1622,6 +1622,7 @@ fn record_successful_mutation_with_policy(
             retention,
             cleanup_roots,
         )?;
+        let cleanup_roots = rebase_cleanup_roots(snapshot_root, cleanup_roots)?;
         if let Err(error) = cleanup_snapshot_roots(snapshot_root, &cleanup_roots) {
             write_history(history_path, &history_before)?;
             cleanup_snapshot_roots(
@@ -1921,7 +1922,8 @@ fn discard_redo_retaining_stashes_and_cleanup_with_lock_options(
             max_entries,
             cleanup_roots,
         )?;
-        cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
+        let cleanup_roots = rebase_cleanup_roots(snapshot_root.as_ref(), cleanup_roots)?;
+        cleanup_snapshot_roots(snapshot_root.as_ref(), &cleanup_roots)?;
         Ok(())
     })();
     let release_result = lock.release();
@@ -1946,7 +1948,40 @@ pub fn discard_redo_retaining_stashes_and_cleanup_at_path(
 ) -> Result<(), UndoError> {
     let cleanup_roots =
         discard_redo_retaining_stashes_at_path(history_path, discarded_at, max_entries)?;
+    let cleanup_roots = rebase_cleanup_roots(snapshot_root.as_ref(), cleanup_roots)?;
     cleanup_snapshot_roots(snapshot_root, &cleanup_roots)
+}
+
+fn rebase_cleanup_roots(
+    snapshot_root: &Path,
+    cleanup_roots: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let mut rebased = Vec::with_capacity(cleanup_roots.len());
+    for cleanup_root in cleanup_roots {
+        let value = cleanup_root.to_str().ok_or_else(|| {
+            validation(
+                &cleanup_root,
+                "cleanupRoot",
+                "path must be valid UTF-8".to_owned(),
+            )
+        })?;
+        let name = value.rsplit(['/', '\\']).next().ok_or_else(|| {
+            validation(
+                &cleanup_root,
+                "cleanupRoot",
+                "path must name a snapshot directory".to_owned(),
+            )
+        })?;
+        if name.is_empty() || name == "." || name == ".." {
+            return Err(validation(
+                &cleanup_root,
+                "cleanupRoot",
+                "path must name a snapshot directory".to_owned(),
+            ));
+        }
+        rebased.push(snapshot_root.join(name));
+    }
+    Ok(rebased)
 }
 
 pub fn cleanup_snapshot_roots(
@@ -4075,6 +4110,66 @@ mod tests {
         assert!(!first.exists());
         assert!(!second.exists());
         assert!(snapshot_root.exists());
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn mutation_history_reclaims_relocated_snapshot_paths_after_retention_eviction() {
+        let root = test_root("mutation-history-relocated-snapshots");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let previous_snapshot_root = root.join("previous").join("snapshots");
+        let snapshot_root = root.join("current").join("snapshots");
+        let stale_before = snapshot_root.join("stale-before");
+        let stale_after = snapshot_root.join("stale-after");
+        let new_before = snapshot_root.join("new-before");
+        let new_after = snapshot_root.join("new-after");
+        for directory in [&stale_before, &stale_after, &new_before, &new_after] {
+            fs::create_dir_all(directory).required("create snapshot");
+        }
+
+        let mut stale_operation = operation_with_event("stale", &stale_before, &stale_after);
+        stale_operation.before.file = previous_snapshot_root
+            .join("stale-before")
+            .to_string_lossy()
+            .into_owned();
+        stale_operation.after.file = previous_snapshot_root
+            .join("stale-after")
+            .to_string_lossy()
+            .into_owned();
+        write_history(
+            &history_path,
+            &UndoHistory {
+                version: UNDO_VERSION,
+                extra: BTreeMap::new(),
+                undo: vec![stale_operation],
+                redo: Vec::new(),
+                stashes: None,
+            },
+        )
+        .required("write relocated history");
+
+        record_successful_mutation_with_retention(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            operation_with_event("new", &new_before, &new_after),
+            "2026-11-23T12:00:00Z",
+            UndoRetention {
+                max_entries: 1,
+                max_bytes: DEFAULT_UNDO_MAX_BYTES,
+                min_entries: 1,
+            },
+        )
+        .required("record mutation after workspace move");
+
+        let history = read_history(&history_path).required("read relocated history");
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.undo[0].event_id, "new");
+        assert!(!stale_before.exists());
+        assert!(!stale_after.exists());
+        assert!(new_before.exists());
+        assert!(new_after.exists());
         fs::remove_dir_all(root).required("cleanup");
     }
 
