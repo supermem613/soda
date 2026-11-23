@@ -202,7 +202,10 @@ fn ci_commands() -> Vec<Vec<String>> {
 }
 
 fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
-    let threads = (available_cpus / 2).max(1);
+    const MAX_TEST_THREADS: usize = 8;
+
+    // Fixture-heavy suites regress above this measured I/O contention floor.
+    let threads = (available_cpus / 2).clamp(1, MAX_TEST_THREADS);
     let mut commands: Vec<Vec<String>> = vec![
         vec!["fmt", "--all", "--", "--check"],
         vec![
@@ -588,11 +591,10 @@ mod tests {
     }
 
     #[test]
-    fn ci_uses_half_available_cpus_for_test_threads() {
+    fn ci_caps_half_available_cpus_at_measured_test_thread_floor() {
         let actual =
             [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[2].clone());
-        // CI uses half the logical CPUs, rounded down, with at least one worker.
-        let expected = ["1", "1", "1", "2", "7", "8", "16"].map(|threads| {
+        let expected = ["1", "1", "1", "2", "7", "8", "8"].map(|threads| {
             [
                 "test",
                 "--workspace",
@@ -608,13 +610,13 @@ mod tests {
     }
 
     #[test]
-    fn ci_uses_cpu_half_for_all_test_buckets() {
+    fn ci_uses_same_thread_cap_for_all_test_buckets() {
         let commands = super::ci_commands_for_cpu_count(32);
-        for index in [2, 3, 4, 5, 6] {
+        for command in commands.iter().take(7).skip(2) {
             assert_eq!(
-                &commands[index][commands[index].len() - 1],
-                "16",
-                "test bucket must use CPU/2"
+                command.last().map(String::as_str),
+                Some("8"),
+                "test bucket must use the measured thread cap"
             );
         }
     }
