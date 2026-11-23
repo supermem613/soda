@@ -202,10 +202,13 @@ fn ci_commands() -> Vec<Vec<String>> {
 }
 
 fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
-    const MAX_TEST_THREADS: usize = 8;
+    const MAX_UNIT_TEST_THREADS: usize = 4;
+    const MAX_INTEGRATION_TEST_THREADS: usize = 8;
 
-    // Fixture-heavy suites regress above this measured I/O contention floor.
-    let threads = (available_cpus / 2).clamp(1, MAX_TEST_THREADS);
+    // Unit and fixture-heavy suites have different measured I/O contention floors.
+    let half_cpus = (available_cpus / 2).max(1);
+    let unit_threads = half_cpus.min(MAX_UNIT_TEST_THREADS);
+    let integration_threads = half_cpus.min(MAX_INTEGRATION_TEST_THREADS);
     let mut commands: Vec<Vec<String>> = vec![
         vec!["fmt", "--all", "--", "--check"],
         vec![
@@ -303,13 +306,13 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
     commands[2].extend([
         "--".to_owned(),
         "--test-threads".to_owned(),
-        threads.to_string(),
+        unit_threads.to_string(),
     ]);
     for index in [3, 4, 5, 6] {
         commands[index].extend([
             "--".to_owned(),
             "--test-threads".to_owned(),
-            threads.to_string(),
+            integration_threads.to_string(),
         ]);
     }
     commands
@@ -591,10 +594,10 @@ mod tests {
     }
 
     #[test]
-    fn ci_caps_half_available_cpus_at_measured_test_thread_floor() {
+    fn ci_caps_unit_tests_at_measured_thread_floor() {
         let actual =
             [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[2].clone());
-        let expected = ["1", "1", "1", "2", "7", "8", "8"].map(|threads| {
+        let expected = ["1", "1", "1", "2", "4", "4", "4"].map(|threads| {
             [
                 "test",
                 "--workspace",
@@ -610,9 +613,10 @@ mod tests {
     }
 
     #[test]
-    fn ci_uses_same_thread_cap_for_all_test_buckets() {
+    fn ci_uses_fixture_thread_cap_for_integration_buckets() {
         let commands = super::ci_commands_for_cpu_count(32);
-        for command in commands.iter().take(7).skip(2) {
+        assert_eq!(commands[2].last().map(String::as_str), Some("4"));
+        for command in commands.iter().take(7).skip(3) {
             assert_eq!(
                 command.last().map(String::as_str),
                 Some("8"),
