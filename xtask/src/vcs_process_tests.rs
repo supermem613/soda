@@ -3,11 +3,12 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-fn sd() -> PathBuf {
+fn stable_sd(destination: &Path) -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace");
-    ["release", "debug"]
+    let target = destination.join(if cfg!(windows) { "sd.exe" } else { "sd" });
+    let copied = ["release", "debug"]
         .into_iter()
         .map(|profile| {
             workspace
@@ -15,13 +16,16 @@ fn sd() -> PathBuf {
                 .join(profile)
                 .join(if cfg!(windows) { "sd.exe" } else { "sd" })
         })
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| {
-            workspace
-                .join("target")
-                .join("debug")
-                .join(if cfg!(windows) { "sd.exe" } else { "sd" })
-        })
+        .any(|source| {
+            std::fs::hard_link(&source, &target)
+                .or_else(|_| std::fs::copy(source, &target).map(|_| ()))
+                .is_ok()
+        });
+    assert!(
+        copied,
+        "copy a built native sd binary into the owned fixture"
+    );
+    target
 }
 
 fn invoke(program: &Path, args: &[&str], cwd: &Path, home: &Path) -> Output {
@@ -40,8 +44,7 @@ fn invoke(program: &Path, args: &[&str], cwd: &Path, home: &Path) -> Output {
         .expect("run native fixture command")
 }
 
-fn resolve(cwd: &Path) -> (Value, u8) {
-    let native = sd();
+fn resolve(cwd: &Path, native: &Path) -> (Value, u8) {
     super::run(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -59,26 +62,27 @@ fn resolve(cwd: &Path) -> (Value, u8) {
 #[test]
 fn resolves_plain_git_then_native_soda_with_the_same_operation_keys() {
     let fixture = tempfile::tempdir().expect("fixture");
+    let native = stable_sd(fixture.path());
     let repo = fixture.path().join("repo");
     let home = fixture.path().join("home");
     std::fs::create_dir(&repo).expect("repo");
     std::fs::create_dir(&home).expect("home");
     let initialized = invoke(Path::new("git"), &["init"], &repo, &home);
     assert!(initialized.status.success());
-    let (plain_payload, plain) = resolve(&repo);
+    let (plain_payload, plain) = resolve(&repo, &native);
     assert_eq!(plain, 0, "{plain_payload}");
     assert_eq!(plain_payload["mode"], "git");
     assert_eq!(
         plain_payload["commands"]["commit"],
         "git commit -F <message-file>"
     );
-    let adopted = invoke(&sd(), &["init"], &repo, &home);
+    let adopted = invoke(&native, &["init"], &repo, &home);
     assert!(
         adopted.status.success(),
         "{}",
         String::from_utf8_lossy(&adopted.stdout)
     );
-    let (native_payload, native) = resolve(&repo);
+    let (native_payload, native) = resolve(&repo, &native);
     assert_eq!(native, 0, "{native_payload}");
     assert_eq!(native_payload["mode"], "soda");
     assert_eq!(
@@ -107,7 +111,8 @@ fn resolves_plain_git_then_native_soda_with_the_same_operation_keys() {
 #[test]
 fn reports_repository_probe_and_usage_errors_with_distinct_codes() {
     let fixture = tempfile::tempdir().expect("fixture");
-    let (payload, outside) = resolve(fixture.path());
+    let native = stable_sd(fixture.path());
+    let (payload, outside) = resolve(fixture.path(), &native);
     assert_eq!(outside, 1);
     assert_eq!(payload["ok"], false);
     assert!(payload["hint"]
