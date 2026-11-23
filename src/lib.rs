@@ -3113,14 +3113,21 @@ fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
     let Ok(after) = read_snapshot_manifest(&operation.after.file) else {
         return false;
     };
-    before.deleted_worktree_files.is_empty()
-        && after.deleted_worktree_files.is_empty()
-        && before.worktree_files.iter().any(|before_reference| {
-            after
-                .worktree_files
-                .iter()
-                .any(|after_reference| after_reference.rel == before_reference.rel)
-        })
+    let before_paths = before
+        .worktree_files
+        .iter()
+        .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
+        .map(str::to_owned)
+        .chain(before.deleted_worktree_files)
+        .collect::<BTreeSet<_>>();
+    let after_paths = after
+        .worktree_files
+        .iter()
+        .filter_map(|reference| reference.rel.strip_prefix("worktree/"))
+        .map(str::to_owned)
+        .chain(after.deleted_worktree_files)
+        .collect::<BTreeSet<_>>();
+    !before_paths.is_empty() && before_paths == after_paths
 }
 
 fn run_history_move(
@@ -11888,7 +11895,7 @@ mod tests {
     }
 
     #[test]
-    fn revert_preserves_added_file_bytes() {
+    fn revert_deletes_added_file_and_leaves_workspace_clean() {
         let repository = TestRepository::new();
         let root = repository.path.as_path();
         assert_success(&render_at(root, ["change", "feature"]), "change");
@@ -11925,9 +11932,15 @@ mod tests {
             }])
         );
         assert_eq!(
-            fs::read(&added_path).required("read retained addition"),
-            b"new file\n"
+            fs::read(&added_path)
+                .expect_err("reverted addition must be absent")
+                .kind(),
+            io::ErrorKind::NotFound
         );
+        let status = assert_success(&render_at(root, ["status"]), "status");
+        assert_eq!(status["data"]["summary"]["clean"], true);
+        assert_eq!(status["data"]["summary"]["added"], 0);
+        assert_eq!(status["data"]["summary"]["opened"], 0);
     }
 
     #[test]
@@ -12045,8 +12058,10 @@ mod tests {
         );
         assert!(retained_stash.exists());
         assert_eq!(
-            fs::read(&added_path).required("read retained undo addition"),
-            b"new file\n"
+            fs::read(&added_path)
+                .expect_err("reverted undo addition must be absent")
+                .kind(),
+            io::ErrorKind::NotFound
         );
     }
 
@@ -12193,8 +12208,10 @@ mod tests {
         let pending_path = context.store.pending_path();
         let pending_after_revert = fs::read(&pending_path).required("read pending after revert");
         assert_eq!(
-            fs::read(&added_path).required("read retained round-trip addition"),
-            b"added file\n"
+            fs::read(&added_path)
+                .expect_err("reverted round-trip addition must be absent")
+                .kind(),
+            io::ErrorKind::NotFound
         );
         fs::write(&added_path, b"addition drift\n").required("write scoped undo redo drift");
         fs::write(root.join("src/main.rs"), b"drift\n").required("write undo redo drift");
@@ -13232,8 +13249,10 @@ mod tests {
         );
         assert_eq!(result["data"].as_array().map(Vec::len), Some(1));
         assert_eq!(
-            fs::read(&feature_path).required("read retained scoped addition"),
-            b"feature\n"
+            fs::read(&feature_path)
+                .expect_err("reverted scoped addition must be absent")
+                .kind(),
+            io::ErrorKind::NotFound
         );
         assert_eq!(
             fs::read(&other_path).required("read unrelated addition"),
