@@ -6344,6 +6344,71 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn synchronize_cacheinfo(
+        &self,
+        updates: &[(PathBuf, Option<(i32, Oid)>)],
+    ) -> Result<(), GitRepositoryError> {
+        for (path, update) in updates {
+            validate_repository_relative_path(path)?;
+            if update.is_some_and(|(mode, _)| mode <= 0) {
+                return Err(GitRepositoryError::Index(GitErrorDetails {
+                    code: "InvalidMode".to_owned(),
+                    message: "index mode must be positive".to_owned(),
+                }));
+            }
+        }
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for (path, update) in updates {
+            let Some(path) = path.to_str() else {
+                return Err(GitRepositoryError::NonUtf8Path);
+            };
+            let path_ref = Path::new(path);
+            let prior_entry = index.get_path(path_ref, 0);
+            let has_entry = (0..=3).any(|stage| index.get_path(path_ref, stage).is_some());
+            if has_entry {
+                index
+                    .remove_path(path_ref)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+            let Some((mode, oid)) = update else {
+                continue;
+            };
+            let mut entry = prior_entry.unwrap_or(git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0,
+                uid: 0,
+                gid: 0,
+                file_size: 0,
+                id: *oid,
+                flags: 0,
+                flags_extended: 0,
+                path: path.as_bytes().to_vec(),
+            });
+            if entry.id != *oid {
+                entry.ctime = git2::IndexTime::new(0, 0);
+                entry.mtime = git2::IndexTime::new(0, 0);
+                entry.file_size = 0;
+            }
+            entry.id = *oid;
+            entry.mode = *mode as u32;
+            entry.flags &= !0x3000;
+            entry.path = path.as_bytes().to_vec();
+            index
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(())
+    }
+
     pub fn add_worktree_path<P: AsRef<Path>>(
         &self,
         path: P,
@@ -18957,6 +19022,81 @@ mod tests {
         assert!(discovered
             .list_index_entries()
             .required("list index after remove")
+            .is_empty());
+        drop(repository);
+    }
+
+    #[test]
+    fn index_synchronize_cacheinfo_updates_many_paths_without_touching_unrelated_entries() {
+        let (test_repository, repository) = committed_test_repository("index-sync-cacheinfo");
+        commit_file(&repository, "change.txt", "before-change");
+        commit_file(&repository, "remove.txt", "remove");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let unrelated = repository
+            .blob(b"unrelated")
+            .required("create unrelated blob");
+        discovered
+            .add_cacheinfo(0o100644, unrelated, Path::new("unrelated.txt"))
+            .required("stage unrelated entry");
+        let changed = repository
+            .blob(b"after-change")
+            .required("create changed blob");
+        let added = repository.blob(b"added").required("create added blob");
+
+        discovered
+            .synchronize_cacheinfo(&[
+                (PathBuf::from("change.txt"), Some((0o100755, changed))),
+                (PathBuf::from("remove.txt"), None),
+                (PathBuf::from("added.txt"), Some((0o100644, added))),
+            ])
+            .required("synchronize cacheinfo updates");
+
+        assert_eq!(
+            discovered
+                .list_index_entries()
+                .required("list synchronized entries"),
+            vec![
+                GitIndexEntry {
+                    path: "added.txt".to_owned(),
+                    oid: added,
+                    mode: 0o100644,
+                    stage: 0,
+                },
+                GitIndexEntry {
+                    path: "change.txt".to_owned(),
+                    oid: changed,
+                    mode: 0o100755,
+                    stage: 0,
+                },
+                GitIndexEntry {
+                    path: "unrelated.txt".to_owned(),
+                    oid: unrelated,
+                    mode: 0o100644,
+                    stage: 0,
+                },
+            ]
+        );
+        drop(repository);
+    }
+
+    #[test]
+    fn index_synchronize_cacheinfo_validates_all_paths_before_writing() {
+        let (test_repository, repository) =
+            committed_test_repository("index-sync-cacheinfo-invalid");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let blob = repository.blob(b"valid").required("create valid blob");
+
+        let error = discovered
+            .synchronize_cacheinfo(&[
+                (PathBuf::from("valid.txt"), Some((0o100644, blob))),
+                (PathBuf::from("../outside"), Some((0o100644, blob))),
+            ])
+            .required_err("invalid batch path");
+
+        assert!(error.to_string().contains("repository-relative"));
+        assert!(discovered
+            .list_index_entries()
+            .required("list unchanged entries")
             .is_empty());
         drop(repository);
     }

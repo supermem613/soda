@@ -4366,6 +4366,7 @@ fn synchronize_submitted_index(
     paths: &[String],
 ) -> Result<(), String> {
     // Update only submitted paths so unrelated staged index entries are preserved.
+    let mut updates = Vec::with_capacity(paths.len());
     for path in paths {
         let path = Path::new(path);
         let file_mode = repository
@@ -4373,9 +4374,7 @@ fn synchronize_submitted_index(
             .map_err(|error| error.to_string())?;
         let index_mode = match file_mode {
             crate::git_engine::GitFileMode::Missing => {
-                repository
-                    .remove_path(path)
-                    .map_err(|error| error.to_string())?;
+                updates.push((path.to_path_buf(), None));
                 continue;
             }
             crate::git_engine::GitFileMode::Regular => 0o100644,
@@ -4391,11 +4390,11 @@ fn synchronize_submitted_index(
             .lookup_blob_at(commit, path)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("committed path {} has no blob", path.display()))?;
-        repository
-            .add_cacheinfo(index_mode, blob, path)
-            .map_err(|error| error.to_string())?;
+        updates.push((path.to_path_buf(), Some((index_mode, blob))));
     }
-    Ok(())
+    repository
+        .synchronize_cacheinfo(&updates)
+        .map_err(|error| error.to_string())
 }
 
 fn map_submit_lock_error(
