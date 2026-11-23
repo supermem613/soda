@@ -166,7 +166,13 @@ fn run_internal(
         diagnostics.push(warning);
     }
 
-    if expose_phantom_health && initialized {
+    if initialized {
+        if let Err(error) = discovered.refresh_index_stat_cache_for_status() {
+            diagnostics.push(format!("could not refresh index stat cache: {error}"));
+        }
+    }
+
+    if expose_phantom_health && initialized && !summary_only {
         match crate::reconcile::phantom_dirty_paths(&discovered) {
             Ok(paths) if !paths.is_empty() => diagnostics.push(format!(
                 "Git reports unchanged path(s) as modified from stale index metadata: {}; `sd sync` will refresh them, or run `sd doctor fix` now",
