@@ -964,11 +964,7 @@ impl WorkspaceStore {
                         }
                         Some(replacement)
                     } else if target.file.action == "add" {
-                        if options.shelved_archive.is_some() {
-                            None
-                        } else {
-                            current.map(<[u8]>::to_vec)
-                        }
+                        None
                     } else if target.file.action == "edit"
                         && target.file.file_type == "text"
                         && planned_state
