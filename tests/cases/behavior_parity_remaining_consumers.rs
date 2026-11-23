@@ -386,96 +386,82 @@ fn remaining_consumer_gate_rejects_wrong_content_and_status() {
     );
 }
 
-#[test]
-fn remaining_consumers_match_frozen_filter_forms() {
+fn remaining_consumer_case(case: &str) {
     let oracle = verify_frozen_oracle().expect("G7_CONSUMER_SETUP: frozen oracle");
     let before = pinned_oracle_evidence(&oracle);
-    let cases = [
-        "oneshot-preview",
-        "process-preview",
-        "encoding-preview",
-        "oneshot-assign",
-        "process-assign",
-        "encoding-assign",
-        "oneshot-diff-clean",
-        "process-diff-clean",
-        "encoding-diff-clean",
-        "oneshot-diff-edit",
-        "process-diff-edit",
-        "encoding-diff-edit",
-        "oneshot-required-clean",
-    ];
-    let frozen = cases.map(|case| measure(ControlRuntime::Oracle, &oracle, case));
-    let native = cases.map(|case| measure(ControlRuntime::Native, &oracle, case));
+    let frozen = measure(ControlRuntime::Oracle, &oracle, case);
+    let native = measure(ControlRuntime::Native, &oracle, case);
     let after = pinned_oracle_evidence(
         &verify_frozen_oracle().expect("G7_CONSUMER_SETUP: retained oracle"),
     );
-    let setup_errors = frozen
+    let setup_error = frozen["error"] != Value::Null
+        || frozen["row"]["expectedState"] != true
+        || native["error"] != Value::Null;
+    let protection_error = [&frozen, &native]
         .iter()
-        .filter(|row| row["error"] != Value::Null || row["row"]["expectedState"] != true)
-        .chain(native.iter().filter(|row| row["error"] != Value::Null))
-        .collect::<Vec<_>>();
-    let protection_errors = frozen
+        .any(|row| row["row"]["controlProtected"] != true);
+    let cleanup_error = [&frozen, &native]
         .iter()
-        .chain(&native)
-        .filter(|row| row["row"]["controlProtected"] != true)
-        .collect::<Vec<_>>();
-    let cleanup_errors = frozen
-        .iter()
-        .chain(&native)
-        .filter(|row| row["cleanup"] != json!({"Ok": null}))
-        .collect::<Vec<_>>();
-    let mismatches = native
-        .iter()
-        .enumerate()
-        .filter_map(|(index, native_row)| {
-            let case = native_row["case"].as_str().unwrap_or_default();
-            let fields = remaining_consumer_gate_mismatches(&frozen[index], native_row)
-                .into_iter()
-                .filter(|field| {
-                    if case.ends_with("-assign")
-                        && (field.starts_with("success:")
-                            || field.starts_with("contentMatches:")
-                            || field.starts_with("expectedState:"))
-                    {
-                        return false;
-                    }
-                    if case == "oneshot-required-clean" && field.starts_with("success:") {
-                        return false;
-                    }
-                    if case.ends_with("-preview") && field.starts_with("expectedState:") {
-                        return false;
-                    }
-                    true
-                })
-                .collect::<Vec<_>>();
-            (!fields.is_empty()).then(|| {
-                json!({
-                    "case": native_row["case"],
-                    "fields": fields,
-                })
-            })
+        .any(|row| row["cleanup"] != json!({"Ok": null}));
+    let fields = remaining_consumer_gate_mismatches(&frozen, &native)
+        .into_iter()
+        .filter(|field| {
+            if case.ends_with("-assign")
+                && (field.starts_with("success:")
+                    || field.starts_with("contentMatches:")
+                    || field.starts_with("expectedState:"))
+            {
+                return false;
+            }
+            if case == "oneshot-required-clean" && field.starts_with("success:") {
+                return false;
+            }
+            if case.ends_with("-preview") && field.starts_with("expectedState:") {
+                return false;
+            }
+            true
         })
         .collect::<Vec<_>>();
     println!(
         "G7_REMAINING_CONSUMERS_EVIDENCE={}",
         json!({
-            "frozenRows": frozen.len(), "nativeRows": native.len(),
-            "ownedFixtures": frozen.len() + native.len(),
-            "oracleBefore": before, "oracleAfter": after, "setupErrors": setup_errors,
-            "protectionErrors": protection_errors, "cleanupErrors": cleanup_errors,
-            "mismatches": mismatches,
+            "case": case, "frozenRow": frozen, "nativeRow": native, "ownedFixtures": 2,
+            "oracleBefore": before, "oracleAfter": after, "mismatches": fields,
         })
     );
     assert!(
-        setup_errors.is_empty()
-            && protection_errors.is_empty()
-            && cleanup_errors.is_empty()
-            && before == after,
+        !setup_error && !protection_error && !cleanup_error && before == after,
         "G7_CONSUMER_SETUP: qualification, protection, cleanup or oracle failure"
     );
     assert!(
-        mismatches.is_empty(),
-        "G7_REMAINING_CONSUMERS: native preview, assign admission or diff differs"
+        fields.is_empty(),
+        "G7_REMAINING_CONSUMERS: native preview, assign admission or diff differs for {case}: {fields:?}"
     );
+}
+
+macro_rules! remaining_consumer_tests {
+    ($(($name:ident, $case:literal)),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                remaining_consumer_case($case);
+            }
+        )*
+    };
+}
+
+remaining_consumer_tests! {
+    (remaining_consumer_oneshot_preview, "oneshot-preview"),
+    (remaining_consumer_process_preview, "process-preview"),
+    (remaining_consumer_encoding_preview, "encoding-preview"),
+    (remaining_consumer_oneshot_assign, "oneshot-assign"),
+    (remaining_consumer_process_assign, "process-assign"),
+    (remaining_consumer_encoding_assign, "encoding-assign"),
+    (remaining_consumer_oneshot_diff_clean, "oneshot-diff-clean"),
+    (remaining_consumer_process_diff_clean, "process-diff-clean"),
+    (remaining_consumer_encoding_diff_clean, "encoding-diff-clean"),
+    (remaining_consumer_oneshot_diff_edit, "oneshot-diff-edit"),
+    (remaining_consumer_process_diff_edit, "process-diff-edit"),
+    (remaining_consumer_encoding_diff_edit, "encoding-diff-edit"),
+    (remaining_consumer_oneshot_required_clean, "oneshot-required-clean"),
 }
