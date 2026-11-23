@@ -1027,12 +1027,13 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             records.push(unverified_temp_record(&path));
             continue;
         }
-        let parent = path
-            .parent()
-            .expect("temporary file must have a parent")
-            .to_path_buf();
-        let removed = if fix {
-            crate::locks::run_guarded(
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
+            retained += 1;
+            records.push(unverified_temp_record(&path));
+            continue;
+        };
+        let cleanup = if fix {
+            Some(crate::locks::run_guarded(
                 &parent,
                 crate::locks::LockOptions::default().with_max_retries(0),
                 || -> Result<(), String> {
@@ -1049,12 +1050,11 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
                     }
                     fs::remove_file(&path).map_err(|error| error.to_string())
                 },
-            )
-            .is_ok()
+            ))
         } else {
-            false
+            None
         };
-        if removed {
+        if matches!(cleanup, Some(Ok(()))) {
             records.push(fixed_record(
                 "registered-temp-residue",
                 Some("registered-temp-residue"),
@@ -1065,15 +1065,22 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             ));
         } else {
             retained += 1;
+            let detail = match cleanup {
+                Some(Err(error)) => format!(
+                    "orphaned atomic temp file at {} was retained after cleanup failed: {error}",
+                    path.display()
+                ),
+                Some(Ok(())) | None => format!(
+                    "orphaned atomic temp file at {} was retained; run fix to remove it",
+                    path.display()
+                ),
+            };
             records.push(record(
                 "issue",
                 "registered-temp-residue",
                 false,
                 Some("registered-temp-residue"),
-                &format!(
-                    "orphaned atomic temp file at {} was retained; run fix to remove it",
-                    path.display()
-                ),
+                &detail,
                 if fix {
                     "writer lease changed or cleanup failed; inspect before retrying"
                 } else {
