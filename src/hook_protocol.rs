@@ -233,6 +233,12 @@ pub fn run_guard_hook(
     match result {
         None => Ok(None),
         Some(result) if result.outcome == HookOutcome::Success => Ok(Some(result)),
+        Some(result)
+            if result.outcome == HookOutcome::Skipped
+                && result.skipped.as_deref() == Some("developer-disabled") =>
+        {
+            Ok(Some(result))
+        }
         Some(result) => Err(format_hook_failure(&result)),
     }
 }
@@ -243,14 +249,21 @@ pub fn run_guard_hook_result(
     argv: impl IntoIterator<Item = impl Into<OsString>>,
     stdin: impl Into<Vec<u8>>,
 ) -> Option<HookResultV1> {
-    let (hook_path, provenance_error) = match lifecycle_hook_candidate_path(repo_root, hook_name) {
-        Ok(path) => (path, None),
-        Err(error) => (
-            repo_root.join(".git").join("hooks").join(hook_name),
-            Some(error),
-        ),
-    };
-    if provenance_error.is_none() && !hook_path.is_file() {
+    let (hook_path, provenance_error, developer_disabled) =
+        match lifecycle_hook_candidate_path(repo_root, hook_name) {
+            Ok(LifecycleHookCandidate::Path(path)) => (path, None, false),
+            Ok(LifecycleHookCandidate::DeveloperDisabled) => (
+                repo_root.join(".sd").join("git-hooks").join(hook_name),
+                None,
+                true,
+            ),
+            Err(error) => (
+                repo_root.join(".git").join("hooks").join(hook_name),
+                Some(error),
+                false,
+            ),
+        };
+    if provenance_error.is_none() && !developer_disabled && !hook_path.is_file() {
         return None;
     }
 
@@ -258,6 +271,9 @@ pub fn run_guard_hook_result(
         .with_argv(argv)
         .with_stdin(stdin);
     let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
+    if developer_disabled {
+        return Some(HookResultV1::skipped(&request, "developer-disabled"));
+    }
     if let Some(error) = provenance_error {
         return Some(HookResultV1::failed_to_start(&request, error));
     }
@@ -491,7 +507,12 @@ pub fn lifecycle_hooks_enabled(repo_root: &Path) -> Result<bool, String> {
     }
 }
 
-fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
+enum LifecycleHooksResolution {
+    Directory(PathBuf),
+    DeveloperDisabled,
+}
+
+fn lifecycle_hooks_dir(repo_root: &Path) -> Result<LifecycleHooksResolution, String> {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     let metadata_path = workspace.git_interlock_meta_path();
     match fs::symlink_metadata(workspace.root()) {
@@ -526,7 +547,7 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
                 .map_err(|error| error.to_string())?
                 .is_some()
             {
-                return Ok(common_hooks);
+                return Ok(LifecycleHooksResolution::Directory(common_hooks));
             }
             let configured = repository
                 .local_config_value("core.hooksPath")
@@ -535,12 +556,17 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
                 .as_deref()
                 .is_some_and(|value| is_managed_hooks_path(repo_root, value))
             {
+                let disabled = crate::interlock::inspect_developer_git_interlock(repo_root)
+                    .map_err(|error| error.to_string())?;
+                if disabled.disabled {
+                    return Ok(LifecycleHooksResolution::DeveloperDisabled);
+                }
                 return Err(format!(
                     "missing Git interlock provenance at {}; restore the original provenance before dispatching managed hooks",
                     metadata_path.display()
                 ));
             }
-            return Ok(common_hooks);
+            return Ok(LifecycleHooksResolution::Directory(common_hooks));
         }
         Err(error) => {
             return Err(format!(
@@ -553,7 +579,7 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?;
     let hooks_dir = prior_hooks_dir(repo_root, &metadata)?;
     crate::interlock::resolve_prior_hooks_policy(repo_root, &hooks_dir.to_string_lossy(), false)
-        .map(|(path, _)| path)
+        .map(|(path, _)| LifecycleHooksResolution::Directory(path))
         .map_err(|error| error.to_string())
 }
 
@@ -594,13 +620,30 @@ fn prior_hooks_dir(
     }
 }
 
-fn lifecycle_hook_candidate_path(repo_root: &Path, hook_name: &str) -> Result<PathBuf, String> {
-    Ok(lifecycle_hooks_dir(repo_root)?.join(hook_name))
+enum LifecycleHookCandidate {
+    Path(PathBuf),
+    DeveloperDisabled,
+}
+
+fn lifecycle_hook_candidate_path(
+    repo_root: &Path,
+    hook_name: &str,
+) -> Result<LifecycleHookCandidate, String> {
+    match lifecycle_hooks_dir(repo_root)? {
+        LifecycleHooksResolution::Directory(path) => {
+            Ok(LifecycleHookCandidate::Path(path.join(hook_name)))
+        }
+        LifecycleHooksResolution::DeveloperDisabled => {
+            Ok(LifecycleHookCandidate::DeveloperDisabled)
+        }
+    }
 }
 
 pub fn lifecycle_hook_path(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, String> {
-    let path = lifecycle_hook_candidate_path(repo_root, hook_name)?;
-    Ok(path.is_file().then_some(path))
+    match lifecycle_hook_candidate_path(repo_root, hook_name)? {
+        LifecycleHookCandidate::Path(path) => Ok(path.is_file().then_some(path)),
+        LifecycleHookCandidate::DeveloperDisabled => Ok(None),
+    }
 }
 
 pub fn run_lifecycle_hook(
@@ -610,18 +653,28 @@ pub fn run_lifecycle_hook(
     no_hooks: bool,
     preview: bool,
 ) -> Option<HookResultV1> {
-    let (hook_path, provenance_error) = match lifecycle_hook_candidate_path(repo_root, hook_name) {
-        Ok(path) => (path, None),
-        Err(error) => (
-            repo_root.join(".git").join("hooks").join(hook_name),
-            Some(error),
-        ),
-    };
+    let (hook_path, provenance_error, developer_disabled) =
+        match lifecycle_hook_candidate_path(repo_root, hook_name) {
+            Ok(LifecycleHookCandidate::Path(path)) => (path, None, false),
+            Ok(LifecycleHookCandidate::DeveloperDisabled) => (
+                repo_root.join(".sd").join("git-hooks").join(hook_name),
+                None,
+                true,
+            ),
+            Err(error) => (
+                repo_root.join(".git").join("hooks").join(hook_name),
+                Some(error),
+                false,
+            ),
+        };
     let plan =
         HookPlanV1::new(HookPhase::Lifecycle, hook_name, hook_path, repo_root).with_argv(argv);
     let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
     if no_hooks {
         return Some(HookResultV1::skipped(&request, "flag"));
+    }
+    if developer_disabled {
+        return Some(HookResultV1::skipped(&request, "developer-disabled"));
     }
     let config_enabled = match lifecycle_hooks_enabled(repo_root) {
         Ok(enabled) => enabled,
@@ -861,6 +914,79 @@ mod tests {
         assert_eq!(result.exit_code, 0);
         assert_eq!(result.outcome, HookOutcome::Skipped);
         assert_eq!(result.skipped.as_deref(), Some("missing"));
+
+        fs::remove_dir_all(root).required("remove hook protocol test directory");
+        Ok(())
+    }
+
+    #[test]
+    fn developer_disabled_managed_interlock_skips_hooks_without_provenance(
+    ) -> Result<(), git2::Error> {
+        let root = temp_root("developer-disabled-managed-hooks");
+        let repository = git2::Repository::init(&root)?;
+        let managed = root.join(".sd").join("git-hooks");
+        fs::create_dir_all(&managed).required("create managed hooks directory");
+        fs::write(
+            managed.join(".developer-disabled"),
+            b"raw Git history rewrite",
+        )
+        .required("record developer disable marker");
+        repository
+            .config()?
+            .set_str("core.hooksPath", ".sd/git-hooks")?;
+
+        let guard = run_guard_hook_result(
+            &root,
+            "pre-commit",
+            std::iter::empty::<String>(),
+            Vec::new(),
+        )
+        .required("developer-disabled guard result");
+        assert_eq!(guard.outcome, HookOutcome::Skipped);
+        assert_eq!(guard.skipped.as_deref(), Some("developer-disabled"));
+        assert!(!guard.ran);
+
+        let lifecycle = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
+            .required("developer-disabled lifecycle result");
+        assert_eq!(lifecycle.outcome, HookOutcome::Skipped);
+        assert_eq!(lifecycle.skipped.as_deref(), Some("developer-disabled"));
+        assert!(!lifecycle.ran);
+
+        fs::remove_dir_all(root).required("remove hook protocol test directory");
+        Ok(())
+    }
+
+    #[test]
+    fn active_managed_interlock_without_provenance_still_fails_to_start() -> Result<(), git2::Error>
+    {
+        let root = temp_root("active-managed-hooks-without-provenance");
+        let repository = git2::Repository::init(&root)?;
+        fs::create_dir_all(root.join(".sd").join("git-hooks"))
+            .required("create active managed hooks directory");
+        repository
+            .config()?
+            .set_str("core.hooksPath", ".sd/git-hooks")?;
+
+        let guard = run_guard_hook_result(
+            &root,
+            "pre-commit",
+            std::iter::empty::<String>(),
+            Vec::new(),
+        )
+        .required("active managed guard result");
+        assert_eq!(guard.outcome, HookOutcome::SpawnError);
+        assert!(guard
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("missing Git interlock provenance")));
+
+        let lifecycle = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
+            .required("active managed lifecycle result");
+        assert_eq!(lifecycle.outcome, HookOutcome::SpawnError);
+        assert!(lifecycle
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("missing Git interlock provenance")));
 
         fs::remove_dir_all(root).required("remove hook protocol test directory");
         Ok(())
