@@ -1700,288 +1700,315 @@ fn configure_preimage_driver(repo: &Repository, root: &Path, case: &str) {
     }
 }
 
-#[test]
-fn restore_configured_filter_preimages_keep_exact_a1_and_recipient_guards() {
-    let cases = [
-        "oneshot-canonical",
-        "oneshot-builtin",
-        "oneshot-configured",
-        "oneshot-clean-equivalent",
-        "process-canonical",
-        "process-builtin",
-        "process-configured",
-        "optional-smudge-failure",
-        "required-smudge-failure",
-        "dirty",
-        "opened",
-        "staged",
-    ];
-    let mut receipts = Vec::new();
-    for case in cases {
-        let attributes = "file.txt text eol=crlf filter=owned\n";
-        let fixture = Fixture::new(Some(attributes));
-        fixture.change();
-        let mut archive = fixture.success();
-        let original = if case.ends_with("-canonical") {
-            b"base\n".as_slice()
-        } else if case.ends_with("-configured") {
-            b"WORK:base\r\n".as_slice()
-        } else if case == "oneshot-clean-equivalent" {
-            b"OTHERbase\r\n".as_slice()
-        } else {
-            b"base\r\n".as_slice()
-        };
-        archive.manifest.records[0].orig = Some(original.to_vec());
-        fs::write(
-            fixture.archive(),
-            encode_archive(&archive.manifest).required("configured preimage archive"),
-        )
-        .required("owned configured archive");
-        let restored = fixture.root.join("configured-restore");
-        let mut checkout = git2::build::CheckoutBuilder::new();
-        checkout.disable_filters(true);
-        let repo = git2::build::RepoBuilder::new()
-            .with_checkout(checkout)
-            .clone(fixture.origin.to_str().required("origin"), &restored)
-            .required("clone configured recipient");
-        let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
-        let driver = format!("node \"{}\"", helper.to_string_lossy().replace('\\', "/"));
-        repo.config()
-            .required("pre-existing owned configuration")
-            .set_str("filter.owned.process", &format!("{driver} process"))
-            .required("seed pre-existing owned process");
-        configure_preimage_driver(&repo, &fixture.root, case);
-        let config = repo.config().required("selected owned configuration");
-        let expected = if case.starts_with("process-") {
-            [String::new(), String::new(), format!("{driver} process")]
-        } else {
-            [
-                format!("{driver} clean"),
-                format!(
-                    "{driver} {}",
-                    if case.ends_with("smudge-failure") {
-                        "fail"
-                    } else {
-                        "smudge"
-                    }
-                ),
-                String::new(),
-            ]
-        };
-        let actual = ["clean", "smudge", "process"].map(|key| {
-            config
-                .get_string(&format!("filter.owned.{key}"))
-                .required("explicit owned driver slot")
-        });
-        assert_eq!(actual, expected, "{case}: exact owned driver role");
-        fs::write(restored.join("file.txt"), b"WORK:base\r\n")
-            .required("configured clean recipient");
-        workspace_init::initialize(&restored, "configured").required("adopt recipient");
-        if matches!(case, "dirty" | "opened") {
-            fs::write(restored.join("file.txt"), b"WORK:local\r\n")
-                .required("configured local change");
-            let assigned = render_at(&restored, ["assign", "-c", "owned", "file.txt"]);
-            assert_eq!(assigned.exit_code, 0, "{case}: {}", assigned.stdout);
-            if case == "opened" {
-                fs::write(restored.join("file.txt"), b"WORK:base\r\n")
-                    .required("clean explicitly opened recipient");
-            }
-        } else if case == "staged" {
-            let mut index = repo.index().required("staged index");
-            let mut entry = index.get_path(Path::new("file.txt"), 0).required("entry");
-            entry.id = repo.blob(b"staged\n").required("canonical staged blob");
-            index.add(&entry).required("stage canonical entry");
-            index.write().required("persist staged index");
-            fs::write(restored.join("file.txt"), b"WORK:staged\r\n")
-                .required("configured staged checkout");
+fn restore_configured_filter_preimage(case: &str) -> Value {
+    let attributes = "file.txt text eol=crlf filter=owned\n";
+    let fixture = Fixture::new(Some(attributes));
+    fixture.change();
+    let mut archive = fixture.success();
+    let original = if case.ends_with("-canonical") {
+        b"base\n".as_slice()
+    } else if case.ends_with("-configured") {
+        b"WORK:base\r\n".as_slice()
+    } else if case == "oneshot-clean-equivalent" {
+        b"OTHERbase\r\n".as_slice()
+    } else {
+        b"base\r\n".as_slice()
+    };
+    archive.manifest.records[0].orig = Some(original.to_vec());
+    fs::write(
+        fixture.archive(),
+        encode_archive(&archive.manifest).required("configured preimage archive"),
+    )
+    .required("owned configured archive");
+    let restored = fixture.root.join("configured-restore");
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.disable_filters(true);
+    let repo = git2::build::RepoBuilder::new()
+        .with_checkout(checkout)
+        .clone(fixture.origin.to_str().required("origin"), &restored)
+        .required("clone configured recipient");
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("support")
+        .join("checkout_filter_fixture.mjs");
+    let driver = format!("node \"{}\"", helper.to_string_lossy().replace('\\', "/"));
+    repo.config()
+        .required("pre-existing owned configuration")
+        .set_str("filter.owned.process", &format!("{driver} process"))
+        .required("seed pre-existing owned process");
+    configure_preimage_driver(&repo, &fixture.root, case);
+    let config = repo.config().required("selected owned configuration");
+    let expected = if case.starts_with("process-") {
+        [String::new(), String::new(), format!("{driver} process")]
+    } else {
+        [
+            format!("{driver} clean"),
+            format!(
+                "{driver} {}",
+                if case.ends_with("smudge-failure") {
+                    "fail"
+                } else {
+                    "smudge"
+                }
+            ),
+            String::new(),
+        ]
+    };
+    let actual = ["clean", "smudge", "process"].map(|key| {
+        config
+            .get_string(&format!("filter.owned.{key}"))
+            .required("explicit owned driver slot")
+    });
+    assert_eq!(actual, expected, "{case}: exact owned driver role");
+    fs::write(restored.join("file.txt"), b"WORK:base\r\n").required("configured clean recipient");
+    workspace_init::initialize(&restored, "configured").required("adopt recipient");
+    if matches!(case, "dirty" | "opened") {
+        fs::write(restored.join("file.txt"), b"WORK:local\r\n").required("configured local change");
+        let assigned = render_at(&restored, ["assign", "-c", "owned", "file.txt"]);
+        assert_eq!(assigned.exit_code, 0, "{case}: {}", assigned.stdout);
+        if case == "opened" {
+            fs::write(restored.join("file.txt"), b"WORK:base\r\n")
+                .required("clean explicitly opened recipient");
         }
-        let context = readonly_workspace(&restored).required("configured context");
-        let opened = render_at(&restored, ["opened"]);
-        assert_eq!(opened.exit_code, 0, "{case}: {}", opened.stdout);
-        if !matches!(case, "dirty" | "opened" | "staged") {
-            assert_eq!(
-                serde_json::from_str::<Value>(&opened.stdout).required("opened JSON")["data"],
-                json!({"changelists": [], "conflicts": [], "diagnostics": []}),
-                "{case}"
-            );
-        }
-        let expected_index = if case == "staged" {
-            b"staged\n".as_slice()
-        } else {
-            b"base\n".as_slice()
-        };
-        let index = repo.index().required("canonical recipient index");
-        let entry = index.get_path(Path::new("file.txt"), 0).required("entry");
+    } else if case == "staged" {
+        let mut index = repo.index().required("staged index");
+        let mut entry = index.get_path(Path::new("file.txt"), 0).required("entry");
+        entry.id = repo.blob(b"staged\n").required("canonical staged blob");
+        index.add(&entry).required("stage canonical entry");
+        index.write().required("persist staged index");
+        fs::write(restored.join("file.txt"), b"WORK:staged\r\n")
+            .required("configured staged checkout");
+    }
+    let context = readonly_workspace(&restored).required("configured context");
+    let opened = render_at(&restored, ["opened"]);
+    assert_eq!(opened.exit_code, 0, "{case}: {}", opened.stdout);
+    if !matches!(case, "dirty" | "opened" | "staged") {
         assert_eq!(
-            repo.find_blob(entry.id).required("index blob").content(),
-            expected_index,
+            serde_json::from_str::<Value>(&opened.stdout).required("opened JSON")["data"],
+            json!({"changelists": [], "conflicts": [], "diagnostics": []}),
             "{case}"
         );
-        let raw = fs::read(restored.join("file.txt")).required("configured raw bytes");
+    }
+    let expected_index = if case == "staged" {
+        b"staged\n".as_slice()
+    } else {
+        b"base\n".as_slice()
+    };
+    let index = repo.index().required("canonical recipient index");
+    let entry = index.get_path(Path::new("file.txt"), 0).required("entry");
+    assert_eq!(
+        repo.find_blob(entry.id).required("index blob").content(),
+        expected_index,
+        "{case}"
+    );
+    let raw = fs::read(restored.join("file.txt")).required("configured raw bytes");
+    assert_eq!(
+        context
+            .repository
+            .clean_worktree_form("file.txt", &raw)
+            .required("configured CLEAN"),
+        if case == "dirty" {
+            b"local\n".as_slice()
+        } else {
+            expected_index
+        },
+        "{case}"
+    );
+    if case == "oneshot-clean-equivalent" {
         assert_eq!(
             context
                 .repository
-                .clean_worktree_form("file.txt", &raw)
-                .required("configured CLEAN"),
-            if case == "dirty" {
-                b"local\n".as_slice()
+                .clean_worktree_form("file.txt", original)
+                .required("deliberate CLEAN-equivalent orig"),
+            b"base\n"
+        );
+    }
+    context
+        .store
+        .with_pending_lock("fixture", |_| Ok(()))
+        .required("establish pending control");
+    let pending = read_optional(&context.store.pending_path()).required("pending bytes");
+    let protected = [
+        repo.path().join("index"),
+        repo.path().join("HEAD"),
+        repo.path().join("config"),
+        restored.join("file.txt"),
+        restored.join("sparse.txt"),
+        restored.join(".gitattributes"),
+    ]
+    .map(|path| {
+        let bytes = fs::read(&path).required("protected configured state");
+        (path, bytes)
+    });
+    let result = render_at(
+        &restored,
+        ["apply", fixture.archive().to_str().required("archive")],
+    );
+    let expected_error = match case {
+        "oneshot-configured" | "process-configured" | "oneshot-clean-equivalent" => {
+            Some("file.txt base revision mismatch; use -f to override")
+        }
+        "dirty" | "opened" => Some("file.txt is already opened in a changelist"),
+        "staged" => Some("file.txt: Git index state is staged"),
+        "required-smudge-failure" => {
+            Some("filter 'owned' smudge failed: exit 23: owned required filter failed")
+        }
+        _ => None,
+    };
+    if let Some(expected) = expected_error {
+        assert_eq!(result.exit_code, 1, "{case}: {}", result.stdout);
+        let output = serde_json::from_str::<Value>(&result.stdout).required("failure JSON");
+        let error = output["error"].as_str().required("native failure identity");
+        assert!(error.contains(expected), "{case}: {error}");
+        if case.ends_with("-configured") || case == "oneshot-clean-equivalent" {
+            assert_eq!(error, format!("soda: {expected}"), "{case}");
+        }
+        for (path, bytes) in &protected {
+            if case == "staged" && *path == repo.path().join("index") {
+                assert_eq!(
+                    fs::read(path).required("preserved configured index bytes"),
+                    *bytes,
+                    "staged index bytes"
+                );
+                let mut index = repo.index().required("read configured recovered index");
+                index
+                    .read(true)
+                    .required("reload configured recovered index");
+                assert_eq!(
+                    repo.find_blob(
+                        index
+                            .get_path(Path::new("file.txt"), 0)
+                            .required("read configured recovered entry")
+                            .id
+                    )
+                    .required("read configured recovered blob")
+                    .content(),
+                    b"staged\n"
+                );
             } else {
-                expected_index
+                assert_eq!(
+                    fs::read(path).required("preserved configured state"),
+                    *bytes
+                );
+            }
+        }
+        assert_eq!(
+            read_optional(&context.store.pending_path()).required("preserved owners"),
+            pending,
+            "{case}"
+        );
+    } else {
+        assert_eq!(result.exit_code, 0, "{case}: {}", result.stdout);
+        assert_eq!(
+            fs::read(restored.join("file.txt")).required("configured final bytes"),
+            if case == "optional-smudge-failure" {
+                b"final\r\n".as_slice()
+            } else {
+                b"WORK:final\r\n".as_slice()
             },
             "{case}"
         );
-        if case == "oneshot-clean-equivalent" {
-            assert_eq!(
-                context
-                    .repository
-                    .clean_worktree_form("file.txt", original)
-                    .required("deliberate CLEAN-equivalent orig"),
-                b"base\n"
-            );
-        }
-        context
-            .store
-            .with_pending_lock("fixture", |_| Ok(()))
-            .required("establish pending control");
-        let pending = read_optional(&context.store.pending_path()).required("pending bytes");
-        let protected = [
-            repo.path().join("index"),
-            repo.path().join("HEAD"),
-            repo.path().join("config"),
-            restored.join("file.txt"),
-            restored.join("sparse.txt"),
-            restored.join(".gitattributes"),
-        ]
-        .map(|path| {
-            let bytes = fs::read(&path).required("protected configured state");
-            (path, bytes)
-        });
-        let result = render_at(
-            &restored,
-            ["apply", fixture.archive().to_str().required("archive")],
-        );
-        let expected_error = match case {
-            "oneshot-configured" | "process-configured" | "oneshot-clean-equivalent" => {
-                Some("file.txt base revision mismatch; use -f to override")
-            }
-            "dirty" | "opened" => Some("file.txt is already opened in a changelist"),
-            "staged" => Some("file.txt: Git index state is staged"),
-            "required-smudge-failure" => {
-                Some("filter 'owned' smudge failed: exit 23: owned required filter failed")
-            }
-            _ => None,
-        };
-        if let Some(expected) = expected_error {
-            assert_eq!(result.exit_code, 1, "{case}: {}", result.stdout);
-            let output = serde_json::from_str::<Value>(&result.stdout).required("failure JSON");
-            let error = output["error"].as_str().required("native failure identity");
-            assert!(error.contains(expected), "{case}: {error}");
-            if case.ends_with("-configured") || case == "oneshot-clean-equivalent" {
-                assert_eq!(error, format!("soda: {expected}"), "{case}");
-            }
-            for (path, bytes) in &protected {
-                if case == "staged" && *path == repo.path().join("index") {
-                    assert_eq!(
-                        fs::read(path).required("preserved configured index bytes"),
-                        *bytes,
-                        "staged index bytes"
-                    );
-                    let mut index = repo.index().required("read configured recovered index");
-                    index
-                        .read(true)
-                        .required("reload configured recovered index");
-                    assert_eq!(
-                        repo.find_blob(
-                            index
-                                .get_path(Path::new("file.txt"), 0)
-                                .required("read configured recovered entry")
-                                .id
-                        )
-                        .required("read configured recovered blob")
-                        .content(),
-                        b"staged\n"
-                    );
-                } else {
-                    assert_eq!(
-                        fs::read(path).required("preserved configured state"),
-                        *bytes
-                    );
-                }
-            }
-            assert_eq!(
-                read_optional(&context.store.pending_path()).required("preserved owners"),
-                pending,
-                "{case}"
-            );
-        } else {
-            assert_eq!(result.exit_code, 0, "{case}: {}", result.stdout);
-            assert_eq!(
-                fs::read(restored.join("file.txt")).required("configured final bytes"),
-                if case == "optional-smudge-failure" {
-                    b"final\r\n".as_slice()
-                } else {
-                    b"WORK:final\r\n".as_slice()
-                },
-                "{case}"
-            );
-            for (path, bytes) in protected
-                .iter()
-                .filter(|(path, _)| path != &restored.join("file.txt"))
-            {
-                assert_eq!(
-                    fs::read(path).required("preserved control"),
-                    *bytes,
-                    "{case}"
-                );
-            }
-            let pending = context
-                .store
-                .read("verified")
-                .required("assigned ownership");
-            let paths = pending
-                .changelists
-                .values()
-                .flat_map(|cl| cl.files.iter())
-                .map(|file| file.workspace_path.as_str())
-                .collect::<Vec<_>>();
-            assert_eq!(paths, ["file.txt"], "{case}");
-        }
-        let head = repo.head().required("attached recipient HEAD");
-        assert_eq!(
-            head.name().required("attached reference"),
-            "refs/heads/main"
-        );
-        assert_eq!(head.target(), Some(fixture.base));
-        assert_eq!(
-            repo.find_blob(entry.id)
-                .required("preserved canonical blob")
-                .content(),
-            expected_index
-        );
-        let receipt = json!({
-            "case": case, "original": original, "index": expected_index,
-            "beforeWorktree": raw, "afterWorktree": fs::read(restored.join("file.txt")).required("final receipt"),
-            "head": fixture.base.to_string(), "attachedRef": head.name().required("receipt reference"),
-            "output": result.stdout, "exit": result.exit_code,
-            "fixture": fixture.root, "cleanup": true,
-        });
-        drop(head);
-        drop(index);
-        drop(context);
-        drop(repo);
-        drop(fixture);
-        receipts.push(receipt);
-    }
-    assert_eq!(
-        receipts
+        for (path, bytes) in protected
             .iter()
-            .map(|row| row["case"].as_str().required("completed case"))
-            .collect::<Vec<_>>(),
-        cases
+            .filter(|(path, _)| path != &restored.join("file.txt"))
+        {
+            assert_eq!(
+                fs::read(path).required("preserved control"),
+                *bytes,
+                "{case}"
+            );
+        }
+        let pending = context
+            .store
+            .read("verified")
+            .required("assigned ownership");
+        let paths = pending
+            .changelists
+            .values()
+            .flat_map(|cl| cl.files.iter())
+            .map(|file| file.workspace_path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["file.txt"], "{case}");
+    }
+    let head = repo.head().required("attached recipient HEAD");
+    assert_eq!(
+        head.name().required("attached reference"),
+        "refs/heads/main"
     );
+    assert_eq!(head.target(), Some(fixture.base));
+    assert_eq!(
+        repo.find_blob(entry.id)
+            .required("preserved canonical blob")
+            .content(),
+        expected_index
+    );
+    let receipt = json!({
+        "case": case, "original": original, "index": expected_index,
+        "beforeWorktree": raw, "afterWorktree": fs::read(restored.join("file.txt")).required("final receipt"),
+        "head": fixture.base.to_string(), "attachedRef": head.name().required("receipt reference"),
+        "output": result.stdout, "exit": result.exit_code,
+        "fixture": fixture.root, "cleanup": true,
+    });
+    drop(head);
+    drop(index);
+    drop(context);
+    drop(repo);
+    drop(fixture);
+    receipt
+}
+
+macro_rules! configured_filter_preimage_tests {
+    ($(($name:ident, $case:literal)),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                let receipt = restore_configured_filter_preimage($case);
+                assert_eq!(receipt["case"], $case);
+            }
+        )*
+    };
+}
+
+configured_filter_preimage_tests! {
+    (
+        restore_configured_filter_oneshot_canonical,
+        "oneshot-canonical"
+    ),
+    (
+        restore_configured_filter_oneshot_builtin,
+        "oneshot-builtin"
+    ),
+    (
+        restore_configured_filter_oneshot_configured,
+        "oneshot-configured"
+    ),
+    (
+        restore_configured_filter_oneshot_clean_equivalent,
+        "oneshot-clean-equivalent"
+    ),
+    (
+        restore_configured_filter_process_canonical,
+        "process-canonical"
+    ),
+    (
+        restore_configured_filter_process_builtin,
+        "process-builtin"
+    ),
+    (
+        restore_configured_filter_process_configured,
+        "process-configured"
+    ),
+    (
+        restore_configured_filter_optional_smudge_failure,
+        "optional-smudge-failure"
+    ),
+    (
+        restore_configured_filter_required_smudge_failure,
+        "required-smudge-failure"
+    ),
+    (restore_configured_filter_dirty, "dirty"),
+    (restore_configured_filter_opened, "opened"),
+    (restore_configured_filter_staged, "staged"),
 }
 
 #[test]
