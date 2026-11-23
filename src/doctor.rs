@@ -874,12 +874,24 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             records.push(unverified_temp_record(&path));
             continue;
         }
-        let parent = path
-            .parent()
-            .expect("temporary file must have a parent")
-            .to_path_buf();
-        let removed = if fix {
-            crate::locks::run_guarded(
+        let Some(parent) = path.parent().map(Path::to_path_buf) else {
+            retained += 1;
+            records.push(record(
+                "issue",
+                "registered-temp-residue",
+                false,
+                Some("registered-temp-residue"),
+                &format!(
+                    "orphaned atomic temp file has no parent directory: {}",
+                    path.display()
+                ),
+                "inspect the temporary path before retrying cleanup",
+                Some(&path),
+            ));
+            continue;
+        };
+        let cleanup_error = if fix {
+            match crate::locks::run_guarded(
                 &parent,
                 crate::locks::LockOptions::default().with_max_retries(0),
                 || -> Result<(), String> {
@@ -896,12 +908,14 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
                     }
                     fs::remove_file(&path).map_err(|error| error.to_string())
                 },
-            )
-            .is_ok()
+            ) {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            }
         } else {
-            false
+            None
         };
-        if removed {
+        if fix && cleanup_error.is_none() {
             records.push(fixed_record(
                 "registered-temp-residue",
                 Some("registered-temp-residue"),
@@ -911,6 +925,18 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
                 "removed",
             ));
         } else {
+            let cleanup_action = if fix {
+                cleanup_error.as_deref().map_or_else(
+                    || "writer lease changed; inspect before retrying".to_owned(),
+                    |error| {
+                        format!(
+                            "writer lease changed or cleanup failed: {error}; inspect before retrying"
+                        )
+                    },
+                )
+            } else {
+                "run `sd doctor fix` to remove this dead-writer temporary file".to_owned()
+            };
             retained += 1;
             records.push(record(
                 "issue",
@@ -921,11 +947,7 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
                     "orphaned atomic temp file at {} was retained; run fix to remove it",
                     path.display()
                 ),
-                if fix {
-                    "writer lease changed or cleanup failed; inspect before retrying"
-                } else {
-                    "run `sd doctor fix` to remove this dead-writer temporary file"
-                },
+                &cleanup_action,
                 Some(&path),
             ));
         }
