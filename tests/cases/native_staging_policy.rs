@@ -121,6 +121,95 @@ fn mutation_classification_handles_option_value_named_n() -> TestResult {
 }
 
 #[test]
+fn commit_reword_accepts_omitted_and_explicit_head() -> TestResult {
+    let fixture = Fixture::new()?;
+    let repository = Repository::open(&fixture.root)?;
+    let before = repository.head()?.peel_to_commit()?;
+    let tree = before.tree_id();
+    let parents: Vec<_> = before.parent_ids().collect();
+    let author = (
+        before.author().name().unwrap_or("").to_owned(),
+        before.author().email().unwrap_or("").to_owned(),
+        before.author().when().seconds(),
+        before.author().when().offset_minutes(),
+    );
+    let committer = (
+        before.committer().name().unwrap_or("").to_owned(),
+        before.committer().email().unwrap_or("").to_owned(),
+        before.committer().when().seconds(),
+        before.committer().when().offset_minutes(),
+    );
+    let worktree = fs::read(fixture.root.join("tracked.txt"))?;
+
+    let mut failures = Vec::new();
+    for (args, description) in [
+        (
+            vec!["reword", "-d", "Rewritten seed via omitted HEAD"],
+            "Rewritten seed via omitted HEAD",
+        ),
+        (
+            vec!["reword", "HEAD", "-d", "Rewritten seed via explicit HEAD"],
+            "Rewritten seed via explicit HEAD",
+        ),
+    ] {
+        let output = fixture.run(&args)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            failures.push(format!(
+                "{args:?}: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
+                output.status.code()
+            ));
+            continue;
+        }
+        let json: Value = serde_json::from_slice(&output.stdout)?;
+        if json["ok"] != true {
+            failures.push(format!("{args:?}: stdout={stdout:?}, stderr={stderr:?}",));
+            continue;
+        }
+        let repository = Repository::open(&fixture.root)?;
+        let rewritten = repository.head()?.peel_to_commit()?;
+        assert_eq!(rewritten.message()?, description);
+    }
+
+    assert!(
+        failures.is_empty(),
+        "documented reword forms must succeed and rewrite HEAD:\n{}",
+        failures.join("\n")
+    );
+
+    let repository = Repository::open(&fixture.root)?;
+    let after = repository.head()?.peel_to_commit()?;
+    assert_eq!(after.tree_id(), tree);
+    assert_eq!(after.parent_ids().collect::<Vec<_>>(), parents);
+    assert_eq!(
+        (
+            after.author().name().unwrap_or(""),
+            after.author().email().unwrap_or(""),
+            after.author().when().seconds(),
+            after.author().when().offset_minutes(),
+        ),
+        (author.0.as_str(), author.1.as_str(), author.2, author.3,)
+    );
+    assert_eq!(
+        (
+            after.committer().name().unwrap_or(""),
+            after.committer().email().unwrap_or(""),
+            after.committer().when().seconds(),
+            after.committer().when().offset_minutes(),
+        ),
+        (
+            committer.0.as_str(),
+            committer.1.as_str(),
+            committer.2,
+            committer.3,
+        )
+    );
+    assert_eq!(fs::read(fixture.root.join("tracked.txt"))?, worktree);
+    Ok(())
+}
+
+#[test]
 fn sidequest_status_preserves_staging() -> TestResult {
     let fixture = Fixture::new()?;
     let staged = fixture.stage()?;

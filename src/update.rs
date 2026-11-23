@@ -206,11 +206,13 @@ fn run_in_soda_root<R: UpdateRunner>(
     runner: &mut R,
 ) -> Result<Value, UpdateError> {
     let sync = command_invocation(UpdateStage::Sync, soda_root)?;
+    crate::progress::phase("Syncing Soda");
     runner
         .run(&sync)
         .map_err(|detail| UpdateError::Failed(format!("sd sync failed: {detail}")))?;
 
     let build = command_invocation(UpdateStage::Build, soda_root)?;
+    crate::progress::phase("Building Soda");
     runner
         .run(&build)
         .map_err(|detail| UpdateError::Failed(format!("cargo build failed: {detail}")))?;
@@ -281,7 +283,8 @@ mod tests {
         let root = Path::new(r"C:\repos\soda");
         let mut runner = RecordingRunner::default();
 
-        let _ = run_in_soda_root(root, &mut runner);
+        let (_, phases) =
+            crate::progress::capture("update", || run_in_soda_root(root, &mut runner));
 
         assert_eq!(
             runner
@@ -292,6 +295,7 @@ mod tests {
             vec![UpdateStage::Sync, UpdateStage::Build]
         );
         assert!(runner.calls.iter().all(|call| call.cwd == root));
+        assert_eq!(phases, ["Syncing Soda", "Building Soda"]);
     }
 
     #[test]

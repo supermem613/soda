@@ -1181,7 +1181,12 @@ fn prepare_staged_index(
 }
 
 pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
-    progress::terminal("sd", || render(args)).map_err(|error| error.to_string())
+    let command = progress_command(&args);
+    progress::terminal(&command, || render(args)).map_err(|error| error.to_string())
+}
+
+fn progress_command(args: &[String]) -> String {
+    command_name_from_args(args).unwrap_or("sd").to_owned()
 }
 
 fn unknown_command_output(command: &str, started_at: Instant) -> CliOutput {
@@ -2606,28 +2611,59 @@ fn run_change(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
 }
 
 fn run_reword(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
-    let [changelist_flag, name, description_flag, description] = args else {
-        return Err(CliCommandError::Invalid(
-            "usage: reword -c <changelist> -d <description>".to_owned(),
-        ));
-    };
-    if changelist_flag != "-c" || description_flag != "-d" {
-        return Err(CliCommandError::Invalid(
-            "usage: reword -c <changelist> -d <description>".to_owned(),
-        ));
-    }
+    const USAGE: &str =
+        "usage: reword [HEAD] -d <description> | reword -c <changelist> -d <description>";
 
-    let context = workspace_context(repo_root)?;
-    let timestamp = timestamp_now()?;
-    match context
-        .store
-        .reword_changelist(name, description, &timestamp)
-    {
-        Ok(()) => Ok(json!([{ "cl": name, "description": description }])),
-        Err(WorkspaceStoreError::Workspace(WorkspaceOpError::MissingChangelist(_))) => {
-            Err(CliCommandError::Failed(format!("Change {name} unknown.")))
+    match args {
+        [description_flag, description] if description_flag == "-d" => {
+            let repository = GitRepository::discover(repo_root)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            let rewritten = repository
+                .reword_head_commit(description)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+            Ok(json!([{
+                "commit": "HEAD",
+                "oid": rewritten.to_string(),
+                "description": description
+            }]))
         }
-        Err(error) => Err(CliCommandError::Failed(error.to_string())),
+        [commitish, description_flag, description] if description_flag == "-d" => {
+            if commitish == "HEAD" {
+                let repository = GitRepository::discover(repo_root)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                let rewritten = repository
+                    .reword_head_commit(description)
+                    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                Ok(json!([{
+                    "commit": "HEAD",
+                    "oid": rewritten.to_string(),
+                    "description": description
+                }]))
+            } else if commitish == "-c" || commitish == "-d" {
+                Err(CliCommandError::Invalid(USAGE.to_owned()))
+            } else {
+                Err(CliCommandError::Failed(
+                    "reword commit mode only accepts HEAD".to_owned(),
+                ))
+            }
+        }
+        [changelist_flag, name, description_flag, description]
+            if changelist_flag == "-c" && description_flag == "-d" =>
+        {
+            let context = workspace_context(repo_root)?;
+            let timestamp = timestamp_now()?;
+            match context
+                .store
+                .reword_changelist(name, description, &timestamp)
+            {
+                Ok(()) => Ok(json!([{ "cl": name, "description": description }])),
+                Err(WorkspaceStoreError::Workspace(WorkspaceOpError::MissingChangelist(_))) => {
+                    Err(CliCommandError::Failed(format!("Change {name} unknown.")))
+                }
+                Err(error) => Err(CliCommandError::Failed(error.to_string())),
+            }
+        }
+        _ => Err(CliCommandError::Invalid(USAGE.to_owned())),
     }
 }
 
@@ -6203,10 +6239,10 @@ mod tests {
 
     use super::{
         attach_lifecycle_hook, classify, is_public_dispatch_command, map_submit_lock_error,
-        read_repository_head, render, render_at, workspace_context, Classification, CliOutput,
-        GitRepository, LifecycleDispatch, RuntimeJournalCapture, COMMAND_ERROR_EXIT_CODE,
-        INVALID_INPUT_EXIT_CODE, SPECIAL_PUBLIC_COMMANDS, SUCCESS_EXIT_CODE, VERSION,
-        WORKSPACE_COMMANDS,
+        progress_command, read_repository_head, render, render_at, workspace_context,
+        Classification, CliOutput, GitRepository, LifecycleDispatch, RuntimeJournalCapture,
+        COMMAND_ERROR_EXIT_CODE, INVALID_INPUT_EXIT_CODE, SPECIAL_PUBLIC_COMMANDS,
+        SUCCESS_EXIT_CODE, VERSION, WORKSPACE_COMMANDS,
     };
     use crate::dpk::{read_archive, write_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
     use crate::journal::{
@@ -8694,6 +8730,14 @@ mod tests {
             classify(["status", "--json"]),
             Classification::UnsupportedCommand("status".to_owned())
         );
+    }
+
+    #[test]
+    fn progress_command_ignores_leading_global_perf_flags() {
+        let args = |flag: &str| vec![flag.to_owned(), "sync".to_owned()];
+
+        assert_eq!(progress_command(&args("-z")), "sync");
+        assert_eq!(progress_command(&args("-Z")), "sync");
     }
 
     #[test]
