@@ -232,13 +232,7 @@ pub fn run_guard_hook(
     let result = run_guard_hook_result(repo_root, hook_name, argv, stdin);
     match result {
         None => Ok(None),
-        Some(result) if result.outcome == HookOutcome::Success => Ok(Some(result)),
-        Some(result)
-            if result.outcome == HookOutcome::Skipped
-                && result.skipped.as_deref() == Some("developer-disabled") =>
-        {
-            Ok(Some(result))
-        }
+        Some(result) if result.guard_succeeded() => Ok(Some(result)),
         Some(result) => Err(format_hook_failure(&result)),
     }
 }
@@ -425,6 +419,12 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
 }
 
 impl HookResultV1 {
+    pub(crate) fn guard_succeeded(&self) -> bool {
+        self.outcome == HookOutcome::Success
+            || (self.outcome == HookOutcome::Skipped
+                && self.skipped.as_deref() == Some("developer-disabled"))
+    }
+
     pub fn journal_entry(&self) -> crate::journal::JournalLifecycleHook {
         crate::journal::JournalLifecycleHook {
             hook: self.hook.clone(),
@@ -945,6 +945,16 @@ mod tests {
         assert_eq!(guard.outcome, HookOutcome::Skipped);
         assert_eq!(guard.skipped.as_deref(), Some("developer-disabled"));
         assert!(!guard.ran);
+        assert!(
+            run_guard_hook(
+                &root,
+                "pre-commit",
+                std::iter::empty::<String>(),
+                Vec::new(),
+            )
+            .is_ok(),
+            "developer-disabled skip must satisfy guard callers"
+        );
 
         let lifecycle = run_lifecycle_hook(&root, "post-merge", ["0"], false, false)
             .required("developer-disabled lifecycle result");

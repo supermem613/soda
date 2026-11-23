@@ -1831,7 +1831,7 @@ fn run_pre_push_guard(
         return Ok(());
     };
     hook_journal.push(result.journal_entry());
-    if result.outcome == crate::hook_protocol::HookOutcome::Success {
+    if result.guard_succeeded() {
         Ok(())
     } else {
         Err(RemoteSyncError::Failed(

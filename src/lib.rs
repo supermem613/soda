@@ -3335,7 +3335,7 @@ fn run_reference_transaction_phase(
         return Ok(());
     };
     hook_journal.push(result.journal_entry());
-    if result.outcome == crate::hook_protocol::HookOutcome::Success {
+    if result.guard_succeeded() {
         Ok(())
     } else {
         Err(format!(
@@ -3813,7 +3813,7 @@ fn run_submit(
             );
             if let Some(result) = pre_commit {
                 hook_journal.push(result.journal_entry());
-                if result.outcome != crate::hook_protocol::HookOutcome::Success {
+                if !result.guard_succeeded() {
                     return Err(CliCommandError::Failed(
                         crate::hook_protocol::format_hook_failure(&result),
                     ));
