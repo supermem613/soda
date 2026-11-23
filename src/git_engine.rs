@@ -5221,8 +5221,24 @@ impl GitRepository {
     }
 
     pub(crate) fn refresh_index_stat_cache(&self) -> Result<(usize, usize), GitRepositoryError> {
+        self.refresh_index_stat_cache_inner(false)
+    }
+
+    pub(crate) fn refresh_index_stat_cache_for_status(
+        &self,
+    ) -> Result<(usize, usize), GitRepositoryError> {
+        self.refresh_index_stat_cache_inner(true)
+    }
+
+    fn refresh_index_stat_cache_inner(
+        &self,
+        preserve_staged: bool,
+    ) -> Result<(usize, usize), GitRepositoryError> {
+        if self.missing_index_stat_paths()?.is_empty() {
+            return Ok((0, 0));
+        }
         self.with_index_transaction(|| {
-            if !self.staged_index_paths()?.is_empty() {
+            if !preserve_staged && !self.staged_index_paths()?.is_empty() {
                 return Err(index_input_error(
                     "inspect staged content before refreshing index stat data",
                 ));

@@ -494,6 +494,97 @@ fn doctor_reports_missing_index_stat_cache_without_changing_the_index() {
 }
 
 #[test]
+fn status_refreshes_missing_clean_index_stat_cache_without_staging_content() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open stat-cache fixture");
+    let mut index = repository.index().expect("read fixture index");
+    let before = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("tracked entry");
+    let mut erased = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("tracked entry to erase");
+    erased.ctime = git2::IndexTime::new(0, 0);
+    erased.mtime = git2::IndexTime::new(0, 0);
+    erased.file_size = 0;
+    index.add(&erased).expect("erase tracked stat cache");
+    index.write().expect("persist erased cache");
+    drop(index);
+
+    let status = require_ok(fixture.run_sd(&fixture.main, &["status", "-s"]));
+    assert_eq!(status["data"]["summary"]["changed"], 0, "{status}");
+    let after = Repository::open(&fixture.main)
+        .expect("reopen status-refreshed repository")
+        .index()
+        .expect("read refreshed index")
+        .get_path(Path::new(TRACKED), 0)
+        .expect("refreshed tracked entry");
+    assert_eq!(
+        (
+            after.id,
+            after.mode,
+            after.flags,
+            after.flags_extended,
+            after.mtime,
+            after.file_size
+        ),
+        (
+            before.id,
+            before.mode,
+            before.flags,
+            before.flags_extended,
+            before.mtime,
+            before.file_size
+        ),
+        "status must persist stat-only metadata without staging content"
+    );
+}
+
+#[test]
+fn status_refreshes_stat_cache_without_changing_staged_content() {
+    let fixture = DoctorRepo::new();
+    let staged_bytes = b"staged status cache fixture\n";
+    fs::write(fixture.main.join(TRACKED), staged_bytes).expect("write staged fixture");
+    let repository = Repository::open(&fixture.main).expect("open staged stat-cache fixture");
+    let mut index = repository.index().expect("read fixture index");
+    index
+        .add_path(Path::new(TRACKED))
+        .expect("stage fixture content");
+    index.write().expect("persist staged content");
+    let staged = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("staged tracked entry");
+    let staged_id = staged.id;
+    let mut erased = index
+        .get_path(Path::new(TRACKED), 0)
+        .expect("staged entry to erase");
+    erased.ctime = git2::IndexTime::new(0, 0);
+    erased.mtime = git2::IndexTime::new(0, 0);
+    erased.file_size = 0;
+    index.add(&erased).expect("erase staged stat cache");
+    index.write().expect("persist staged cache erasure");
+    drop(index);
+
+    let status = require_ok(fixture.run_sd(&fixture.main, &["status", "-s"]));
+    assert_eq!(status["data"]["summary"]["changed"], 1, "{status}");
+    let after = Repository::open(&fixture.main)
+        .expect("reopen staged status fixture")
+        .index()
+        .expect("read staged status index")
+        .get_path(Path::new(TRACKED), 0)
+        .expect("refreshed staged entry");
+    assert_eq!(
+        after.id, staged_id,
+        "status must preserve staged blob identity"
+    );
+    assert_ne!(after.mtime, git2::IndexTime::new(0, 0));
+    assert_eq!(
+        after.file_size,
+        u32::try_from(staged_bytes.len()).expect("small staged fixture")
+    );
+}
+
+#[test]
 fn doctor_fix_restores_clean_index_stat_cache_without_staging_content() {
     let fixture = DoctorRepo::new();
     let repository = Repository::open(&fixture.main).expect("open stat-cache fixture");
