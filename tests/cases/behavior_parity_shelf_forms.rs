@@ -272,62 +272,60 @@ fn measure(runtime: ControlRuntime, oracle: &VerifiedOracle, case: &str) -> Valu
     row
 }
 
-#[test]
-fn shelf_forms_match_frozen_raw_changed_and_checkout_base() {
+fn shelf_form_case(case: &str, runtime: ControlRuntime) {
     let oracle = verify_frozen_oracle().expect("G7_SHELF_SETUP: frozen oracle");
     let before = pinned_oracle_evidence(&oracle);
-    let cases = [
-        "oneshot-edit",
-        "oneshot-add",
-        "process-edit",
-        "process-add",
-        "encoding-edit",
-        "encoding-add",
-        "dirty-edit-force",
-        "dirty-delete-force",
-        "required-failure",
-    ];
-    let frozen = cases.map(|case| measure(ControlRuntime::Oracle, &oracle, case));
-    let native = cases.map(|case| measure(ControlRuntime::Native, &oracle, case));
+    let row = measure(runtime, &oracle, case);
     let after =
         pinned_oracle_evidence(&verify_frozen_oracle().expect("G7_SHELF_SETUP: retained oracle"));
-    let setup_errors = frozen
-        .iter()
-        .filter(|row| row["error"] != Value::Null || row["row"]["expectedState"] != true)
-        .chain(native.iter().filter(|row| row["error"] != Value::Null))
-        .collect::<Vec<_>>();
-    let protection_errors = frozen
-        .iter()
-        .chain(&native)
-        .filter(|row| row["row"]["protected"] != true)
-        .collect::<Vec<_>>();
-    let cleanup_errors = frozen
-        .iter()
-        .chain(&native)
-        .filter(|row| row["cleanup"] != json!({"Ok": null}))
-        .collect::<Vec<_>>();
-    let mismatches = native
-        .iter()
-        .filter(|row| row["row"]["expectedState"] != true)
-        .collect::<Vec<_>>();
     println!(
-        "G7_SHELF_FORMS_EVIDENCE={}",
+        "G7_SHELF_FORM_EVIDENCE={}",
         json!({
-            "frozenRows": frozen.len(), "nativeRows": native.len(),
-            "ownedFixtures": frozen.len() + native.len(), "oracleBefore": before, "oracleAfter": after,
-            "setupErrors": setup_errors, "protectionErrors": protection_errors,
-            "cleanupErrors": cleanup_errors, "mismatches": mismatches,
+            "case": case, "runtime": row["runtime"], "ownedFixtures": 1,
+            "oracleBefore": before, "oracleAfter": after, "row": row,
         })
     );
     assert!(
-        setup_errors.is_empty()
-            && protection_errors.is_empty()
-            && cleanup_errors.is_empty()
+        row["error"] == Value::Null
+            && row["row"]["protected"] == true
+            && row["cleanup"] == json!({"Ok": null})
             && before == after,
-        "G7_SHELF_SETUP: qualification, protection, cleanup or oracle failure"
+        "G7_SHELF_SETUP: qualification, protection, cleanup or oracle failure: {row}"
     );
     assert!(
-        mismatches.is_empty(),
-        "G7_SHELF_FORMS: native shelf bytes or safety differ"
+        row["row"]["expectedState"] == true,
+        "G7_SHELF_FORMS: expected shelf bytes or safety differ: {row}"
     );
+}
+
+macro_rules! shelf_form_tests {
+    ($(($name:ident, $case:literal, $runtime:expr)),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                shelf_form_case($case, $runtime);
+            }
+        )*
+    };
+}
+
+shelf_form_tests! {
+    (shelf_oneshot_edit_frozen, "oneshot-edit", ControlRuntime::Oracle),
+    (shelf_oneshot_edit_native, "oneshot-edit", ControlRuntime::Native),
+    (shelf_oneshot_add_frozen, "oneshot-add", ControlRuntime::Oracle),
+    (shelf_oneshot_add_native, "oneshot-add", ControlRuntime::Native),
+    (shelf_process_edit_frozen, "process-edit", ControlRuntime::Oracle),
+    (shelf_process_edit_native, "process-edit", ControlRuntime::Native),
+    (shelf_process_add_frozen, "process-add", ControlRuntime::Oracle),
+    (shelf_process_add_native, "process-add", ControlRuntime::Native),
+    (shelf_encoding_edit_frozen, "encoding-edit", ControlRuntime::Oracle),
+    (shelf_encoding_edit_native, "encoding-edit", ControlRuntime::Native),
+    (shelf_encoding_add_frozen, "encoding-add", ControlRuntime::Oracle),
+    (shelf_encoding_add_native, "encoding-add", ControlRuntime::Native),
+    (shelf_dirty_edit_force_frozen, "dirty-edit-force", ControlRuntime::Oracle),
+    (shelf_dirty_edit_force_native, "dirty-edit-force", ControlRuntime::Native),
+    (shelf_dirty_delete_force_frozen, "dirty-delete-force", ControlRuntime::Oracle),
+    (shelf_dirty_delete_force_native, "dirty-delete-force", ControlRuntime::Native),
+    (shelf_required_failure_frozen, "required-failure", ControlRuntime::Oracle),
+    (shelf_required_failure_native, "required-failure", ControlRuntime::Native),
 }
