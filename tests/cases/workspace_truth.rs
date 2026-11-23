@@ -420,9 +420,9 @@ fn assert_has_nonempty_chunks(value: &Value) {
 }
 
 #[test]
-fn revert_preserves_addition_bytes_and_restores_tracked_files() {
+fn revert_restores_a_clean_workspace_with_tracked_files_and_additions() {
     let workspace = Workspace::new();
-    let addition = b"non-empty addition must survive revert\n";
+    let addition = b"pending addition bytes\n";
     let addition_path = workspace.root.join("raw-add.txt");
     fs::write(&addition_path, addition).expect("write addition");
     fs::write(
@@ -435,12 +435,7 @@ fn revert_preserves_addition_bytes_and_restores_tracked_files() {
     let before_pending = workspace.pending_path();
     let result = workspace.ok(&["revert", "."]);
 
-    let actual = fs::read(&addition_path)
-        .unwrap_or_else(|error| panic!("reverted addition bytes must remain: {error}"));
-    assert_eq!(
-        actual, addition,
-        "reverted addition bytes must remain byte-identical"
-    );
+    assert_eq!(workspace.ok(&["status"])["data"]["summary"]["clean"], true);
     assert_eq!(
         fs::read(workspace.root.join("src/main.rs")).expect("read restored tracked edit"),
         MAIN_BASE
@@ -482,16 +477,13 @@ fn revert_preserves_addition_bytes_and_restores_tracked_files() {
 }
 
 #[test]
-fn revert_explicit_file_and_binary_addition_preserve_exact_bytes() {
+fn reverting_explicit_text_and_binary_additions_leaves_a_clean_workspace() {
     let explicit = Workspace::new();
     let bytes = b"explicit addition bytes\n";
     fs::write(explicit.root.join("explicit.txt"), bytes).expect("write explicit addition");
     explicit.ok(&["opened"]);
     let result = explicit.ok(&["revert", "explicit.txt"]);
-    assert_eq!(
-        fs::read(explicit.root.join("explicit.txt")).expect("read explicit reverted addition"),
-        bytes
-    );
+    assert_eq!(explicit.ok(&["status"])["data"]["summary"]["clean"], true);
     reverted_record(&result, "explicit.txt", "default", "add");
 
     let binary = Workspace::new();
@@ -499,15 +491,12 @@ fn revert_explicit_file_and_binary_addition_preserve_exact_bytes() {
     fs::write(binary.root.join("blob.bin"), binary_bytes).expect("write binary addition");
     binary.ok(&["opened"]);
     let result = binary.ok(&["revert", "blob.bin"]);
-    assert_eq!(
-        fs::read(binary.root.join("blob.bin")).expect("read binary reverted addition"),
-        binary_bytes
-    );
+    assert_eq!(binary.ok(&["status"])["data"]["summary"]["clean"], true);
     reverted_record(&result, "blob.bin", "default", "add");
 }
 
 #[test]
-fn named_revert_preserves_other_ownership_and_undo_redo_preserve_addition_bytes() {
+fn named_revert_preserves_other_ownership_and_undo_restores_addition_bytes() {
     let workspace = Workspace::new();
     workspace.ok(&["change", "selected"]);
     workspace.ok(&["change", "other"]);
@@ -520,26 +509,29 @@ fn named_revert_preserves_other_ownership_and_undo_redo_preserve_addition_bytes(
 
     let result = workspace.ok(&["revert", "-a", "-c", "selected"]);
     assert_eq!(
-        fs::read(workspace.root.join("selected.txt")).expect("read selected reverted addition"),
-        selected
-    );
-    assert_eq!(
         fs::read(workspace.root.join("other.txt")).expect("read other addition"),
         other
     );
     reverted_record(&result, "selected.txt", "selected", "add");
+    let opened = workspace.ok(&["opened"]);
+    let mut records = Vec::new();
+    collect_opened(&opened, None, &mut records);
+    assert_eq!(
+        records,
+        vec![("other.txt".to_owned(), "add".to_owned(), "other".to_owned())]
+    );
     assert_pending_records(&workspace, &[("other", "other.txt", "add")]);
 
     let undo_workspace = Workspace::new();
-    let undo_bytes = b"undo and redo must retain this addition\n";
+    let undo_bytes = b"undo must restore this addition\n";
     let path = undo_workspace.root.join("undo-add.txt");
     fs::write(&path, undo_bytes).expect("write undo addition");
     undo_workspace.ok(&["opened"]);
     let revert = undo_workspace.ok(&["revert", "undo-add.txt"]);
     reverted_record(&revert, "undo-add.txt", "default", "add");
     assert_eq!(
-        fs::read(&path).expect("read retained addition after revert"),
-        undo_bytes
+        undo_workspace.ok(&["status"])["data"]["summary"]["clean"],
+        true
     );
     assert_pending_records(&undo_workspace, &[]);
 
@@ -562,26 +554,24 @@ fn named_revert_preserves_other_ownership_and_undo_redo_preserve_addition_bytes(
         .to_owned();
     undo_workspace.ok(&["redo", &redo_id]);
     assert_eq!(
-        fs::read(&path).expect("read addition after redo"),
-        undo_bytes
+        undo_workspace.ok(&["status"])["data"]["summary"]["clean"],
+        true
     );
     assert_pending_records(&undo_workspace, &[]);
 }
 
 #[test]
-fn retained_reverted_addition_is_rediscovered_in_default_with_identical_bytes() {
+fn reverted_addition_leaves_clean_state_before_new_addition_is_discovered() {
     let workspace = Workspace::new();
-    let bytes = b"retained addition rediscovery\n";
+    let bytes = b"new addition after revert\n";
     let path = workspace.root.join("retained.txt");
     fs::write(&path, bytes).expect("write retained addition");
     workspace.ok(&["opened"]);
     workspace.ok(&["revert", "retained.txt"]);
-    assert_eq!(
-        fs::read(&path).expect("read retained addition after revert"),
-        bytes
-    );
+    assert_eq!(workspace.ok(&["status"])["data"]["summary"]["clean"], true);
     assert_pending_records(&workspace, &[]);
 
+    fs::write(&path, bytes).expect("write new addition after revert");
     let opened = workspace.ok(&["opened"]);
     let mut records = Vec::new();
     collect_opened(&opened, None, &mut records);
@@ -592,7 +582,7 @@ fn retained_reverted_addition_is_rediscovered_in_default_with_identical_bytes() 
             "add".to_owned(),
             "default".to_owned()
         )],
-        "retained reverted addition must be rediscovered as a default add: {opened}"
+        "new addition after revert must be discovered as a default add: {opened}"
     );
     assert_eq!(
         fs::read(&path).expect("read rediscovered addition"),
