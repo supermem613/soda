@@ -20,12 +20,16 @@ use crate::workspace_paths::WorkspacePaths;
 pub enum RemoteSyncError {
     Invalid(String),
     Failed(String),
+    SidequestsDisabled,
 }
 
 impl fmt::Display for RemoteSyncError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+            Self::SidequestsDisabled => {
+                formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE)
+            }
         }
     }
 }
@@ -455,6 +459,21 @@ fn run_sync(
     options: SyncOptions,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
+    let home_dir = crate::config::platform_home_dir()
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    if let Some(entry) = crate::sidequest_registry::active_sidequest_for_worktree(
+        &context.repository,
+        &context.worktree,
+        &home_dir,
+    )
+    .map_err(|error| RemoteSyncError::Failed(error.to_string()))?
+    {
+        if !crate::config::sidequests_enabled_for_repo(Some(Path::new(&entry.repo_root)), &home_dir)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?
+        {
+            return Err(RemoteSyncError::SidequestsDisabled);
+        }
+    }
     let pull_options = PullOptions {
         remote: options.remote.clone(),
         preview: options.preview,

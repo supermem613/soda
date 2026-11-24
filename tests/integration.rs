@@ -102,6 +102,8 @@ mod native_hooks_recovery;
 mod native_pull_index_lock;
 #[path = "cases/native_shared_legacy_interlock.rs"]
 mod native_shared_legacy_interlock;
+#[path = "cases/native_sidequest_disabled.rs"]
+mod native_sidequest_disabled;
 #[path = "cases/native_sidequest_workflow.rs"]
 mod native_sidequest_workflow;
 #[path = "cases/native_staging_policy.rs"]

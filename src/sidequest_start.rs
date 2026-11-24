@@ -19,6 +19,7 @@ use crate::workspace_init::ensure_repo_identity;
 
 #[derive(Debug)]
 pub enum SidequestStartError {
+    Disabled,
     Invalid(String),
     Io { path: PathBuf, detail: String },
     Registry(String),
@@ -30,6 +31,7 @@ pub enum SidequestStartError {
 impl fmt::Display for SidequestStartError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Disabled => formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE),
             Self::Invalid(message)
             | Self::Registry(message)
             | Self::Repository(message)
@@ -55,6 +57,11 @@ pub fn run(
     repo_root: &Path,
     home_dir: &Path,
 ) -> Result<Value, SidequestStartError> {
+    if !crate::config::sidequests_enabled_for_repo(Some(repo_root), home_dir)
+        .map_err(|error| SidequestStartError::Repository(error.to_string()))?
+    {
+        return Err(SidequestStartError::Disabled);
+    }
     let options = parse_args(args)?;
     let name = &options.name;
     validate_changelist_name(name)

@@ -88,7 +88,10 @@ impl ConfigKey {
     }
 
     fn is_repository_policy(self) -> bool {
-        matches!(self, Self::PushBlocked | Self::CommitBlocked)
+        matches!(
+            self,
+            Self::PushBlocked | Self::CommitBlocked | Self::SidequestEnabled
+        )
     }
 }
 
@@ -530,6 +533,33 @@ pub fn profile_config_path(home_dir: impl AsRef<Path>) -> PathBuf {
 
 pub fn workspace_config_path(workspace_root: impl AsRef<Path>) -> PathBuf {
     workspace_root.as_ref().join(".sd").join("config.json")
+}
+
+pub const SIDEQUEST_DISABLED_MESSAGE: &str = "sidequests are disabled in this repo.";
+pub const SIDEQUEST_DISABLED_HINT: &str =
+    "Run 'sd config set sidequest.enabled true' to enable them.";
+pub const SIDEQUEST_DISABLED_DETAIL: &str = "{\"enabled\":false}";
+
+pub fn sidequests_enabled_for_repo(
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<bool, ConfigError> {
+    let repository_root = repo_root.map(|root| {
+        GitRepository::discover(root)
+            .ok()
+            .and_then(|repo| repo.info().common_git_dir.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| root.to_path_buf())
+    });
+    let resolver = ConfigResolver::new(
+        home_dir.to_path_buf(),
+        repo_root.map(Path::to_path_buf),
+        BTreeMap::new(),
+    )
+    .with_repository_root(repository_root);
+    Ok(!matches!(
+        resolver.resolve(ConfigKey::SidequestEnabled)?,
+        Some(resolved) if resolved.value == "false"
+    ))
 }
 
 pub fn require_push_allowed(repository: &GitRepository) -> Result<(), ConfigError> {

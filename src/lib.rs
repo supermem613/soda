@@ -707,7 +707,8 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             let message = match error {
                 CliCommandError::Invalid(message) => message,
                 CliCommandError::Failed(message) => message,
-                CliCommandError::FailedWithHint { error, hint: _ } => error,
+                CliCommandError::FailedWithHint { error, hint: _ }
+                | CliCommandError::FailedWithDetail { error, .. } => error,
             };
             return CliOutput {
                 stdout: error_envelope(
@@ -742,7 +743,8 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             let message = match error {
                 CliCommandError::Invalid(message) => message,
                 CliCommandError::Failed(message) => message,
-                CliCommandError::FailedWithHint { error, hint: _ } => error,
+                CliCommandError::FailedWithHint { error, hint: _ }
+                | CliCommandError::FailedWithDetail { error, .. } => error,
             };
             return CliOutput {
                 stdout: error_envelope(
@@ -1034,6 +1036,21 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                             command,
                             &format!("soda: {error}"),
                             Some(hint),
+                            started_at.elapsed().as_millis(),
+                        ),
+                        stderr: String::new(),
+                        exit_code: COMMAND_ERROR_EXIT_CODE,
+                    },
+                    Err(CliCommandError::FailedWithDetail {
+                        error,
+                        hint,
+                        detail,
+                    }) => CliOutput {
+                        stdout: error_envelope_with_detail(
+                            command,
+                            &format!("soda: {error}"),
+                            hint,
+                            &detail,
                             started_at.elapsed().as_millis(),
                         ),
                         stderr: String::new(),
@@ -1354,9 +1371,97 @@ fn without_soda_prefix(message: String) -> String {
 }
 
 enum SidequestCommandFailure {
+    Disabled,
     Invalid { message: String, hint: &'static str },
     Failed(String),
     CheckFailed(Box<crate::sidequest_process::CheckFailed>),
+}
+
+fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Option<&'a str> {
+    if !matches!(
+        verb,
+        "path"
+            | "metadata"
+            | "status"
+            | "diagnose"
+            | "inspect"
+            | "abandon"
+            | "close"
+            | "recover"
+            | "refresh"
+            | "finish"
+    ) {
+        return None;
+    }
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if matches!(arg, "-o" | "-p" | "-d" | "-r" | "-s" | "-t" | "--if-match") {
+            index += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        return Some(arg);
+    }
+    None
+}
+
+fn resolve_sidequest_policy_repo(
+    verb: &str,
+    args: &[String],
+    repo_root: &Path,
+    home_dir: &Path,
+) -> PathBuf {
+    if let Some(name) = sidequest_named_target(verb, args) {
+        if let Ok(registry) = crate::sidequest_registry::read_global_sidequests(home_dir) {
+            if let Some(entry) = registry.sidequests.get(name) {
+                return PathBuf::from(&entry.repo_root);
+            }
+        }
+    }
+    repo_root.to_path_buf()
+}
+
+fn add_disabled_state(output: &mut Value) {
+    match output {
+        Value::Array(items) if items.is_empty() => {
+            items.push(serde_json::json!({ "enabled": false }));
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                match item {
+                    Value::Object(map) => {
+                        map.insert("enabled".to_owned(), Value::Bool(false));
+                    }
+                    other => {
+                        let taken = std::mem::replace(other, Value::Null);
+                        *other = serde_json::json!({ "enabled": false, "value": taken });
+                    }
+                }
+            }
+        }
+        Value::Object(map) => {
+            map.insert("enabled".to_owned(), Value::Bool(false));
+        }
+        other => {
+            let taken = std::mem::replace(other, Value::Null);
+            *other = serde_json::json!({ "enabled": false, "value": taken });
+        }
+    }
+}
+
+fn merge_disabled_detail(detail_json: &str) -> String {
+    let trimmed = detail_json.trim();
+    if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        let inner = inner.trim();
+        if !inner.is_empty() {
+            return format!("{{{inner},\"enabled\":false}}");
+        }
+    }
+    crate::config::SIDEQUEST_DISABLED_DETAIL.to_owned()
 }
 
 fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant) -> CliOutput {
@@ -1377,99 +1482,187 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
         }
     };
     let verb = args.first().map(String::as_str).unwrap_or("");
-    let result = match verb {
-        "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect" => {
-            crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
-                let invalid = matches!(
-                    error,
-                    crate::sidequest_query::SidequestQueryError::Invalid(_)
-                );
-                if invalid {
-                    SidequestCommandFailure::Invalid {
-                        message: error.to_string(),
-                        hint: USAGE_HINT,
-                    }
-                } else {
-                    SidequestCommandFailure::Failed(error.to_string())
+    let is_known_verb = matches!(
+        verb,
+        "list"
+            | "path"
+            | "metadata"
+            | "status"
+            | "diagnose"
+            | "history"
+            | "inspect"
+            | "start"
+            | "abandon"
+            | "reclaim"
+            | "recover"
+            | "close"
+            | "refresh"
+            | "finish"
+    );
+    let disabled = if is_known_verb {
+        let policy_repo = resolve_sidequest_policy_repo(verb, args, repo_root, &home_dir);
+        match crate::config::sidequests_enabled_for_repo(Some(&policy_repo), &home_dir) {
+            Ok(enabled) => !enabled,
+            Err(error) => {
+                return CliOutput {
+                    stdout: error_envelope(
+                        "sidequest",
+                        &format!("soda: {error}"),
+                        Some(USAGE_HINT),
+                        started_at.elapsed().as_millis(),
+                    ),
+                    stderr: String::new(),
+                    exit_code: COMMAND_ERROR_EXIT_CODE,
                 }
-            })
-        }
-        "start" => crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| {
-            let invalid = matches!(
-                error,
-                crate::sidequest_start::SidequestStartError::Invalid(_)
-            );
-            if invalid {
-                SidequestCommandFailure::Invalid {
-                    message: error.to_string(),
-                    hint: USAGE_HINT,
-                }
-            } else {
-                SidequestCommandFailure::Failed(error.to_string())
             }
-        }),
-        "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
-            crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
-                match error {
-                    crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(message) => {
+        }
+    } else {
+        false
+    };
+    let result = if disabled && matches!(verb, "start" | "finish" | "refresh" | "recover") {
+        Err(SidequestCommandFailure::Disabled)
+    } else {
+        match verb {
+            "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect" => {
+                crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
+                    let invalid = matches!(
+                        error,
+                        crate::sidequest_query::SidequestQueryError::Invalid(_)
+                    );
+                    if invalid {
+                        SidequestCommandFailure::Invalid {
+                            message: error.to_string(),
+                            hint: USAGE_HINT,
+                        }
+                    } else {
+                        SidequestCommandFailure::Failed(error.to_string())
+                    }
+                })
+            }
+            "start" => {
+                crate::sidequest_start::run(args, repo_root, &home_dir).map_err(|error| match error
+                {
+                    crate::sidequest_start::SidequestStartError::Disabled => {
+                        SidequestCommandFailure::Disabled
+                    }
+                    crate::sidequest_start::SidequestStartError::Invalid(message) => {
                         SidequestCommandFailure::Invalid {
                             message,
                             hint: USAGE_HINT,
                         }
                     }
-                    crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(error) => {
-                        SidequestCommandFailure::CheckFailed(error)
+                    other => SidequestCommandFailure::Failed(other.to_string()),
+                })
+            }
+            "abandon" | "reclaim" | "recover" | "close" | "refresh" | "finish" => {
+                crate::sidequest_lifecycle::run(args, Some(repo_root), &home_dir).map_err(|error| {
+                    match error {
+                        crate::sidequest_lifecycle::SidequestLifecycleError::Disabled => {
+                            SidequestCommandFailure::Disabled
+                        }
+                        crate::sidequest_lifecycle::SidequestLifecycleError::InvalidInput(
+                            message,
+                        ) => SidequestCommandFailure::Invalid {
+                            message,
+                            hint: USAGE_HINT,
+                        },
+                        crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(error) => {
+                            SidequestCommandFailure::CheckFailed(error)
+                        }
+                        error => SidequestCommandFailure::Failed(error.to_string()),
                     }
-                    error => SidequestCommandFailure::Failed(error.to_string()),
-                }
-            })
+                })
+            }
+            "" => Err(SidequestCommandFailure::Invalid {
+                message: "missing sidequest verb".to_owned(),
+                hint: USAGE_HINT,
+            }),
+            other => Err(SidequestCommandFailure::Invalid {
+                message: format!("unknown 'sd sidequest' subcommand '{other}'."),
+                hint: SIDEQUEST_USAGE_HINT,
+            }),
         }
-        "" => Err(SidequestCommandFailure::Invalid {
-            message: "missing sidequest verb".to_owned(),
-            hint: USAGE_HINT,
-        }),
-        other => Err(SidequestCommandFailure::Invalid {
-            message: format!("unknown 'sd sidequest' subcommand '{other}'."),
-            hint: SIDEQUEST_USAGE_HINT,
-        }),
     };
     match result {
-        Ok(data) => CliOutput {
-            stdout: success_envelope("sidequest", &data, started_at.elapsed().as_millis()),
-            stderr: String::new(),
-            exit_code: SUCCESS_EXIT_CODE,
-        },
-        Err(SidequestCommandFailure::Invalid { message, hint }) => CliOutput {
-            stdout: error_envelope(
+        Ok(mut data) => {
+            if disabled {
+                add_disabled_state(&mut data);
+            }
+            CliOutput {
+                stdout: success_envelope("sidequest", &data, started_at.elapsed().as_millis()),
+                stderr: String::new(),
+                exit_code: SUCCESS_EXIT_CODE,
+            }
+        }
+        Err(SidequestCommandFailure::Disabled) => CliOutput {
+            stdout: error_envelope_with_detail(
                 "sidequest",
-                &format!("soda: {message}"),
-                Some(hint),
+                &format!("soda: {}", crate::config::SIDEQUEST_DISABLED_MESSAGE),
+                crate::config::SIDEQUEST_DISABLED_HINT,
+                crate::config::SIDEQUEST_DISABLED_DETAIL,
                 started_at.elapsed().as_millis(),
             ),
+            stderr: String::new(),
+            exit_code: COMMAND_ERROR_EXIT_CODE,
+        },
+        Err(SidequestCommandFailure::Invalid { message, hint }) => CliOutput {
+            stdout: if disabled {
+                error_envelope_with_detail(
+                    "sidequest",
+                    &format!("soda: {message}"),
+                    hint,
+                    crate::config::SIDEQUEST_DISABLED_DETAIL,
+                    started_at.elapsed().as_millis(),
+                )
+            } else {
+                error_envelope(
+                    "sidequest",
+                    &format!("soda: {message}"),
+                    Some(hint),
+                    started_at.elapsed().as_millis(),
+                )
+            },
             stderr: String::new(),
             exit_code: INVALID_INPUT_EXIT_CODE,
         },
         Err(SidequestCommandFailure::Failed(message)) => CliOutput {
-            stdout: error_envelope(
-                "sidequest",
-                &format!("soda: {message}"),
-                Some(USAGE_HINT),
-                started_at.elapsed().as_millis(),
-            ),
+            stdout: if disabled {
+                error_envelope_with_detail(
+                    "sidequest",
+                    &format!("soda: {message}"),
+                    USAGE_HINT,
+                    crate::config::SIDEQUEST_DISABLED_DETAIL,
+                    started_at.elapsed().as_millis(),
+                )
+            } else {
+                error_envelope(
+                    "sidequest",
+                    &format!("soda: {message}"),
+                    Some(USAGE_HINT),
+                    started_at.elapsed().as_millis(),
+                )
+            },
             stderr: String::new(),
             exit_code: COMMAND_ERROR_EXIT_CODE,
         },
-        Err(SidequestCommandFailure::CheckFailed(error)) => CliOutput {
-            stdout: error_envelope_with_detail(
-                "sidequest",
-                &format!("soda: {}", error.message()),
-                &error.hint(),
-                &error.detail(),
-                started_at.elapsed().as_millis(),
-            ),
-            stderr: String::new(),
-            exit_code: COMMAND_ERROR_EXIT_CODE,
-        },
+        Err(SidequestCommandFailure::CheckFailed(error)) => {
+            let detail = if disabled {
+                merge_disabled_detail(&error.detail())
+            } else {
+                error.detail()
+            };
+            CliOutput {
+                stdout: error_envelope_with_detail(
+                    "sidequest",
+                    &format!("soda: {}", error.message()),
+                    &error.hint(),
+                    &detail,
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            }
+        }
     }
 }
 
@@ -1683,14 +1876,24 @@ fn data_contains_status(data: &Value, expected: &str) -> bool {
 enum CliCommandError {
     Invalid(String),
     Failed(String),
-    FailedWithHint { error: String, hint: &'static str },
+    FailedWithHint {
+        error: String,
+        hint: &'static str,
+    },
+    FailedWithDetail {
+        error: String,
+        hint: &'static str,
+        detail: String,
+    },
 }
 
 impl CliCommandError {
     fn message(&self) -> String {
         match self {
             Self::Invalid(message) | Self::Failed(message) => message.clone(),
-            Self::FailedWithHint { error, hint } => format!("{error} {hint}"),
+            Self::FailedWithHint { error, hint } | Self::FailedWithDetail { error, hint, .. } => {
+                format!("{error} {hint}")
+            }
         }
     }
 }
@@ -2188,6 +2391,13 @@ fn run_workspace_command(
                     }
                     crate::remote_sync::RemoteSyncError::Failed(message) => {
                         CliCommandError::Failed(message)
+                    }
+                    crate::remote_sync::RemoteSyncError::SidequestsDisabled => {
+                        CliCommandError::FailedWithDetail {
+                            error: crate::config::SIDEQUEST_DISABLED_MESSAGE.to_owned(),
+                            hint: crate::config::SIDEQUEST_DISABLED_HINT,
+                            detail: crate::config::SIDEQUEST_DISABLED_DETAIL.to_owned(),
+                        }
                     }
                 })
         }
@@ -5147,7 +5357,8 @@ pub(crate) fn run_review_chunk(
         .map(|_| ())
         .map_err(|error| match error {
             CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
-            CliCommandError::FailedWithHint { error, hint } => format!("{error} {hint}"),
+            CliCommandError::FailedWithHint { error, hint }
+            | CliCommandError::FailedWithDetail { error, hint, .. } => format!("{error} {hint}"),
         })
 }
 
@@ -5727,7 +5938,10 @@ fn build_shelf_archive(
             repo_relative_argument_preserving_case(&context.repo_root, &file.workspace_path)
                 .map_err(|error| match error {
                     CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
-                    CliCommandError::FailedWithHint { error, hint } => format!("{error} {hint}"),
+                    CliCommandError::FailedWithHint { error, hint }
+                    | CliCommandError::FailedWithDetail { error, hint, .. } => {
+                        format!("{error} {hint}")
+                    }
                 })?;
         let absolute_path = context.repo_root.join(&relative);
         let file_type = shelf_file_type(file, &absolute_path)?;

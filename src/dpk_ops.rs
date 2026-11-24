@@ -454,7 +454,8 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
             DpkOpsError::Failed(match error {
                 crate::CliCommandError::Invalid(message)
                 | crate::CliCommandError::Failed(message) => message,
-                crate::CliCommandError::FailedWithHint { error, hint } => {
+                crate::CliCommandError::FailedWithHint { error, hint }
+                | crate::CliCommandError::FailedWithDetail { error, hint, .. } => {
                     format!("{error} {hint}")
                 }
             })
@@ -598,7 +599,8 @@ fn run_materialize(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsErr
             DpkOpsError::Failed(match error {
                 crate::CliCommandError::Invalid(message)
                 | crate::CliCommandError::Failed(message) => message,
-                crate::CliCommandError::FailedWithHint { error, hint } => {
+                crate::CliCommandError::FailedWithHint { error, hint }
+                | crate::CliCommandError::FailedWithDetail { error, hint, .. } => {
                     format!("{error} {hint}")
                 }
             })

@@ -16,6 +16,7 @@ use crate::sidequest_registry::{
 
 #[derive(Debug)]
 pub enum SidequestFoldError {
+    Disabled,
     InvalidInput(String),
     Missing(String),
     CheckFailed(Box<crate::sidequest_process::CheckFailed>),
@@ -28,6 +29,7 @@ pub enum SidequestFoldError {
 impl fmt::Display for SidequestFoldError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Disabled => formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE),
             Self::InvalidInput(message) | Self::Missing(message) | Self::Clock(message) => {
                 formatter.write_str(message)
             }
@@ -44,7 +46,8 @@ impl std::error::Error for SidequestFoldError {
         match self {
             Self::Store(error) => Some(error),
             Self::Git(error) => Some(error),
-            Self::InvalidInput(_)
+            Self::Disabled
+            | Self::InvalidInput(_)
             | Self::Missing(_)
             | Self::CheckFailed(_)
             | Self::Io { .. }
@@ -87,7 +90,7 @@ pub fn run(
     })?;
 
     match verb.as_str() {
-        "refresh" => refresh(args, home_dir),
+        "refresh" => refresh(args, repo_root, home_dir),
         "finish" => finish(args, repo_root, home_dir).map(|value| match value {
             Value::Array(_) => value,
             record => Value::Array(vec![record]),
@@ -98,7 +101,26 @@ pub fn run(
     }
 }
 
-fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError> {
+fn require_sidequests_enabled(
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(), SidequestFoldError> {
+    let enabled = crate::config::sidequests_enabled_for_repo(repo_root, home_dir)
+        .map_err(|error| SidequestFoldError::InvalidInput(error.to_string()))?;
+    if !enabled {
+        return Err(SidequestFoldError::Disabled);
+    }
+    Ok(())
+}
+
+fn refresh(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestFoldError> {
+    if repo_root.is_some() {
+        require_sidequests_enabled(repo_root, home_dir)?;
+    }
     let name = required_name(args, "refresh")?;
     let registry = read_global_sidequests(home_dir)?;
     let entry = registry
@@ -106,6 +128,7 @@ fn refresh(args: &[String], home_dir: &Path) -> Result<Value, SidequestFoldError
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
+    require_sidequests_enabled(Some(Path::new(&entry.repo_root)), home_dir)?;
     let repository = GitRepository::discover(&entry.repo_root)?;
     let origin_tip = reference_target(&repository, &entry.origin_ref)?;
     let stream_ref = stream_reference(&entry.stream);
@@ -186,6 +209,9 @@ fn finish(
     repo_root: Option<&Path>,
     home_dir: &Path,
 ) -> Result<Value, SidequestFoldError> {
+    if repo_root.is_some() {
+        require_sidequests_enabled(repo_root, home_dir)?;
+    }
     let options = parse_finish_args(args)?;
     if options.description.is_some()
         && options.name.is_none()
@@ -208,6 +234,7 @@ fn finish(
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
+    require_sidequests_enabled(Some(Path::new(&entry.repo_root)), home_dir)?;
     if let Some(owner) = &options.owner {
         if entry.owner.as_deref() != Some(owner.as_str()) {
             return Err(SidequestFoldError::InvalidInput(format!(
@@ -1033,7 +1060,11 @@ fn finish_batch(
             let repository = GitRepository::discover(&entry.repo_root)?;
             let origin_tip = reference_target(&repository, &entry.origin_ref)?;
             if origin_tip.to_string() != entry.base_sha {
-                let refreshed = refresh(&[String::from("refresh"), name.clone()], home_dir)?;
+                let refreshed = refresh(
+                    &[String::from("refresh"), name.clone()],
+                    Some(Path::new(&entry.repo_root)),
+                    home_dir,
+                )?;
                 if refreshed["status"] == "conflicted" {
                     let mut receipt = refreshed;
                     receipt["status"] = json!("needs-refresh");

@@ -141,6 +141,47 @@ pub fn read_global_sidequests(home_dir: &Path) -> Result<SidequestRegistry, Side
     read_profile_sidequests(&profile_dir(home_dir))
 }
 
+pub fn active_sidequest_for_worktree(
+    repository: &crate::git_engine::GitRepository,
+    wt_name: &str,
+    home_dir: &Path,
+) -> Result<Option<SidequestEntry>, SidequestStoreError> {
+    let registry = read_global_sidequests(home_dir)?;
+    let info = repository.info();
+    let current_worktree = info
+        .worktree
+        .as_deref()
+        .map(crate::interlock::normalize_path);
+    let main_repo_root = info
+        .common_git_dir
+        .parent()
+        .map(crate::interlock::normalize_path);
+    for state in ["active", "published"] {
+        if let Some(entry) = registry.sidequests.values().find(|entry| {
+            if entry.state != state {
+                return false;
+            }
+            let by_path = current_worktree.as_deref().is_some_and(|worktree| {
+                crate::interlock::paths_equal(
+                    &crate::interlock::normalize_path(Path::new(&entry.path)),
+                    worktree,
+                )
+            });
+            let by_worktree = entry.wt_name == wt_name
+                && main_repo_root.as_deref().is_some_and(|root| {
+                    crate::interlock::paths_equal(
+                        &crate::interlock::normalize_path(Path::new(&entry.repo_root)),
+                        root,
+                    )
+                });
+            by_path || by_worktree
+        }) {
+            return Ok(Some(entry.clone()));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn read_profile_sidequests(
     profile: &Path,
 ) -> Result<SidequestRegistry, SidequestStoreError> {

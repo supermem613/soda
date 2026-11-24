@@ -11,6 +11,7 @@ use crate::sidequest_registry::{
 
 #[derive(Debug)]
 pub enum SidequestLifecycleError {
+    Disabled,
     InvalidInput(String),
     Missing(String),
     CheckFailed(Box<crate::sidequest_process::CheckFailed>),
@@ -22,6 +23,7 @@ pub enum SidequestLifecycleError {
 impl fmt::Display for SidequestLifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Disabled => formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE),
             Self::InvalidInput(message) | Self::Missing(message) => formatter.write_str(message),
             Self::CheckFailed(error) => formatter.write_str(&error.message()),
             Self::Store(error) => error.fmt(formatter),
@@ -36,9 +38,11 @@ impl std::error::Error for SidequestLifecycleError {
         match self {
             Self::Store(error) => Some(error),
             Self::Git(error) => Some(error),
-            Self::InvalidInput(_) | Self::Missing(_) | Self::CheckFailed(_) | Self::Io { .. } => {
-                None
-            }
+            Self::Disabled
+            | Self::InvalidInput(_)
+            | Self::Missing(_)
+            | Self::CheckFailed(_)
+            | Self::Io { .. } => None,
         }
     }
 }
@@ -67,7 +71,7 @@ pub fn run(
     match verb.as_str() {
         "abandon" => abandon(args, repo_root, home_dir),
         "reclaim" => reclaim(home_dir),
-        "recover" => recover(args, home_dir),
+        "recover" => recover(args, repo_root, home_dir),
         "close" => close(args, home_dir),
         "refresh" | "finish" => fold(args, repo_root, home_dir),
         other => Err(SidequestLifecycleError::InvalidInput(format!(
@@ -139,7 +143,26 @@ fn reclaim(home_dir: &Path) -> Result<Value, SidequestLifecycleError> {
     Ok(json!(removed))
 }
 
-fn recover(args: &[String], home_dir: &Path) -> Result<Value, SidequestLifecycleError> {
+fn require_sidequests_enabled(
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(), SidequestLifecycleError> {
+    let enabled = crate::config::sidequests_enabled_for_repo(repo_root, home_dir)
+        .map_err(|error| SidequestLifecycleError::InvalidInput(error.to_string()))?;
+    if !enabled {
+        return Err(SidequestLifecycleError::Disabled);
+    }
+    Ok(())
+}
+
+fn recover(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestLifecycleError> {
+    if repo_root.is_some() {
+        require_sidequests_enabled(repo_root, home_dir)?;
+    }
     let name = required_name(args, "recover")?;
     let target = recovery_target(args)?;
     let registry = read_global_sidequests(home_dir)?;
@@ -148,6 +171,7 @@ fn recover(args: &[String], home_dir: &Path) -> Result<Value, SidequestLifecycle
         .get(&name)
         .cloned()
         .ok_or_else(|| no_such_sidequest(&name))?;
+    require_sidequests_enabled(Some(Path::new(&entry.repo_root)), home_dir)?;
     let repository = GitRepository::discover(&entry.repo_root)?;
     let resolved = repository
         .resolve_commitish(&target)
@@ -190,6 +214,7 @@ fn fold(
     home_dir: &Path,
 ) -> Result<Value, SidequestLifecycleError> {
     crate::sidequest_fold::run(args, repo_root, home_dir).map_err(|error| match error {
+        crate::sidequest_fold::SidequestFoldError::Disabled => SidequestLifecycleError::Disabled,
         crate::sidequest_fold::SidequestFoldError::InvalidInput(message) => {
             SidequestLifecycleError::InvalidInput(message)
         }
