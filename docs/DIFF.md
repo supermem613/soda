@@ -83,22 +83,28 @@ mutation controls.
 ## `sd vdiff` native window
 
 ```bash
-sd vdiff                         # open the native live diff window
+sd vdiff                         # canonical entry: working diff now, history after readiness
 sd vdiff -w                      # return source metadata without opening a window
 sd vdiff -p diff.json            # open a captured bundle read-only
 sd vdiff foo.dpk                 # open a portable pack read-only
-sd vdiff [target]                # optional target selection (stream, commit-ish, or CL)
-sd vdiff ...                     # open native History with the working tree focused
-sd vdiff ... -m 50               # list up to 50 history entries (default 25)
+sd vdiff .                       # exact-source deep link: current stream
+sd vdiff ...                     # compatibility deep link: preload history
+sd vdiff ... -m 50               # preload up to 50 history entries (default 25)
 ```
 
 `sd vdiff -o <file>` is unsupported and returns an explicit error. Use `sd diff`
 to capture JSON, then open it with `sd vdiff -p <file>` or `sd diff | sd vdiff -i`.
 Portable DPK inputs remain supported with `sd vdiff <file.dpk>`.
 
-`sd vdiff` accepts an optional target. `sd vdiff .` targets the current stream.
-A bare target tries stream first and then a commit-ish or pending changelist.
-Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
+Bare `sd vdiff` is the canonical interactive command. It presents the current
+working set and reports native readiness without waiting for commit-history
+enumeration. The live source picker then gains recent history in place without
+changing the selected working source. Optional history failure leaves the
+working diff usable.
+
+Exact source selectors remain supported as deep links. `sd vdiff .` targets the
+current stream. A bare target tries stream first and then a commit-ish or pending
+changelist. Use `-c` to force commit-ish or pending-changelist interpretation. Examples:
 `sd vdiff feature-x` (bare stream
 candidate), `sd vdiff abc1234` (commit-ish target), `sd vdiff -s
 feature-x` (explicit stream), and `sd vdiff -c fix-auth` (explicit changelist). A
@@ -114,20 +120,17 @@ End-of-line-only differences (CRLF versus LF) are ignored, matching git's
 change. The launch command returns after native readiness; closing the viewer
 ends its worker process.
 
-The `sd vdiff ...` alias opens the live viewer with a collapsible **History**
-pane on the left listing submitted commits (newest first), alongside the usual
-file list and diff panes, with the diff pane focused on the working tree. Each
-row shows the commit index, short SHA, date, author, and description. Selecting a
-commit swaps the diff pane to that commit's changes, equivalent to
-`sd vdiff -c <sha>`. `-m <n>` bounds how many commits are listed (default 25).
-Both side panes collapse and resize independently, and that layout persists
-across launches through a small state file under `.sd/`. Plain `sd vdiff` and
-path targets stay two-pane with no History pane.
+The `sd vdiff ...` compatibility deep link starts on the working tree with a
+preloaded history catalogue. Bare `sd vdiff` reaches the same picker after
+native readiness. Selecting a commit swaps the diff to that commit's changes,
+equivalent to `sd vdiff -c <sha>`. `-m <n>` bounds how many commits the `...`
+deep link preloads (default 25). The picker preserves its working-set selection
+when delayed catalogue rows arrive.
 
 On Windows, live `sd vdiff` starts a detached native worker and returns after
 the native window reports readiness. The receipt identifies `window: "native"`,
-the source, generation, session when available, and `viewerPid`. It does not
-publish a viewer URL, browser session path, or temporary log path.
+the source, generation, session when available, `viewerPid`, and the native
+worker `logPath`. It does not publish a viewer URL or browser session path.
 
 Captured JSON and DPK inputs use the same native window and remain read-only.
 `sd vdiff -w` returns source metadata without starting the detached viewer

@@ -272,6 +272,21 @@ fn spawn_native_source_runtime(
                 };
                 if let Some(command) = command {
                     match command {
+                    SourceLiveCommand::RefreshHistory => {
+                        match session.refresh_history_catalogue() {
+                            Ok(true) => {
+                                let adopt = native_source_adopt(&mut session)?;
+                                pending
+                                    .lock()
+                                    .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                    .push_back(adopt);
+                            }
+                            Ok(false) => {}
+                            Err(error) => eprintln!(
+                                "soda: deferred native vdiff history discovery failed: {error}"
+                            ),
+                        }
+                    }
                     SourceLiveCommand::Refresh => {
                         let _ = session.refresh();
                         if let Ok(adopt) = native_source_adopt(&mut session) {
@@ -577,6 +592,17 @@ fn wait_for_native_ready(
 }
 
 #[cfg(windows)]
+fn publish_native_ready_then_discover_history(
+    publish_ready: impl FnOnce() -> Result<(), String>,
+    discover_history: &mpsc::Sender<SourceLiveCommand>,
+) -> Result<(), String> {
+    publish_ready()?;
+    discover_history
+        .send(SourceLiveCommand::RefreshHistory)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
 fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
     let ready_path = native_ready_path()?;
     let log_path = ready_path.with_extension("log");
@@ -722,6 +748,7 @@ pub fn run_native_vdiff_worker(
     let pending = Arc::new(Mutex::new(VecDeque::from(vec![initial])));
     let (sender, worker) = spawn_native_source_runtime(session, pending.clone())?;
     let shutdown = sender.clone();
+    let discover_history = sender.clone();
     let initial_adopt = pending
         .lock()
         .map_err(|_| "native source adopt queue is poisoned".to_owned())?
@@ -745,11 +772,16 @@ pub fn run_native_vdiff_worker(
         files,
         generation,
         || {
-            write_native_ready(
-                ready_path,
-                snapshot.session_id.as_deref(),
-                generation,
-                "live",
+            publish_native_ready_then_discover_history(
+                || {
+                    write_native_ready(
+                        ready_path,
+                        snapshot.session_id.as_deref(),
+                        generation,
+                        "live",
+                    )
+                },
+                &discover_history,
             )
         },
         move |error| append_native_diagnostic(&diagnostic_ready_path, error),

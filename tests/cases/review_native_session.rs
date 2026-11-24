@@ -1141,14 +1141,81 @@ fn history_unborn_repo() -> Fixture {
 }
 
 #[test]
-fn live_working_set_without_ellipsis_has_no_history_selector() {
+fn live_working_set_defers_history_catalogue() {
     let (fixture, _) = live_repo();
     let session =
         NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-set session");
+    let snapshot = session.snapshot();
     assert!(
-        !session.snapshot().history_selector,
-        "plain vdiff must not enable the history selector"
+        snapshot.history_selector,
+        "plain vdiff must expose the history picker"
     );
+    assert!(
+        snapshot.sources.is_empty(),
+        "initial working-set readiness must not depend on the history catalogue"
+    );
+    session.close().expect("dispose working-set session");
+}
+
+#[test]
+fn live_working_set_catalogue_updates_without_rebinding_source() {
+    let (fixture, head) = live_repo();
+    let mut session =
+        NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-set session");
+    let before = session.snapshot();
+
+    assert!(
+        session
+            .refresh_history_catalogue()
+            .expect("refresh deferred history catalogue"),
+        "history catalogue must report a change"
+    );
+
+    let after = session.snapshot();
+    assert!(
+        after.sources.iter().any(|source| source.id == head),
+        "deferred history catalogue must include HEAD"
+    );
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.binding_revision, before.binding_revision);
+    assert_eq!(after.inventory_revision, before.inventory_revision);
+    assert_eq!(after.source_identity, before.source_identity);
+    assert_eq!(after.selected, before.selected);
+    assert_eq!(after.files, before.files);
+    assert!(!after.loading);
+    assert_eq!(after.error, None);
+    session.close().expect("dispose working-set session");
+}
+
+#[test]
+fn live_deferred_history_failure_preserves_working_set() {
+    let (fixture, _) = live_repo();
+    let mut session =
+        NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-set session");
+    let before = session.snapshot();
+    let objects = fixture.0.join(".git").join("objects");
+    let hidden = fixture.0.join(".git").join("objects-hidden");
+    fs::rename(&objects, &hidden).expect("hide history objects");
+
+    let error = session
+        .refresh_history_catalogue()
+        .expect_err("history object failure must be reported");
+    assert!(
+        !error.to_string().is_empty(),
+        "history discovery failure must retain a diagnostic"
+    );
+    fs::rename(&hidden, &objects).expect("restore history objects");
+
+    let after = session.snapshot();
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.binding_revision, before.binding_revision);
+    assert_eq!(after.inventory_revision, before.inventory_revision);
+    assert_eq!(after.source_identity, before.source_identity);
+    assert_eq!(after.selected, before.selected);
+    assert_eq!(after.files, before.files);
+    assert_eq!(after.sources, before.sources);
+    assert!(!after.loading);
+    assert_eq!(after.error, None);
     session.close().expect("dispose working-set session");
 }
 

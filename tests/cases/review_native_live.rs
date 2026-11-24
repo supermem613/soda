@@ -4155,20 +4155,19 @@ fn live_source_adopt(
 }
 
 #[test]
-fn live_sta_history_combo_binds_advertised_oid_and_pinned_refresh() {
+fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
     let (fixture, first) = history_source_live_repo();
-    let mut session = soda_rs::review_native_session::NativeReviewSession::open_live(
-        &fixture.0,
-        &["...".to_owned()],
-    )
-    .expect("open live history working-set session");
+    let mut session =
+        soda_rs::review_native_session::NativeReviewSession::open_live(&fixture.0, &[])
+            .expect("open bare live working-set session");
     let snapshot = session.snapshot();
     assert!(
-        snapshot
-            .sources
-            .iter()
-            .any(|source| source.id == first && source.id.len() == 40),
-        "history catalogue must advertise the first full oid {first}"
+        snapshot.history_selector,
+        "bare live launch must expose the history selector"
+    );
+    assert!(
+        snapshot.sources.is_empty(),
+        "bare live launch must defer the history catalogue"
     );
     let initial = live_test_adopt(&session);
     assert!(
@@ -4213,6 +4212,47 @@ fn live_sta_history_combo_binds_advertised_oid_and_pinned_refresh() {
     assert!(
         shown.contains("history-worktree"),
         "STA host must first show the working-set body, got {shown}"
+    );
+    assert!(
+        session
+            .refresh_history_catalogue()
+            .expect("refresh deferred history catalogue"),
+        "deferred history catalogue must change after initial presentation"
+    );
+    {
+        let mut queue = pending.lock().expect("pending source adopt queue");
+        queue.push_back(live_source_adopt(&session));
+    }
+    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for deferred history catalogue");
+    let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
+    let labels = loop {
+        let labels = soda_native_test_support::history_combo_labels_for_pid(pid)
+            .expect("read deferred history ComboBox labels");
+        if labels.iter().any(|label| label.starts_with(&first[..8])) {
+            break labels;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "deferred history ComboBox did not advertise {first}, got {labels:?}"
+        );
+        thread::yield_now();
+    };
+    assert_eq!(
+        labels.first().map(String::as_str),
+        Some("Working set"),
+        "catalogue adoption must retain the working-set entry first"
+    );
+    assert_eq!(
+        soda_native_test_support::current_history_source_label_for_pid(pid)
+            .expect("read selected source after deferred catalogue"),
+        "Working set",
+        "catalogue adoption must retain working-set selection"
+    );
+    assert_eq!(
+        soda_native_test_support::history_source_center_delta_for_pid(pid)
+            .expect("measure deferred history source alignment"),
+        0,
+        "deferred history must preserve exact source-row alignment"
     );
     match command_rx.try_recv() {
         Ok(command) => panic!("programmatic combo fill must not submit {command:?}"),

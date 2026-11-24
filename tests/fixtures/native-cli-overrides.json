@@ -3,23 +3,51 @@
   "replacements": [
     {
       "before": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for\nthe commit-history pane.",
-      "after": "Open or serve the visual diff viewer for live, captured JSON, or DPK inputs.\nUse `sd vdiff ...` for the commit-history pane."
+      "after": "Bare `sd vdiff` presents the current working set first, then lazily populates\nthe picker with recent history. Explicit source and offline inputs remain supported."
     },
     {
       "before": "  -o <file>    write a self-contained HTML artifact and exit\n",
       "after": ""
     },
     {
+      "before": "  -m <count>   max submitted commits to list in the history pane (default 25)\n",
+      "after": "  -m <count>   max history entries for the `...` deep link (default 25)\n"
+    },
+    {
+      "before": "  -w           serve the live visual diff without opening an app window\n",
+      "after": "  -w           return source metadata without opening a native viewer\n"
+    },
+    {
       "before": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.",
-      "after": "Open the visual diff viewer for live, captured JSON, or DPK inputs, or serve it without opening an app window. Use `sd vdiff ...` for the commit-history pane."
+      "after": "Bare `sd vdiff` is the canonical interactive entry: it presents the current working set first, then lazily populates the picker with recent history. Explicit source selectors remain supported deep links, and captured JSON and DPK inputs remain read-only."
     },
     {
       "before": "    Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the\n    commit-history pane.",
-      "after": "    Open the visual diff viewer for live, captured JSON, or DPK inputs, or serve it without\n    opening an app window. Use `sd vdiff ...` for the commit-history pane."
+      "after": "    Bare `sd vdiff` is the canonical interactive entry: it presents the current working set\n    first, then lazily populates the picker with recent history. Explicit source selectors remain\n    supported deep links, and captured JSON and DPK inputs remain read-only."
     },
     {
       "before": "Open, serve, or write the standalone visual diff surface.",
-      "after": "Open or serve the visual diff viewer."
+      "after": "Open the working diff and lazily discover history in the native viewer."
+    },
+    {
+      "before": "\"examples\":[\"vdiff\",\"vdiff .\",\"vdiff feature-x\",\"vdiff HEAD\",\"vdiff -s feature-x\",\"vdiff ...\",\"vdiff ... -m 50\",\"vdiff -w\",\"vdiff -o vdiff.html\",\"vdiff -p diff.json -o vdiff.html\",\"sd diff | sd vdiff -i\"],",
+      "after": "\"examples\":[\"vdiff\",\"vdiff -w\",\"vdiff -p diff.json\",\"vdiff change.dpk\",\"diff | sd vdiff -i\"],"
+    },
+    {
+      "before": "\"summary\":\"Max submitted commits to list in the history pane; default 25.\"",
+      "after": "\"summary\":\"Max submitted commits to list for the `...` history deep link; default 25.\""
+    },
+    {
+      "before": "\"summary\":\"Serve the live visual diff without opening an app window.\"",
+      "after": "\"summary\":\"Return live source metadata without opening a native viewer.\""
+    },
+    {
+      "before": "\"summary\":\"Optional source target. Use . for the current stream; bare targets try stream first, then commit-ish or pending changelist; ... shows the working tree with the commit-history pane.\"",
+      "after": "\"summary\":\"Optional exact-source deep link. Use . for the current stream; bare targets try stream first, then commit-ish or pending changelist; ... starts on the working tree with an eagerly prepared history catalogue.\""
+    },
+    {
+      "before": "{\"label\":\"Commit history\",\"command\":\"vdiff ...\",\"explanation\":\"Open the live viewer with a commit-history side pane; select a commit to view its diff.\"}",
+      "after": "{\"label\":\"History deep link\",\"command\":\"vdiff ...\",\"explanation\":\"Open the working tree with a preloaded history catalogue; bare vdiff loads the same picker after readiness.\"}"
     },
     {
       "before": "{\"name\":\"-o\",\"type\":\"string\",\"value\":\"<file>\",\"summary\":\"Write a self-contained HTML artifact and exit.\"},",
@@ -31,7 +59,7 @@
     },
     {
       "before": "The commit-history pane is opened by the ... alias and is live-serve only, so it never appears in an -o snapshot. The ... alias forces the diff pane to the working tree and cannot be combined with -o.",
-      "after": "The ... alias opens the viewer with a commit-history side pane and focuses the diff pane on the working tree."
+      "after": "Bare vdiff presents the working set before optional history enumeration and preserves its selection when the catalogue arrives.\",\"Explicit source selectors, including ... and ., remain supported deep links rather than redundant aliases."
     },
     {
       "before": "{\"path\":[\"doctor\"],\"summary\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\",\"effect\":\"read\",\"input\":{\"positionals\":[{\"name\":\"fix\",\"required\":false}],\"flags\":[]},\"output\":{\"documented\":true,\"schema\":\"HealthCheckResult[]\"},\"examples\":[\"doctor\",\"doctor fix\"],\"usage\":\"doctor [fix]\",\"arguments\":[{\"name\":\"fix\",\"summary\":\"Apply conservative repairs for doctor findings, including stream migrations, stale metadata, and stray sidequest worktree dirs.\"}],\"aliases\":[],\"description\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\",\"labeledExamples\":[{\"label\":\"Run\",\"command\":\"doctor\",\"explanation\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\"},{\"label\":\"Example 2\",\"command\":\"doctor fix\",\"explanation\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\"}],\"criticalCases\":[\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\"],\"pitfalls\":[\"Use `sd help` for command-specific guidance.\"],\"seeAlso\":[{\"label\":\"help\",\"command\":\"sd help\"}],\"exitCodes\":[{\"code\":0,\"summary\":\"Command completed successfully.\"},{\"code\":1,\"summary\":\"The command failed.\"}]}",

@@ -1,12 +1,16 @@
 #[cfg(all(test, windows))]
 mod tests {
-    use super::super::{native_source_adopt, spawn_native_source_runtime, write_native_ready};
+    use super::super::{
+        native_source_adopt, publish_native_ready_then_discover_history,
+        spawn_native_source_runtime, write_native_ready,
+    };
     use crate::review_native_session::NativeReviewSession;
     use crate::sidecar::OpenedFile;
     use crate::test_support::Required;
     use crate::workspace_paths::WorkspacePaths;
     use crate::workspace_store::WorkspaceStore;
     use git2::{Repository, Signature};
+    use soda_windows_ui::SourceLiveCommand;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::{
@@ -21,6 +25,31 @@ mod tests {
     const REFRESHED_BODY: &str = "WATCHER-REFRESHED-BODY-ORACLE-7A31";
     // The full watcher-to-presentation test took 0.72 s; keep the existing 10 s STA margin.
     const NATIVE_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn native_ready_triggers_history_discovery_after_publication() {
+        let published = Arc::new(AtomicBool::new(false));
+        let ready = published.clone();
+        let (discover, requests) = mpsc::channel();
+
+        publish_native_ready_then_discover_history(
+            || {
+                ready.store(true, Ordering::Release);
+                Ok(())
+            },
+            &discover,
+        )
+        .required("publish native readiness");
+
+        assert!(
+            published.load(Ordering::Acquire),
+            "history discovery must be requested from the ready callback"
+        );
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(SourceLiveCommand::RefreshHistory)
+        ));
+    }
 
     #[test]
     fn native_ready_replacement_never_exposes_partial_json() {

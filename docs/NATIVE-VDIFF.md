@@ -118,11 +118,21 @@ failed wake still destroys the owned frame. Native structure publication writes
 owner identity and revisions in one atomic replace before in-memory adoption.
 An empty native inventory stays native-bound. Unresolved navigate destinations
 are rejected. Generic unbound review navigate remains originless.
-History source selection uses an owned Win32 ComboBox when the live request is
-the `...` HistoryWorkingSet, including an empty catalogue. Catalogue length is
-not the routing predicate. A click submits a pending request; the live worker
-authorizes the advertised full OID, then the STA adopts the committed source.
-Catalogue reorder does not retarget the bound file.
+Bare `sd vdiff` creates a WorkingSet session with history selection enabled but
+an empty initial catalogue. Native readiness is published from the first
+working-set presentation before the worker enumerates commit metadata. The
+worker then appends the catalogue through a source-only adopt that does not
+change generation, source binding, inventory revision, selected file, or
+working-set document. Picker append preserves the focused or open Win32
+ComboBox. A discovery error is diagnostic-only and does not invalidate the
+working diff.
+
+The `...` compatibility deep link retains its existing preloaded
+HistoryWorkingSet behavior. Catalogue length is not the routing predicate. A
+click submits a pending request; the live worker authorizes the advertised full
+OID, then the STA adopts the committed source. Catalogue reorder does not
+retarget the bound file. Explicit stream, commit, changelist, and offline input
+forms remain distinct source contracts.
 Refresh stays on that bound source. An empty selected commit is a successful
 empty inventory, not a hydrate-none error. Working-set restore reloads the
 exact initial HistoryWorkingSet options.

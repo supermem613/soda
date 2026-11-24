@@ -8,6 +8,60 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[test]
+fn history_source_combo_is_vertically_aligned_with_change_caption() {
+    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use std::collections::VecDeque;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let (commands, _received) = mpsc::channel();
+    let identity = ("src/alpha.rs".to_owned(), "shell".to_owned());
+    let runtime = SourceRuntime {
+        generation: 1,
+        commands,
+        pending: Arc::new(Mutex::new(VecDeque::new())),
+        active_file_identity: Some(identity.clone()),
+        file_identities: vec![identity],
+        sources: vec![(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            "Recent change".to_owned(),
+        )],
+        source_identity: SourceIdentity::WorkingSet,
+        bound_oid: None,
+        binding_revision: 1,
+        inventory_revision: 1,
+    };
+
+    soda_windows_ui::run_live_sources(
+        vec![fixture("src/alpha.rs")],
+        1,
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|error| error.to_string())?;
+            let caption = GetDlgItem(Some(frame), 82).map_err(|error| error.to_string())?;
+            let combo = GetDlgItem(Some(frame), 24).map_err(|error| error.to_string())?;
+            let mut caption_rect = RECT::default();
+            let mut combo_rect = RECT::default();
+            GetWindowRect(caption, &mut caption_rect).map_err(|error| error.to_string())?;
+            GetWindowRect(combo, &mut combo_rect).map_err(|error| error.to_string())?;
+            let caption_center = caption_rect.top + (caption_rect.bottom - caption_rect.top) / 2;
+            let combo_center = combo_rect.top + (combo_rect.bottom - combo_rect.top) / 2;
+            assert_eq!(
+                caption_center, combo_center,
+                "Change caption and history ComboBox must share a visual center; caption={caption_rect:?}, combo={combo_rect:?}"
+            );
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0))
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        },
+        |_| Ok(()),
+        runtime,
+    )
+    .unwrap();
+}
+
+#[test]
 fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
     use soda_ui_contract::ViewerAdopt;
     use soda_windows_ui::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
@@ -917,9 +971,310 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
 }
 
 #[test]
-fn reference_search_is_one_editor_surface_including_its_icon() {
+fn reference_live_search_repaint_replaces_the_previous_control_background() {
+    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use std::collections::VecDeque;
+    use std::sync::{mpsc, Arc, Mutex};
+    use windows::Win32::Graphics::Gdi::*;
+
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let (commands, _received) = mpsc::channel();
+    let runtime = SourceRuntime {
+        generation: 1,
+        commands,
+        pending: Arc::new(Mutex::new(VecDeque::new())),
+        active_file_identity: Some(("src/alpha.rs".to_owned(), "default".to_owned())),
+        file_identities: vec![("src/alpha.rs".to_owned(), "default".to_owned())],
+        sources: vec![("a".repeat(40), "Previous change".to_owned())],
+        source_identity: SourceIdentity::WorkingSet,
+        bound_oid: None,
+        binding_revision: 1,
+        inventory_revision: 1,
+    };
+    soda_windows_ui::run_live_sources(
+        vec![fixture("src/alpha.rs")],
+        1,
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let search = GetDlgItem(Some(frame), 60).map_err(|e| e.to_string())?;
+            let combo = GetDlgItem(Some(frame), 24).map_err(|e| e.to_string())?;
+            let mut rect = RECT::default();
+            GetClientRect(search, &mut rect).map_err(|e| e.to_string())?;
+            let screen = GetDC(Some(frame));
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, rect.right, rect.bottom);
+            let previous = SelectObject(memory, bitmap.into());
+            let mut colors = Vec::new();
+            for theme in 0..2 {
+                if theme == 1 {
+                    SendMessageW(frame, WM_COMMAND, Some(WPARAM(73)), None);
+                }
+                // Reuse a surface that contains the source picker, as occurs during layout.
+                SendMessageW(
+                    combo,
+                    WM_PRINT,
+                    Some(WPARAM(memory.0 as usize)),
+                    Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+                );
+                SendMessageW(
+                    search,
+                    WM_PRINTCLIENT,
+                    Some(WPARAM(memory.0 as usize)),
+                    Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+                );
+                colors.push(GetPixel(memory, rect.right * 3 / 4, rect.bottom / 2).0);
+            }
+            SelectObject(memory, previous);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(Some(frame), screen);
+            assert_eq!(
+                colors,
+                [0x001d_1916, 0x00ff_ffff],
+                "the search field must paint its own dark/light background over reused source-picker pixels"
+            );
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+        runtime,
+    )
+    .unwrap();
+}
+
+#[test]
+fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
+    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use std::collections::VecDeque;
+    use std::sync::{mpsc, Arc, Mutex};
+    use windows::Win32::Graphics::Gdi::*;
+
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let (commands, _received) = mpsc::channel();
+    let runtime = SourceRuntime {
+        generation: 1,
+        commands,
+        pending: Arc::new(Mutex::new(VecDeque::new())),
+        active_file_identity: Some(("src/alpha.rs".to_owned(), "default".to_owned())),
+        file_identities: vec![("src/alpha.rs".to_owned(), "default".to_owned())],
+        sources: vec![("a".repeat(40), "Previous change".to_owned())],
+        source_identity: SourceIdentity::WorkingSet,
+        bound_oid: None,
+        binding_revision: 1,
+        inventory_revision: 1,
+    };
+    soda_windows_ui::run_live_sources(
+        vec![fixture("src/alpha.rs")],
+        1,
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let combo = GetDlgItem(Some(frame), 24).map_err(|e| e.to_string())?;
+            let mut rect = RECT::default();
+            GetClientRect(combo, &mut rect).map_err(|e| e.to_string())?;
+            let screen = GetDC(Some(frame));
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, rect.right, rect.bottom);
+            let previous = SelectObject(memory, bitmap.into());
+            SendMessageW(
+                combo,
+                WM_PRINT,
+                Some(WPARAM(memory.0 as usize)),
+                Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+            );
+            let background = GetPixel(memory, rect.right / 2, rect.bottom / 2).0;
+            let dark_text = (2..rect.bottom - 2)
+                .any(|y| (2..rect.right / 2).any(|x| GetPixel(memory, x, y).0 == 0x0031_2a25));
+            SelectObject(memory, previous);
+            let _ = DeleteObject(bitmap.into());
+            SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
+            let mut info = COMBOBOXINFO {
+                cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            GetComboBoxInfo(combo, &mut info).map_err(|e| e.to_string())?;
+            GetClientRect(info.hwndList, &mut rect).map_err(|e| e.to_string())?;
+            let bitmap = CreateCompatibleBitmap(screen, rect.right, rect.bottom);
+            let previous = SelectObject(memory, bitmap.into());
+            SendMessageW(
+                info.hwndList,
+                WM_PRINT,
+                Some(WPARAM(memory.0 as usize)),
+                Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+            );
+            let mut row = RECT::default();
+            SendMessageW(
+                info.hwndList,
+                LB_GETITEMRECT,
+                Some(WPARAM(1)),
+                Some(LPARAM(&mut row as *mut _ as isize)),
+            );
+            let mut row_colors = std::collections::BTreeMap::new();
+            for y in row.top..row.bottom {
+                for x in row.left..row.right {
+                    *row_colors.entry(GetPixel(memory, x, y).0).or_insert(0) += 1;
+                }
+            }
+            let popup_background = row_colors
+                .into_iter()
+                .max_by_key(|(_, count)| *count)
+                .map(|(color, _)| color);
+            SelectObject(memory, previous);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(Some(frame), screen);
+            SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(0)), None);
+            assert_eq!(
+                (background, dark_text, popup_background),
+                (0x00d3_d3d3, true, Some(0x00d3_d3d3)),
+                "the closed source picker and its open list must use light grey and readable dark text"
+            );
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+        runtime,
+    )
+    .unwrap();
+}
+
+#[test]
+fn reference_search_typing_preserves_the_field_frame() {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    soda_windows_ui::run(
+        vec![fixture("src/alpha.rs")],
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let search = GetDlgItem(Some(frame), 60).map_err(|e| e.to_string())?;
+            let field = GetDlgItem(Some(frame), 87).map_err(|e| e.to_string())?;
+            let mut initial = RECT::default();
+            GetWindowRect(frame, &mut initial).map_err(|e| e.to_string())?;
+            for resize in [false, true, false] {
+                if resize {
+                    MoveWindow(
+                        frame,
+                        initial.left,
+                        initial.top,
+                        (initial.right - initial.left) * 3 / 4,
+                        initial.bottom - initial.top,
+                        true,
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                RedrawWindow(
+                    Some(frame),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                )
+                .ok()
+                .map_err(|e| e.to_string())?;
+                let mut rect = RECT::default();
+                GetWindowRect(field, &mut rect).map_err(|e| e.to_string())?;
+                let mut origin = POINT {
+                    x: rect.left,
+                    y: rect.top,
+                };
+                ScreenToClient(frame, &mut origin)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
+                let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(frame) as f32 / 96.0;
+                let width = rect.right - rect.left;
+                let height = rect.bottom - rect.top;
+                let icon_width = (30.0 * scale).round() as i32;
+                let dc = GetDC(Some(frame));
+                let mut fixed_pixels = Vec::new();
+                for y in 0..height {
+                    for x in 0..width {
+                        if x < icon_width || y == 0 || y == height - 1 {
+                            fixed_pixels.push((
+                                origin.x + x,
+                                origin.y + y,
+                                GetPixel(dc, origin.x + x, origin.y + y),
+                            ));
+                        }
+                    }
+                }
+                ReleaseDC(Some(frame), dc);
+                let assert_field = || {
+                    let dc = GetDC(Some(frame));
+                    let actual = fixed_pixels
+                        .iter()
+                        .map(|(x, y, _)| GetPixel(dc, *x, *y))
+                        .collect::<Vec<_>>();
+                    ReleaseDC(Some(frame), dc);
+                    for ((x, y, expected), actual) in fixed_pixels.iter().zip(actual) {
+                        assert_eq!(
+                            actual, *expected,
+                            "editing must preserve Find icon/border pixel ({x},{y})"
+                        );
+                    }
+                };
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(search));
+                let dc = GetDC(Some(search));
+                let font = HFONT(SendMessageW(search, WM_GETFONT, None, None).0 as *mut _);
+                let previous = SelectObject(dc, font.into());
+                let mut glyph = windows::Win32::Foundation::SIZE::default();
+                GetTextExtentPoint32W(dc, &[b'W' as u16], &mut glyph)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
+                SelectObject(dc, previous);
+                ReleaseDC(Some(search), dc);
+                let mut client = RECT::default();
+                GetClientRect(search, &mut client).map_err(|e| e.to_string())?;
+                // The measured glyph count exceeds the available native text width.
+                let glyphs = client.right / glyph.cx + 1;
+                for index in 0..glyphs {
+                    SendMessageW(search, WM_CHAR, Some(WPARAM('W' as usize)), None);
+                    if index == 0 || index == glyphs - 1 {
+                        assert_field();
+                    }
+                }
+                SendMessageW(search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                let replacement: Vec<u16> = "alpha"
+                    .repeat(glyphs as usize)
+                    .encode_utf16()
+                    .chain([0])
+                    .collect();
+                SendMessageW(
+                    search,
+                    EM_REPLACESEL,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(replacement.as_ptr() as isize)),
+                );
+                assert_field();
+                SendMessageW(search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                SendMessageW(search, WM_CHAR, Some(WPARAM(8)), None);
+                for character in "alpha".chars() {
+                    SendMessageW(search, WM_CHAR, Some(WPARAM(character as usize)), None);
+                }
+                let mut text = vec![0; GetWindowTextLengthW(search) as usize + 1];
+                let copied = GetWindowTextW(search, &mut text);
+                assert_eq!(String::from_utf16_lossy(&text[..copied as usize]), "alpha");
+                assert_field();
+                SetWindowTextW(search, w!("")).map_err(|e| e.to_string())?;
+                SendMessageW(frame, WM_COMMAND, Some(WPARAM(73)), None);
+            }
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn reference_search_constrains_native_edit_within_the_fixed_field() {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrintWindow(hwnd: HWND, dc: HDC, flags: u32) -> BOOL;
+    }
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows_ui::run(
         vec![fixture("src/alpha.rs")],
@@ -936,8 +1291,9 @@ fn reference_search_is_one_editor_surface_including_its_icon() {
             .ok()
             .map_err(|e| e.to_string())?;
             let search = GetDlgItem(Some(frame), 60).map_err(|e| e.to_string())?;
+            let field = GetDlgItem(Some(frame), 87).map_err(|e| e.to_string())?;
             let mut rect = RECT::default();
-            GetWindowRect(search, &mut rect).map_err(|e| e.to_string())?;
+            GetWindowRect(field, &mut rect).map_err(|e| e.to_string())?;
             let mut origin = POINT {
                 x: rect.left,
                 y: rect.top,
@@ -946,16 +1302,158 @@ fn reference_search_is_one_editor_surface_including_its_icon() {
                 .ok()
                 .map_err(|e| e.to_string())?;
             let scale = windows::Win32::UI::HiDpi::GetDpiForWindow(frame) as f32 / 96.0;
-            // The reference search icon is inside the same #16191d field as the edit.
-            let dc = GetDC(Some(frame));
-            let color = GetPixel(
-                dc,
-                origin.x - (12.0 * scale).round() as i32,
-                origin.y + (3.0 * scale).round() as i32,
+            assert_eq!(
+                origin.x,
+                (10.0 * scale).round() as i32,
+                "the rounded Find field must align with the sidebar inset"
+            );
+            let mut edit = RECT::default();
+            GetWindowRect(search, &mut edit).map_err(|e| e.to_string())?;
+            assert_eq!(
+                edit.left - rect.left,
+                (30.0 * scale).round() as i32,
+                "the native Edit clipping rectangle must start after the fixed icon"
+            );
+            assert_eq!(rect.right - edit.right, (7.0 * scale).round() as i32);
+            let dc = GetDC(Some(search));
+            let font = HFONT(SendMessageW(search, WM_GETFONT, None, None).0 as *mut _);
+            let previous = SelectObject(dc, font.into());
+            let mut metrics = TEXTMETRICW::default();
+            GetTextMetricsW(dc, &mut metrics).ok().map_err(|e| e.to_string())?;
+            SelectObject(dc, previous);
+            ReleaseDC(Some(search), dc);
+            let mut text_origin = POINT::default();
+            ClientToScreen(search, &mut text_origin)
+                .ok()
+                .map_err(|e| e.to_string())?;
+            let inset = windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(
+                SM_CYEDGE,
+                windows::Win32::UI::HiDpi::GetDpiForWindow(search),
+            );
+            let mut formatting = RECT::default();
+            SendMessageW(
+                search,
+                EM_GETRECT,
+                None,
+                Some(LPARAM(&mut formatting as *mut _ as isize)),
+            );
+            assert_eq!(
+                text_origin.y - rect.top + metrics.tmHeight + inset,
+                rect.bottom - rect.top,
+                "the native text line must end at the bottom inside edge of the Find field; formatting={formatting:?}, font_height={}, ascent={}, descent={}", metrics.tmHeight, metrics.tmAscent, metrics.tmDescent
+            );
+            let hit_x = (rect.left + rect.right) / 2;
+            let hit_y = rect.top + inset;
+            assert_eq!(
+                SendMessageW(
+                    field,
+                    WM_NCHITTEST,
+                    None,
+                    Some(LPARAM(
+                        ((hit_x as u32 & 0xffff) | ((hit_y as u32 & 0xffff) << 16)) as isize,
+                    )),
+                )
+                .0,
+                HTCLIENT as isize,
+                "the padding above the text must remain part of the clickable Find field"
+            );
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(frame));
+            let click = LPARAM(
+                (((hit_x - rect.left) as u32 & 0xffff)
+                    | (((hit_y - rect.top) as u32 & 0xffff) << 16))
+                    as isize,
+            );
+            SendMessageW(field, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(click));
+            SendMessageW(field, WM_LBUTTONUP, None, Some(click));
+            assert_eq!(
+                windows::Win32::UI::Input::KeyboardAndMouse::GetFocus(),
+                search,
+                "clicking the upper field padding must focus the native Edit"
+            );
+            let text: Vec<u16> = "test".encode_utf16().chain([0]).collect();
+            SetWindowTextW(search, PCWSTR(text.as_ptr())).map_err(|e| e.to_string())?;
+            let dc = GetDC(Some(field));
+            let icon_after_edit = (0..rect.bottom - rect.top).any(|y| {
+                (0..(30.0 * scale).round() as i32)
+                    .any(|x| GetPixel(dc, x, y).0 == 0x00ae_a39a)
+            });
+            ReleaseDC(Some(field), dc);
+            assert!(
+                icon_after_edit,
+                "editing the native search text must preserve its painted icon before a parent redraw"
+            );
+            RedrawWindow(
+                Some(frame),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
             )
-            .0;
-            ReleaseDC(Some(frame), dc);
-            assert_eq!(color, 0x001d_1916);
+            .ok()
+            .map_err(|e| e.to_string())?;
+            let mut client = RECT::default();
+            GetClientRect(frame, &mut client).map_err(|e| e.to_string())?;
+            let clear = GetDlgItem(Some(frame), 88).map_err(|e| e.to_string())?;
+            let mut clear_bounds = RECT::default();
+            GetWindowRect(clear, &mut clear_bounds).map_err(|e| e.to_string())?;
+            let mut clear_origin = POINT {
+                x: clear_bounds.left,
+                y: clear_bounds.top,
+            };
+            ScreenToClient(frame, &mut clear_origin)
+                .ok()
+                .map_err(|e| e.to_string())?;
+            let screen = GetDC(Some(frame));
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap =
+                CreateCompatibleBitmap(screen, client.right - client.left, client.bottom - client.top);
+            let previous = SelectObject(memory, bitmap.into());
+            PrintWindow(frame, memory, 1).ok().map_err(|e| e.to_string())?;
+            let search_height = rect.bottom - rect.top;
+            let text_left = origin.x + (30.0 * scale).round() as i32;
+            let mut icon_y = Vec::new();
+            let mut text_y = Vec::new();
+            let mut clear_y = Vec::new();
+            for y in origin.y - 8..origin.y + search_height + 8 {
+                for x in origin.x..origin.x + rect.right - rect.left {
+                    let pixel = GetPixel(memory, x, y).0;
+                    if x < text_left && pixel == 0x00ae_a39a {
+                        icon_y.push(y);
+                    }
+                    if x >= text_left && pixel == 0x00e8_e4e1 {
+                        text_y.push(y);
+                    }
+                    let red = pixel & 0xff;
+                    let green = (pixel >> 8) & 0xff;
+                    let blue = (pixel >> 16) & 0xff;
+                    if x >= clear_origin.x
+                        && x < clear_origin.x + clear_bounds.right - clear_bounds.left
+                        && y >= clear_origin.y
+                        && y < clear_origin.y + clear_bounds.bottom - clear_bounds.top
+                        && red > green + blue
+                    {
+                        clear_y.push(y);
+                    }
+                }
+            }
+            SelectObject(memory, previous);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(Some(frame), screen);
+            assert!(!icon_y.is_empty(), "search icon pixels must be captured");
+            assert!(!text_y.is_empty(), "search text pixels must be captured");
+            assert!(!clear_y.is_empty(), "red clear icon pixels must be captured");
+            let field_center = origin.y as f32 + search_height as f32 / 2.0;
+            let centers = [("search", icon_y), ("clear", clear_y)].map(|(name, pixels)| {
+                let center =
+                    (*pixels.iter().min().unwrap() + *pixels.iter().max().unwrap() + 1) as f32 / 2.0;
+                (name, center)
+            });
+            assert!(
+                centers
+                    .iter()
+                    .all(|(_, center)| (center - field_center).abs() <= 0.5),
+                "both icon ink bounds must be vertically centered in the Find field; centers={centers:?}, field_center={field_center}"
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -2439,6 +2937,7 @@ fn native_shell_root_file_header_renders_and_retains_its_name() {
 
 #[test]
 fn native_shell_clearing_search_restores_real_file_navigation() {
+    use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows_ui::run(
         vec![fixture("src/alpha.rs"), fixture("tests/beta.rs")],
@@ -2468,7 +2967,52 @@ fn native_shell_clearing_search_restores_real_file_navigation() {
                 Some(WPARAM(TVGN_CARET as usize)),
                 Some(LPARAM(leaf.0)),
             );
-            SetWindowTextW(search, w!("")).map_err(|e| e.to_string())?;
+            let clear = GetDlgItem(Some(frame), 88).unwrap_or_default();
+            assert!(
+                IsWindowVisible(clear).as_bool(),
+                "nonempty search must expose the clear button"
+            );
+            let mut input_rect = windows::Win32::Foundation::RECT::default();
+            let mut clear_rect = windows::Win32::Foundation::RECT::default();
+            GetWindowRect(search, &mut input_rect).map_err(|e| e.to_string())?;
+            GetWindowRect(clear, &mut clear_rect).map_err(|e| e.to_string())?;
+            assert!(
+                input_rect.right <= clear_rect.left,
+                "native text must fit before the clear button"
+            );
+            let mut hit = windows::Win32::Foundation::POINT {
+                x: (clear_rect.left + clear_rect.right) / 2,
+                y: (clear_rect.top + clear_rect.bottom) / 2,
+            };
+            ScreenToClient(frame, &mut hit)
+                .ok()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(ChildWindowFromPoint(frame, hit), clear);
+            RedrawWindow(Some(clear), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
+                .ok()
+                .map_err(|e| e.to_string())?;
+            let dc = GetDC(Some(clear));
+            let mut colors = std::collections::BTreeMap::new();
+            for y in 0..clear_rect.bottom - clear_rect.top {
+                for x in 0..clear_rect.right - clear_rect.left {
+                    *colors.entry(GetPixel(dc, x, y).0).or_insert(0) += 1;
+                }
+            }
+            ReleaseDC(Some(clear), dc);
+            let red = colors.keys().any(|color| {
+                (color & 0xff) > ((color >> 8) & 0xff) && (color & 0xff) > ((color >> 16) & 0xff)
+            });
+            assert!(red, "the clear button must paint its red X: {colors:?}");
+            SendMessageW(clear, BM_CLICK, None, None);
+            assert_eq!(GetWindowTextLengthW(search), 0);
+            assert_eq!(
+                windows::Win32::UI::Input::KeyboardAndMouse::GetFocus(),
+                search
+            );
+            assert!(
+                !IsWindowVisible(clear).as_bool(),
+                "empty search must hide the clear action"
+            );
             assert_eq!(
                 SendMessageW(toolbar, TB_ISBUTTONENABLED, Some(WPARAM(2)), None).0
                     & TBSTATE_ENABLED as isize,

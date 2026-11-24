@@ -109,6 +109,8 @@ mod shell {
     pub(super) const HELP: usize = 84;
     pub(super) const IGNORE_WHITESPACE: usize = 85;
     pub(super) const SHOW_WHITESPACE: usize = 86;
+    pub(super) const SEARCH_FIELD: usize = 87;
+    pub(super) const CLEAR_SEARCH: usize = 88;
     pub(super) const SPLITTER_WIDTH: f32 = 5.0;
 
     // The approved HTML sketch is the visual contract for both native themes.
@@ -557,6 +559,8 @@ mod shell {
     #[derive(Default)]
     pub(super) struct Chrome {
         pub search: HWND,
+        pub search_field: HWND,
+        pub clear_search: HWND,
         pub header: HWND,
         pub heading: HWND,
         pub count: HWND,
@@ -625,14 +629,28 @@ mod shell {
                 )
             };
             let heading = child(w!("STATIC"), w!("Opened"), 69, WINDOW_STYLE(0x000d))?;
+            let search_field = child(
+                w!("STATIC"),
+                w!(""),
+                SEARCH_FIELD,
+                // SS_OWNERDRAW | SS_NOTIFY are omitted from these bindings.
+                WINDOW_STYLE(0x010d) | WS_CLIPSIBLINGS,
+            )?;
             let search = child(
                 w!("EDIT"),
                 w!(""),
                 SEARCH,
                 WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
             )?;
+            let clear_search = child(
+                w!("BUTTON"),
+                w!("Clear search"),
+                CLEAR_SEARCH,
+                WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            )?;
             // SAFETY: The owned EDIT copies the static cue text during this call.
             unsafe {
+                let _ = ShowWindow(clear_search, SW_HIDE);
                 SendMessageW(
                     search,
                     EM_SETCUEBANNER,
@@ -642,6 +660,8 @@ mod shell {
             }
             Ok(Self {
                 search,
+                search_field,
+                clear_search,
                 // SS_OWNERDRAW is the Win32 STATIC style, not the BUTTON style.
                 header: child(w!("STATIC"), w!(""), HEADER, WINDOW_STYLE(0x000d))?,
                 heading,
@@ -703,9 +723,11 @@ mod shell {
             }
         }
 
-        pub fn controls(&self) -> [HWND; 8] {
+        pub fn controls(&self) -> [HWND; 10] {
             [
                 self.search,
+                self.search_field,
+                self.clear_search,
                 self.header,
                 self.heading,
                 self.count,
@@ -2570,6 +2592,7 @@ pub enum SourceIdentity {
 
 #[derive(Debug)]
 pub enum SourceLiveCommand {
+    RefreshHistory,
     Refresh,
     AgentRequest {
         request: soda_ui_contract::NativeAgentRequest,
@@ -4134,6 +4157,11 @@ impl State {
                     PCWSTR::null(),
                 )?;
             }
+            if !self.source_combo.is_invalid() && theme == shell::Theme::Dark {
+                // The themed ComboBox ignores its fill brush. Keep native selection
+                // and keyboard behavior, but let WM_CTLCOLOR paint the grey surface.
+                SetWindowTheme(self.source_combo, w!(""), w!(""))?;
+            }
             let menu = GetMenu(self.frame);
             if !menu.is_invalid() {
                 self.chrome.menu_surface(menu, palette.surface)?;
@@ -5561,6 +5589,8 @@ impl State {
                 self.chrome.source_caption,
                 if has_sources { SW_SHOW } else { SW_HIDE },
             );
+            let source_top = sidebar_top + heading_height + gap;
+            let source_slot_height = source_height - gap;
             let caption_width = if has_sources {
                 let dc = windows::Win32::Graphics::Gdi::GetDC(Some(self.chrome.source_caption));
                 let font = windows::Win32::Graphics::Gdi::HFONT(
@@ -5584,9 +5614,9 @@ impl State {
             MoveWindow(
                 self.chrome.source_caption,
                 inset,
-                sidebar_top + heading_height + gap,
+                source_top,
                 caption_width,
-                source_height - gap,
+                source_slot_height,
                 true,
             )?;
             let picker_inset = inset + if has_sources { caption_width + gap } else { 0 };
@@ -5598,11 +5628,77 @@ impl State {
                 MoveWindow(
                     self.source_combo,
                     picker_inset,
-                    sidebar_top + heading_height + gap,
+                    source_top,
                     (tree_width - picker_inset - inset).max(0),
-                    source_height - gap,
+                    source_slot_height,
                     true,
                 )?;
+                if has_sources {
+                    use windows::Win32::Graphics::Gdi::{
+                        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+                    };
+                    let mut monitor = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    GetMonitorInfoW(
+                        MonitorFromWindow(frame, MONITOR_DEFAULTTONEAREST),
+                        &mut monitor,
+                    )
+                    .ok()?;
+                    let rows = SendMessageW(self.source_combo, CB_GETCOUNT, None, None)
+                        .0
+                        .max(0);
+                    let row_height =
+                        SendMessageW(self.source_combo, CB_GETITEMHEIGHT, Some(WPARAM(0)), None)
+                            .0
+                            .max(0);
+                    let edge = windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(
+                        SM_CYEDGE,
+                        self.dpi_y.get(),
+                    );
+                    // MoveWindow's height includes the popup for an unthemed ComboBox.
+                    // Size it from the real rows and bound it by this monitor's work area.
+                    let dropdown_height = rows
+                        .saturating_mul(row_height)
+                        .saturating_add(edge as isize * 2)
+                        .min(
+                            (monitor.rcWork.bottom - monitor.rcWork.top - source_slot_height).max(0)
+                                as isize,
+                        ) as i32;
+                    let mut combo_rect = RECT::default();
+                    GetWindowRect(self.source_combo, &mut combo_rect)?;
+                    let combo_height = (combo_rect.bottom - combo_rect.top).min(source_slot_height);
+                    let source_center = source_top + source_slot_height / 2;
+                    let mut combo_top = source_center - combo_height / 2;
+                    for _ in 0..3 {
+                        MoveWindow(
+                            self.source_combo,
+                            picker_inset,
+                            combo_top,
+                            (tree_width - picker_inset - inset).max(0),
+                            combo_height + dropdown_height,
+                            true,
+                        )?;
+                        GetWindowRect(self.source_combo, &mut combo_rect)?;
+                        let mut combo_origin = windows::Win32::Foundation::POINT {
+                            x: combo_rect.left,
+                            y: combo_rect.top,
+                        };
+                        windows::Win32::Graphics::Gdi::ScreenToClient(
+                            self.frame,
+                            &mut combo_origin,
+                        )
+                        .ok()?;
+                        let combo_center =
+                            combo_origin.y + (combo_rect.bottom - combo_rect.top) / 2;
+                        let correction = source_center - combo_center;
+                        if correction == 0 {
+                            break;
+                        }
+                        combo_top += correction;
+                    }
+                }
             }
             let _ = ShowWindow(
                 self.chrome.source,
@@ -5611,20 +5707,60 @@ impl State {
             MoveWindow(
                 self.chrome.source,
                 inset,
-                sidebar_top + heading_height + gap,
+                source_top,
                 (tree_width - inset * 2).max(0),
-                source_height - gap,
+                source_slot_height,
                 true,
             )?;
             self.layout_sidebar_heading(tree_width, sidebar_top, heading_height)?;
+            let search_left = inset;
+            let search_top = sidebar_top + heading_height + source_height + gap;
+            let search_width = (tree_width - inset * 2).max(0);
+            let search_height = (28.0 * scale).round() as i32;
             MoveWindow(
-                self.chrome.search,
-                inset + (30.0 * scale).round() as i32,
-                sidebar_top + heading_height + source_height + gap + scale.round() as i32,
-                (tree_width - inset * 2 - (37.0 * scale).round() as i32).max(0),
-                (26.0 * scale).round() as i32,
+                self.chrome.search_field,
+                search_left,
+                search_top,
+                search_width,
+                search_height,
                 true,
             )?;
+            let left_margin = (30.0 * scale).round() as i32;
+            let right_margin = (7.0 * scale).round() as i32;
+            let dc = windows::Win32::Graphics::Gdi::GetDC(Some(self.chrome.search));
+            let font = windows::Win32::Graphics::Gdi::HFONT(
+                SendMessageW(self.chrome.search, WM_GETFONT, None, None).0 as *mut _,
+            );
+            let previous = windows::Win32::Graphics::Gdi::SelectObject(dc, font.into());
+            let mut metrics = windows::Win32::Graphics::Gdi::TEXTMETRICW::default();
+            let measured = windows::Win32::Graphics::Gdi::GetTextMetricsW(dc, &mut metrics);
+            windows::Win32::Graphics::Gdi::SelectObject(dc, previous);
+            windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.chrome.search), dc);
+            measured.ok()?;
+            let edge =
+                windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYEDGE, self.dpi_y.get());
+            let text_height = metrics.tmHeight.min((search_height - edge * 2).max(0));
+            // The Edit's clipping rectangle excludes the fixed icon and border.
+            SetWindowPos(
+                self.chrome.search,
+                Some(HWND_TOP),
+                search_left + left_margin,
+                search_top + search_height - edge - text_height,
+                (search_width - left_margin - right_margin).max(0),
+                text_height,
+                SWP_NOACTIVATE,
+            )?;
+            SendMessageW(
+                self.chrome.search,
+                windows::Win32::UI::Controls::EM_SETMARGINS,
+                Some(WPARAM(
+                    (windows::Win32::UI::WindowsAndMessaging::EC_LEFTMARGIN
+                        | windows::Win32::UI::WindowsAndMessaging::EC_RIGHTMARGIN)
+                        as usize,
+                )),
+                Some(LPARAM(0)),
+            );
+            self.layout_search_actions()?;
             MoveWindow(
                 self.chrome.header,
                 tree_width + separator,
@@ -6170,6 +6306,56 @@ impl State {
         }
     }
 
+    fn layout_search_actions(&self) -> windows::core::Result<()> {
+        // SAFETY: These native sibling controls are owned by this frame on its STA.
+        unsafe {
+            let mut field = RECT::default();
+            let mut edit = RECT::default();
+            GetWindowRect(self.chrome.search_field, &mut field)?;
+            GetWindowRect(self.chrome.search, &mut edit)?;
+            let mut origin = windows::Win32::Foundation::POINT {
+                x: field.left,
+                y: field.top,
+            };
+            windows::Win32::Graphics::Gdi::ScreenToClient(self.frame, &mut origin).ok()?;
+            let edge =
+                windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYEDGE, self.dpi_y.get());
+            let size = (field.bottom - field.top - edge * 2).max(0);
+            let has_text = GetWindowTextLengthW(self.chrome.search) > 0;
+            let right_inset = if has_text {
+                size + edge * 2
+            } else {
+                (7.0 * self.dpi_x.get() as f32 / 96.0).round() as i32
+            };
+            let width = (field.right - right_inset - edit.left).max(0);
+            if width != edit.right - edit.left {
+                SetWindowPos(
+                    self.chrome.search,
+                    None,
+                    0,
+                    0,
+                    width,
+                    edit.bottom - edit.top,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )?;
+            }
+            SetWindowPos(
+                self.chrome.clear_search,
+                Some(HWND_TOP),
+                origin.x + field.right - field.left - edge - size,
+                origin.y + edge,
+                size,
+                size,
+                SWP_NOACTIVATE,
+            )?;
+            let _ = ShowWindow(
+                self.chrome.clear_search,
+                if has_text { SW_SHOW } else { SW_HIDE },
+            );
+        }
+        Ok(())
+    }
+
     fn install_tooltips(&self, cleanup: Rc<RefCell<Option<String>>>) -> windows::core::Result<()> {
         use windows::core::PWSTR;
         use windows::Win32::UI::Controls::*;
@@ -6204,6 +6390,7 @@ impl State {
             for (id, control) in [
                 (HISTORY_SOURCE_CONTROL, self.source_combo),
                 (shell::SEARCH, self.chrome.search),
+                (shell::CLEAR_SEARCH, self.chrome.clear_search),
                 (APPLY_ACTION_COMMAND, self.action_apply),
                 (CANCEL_ACTION_COMMAND, self.action_cancel),
                 (ACTION_INPUT_CONTROL, self.action_input),
@@ -6345,6 +6532,7 @@ impl State {
         let text = match command {
             HISTORY_SOURCE_CONTROL => "Choose the changelist, commit, or merge source to compare.",
             shell::SEARCH => "Filter the file list by path (Ctrl+P).",
+            shell::CLEAR_SEARCH => "Clear the file filter.",
             APPLY_ACTION_COMMAND => match self.action_prompt.get() {
                 NativeActionPrompt::Assign => "Move the selected file to the target changelist.",
                 NativeActionPrompt::AssignLine => {
@@ -7290,11 +7478,23 @@ impl State {
             }
         };
         let heading: Vec<u16> = labels[selected].encode_utf16().chain([0]).collect();
-        *self.source_bindings.borrow_mut() = bindings;
         unsafe {
             SetWindowTextW(self.chrome.source, PCWSTR(heading.as_ptr()))?;
-            let _ = SendMessageW(self.source_combo, CB_RESETCONTENT, None, None);
-            for label in labels {
+            let preserve_focus = GetFocus() == self.source_combo;
+            let preserve_dropdown =
+                SendMessageW(self.source_combo, CB_GETDROPPEDSTATE, None, None).0 != 0;
+            let previous_bindings = self.source_bindings.borrow().clone();
+            let append_only = !previous_bindings.is_empty()
+                && bindings.len() > previous_bindings.len()
+                && bindings[..previous_bindings.len()] == previous_bindings;
+            if !append_only {
+                let _ = SendMessageW(self.source_combo, CB_RESETCONTENT, None, None);
+            }
+            for label in labels.into_iter().skip(if append_only {
+                previous_bindings.len()
+            } else {
+                0
+            }) {
                 let mut wide: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
                 let _ = SendMessageW(
                     self.source_combo,
@@ -7303,13 +7503,22 @@ impl State {
                     Some(LPARAM(wide.as_mut_ptr() as isize)),
                 );
             }
-            let _ = SendMessageW(
-                self.source_combo,
-                CB_SETCURSEL,
-                Some(WPARAM(selected)),
-                None,
-            );
+            if !append_only {
+                let _ = SendMessageW(
+                    self.source_combo,
+                    CB_SETCURSEL,
+                    Some(WPARAM(selected)),
+                    None,
+                );
+            }
+            if preserve_focus {
+                let _ = SetFocus(Some(self.source_combo));
+            }
+            if preserve_dropdown {
+                let _ = SendMessageW(self.source_combo, CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
+            }
         }
+        self.source_bindings.replace(bindings);
         self.resize(self.frame)?;
         Ok(())
     }
@@ -9632,66 +9841,6 @@ unsafe extern "system" fn procedure(
                         let dc = HDC(wparam.0 as *mut c_void);
                         let palette = state.theme.get().palette();
                         shell::fill(dc, &rect, palette.surface);
-                        let mut search = RECT::default();
-                        if GetWindowRect(state.chrome.search, &mut search).is_ok() {
-                            let mut origin = windows::Win32::Foundation::POINT {
-                                x: search.left,
-                                y: search.top,
-                            };
-                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
-                                state.frame,
-                                &mut origin,
-                            );
-                            let scale = state.dpi_x.get() as f32 / 96.0;
-                            let filter = RECT {
-                                left: origin.x - (30.0 * scale).round() as i32,
-                                right: origin.x + search.right - search.left
-                                    + (7.0 * scale).round() as i32,
-                                top: origin.y - scale.round() as i32,
-                                bottom: origin.y + search.bottom - search.top
-                                    + scale.round() as i32,
-                            };
-                            let brush = windows::Win32::Graphics::Gdi::SelectObject(
-                                dc,
-                                windows::Win32::Graphics::Gdi::GetStockObject(
-                                    windows::Win32::Graphics::Gdi::DC_BRUSH,
-                                ),
-                            );
-                            let pen = windows::Win32::Graphics::Gdi::SelectObject(
-                                dc,
-                                windows::Win32::Graphics::Gdi::GetStockObject(
-                                    windows::Win32::Graphics::Gdi::DC_PEN,
-                                ),
-                            );
-                            windows::Win32::Graphics::Gdi::SetDCBrushColor(dc, palette.background);
-                            windows::Win32::Graphics::Gdi::SetDCPenColor(dc, palette.border);
-                            let radius = (6.0 * scale).round() as i32;
-                            let _ = windows::Win32::Graphics::Gdi::RoundRect(
-                                dc,
-                                filter.left,
-                                filter.top,
-                                filter.right,
-                                filter.bottom,
-                                radius,
-                                radius,
-                            );
-                            windows::Win32::Graphics::Gdi::SelectObject(dc, brush);
-                            windows::Win32::Graphics::Gdi::SelectObject(dc, pen);
-                            let glyph = RECT {
-                                left: filter.left + (7.0 * scale).round() as i32,
-                                right: filter.left + (23.0 * scale).round() as i32,
-                                top: filter.top,
-                                bottom: filter.bottom,
-                            };
-                            shell::draw_icon(
-                                dc,
-                                &glyph,
-                                shell::SEARCH_ICON,
-                                palette.muted,
-                                state.theme.get(),
-                                state.dpi_y.get(),
-                            );
-                        }
                         let mut sidebar = RECT::default();
                         let mut bar = RECT::default();
                         if GetWindowRect(state.tree, &mut sidebar).is_ok()
@@ -9780,6 +9929,47 @@ unsafe extern "system" fn procedure(
                     WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN
                 ) {
                     let dc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut c_void);
+                    let control = HWND(lparam.0 as *mut _);
+                    if state.theme.get() == shell::Theme::Dark && !state.source_combo.is_invalid() {
+                        let mut combo = windows::Win32::UI::Controls::COMBOBOXINFO {
+                            cbSize: std::mem::size_of::<windows::Win32::UI::Controls::COMBOBOXINFO>(
+                            ) as u32,
+                            ..Default::default()
+                        };
+                        let picker = control == state.source_combo
+                            || (windows::Win32::UI::Controls::GetComboBoxInfo(
+                                state.source_combo,
+                                &mut combo,
+                            )
+                            .is_ok()
+                                && control == combo.hwndList);
+                        if picker {
+                            let light = shell::Theme::Light.palette();
+                            return LRESULT(shell::control_color(
+                                dc,
+                                true,
+                                shell::Palette {
+                                    surface: shell::rgb(211, 211, 211),
+                                    ..light
+                                },
+                            ));
+                        }
+                    }
+                    if message == WM_CTLCOLOREDIT && control == state.chrome.search {
+                        let palette = state.theme.get().palette();
+                        windows::Win32::Graphics::Gdi::SetBkMode(
+                            dc,
+                            windows::Win32::Graphics::Gdi::OPAQUE,
+                        );
+                        return LRESULT(shell::control_color(
+                            dc,
+                            false,
+                            shell::Palette {
+                                surface: palette.background,
+                                ..palette
+                            },
+                        ));
+                    }
                     let brush = shell::control_color(
                         dc,
                         message != WM_CTLCOLOREDIT,
@@ -9797,6 +9987,92 @@ unsafe extern "system" fn procedure(
                 }
                 if message == WM_DRAWITEM {
                     let item = &*(lparam.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT);
+                    if item.hwndItem == state.chrome.search_field {
+                        use windows::Win32::Graphics::Gdi::*;
+                        let palette = state.theme.get().palette();
+                        let scale = state.dpi_x.get() as f32 / 96.0;
+                        shell::fill(item.hDC, &item.rcItem, palette.surface);
+                        let brush = SelectObject(item.hDC, GetStockObject(DC_BRUSH));
+                        let pen = SelectObject(item.hDC, GetStockObject(DC_PEN));
+                        SetDCBrushColor(item.hDC, palette.background);
+                        SetDCPenColor(item.hDC, palette.border);
+                        let radius = (6.0 * scale).round() as i32;
+                        let _ = RoundRect(
+                            item.hDC,
+                            item.rcItem.left,
+                            item.rcItem.top,
+                            item.rcItem.right,
+                            item.rcItem.bottom,
+                            radius,
+                            radius,
+                        );
+                        SelectObject(item.hDC, brush);
+                        SelectObject(item.hDC, pen);
+                        shell::draw_icon(
+                            item.hDC,
+                            &RECT {
+                                left: (7.0 * scale).round() as i32,
+                                right: (23.0 * scale).round() as i32,
+                                ..item.rcItem
+                            },
+                            shell::SEARCH_ICON,
+                            palette.muted,
+                            state.theme.get(),
+                            state.dpi_y.get(),
+                        );
+                        return LRESULT(1);
+                    }
+                    if item.hwndItem == state.chrome.clear_search {
+                        use windows::Win32::Graphics::Gdi::*;
+                        shell::fill(
+                            item.hDC,
+                            &item.rcItem,
+                            state.theme.get().palette().background,
+                        );
+                        let font =
+                            HFONT(SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _);
+                        let previous = SelectObject(item.hDC, font.into());
+                        SetBkMode(item.hDC, TRANSPARENT);
+                        SetTextColor(item.hDC, shell::rgb(220, 53, 69));
+                        let mut bounds = item.rcItem;
+                        let mut metrics = TEXTMETRICW::default();
+                        let mut glyph = GLYPHMETRICS::default();
+                        let transform = MAT2 {
+                            eM11: FIXED { value: 1, fract: 0 },
+                            eM22: FIXED { value: 1, fract: 0 },
+                            ..Default::default()
+                        };
+                        // Center the visible X, not the font cell and its descent.
+                        let alignment = if GetTextMetricsW(item.hDC, &mut metrics).as_bool()
+                            && GetGlyphOutlineW(
+                                item.hDC,
+                                'X' as u32,
+                                GGO_METRICS,
+                                &mut glyph,
+                                0,
+                                None,
+                                &transform,
+                            ) != GDI_ERROR as u32
+                        {
+                            bounds.top += (bounds.bottom - bounds.top - glyph.gmBlackBoxY as i32)
+                                / 2
+                                - (metrics.tmAscent - glyph.gmptGlyphOrigin.y);
+                            DT_TOP
+                        } else {
+                            DT_VCENTER
+                        };
+                        DrawTextW(
+                            item.hDC,
+                            &mut [b'X' as u16],
+                            &mut bounds,
+                            DT_SINGLELINE | DT_CENTER | alignment | DT_NOPREFIX,
+                        );
+                        SelectObject(item.hDC, previous);
+                        if item.itemState.0 & windows::Win32::UI::Controls::ODS_FOCUS.0 != 0 {
+                            let _ = DrawFocusRect(item.hDC, &item.rcItem);
+                        }
+                        return LRESULT(1);
+                    }
                     if item.hwndItem == state.chrome.note {
                         use windows::Win32::Graphics::Gdi::*;
                         let palette = state.theme.get().palette();
@@ -10247,12 +10523,19 @@ unsafe extern "system" fn procedure(
                         state.split.set(wparam.0 & 0xffff == shell::SPLIT);
                         state.replace_presentation()
                     }
-                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND => {
+                    WM_COMMAND
+                        if matches!(wparam.0 & 0xffff, shell::FIND | shell::SEARCH_FIELD) =>
+                    {
                         let _ = SetFocus(Some(state.chrome.search));
                         Ok(())
                     }
                     WM_COMMAND if wparam.0 & 0xffff == shell::IGNORE_WHITESPACE => {
                         state.toggle_ignore_whitespace()
+                    }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::CLEAR_SEARCH => {
+                        SetWindowTextW(state.chrome.search, w!("")).map(|()| {
+                            let _ = SetFocus(Some(state.chrome.search));
+                        })
                     }
                     WM_COMMAND if wparam.0 & 0xffff == shell::SHOW_WHITESPACE => {
                         state.show_whitespace.set(!state.show_whitespace.get());
@@ -10283,7 +10566,8 @@ unsafe extern "system" fn procedure(
                             && (wparam.0 >> 16) as u32 == EN_CHANGE =>
                     {
                         state
-                            .rebuild_file_tree()
+                            .layout_search_actions()
+                            .and_then(|()| state.rebuild_file_tree())
                             .and_then(|()| state.publish_command_state())
                     }
                     WM_COMMAND if wparam.0 & 0xffff == PREVIOUS_FILE_COMMAND => {
@@ -12645,6 +12929,8 @@ mod tests {
                 None,
             )?;
             for control in [
+                &mut state.chrome.search_field,
+                &mut state.chrome.clear_search,
                 &mut state.chrome.heading,
                 &mut state.chrome.count,
                 &mut state.chrome.header,

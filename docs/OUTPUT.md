@@ -148,10 +148,10 @@ Examples in-tree:
 
 `vdiff` is a flat `ResultSet`. On Windows, live mode returns after the detached
 native worker reports readiness. Its record contains `window: "native"`,
-`sessionId`, `generation`, `source: "live"`, and `viewerPid`. Captured and DPK
-launches use `source: "captured"`; `-w` returns source metadata without opening
-a viewer. The native receipt has no browser URL, session path, or temporary log
-path. Static `-o` export is unsupported.
+`sessionId`, `generation`, `source: "live"`, `viewerPid`, and `logPath`.
+Captured and DPK launches use `source: "captured"`; `-w` returns source
+metadata without opening a viewer. The native receipt has no browser URL or
+session path. Static `-o` export is unsupported.
 
 A flat `ResultSet` (one record per row) renders to the **List** shape and is the
 right tool for genuinely flat lists. A `StructuredResult` carries the **Tree**

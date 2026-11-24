@@ -357,7 +357,7 @@ change auto-tracks into the `default` changelist.
 | `sd revert <path>` | Reverts an open file (drops it from any pending CL). |
 | `sd diff [<pathspec>...]` | Diffs opened files against their have-revision (HEAD); JSON carries per-chunk records. Pathspecs use opened-file selectors. `sd diff -i-dpk <file.dpk>` reads a portable pack and reports its reconstructed change read-only. |
 | `sd tdiff [target]` | Review captured JSON, DPK files, the working tree, changelists, commits, streams, or history synchronously in the terminal. Interactive terminals expose navigation and the shared seven mutation actions; piped and CI output is deterministic and read-only. |
-| `sd vdiff [target]` | Open the Windows-native viewer. Working-set, changelist, stream, commit and history views use a bound review session. Captured JSON (`-p <file>` or `-i`) and positional `.dpk` packs open offline and read-only. `sd vdiff .` targets the current stream; bare targets try stream first, then commit-ish or pending changelist, while `-c` forces the latter interpretation. `sd vdiff ...` offers native history source selection. Live working-set and merge actions retain their exact-source guards. Native `-o` export is refused; there is no browser fallback. Captured native viewing on non-Windows returns an explicit unsupported-platform error. See [Native vdiff](docs/NATIVE-VDIFF.md) for usage, runtime prerequisites and development limitations. |
+| `sd vdiff [target]` | Open the Windows-native viewer. Bare `sd vdiff` is the canonical interactive entry: it presents the current working set first, then populates the history picker after readiness. Exact-source forms remain supported deep links: `.` selects the current stream, bare targets try stream then commit-ish or pending changelist, `-c` forces the latter, and `...` starts with a preloaded history catalogue. Captured JSON (`-p <file>` or `-i`) and positional `.dpk` packs open offline and read-only. Live working-set and merge actions retain their exact-source guards. Native `-o` export is refused; there is no browser fallback. Captured native viewing on non-Windows returns an explicit unsupported-platform error. See [Native vdiff](docs/NATIVE-VDIFF.md) for usage, runtime prerequisites and development limitations. |
 | `sd submit [-d <desc>] [-c <cl>]` | Builds a git commit from a pending CL and advances HEAD via CAS; blocked CLs are refused before a commit is created. On the default stream, `sd submit` can create the repository root commit from an unborn HEAD. |
 | `sd unsubmit` | Takes back the current unpublished local submit (v1): moves the active attached branch or named stream to HEAD's sole parent and reopens the removed add/edit/delete tree delta in one fresh CL. It refuses dirty state, roots, merges, published tips, and publication-proof failures. |
 | `sd unsubmit -a [-n]` | Takes back an unpublished range (v2). Range mode refreshes the authoritative upstream and derives its merge base with HEAD, so local commits can be taken back even when the upstream has advanced. It accepts no positional base or long alias, supports merge-containing ranges, proves every removed commit is unpublished, and preserves the aggregate base-to-tip tree delta. The exact preview form is `sd unsubmit -a -n`; `-n` requires `-a`. An empty delta creates no changelist. |
@@ -460,15 +460,15 @@ blueprint for the visual diff layer — are documented in
 
 ### Visual and terminal review
 
-Use `sd vdiff .` to open a live visual diff for the current stream, or
-`sd vdiff -w` to start the local worker and print its diagnostics
-without launching a browser. The live result includes `url`, `window`,
-`sessionId`, `workerPid`, `logPath`, and `sessionPath`; it intentionally omits
-`recordCount` because the worker loads file bodies lazily. Use
-`sd vdiff -o vdiff.html` for a static artifact, `sd vdiff -p
-diff.json` for an offline bundle, and `sd vdiff ...` for the live viewer with
-the History pane. See [`docs/DIFF.md`](./docs/DIFF.md) for selectors and viewer
-behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for the output schema.
+Use bare `sd vdiff` to open the current working diff immediately. The native
+viewer then populates its history picker after readiness without changing the
+working-set selection. `sd vdiff -w` returns native source metadata without
+opening a window. Use `sd vdiff -p diff.json` for an offline JSON bundle or a
+positional `.dpk` path for a portable pack. Exact-source deep links such as `.`,
+`...`, `-s`, and `-c` remain supported; `...` preloads the history catalogue.
+Native `-o` export is not supported. See [`docs/DIFF.md`](./docs/DIFF.md) for
+selectors and viewer behavior, and [`docs/OUTPUT.md`](./docs/OUTPUT.md) for
+the output schema.
 
 Use `sd tdiff` for the same review data and actions in the current terminal.
 `sd tdiff -p diff.json`, `sd tdiff change.dpk`, stream, commit, and

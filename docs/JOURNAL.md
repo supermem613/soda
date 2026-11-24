@@ -71,8 +71,8 @@ opened for a later step.
 
 Inspection surfaces such as `sd tdiff` and `sd vdiff` are still journaled. The
 terminal review records its deterministic text preview; the visual review
-records the live worker `url`, `sessionId`, `workerPid`, `logPath`, and
-`sessionPath` details.
+records the native `window`, `sessionId`, `generation`, `source`, `viewerPid`,
+and `logPath` details.
 They are recorded as non-undoable events so `sd journal undoable` cannot offer a
 visual inspection as a recovery target.
 

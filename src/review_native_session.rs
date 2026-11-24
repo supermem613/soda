@@ -219,14 +219,23 @@ impl NativeReviewSession {
         args: &[String],
     ) -> Result<Self, NativeReviewSessionError> {
         let request = review_tdiff::parse_request(args)?;
-        let history_selector = request.history_alias;
-        let (options, active) = review_tdiff::provider_options_for_request(working_dir, &request)?;
+        let (mut options, active) =
+            review_tdiff::provider_options_for_request(working_dir, &request)?;
+        let history_selector =
+            request.history_alias || matches!(&active, ReviewActiveSource::WorkingTree);
+        if history_selector {
+            options.ellipsis_alias = true;
+        }
         let providers = create_vdiff_providers(options.clone());
         let records = load_manifest(&providers)?;
-        let sources = providers
-            .get_sources()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
-            .unwrap_or_default();
+        let sources = if request.history_alias {
+            providers
+                .get_sources()
+                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let now = review_sessions::current_timestamp()
             .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
         let session_id = format!("native-vdiff-{}", Uuid::new_v4());
@@ -1306,6 +1315,24 @@ impl NativeReviewSession {
             pending_history_oid: self.pending_history_oid.clone(),
             history_selector: self.history_selector,
         }
+    }
+
+    pub fn refresh_history_catalogue(&mut self) -> Result<bool, NativeReviewSessionError> {
+        if !self.history_selector {
+            return Ok(false);
+        }
+        let providers = self.providers.as_ref().ok_or_else(|| {
+            NativeReviewSessionError::new("captured native vdiff has no history catalogue")
+        })?;
+        let sources = providers
+            .get_sources()
+            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
+            .unwrap_or_default();
+        if sources == self.sources {
+            return Ok(false);
+        }
+        self.sources = sources;
+        Ok(true)
     }
 
     pub fn hydrate_selected(

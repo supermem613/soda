@@ -459,6 +459,26 @@ pub fn current_history_source_label_for_pid(pid: u32) -> Result<String> {
     }
 }
 
+pub fn history_source_center_delta_for_pid(pid: u32) -> Result<i32> {
+    let found = locate(pid)?;
+    if found.combo.is_invalid() {
+        return Err(windows::core::Error::new(
+            HRESULT(0x80004005u32 as i32),
+            format!("live viewer has no History source ComboBox pid={pid}"),
+        ));
+    }
+    unsafe {
+        let caption = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), 82)?;
+        let mut caption_rect = RECT::default();
+        let mut combo_rect = RECT::default();
+        windows::Win32::UI::WindowsAndMessaging::GetWindowRect(caption, &mut caption_rect)?;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowRect(found.combo, &mut combo_rect)?;
+        let caption_center = caption_rect.top + (caption_rect.bottom - caption_rect.top) / 2;
+        let combo_center = combo_rect.top + (combo_rect.bottom - combo_rect.top) / 2;
+        Ok(caption_center - combo_center)
+    }
+}
+
 /// Select a History source ComboBox item whose label contains `oid_prefix`.
 /// Uses the owned ComboBox strings and posts CBN_SELCHANGE to the frame.
 pub fn select_history_source_for_pid(pid: u32, oid_prefix: &str) -> Result<()> {
