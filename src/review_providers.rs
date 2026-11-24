@@ -19,7 +19,8 @@ use crate::review_source::{ResolvedReviewSource, ReviewSourceKind};
 use crate::sidecar::{self, OpenedFile, PendingState};
 use crate::sidequest_registry;
 use crate::workspace::{
-    classify_workspace_file, default_pending_state, normalize_workspace_path, DEFAULT_CHANGELIST,
+    classify_workspace_file, default_pending_state, normalize_workspace_path,
+    normalize_workspace_path_preserving_case, DEFAULT_CHANGELIST,
 };
 use crate::workspace_ops::chunks_for_file;
 use crate::workspace_paths::WorkspacePaths;
@@ -179,7 +180,7 @@ impl ReviewProviders {
         meta.insert("kind".to_owned(), Value::String("meta".to_owned()));
         meta.insert("head".to_owned(), Value::String(head));
         let mut records = vec![record(meta)];
-        records.extend(manifest_file_records(&pending));
+        records.extend(manifest_file_records(&pending, &self.options.repo_root));
         records.extend(self.merge_records()?);
         self.decorate_records(records)
     }
@@ -206,7 +207,7 @@ impl ReviewProviders {
                 && record
                     .get("path")
                     .and_then(Value::as_str)
-                    .is_some_and(|path| path == requested_path)
+                    .is_some_and(|path| same_review_path(path, &requested_path))
                 && (changelist.is_empty()
                     || record
                         .get("cl")
@@ -1148,7 +1149,7 @@ impl ReviewProviders {
         for (changelist, change) in pending.changelists {
             for file in change.files {
                 let path = repo_relative_opened_path(&file, &self.options.repo_root);
-                if requested_path.is_some_and(|requested| requested != path) {
+                if requested_path.is_some_and(|requested| !same_review_path(requested, &path)) {
                     continue;
                 }
                 if manifest_only && base.is_none() {
@@ -1170,7 +1171,7 @@ impl ReviewProviders {
                                 json!({
                                     "kind": "file",
                                     "path": path,
-                                    "action": if file.action == "add" { "add" } else { "edit" },
+                                    "action": "add",
                                     "cl": changelist,
                                     "type": file.file_type,
                                     "readOnly": true,
@@ -1184,11 +1185,7 @@ impl ReviewProviders {
                     continue;
                 }
                 let old_bytes = match base {
-                    Some(base) => repository
-                        .read_blobs_at_batch(base, &[PathBuf::from(&path)])
-                        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
-                        .remove(Path::new(&path))
-                        .flatten(),
+                    Some(base) => read_blob_at_commit_with_case_fallback(repository, base, &path)?,
                     None => None,
                 };
                 let new_bytes = if file.action == "delete" {
@@ -1202,11 +1199,18 @@ impl ReviewProviders {
                     files.remove(&path);
                     continue;
                 }
+                let effective_action = match (old_bytes.is_some(), new_bytes.is_some()) {
+                    (false, true) => "add",
+                    (true, false) => "delete",
+                    _ => "edit",
+                };
+                let mut effective_file = file.clone();
+                effective_file.action = effective_action.to_owned();
                 files.insert(
                     path.clone(),
                     render_pending_file(
                         &path,
-                        &file,
+                        &effective_file,
                         old_bytes,
                         new_bytes,
                         &changelist,
@@ -1255,7 +1259,7 @@ fn pending_records(
     let mut records = Vec::new();
     for file in &change.files {
         let path = repo_relative_opened_path(file, repo_root);
-        if requested_path.is_some_and(|requested| requested != path) {
+        if requested_path.is_some_and(|requested| !same_review_path(requested, &path)) {
             continue;
         }
         let old_bytes = read_opened_base(repository, file, &path)?;
@@ -1319,6 +1323,47 @@ fn render_pending_file(
     value
 }
 
+fn same_review_path(left: &str, right: &str) -> bool {
+    left == right || normalize_workspace_path(left) == normalize_workspace_path(right)
+}
+
+fn read_blob_at_commit_with_case_fallback(
+    repository: &GitRepository,
+    commit: Oid,
+    path: &str,
+) -> Result<Option<Vec<u8>>, ReviewProviderError> {
+    if let Some(oid) = repository
+        .lookup_blob_at(commit, path)
+        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+    {
+        return repository
+            .read_blob(oid)
+            .map(Some)
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()));
+    }
+    // Windows pending records can carry lowercased depot paths when workspace_path is absent or
+    // normalized; resolve uniquely by case-insensitive tree lookup when exact git lookup misses.
+    #[cfg(windows)]
+    {
+        let target = normalize_workspace_path(path);
+        let entries = repository
+            .list_tree(commit)
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?;
+        let mut matches = entries.into_iter().filter(|entry| {
+            entry.kind == Some(ObjectType::Blob) && normalize_workspace_path(&entry.path) == target
+        });
+        if let Some(first) = matches.next() {
+            if matches.next().is_none() {
+                return repository
+                    .read_blob(first.oid)
+                    .map(Some)
+                    .map_err(|error| ReviewProviderError::Failed(error.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn read_opened_base(
     repository: &GitRepository,
     file: &OpenedFile,
@@ -1327,14 +1372,25 @@ fn read_opened_base(
     if file.have_rev == "0" || file.have_rev.is_empty() {
         return Ok(None);
     }
-    if file.have_rev.eq_ignore_ascii_case("head") {
-        return repository
-            .read_blob_at_head(path)
-            .map_err(|error| ReviewProviderError::Failed(error.to_string()));
+    if file.have_rev.eq_ignore_ascii_case("head") || file.have_rev.eq_ignore_ascii_case("rewind") {
+        let Some(head) = repository
+            .optional_head_commit()
+            .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        return read_blob_at_commit_with_case_fallback(repository, head, path);
     }
     let oid = Oid::from_str(&file.have_rev).map_err(|error| {
         ReviewProviderError::Invalid(format!("invalid have-revision {}: {error}", file.have_rev))
     })?;
+    if repository
+        .object_kind(oid)
+        .map_err(|error| ReviewProviderError::Failed(error.to_string()))?
+        == ObjectType::Commit
+    {
+        return read_blob_at_commit_with_case_fallback(repository, oid, path);
+    }
     repository
         .read_blob(oid)
         .map(Some)
@@ -1394,7 +1450,7 @@ fn render_file_record(
     )
 }
 
-fn manifest_file_records(pending: &PendingState) -> Vec<VdiffRecord> {
+fn manifest_file_records(pending: &PendingState, repo_root: &Path) -> Vec<VdiffRecord> {
     let mut names: Vec<&String> = pending.changelists.keys().collect();
     names.sort_by_key(|name| (*name != DEFAULT_CHANGELIST, (*name).clone()));
     let mut records = Vec::new();
@@ -1404,7 +1460,7 @@ fn manifest_file_records(pending: &PendingState) -> Vec<VdiffRecord> {
                 records.push(record(
                     json!({
                         "kind": "file",
-                        "path": file.depot_path.strip_prefix("//depot/").unwrap_or(&file.depot_path),
+                        "path": repo_relative_opened_path(file, repo_root),
                         "action": file.action,
                         "cl": name,
                         "type": file.file_type,
@@ -1420,15 +1476,19 @@ fn manifest_file_records(pending: &PendingState) -> Vec<VdiffRecord> {
 }
 
 fn repo_relative_opened_path(file: &OpenedFile, repo_root: &Path) -> String {
-    let path = Path::new(&file.workspace_path);
-    if path.is_absolute() {
-        rel_repo_path(path, repo_root)
-    } else {
-        file.depot_path
-            .strip_prefix("//depot/")
-            .unwrap_or(&file.workspace_path)
-            .replace('\\', "/")
+    if !file.workspace_path.is_empty() {
+        let path = Path::new(&file.workspace_path);
+        if path.is_absolute() {
+            return rel_repo_path(path, repo_root);
+        }
+        return normalize_workspace_path_preserving_case(&file.workspace_path)
+            .trim_start_matches("./")
+            .to_owned();
     }
+    file.depot_path
+        .strip_prefix("//depot/")
+        .unwrap_or(&file.depot_path)
+        .replace('\\', "/")
 }
 
 fn action_for(entry: &GitDiffEntry) -> &'static str {
@@ -2331,6 +2391,196 @@ mod tests {
             unsupported.to_string(),
             "vdiff blame is unsupported for unknown side of tracked.txt"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_case_opened_adds_and_deletes_resolve_without_missing_text() -> TestResult {
+        let fixture = Fixture::new("mixed-case-add-delete")?;
+        let repository = Repository::open(&fixture.root)?;
+        fs::write(fixture.root.join("MixedCaseDeleted.txt"), "before delete\n")?;
+        let head = repository.head()?.peel_to_commit()?;
+        let mut index = repository.index()?;
+        index.add_path(Path::new("MixedCaseDeleted.txt"))?;
+        index.write()?;
+        let tree = repository.find_tree(index.write_tree()?)?;
+        let signature = Signature::now("Review Test", "review@example.invalid")?;
+        let head_oid = repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "add mixed case file",
+            &tree,
+            &[&head],
+        )?;
+        fs::remove_file(fixture.root.join("MixedCaseDeleted.txt"))?;
+        fs::write(fixture.root.join("MixedCaseAdded.txt"), "brand new\n")?;
+
+        let paths = WorkspacePaths::new(fixture.root.join(".sd"));
+        let mut state = default_pending_state("0");
+        let default_cl = state
+            .changelists
+            .get_mut(DEFAULT_CHANGELIST)
+            .ok_or_else(|| std::io::Error::other("default changelist missing"))?;
+        default_cl.files.push(OpenedFile {
+            workspace_path: fixture
+                .root
+                .join("MixedCaseAdded.txt")
+                .to_string_lossy()
+                .into_owned(),
+            depot_path: "//depot/mixedcaseadded.txt".to_owned(),
+            action: "add".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "0".to_owned(),
+            opened_at: "0".to_owned(),
+            auto: Some(true),
+        });
+        default_cl.files.push(OpenedFile {
+            workspace_path: "MixedCaseDeleted.txt".to_owned(),
+            depot_path: "//depot/mixedcasedeleted.txt".to_owned(),
+            action: "delete".to_owned(),
+            file_type: "text".to_owned(),
+            have_rev: "head".to_owned(),
+            opened_at: "0".to_owned(),
+            auto: Some(true),
+        });
+        sidecar::write_pending(&paths.pending_path("main"), &state)?;
+
+        let providers = create_review_providers(fixture.options());
+        let manifest = providers.get_manifest()?;
+        let manifest_paths: Vec<String> = manifest
+            .iter()
+            .filter(|record| record.get("kind") == Some(&json!("file")))
+            .filter_map(|record| record.get("path").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        assert_eq!(
+            manifest_paths,
+            vec![
+                "MixedCaseAdded.txt".to_owned(),
+                "MixedCaseDeleted.txt".to_owned()
+            ]
+        );
+
+        let added = providers
+            .get_file("MixedCaseAdded.txt", DEFAULT_CHANGELIST)?
+            .unwrap_or_default();
+        let added_record = added
+            .into_iter()
+            .find(|record| record.get("kind") == Some(&json!("file")))
+            .ok_or_else(|| std::io::Error::other("added file record was missing"))?;
+        let added_view = crate::review_display::project_captured_file(&Value::Object(added_record))?;
+        assert_eq!(added_view.notice, None);
+        assert_eq!(added_view.old.text(), "");
+        assert_eq!(added_view.new.text(), "brand new\n");
+
+        let deleted = providers
+            .get_file("MixedCaseDeleted.txt", DEFAULT_CHANGELIST)?
+            .unwrap_or_default();
+        let deleted_record = deleted
+            .into_iter()
+            .find(|record| record.get("kind") == Some(&json!("file")))
+            .ok_or_else(|| std::io::Error::other("deleted file record was missing"))?;
+        let deleted_view =
+            crate::review_display::project_captured_file(&Value::Object(deleted_record))?;
+        assert_eq!(deleted_view.notice, None);
+        assert_eq!(deleted_view.old.text(), "before delete\n");
+        assert_eq!(deleted_view.new.text(), "");
+
+        // Also verify commit-OID have_rev resolves the file's blob instead of failing read_blob.
+        let mut commit_rev_state = default_pending_state("0");
+        commit_rev_state
+            .changelists
+            .get_mut(DEFAULT_CHANGELIST)
+            .ok_or_else(|| std::io::Error::other("default changelist missing"))?
+            .files
+            .push(OpenedFile {
+                workspace_path: "MixedCaseDeleted.txt".to_owned(),
+                depot_path: "//depot/mixedcasedeleted.txt".to_owned(),
+                action: "delete".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: head_oid.to_string(),
+                opened_at: "0".to_owned(),
+                auto: None,
+            });
+        sidecar::write_pending(&paths.pending_path("main"), &commit_rev_state)?;
+        let commit_deleted = providers
+            .get_file("MixedCaseDeleted.txt", DEFAULT_CHANGELIST)?
+            .unwrap_or_default();
+        let commit_deleted_record = commit_deleted
+            .into_iter()
+            .find(|record| record.get("kind") == Some(&json!("file")))
+            .ok_or_else(|| std::io::Error::other("commit have_rev deleted record was missing"))?;
+        let commit_deleted_view =
+            crate::review_display::project_captured_file(&Value::Object(commit_deleted_record))?;
+        assert_eq!(commit_deleted_view.notice, None);
+        assert_eq!(commit_deleted_view.old.text(), "before delete\n");
+        Ok(())
+    }
+
+    #[test]
+    fn stream_overlay_edited_file_absent_from_base_projects_as_added() -> TestResult {
+        let fixture = Fixture::new("stream-overlay-add")?;
+        let repository = Repository::open(&fixture.root)?;
+        fs::write(fixture.root.join("stream_only.txt"), "v1\n")?;
+        let head = repository.head()?.peel_to_commit()?;
+        let mut index = repository.index()?;
+        index.add_path(Path::new("stream_only.txt"))?;
+        index.write()?;
+        let tree = repository.find_tree(index.write_tree()?)?;
+        let signature = Signature::now("Review Test", "review@example.invalid")?;
+        let stream_tip = repository.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "add stream_only",
+            &tree,
+            &[&head],
+        )?;
+        let git_repo = GitRepository::discover(&fixture.root)?;
+        git_repo.update_reference_cas("refs/sd/streams/topic", stream_tip, None)?;
+        fs::create_dir_all(fixture.root.join(".sd"))?;
+        fs::write(
+            fixture.root.join(".sd").join("streams.json"),
+            serde_json::to_vec(&json!({
+                "current": { "main": "topic" },
+                "streams": { "topic": { "baseSha": fixture.second.to_string() } }
+            }))?,
+        )?;
+        fs::write(fixture.root.join("stream_only.txt"), "v2\n")?;
+        write_pending(
+            &fixture.root,
+            OpenedFile {
+                workspace_path: "stream_only.txt".to_owned(),
+                depot_path: "//depot/stream_only.txt".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "head".to_owned(),
+                opened_at: "0".to_owned(),
+                auto: None,
+            },
+            DEFAULT_CHANGELIST,
+        )?;
+        let mut options = fixture.options();
+        options.active_diff_options.stream = Some("topic".to_owned());
+        options.resolved_source = Some(ResolvedReviewSource {
+            kind: ReviewSourceKind::Stream,
+            id: "topic".to_owned(),
+            stream: Some("topic".to_owned()),
+            c: None,
+            dpk_path: None,
+        });
+        let records = create_review_providers(options)
+            .get_file("stream_only.txt", DEFAULT_CHANGELIST)?
+            .unwrap_or_default();
+        let file_record = records
+            .into_iter()
+            .find(|record| record.get("kind") == Some(&json!("file")))
+            .ok_or_else(|| std::io::Error::other("stream overlay file record was missing"))?;
+        assert_eq!(file_record.get("action"), Some(&json!("add")));
+        let view = crate::review_display::project_captured_file(&Value::Object(file_record))?;
+        assert_eq!(view.notice, None);
+        assert_eq!(view.old.text(), "");
+        assert_eq!(view.new.text(), "v2\n");
         Ok(())
     }
 }

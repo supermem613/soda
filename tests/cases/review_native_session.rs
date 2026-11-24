@@ -2694,3 +2694,60 @@ fn native_old_blame_reports_unavailable_for_an_unmatched_saved_base() {
         b"after\n"
     );
 }
+
+#[test]
+fn initial_selected_added_and_deleted_files_allow_action_inspection() {
+    for is_add in [true, false] {
+        let (fixture, _) = live_repo_with_opened(None);
+        if is_add {
+            fs::write(fixture.0.join("a_added.txt"), "added line\n").expect("write added file");
+        } else {
+            let repository = Repository::open(&fixture.0).expect("open repository");
+            fs::write(fixture.0.join("a_deleted.txt"), "deleted line\n")
+                .expect("write file to delete");
+            let head = repository
+                .head()
+                .expect("read HEAD")
+                .peel_to_commit()
+                .expect("peel HEAD");
+            let mut index = repository.index().expect("read index");
+            index
+                .add_path(Path::new("a_deleted.txt"))
+                .expect("stage file to delete");
+            index.write().expect("persist index");
+            let tree = repository
+                .find_tree(index.write_tree().expect("write tree"))
+                .expect("find tree");
+            let author = Signature::now("Review Test", "review@example.invalid").expect("author");
+            repository
+                .commit(
+                    Some("HEAD"),
+                    &author,
+                    &author,
+                    "add file before delete",
+                    &tree,
+                    &[&head],
+                )
+                .expect("commit file to delete");
+            fs::remove_file(fixture.0.join("a_deleted.txt")).expect("delete tracked file");
+        }
+
+        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
+            .expect("open live session with initial add or delete");
+        session
+            .prepare_initial_presentation()
+            .expect("prepare initial body");
+        let context = session
+            .inspect_file_actions()
+            .expect("initial selected add/delete file must pass action inspection");
+        if is_add {
+            assert_eq!(context.file, "a_added.txt");
+            assert_eq!(context.old_content, "");
+            assert_eq!(context.new_content, "added line\n");
+        } else {
+            assert_eq!(context.file, "a_deleted.txt");
+            assert_eq!(context.old_content, "deleted line\n");
+            assert_eq!(context.new_content, "");
+        }
+    }
+}

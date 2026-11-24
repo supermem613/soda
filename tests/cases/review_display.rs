@@ -328,3 +328,71 @@ fn unavailable_populated_binary_and_nontext_sides_keep_strict_errors() {
         );
     }
 }
+
+#[test]
+fn captured_and_empty_added_or_deleted_files_preserve_explicit_status() {
+    use soda_rs::review_display::project_captured_file;
+    use soda_ui_contract::FileStatus;
+
+    let empty_added = project_text_file(&json!({
+        "kind": "file",
+        "path": "empty_added.txt",
+        "action": "add",
+        "type": "text",
+        "oldContent": null,
+        "newContent": "",
+    }))
+    .expect("empty added file");
+    assert_eq!(empty_added.notice, None);
+    assert_eq!(empty_added.change_status(), FileStatus::Added);
+
+    let empty_deleted = project_text_file(&json!({
+        "kind": "file",
+        "path": "empty_deleted.txt",
+        "action": "delete",
+        "type": "text",
+        "oldContent": "",
+        "newContent": null,
+    }))
+    .expect("empty deleted file");
+    assert_eq!(empty_deleted.notice, None);
+    assert_eq!(empty_deleted.change_status(), FileStatus::Deleted);
+
+    let unselected_added = project_captured_file(&json!({
+        "kind": "file",
+        "path": "unselected_added.txt",
+        "action": "add",
+    }))
+    .expect("unselected added stub");
+    assert_eq!(unselected_added.change_status(), FileStatus::Added);
+
+    let unselected_deleted = project_captured_file(&json!({
+        "kind": "file",
+        "path": "unselected_deleted.txt",
+        "action": "delete",
+    }))
+    .expect("unselected deleted stub");
+    assert_eq!(unselected_deleted.change_status(), FileStatus::Deleted);
+
+    let binary_added = project_captured_file(&json!({
+        "kind": "file",
+        "path": "image.png",
+        "action": "add",
+        "binary": true,
+        "oldContent": null,
+        "newContent": null,
+    }))
+    .expect("binary added file");
+    assert_eq!(binary_added.change_status(), FileStatus::Added);
+
+    let binary_deleted = project_captured_file(&json!({
+        "kind": "file",
+        "path": "old.png",
+        "action": "delete",
+        "binary": true,
+        "oldContent": null,
+        "newContent": null,
+    }))
+    .expect("binary deleted file");
+    assert_eq!(binary_deleted.change_status(), FileStatus::Deleted);
+}

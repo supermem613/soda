@@ -118,12 +118,14 @@ fn native_live_files(session: &mut NativeReviewSession) -> Result<NativeLiveInve
                     project_captured_file(&serde_json::json!({
                         "kind": "file",
                         "path": file.path,
+                        "action": file.action,
                     }))
                 })
                 .map_err(|error| error.to_string())?,
             None => project_captured_file(&serde_json::json!({
                 "kind": "file",
                 "path": file.path,
+                "action": file.action,
             }))
             .map_err(|error| error.to_string())?,
         };

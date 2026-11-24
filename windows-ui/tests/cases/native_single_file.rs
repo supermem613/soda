@@ -34,6 +34,7 @@ fn fixture(path: &str, text: &str) -> TextFile {
     };
     TextFile {
         path: path.to_owned(),
+        status: None,
         notice: None,
         old: TextSnapshot::new(text.to_owned()),
         new: TextSnapshot::new(text.to_owned()),

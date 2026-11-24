@@ -1,7 +1,9 @@
 use std::fmt;
 
 use serde_json::Value;
-use soda_ui_contract::{DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset};
+use soda_ui_contract::{
+    DisplayRow, FileStatus, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset,
+};
 
 use crate::review_records::{diff_operations, DiffOp};
 
@@ -54,6 +56,7 @@ pub fn project_text_file(record: &Value) -> Result<TextFile, DisplayError> {
     let rows = project_rows(old, new);
     Ok(TextFile {
         path,
+        status: file_status_from_record(record),
         notice: None,
         old: TextSnapshot::new(old.to_owned()),
         new: TextSnapshot::new(new.to_owned()),
@@ -68,6 +71,7 @@ pub fn project_captured_file(record: &Value) -> Result<TextFile, DisplayError> {
         let path = captured_path(record)?;
         return Ok(notice_file(
             path.clone(),
+            file_status_from_record(record).or(Some(FileStatus::Modified)),
             format!(
                 "Merge preview — {path}\nCaptured input is read-only. Merge resolution is unavailable in this viewer."
             ),
@@ -102,7 +106,7 @@ pub fn project_captured_file(record: &Value) -> Result<TextFile, DisplayError> {
                     "Source unavailable — {path}\nCaptured input is read-only. {side} full text is unavailable."
                 )
             };
-            Ok(notice_file(path, text))
+            Ok(notice_file(path, file_status_from_record(record), text))
         }
         Err(error) => Err(error),
     }
@@ -117,9 +121,19 @@ fn captured_path(record: &Value) -> Result<String, DisplayError> {
         .ok_or(DisplayError::MissingPath)
 }
 
-fn notice_file(path: String, notice: String) -> TextFile {
+fn file_status_from_record(record: &Value) -> Option<FileStatus> {
+    match record.get("action").and_then(Value::as_str) {
+        Some("add") => Some(FileStatus::Added),
+        Some("delete") => Some(FileStatus::Deleted),
+        Some("edit" | "rename" | "merge" | "integrate") => Some(FileStatus::Modified),
+        _ => None,
+    }
+}
+
+fn notice_file(path: String, status: Option<FileStatus>, notice: String) -> TextFile {
     TextFile {
         path,
+        status,
         notice: Some(notice),
         old: TextSnapshot::new(String::new()),
         new: TextSnapshot::new(String::new()),

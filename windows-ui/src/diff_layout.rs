@@ -664,6 +664,7 @@ mod tests {
         let (new, right) = snapshot("version = \"1.0.12\"\nname = \"after\"\n");
         let file = TextFile {
             path: "Cargo.toml".into(),
+            status: None,
             notice: None,
             old,
             new,
@@ -719,6 +720,7 @@ mod tests {
         let (new, right) = snapshot("head\nnew one\nnew two\nnew three\ntail\n");
         let file = TextFile {
             path: "paired.rs".into(),
+            status: None,
             notice: None,
             old,
             new,
@@ -795,6 +797,7 @@ mod tests {
         let (source, spans) = snapshot(&original);
         let file = TextFile {
             path: "context.rs".into(),
+            status: None,
             notice: None,
             old: source.clone(),
             new: source,

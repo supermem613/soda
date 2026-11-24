@@ -1074,13 +1074,7 @@ mod shell {
                     DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             }
-            let (status, kind) = if file.old.text().is_empty() && !file.new.text().is_empty() {
-                ('A', soda_ui_contract::RowKind::Insert)
-            } else if file.new.text().is_empty() && !file.old.text().is_empty() {
-                ('D', soda_ui_contract::RowKind::Delete)
-            } else {
-                ('M', soda_ui_contract::RowKind::Insert)
-            };
+            let (status, kind) = super::file_status_badge(file);
             SelectObject(draw.nmcd.hdc, status_font.into());
             SetTextColor(draw.nmcd.hdc, super::change_color(theme, kind));
             let status_rect = RECT {
@@ -3854,6 +3848,14 @@ impl Drop for State {
 
 fn color(r: f32, g: f32, b: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a: 1.0 }
+}
+
+fn file_status_badge(file: &TextFile) -> (char, RowKind) {
+    match file.change_status() {
+        soda_ui_contract::FileStatus::Added => ('A', RowKind::Insert),
+        soda_ui_contract::FileStatus::Deleted => ('D', RowKind::Delete),
+        soda_ui_contract::FileStatus::Modified => ('M', RowKind::Insert),
+    }
 }
 
 fn change_color(theme: shell::Theme, kind: RowKind) -> windows::Win32::Foundation::COLORREF {
@@ -6950,6 +6952,46 @@ impl State {
                 self.tree_items
                     .borrow_mut()
                     .resize(self.files.borrow().len(), HTREEITEM::default());
+                {
+                    let files = self.files.borrow();
+                    let items = self.tree_items.borrow();
+                    for row in &rows {
+                        let Some(index) = row.file else {
+                            continue;
+                        };
+                        let Some(handle) = items.get(index).copied().filter(|item| item.0 != 0)
+                        else {
+                            continue;
+                        };
+                        let Some(file) = files.get(index) else {
+                            continue;
+                        };
+                        let mut text: Vec<u16> =
+                            format!("{} {}", file_status_badge(file).0, row.label)
+                                .encode_utf16()
+                                .chain([0])
+                                .collect();
+                        let item = TVITEMW {
+                            mask: TVIF_TEXT,
+                            hItem: handle,
+                            pszText: windows::core::PWSTR(text.as_mut_ptr()),
+                            ..Default::default()
+                        };
+                        // SAFETY: This STA owns the tree and handle, and TVM_SETITEMW copies text synchronously.
+                        unsafe {
+                            SendMessageW(
+                                self.tree,
+                                windows::Win32::UI::Controls::TVM_SETITEMW,
+                                Some(WPARAM(0)),
+                                Some(LPARAM(&item as *const _ as isize)),
+                            );
+                        }
+                    }
+                }
+                // SAFETY: Repaint custom-drawn status badges after in-place file replacement.
+                unsafe {
+                    let _ = InvalidateRect(Some(self.tree), None, false);
+                }
                 self.sync_file_count()?;
                 if let Some(item) = self
                     .tree_items
@@ -6989,13 +7031,7 @@ impl State {
                 if let Some(index) = row.file {
                     let files = self.files.borrow();
                     if let Some(file) = files.get(index) {
-                        let status = if file.old.text().is_empty() && !file.new.text().is_empty() {
-                            'A'
-                        } else if file.new.text().is_empty() && !file.old.text().is_empty() {
-                            'D'
-                        } else {
-                            'M'
-                        };
+                        let status = file_status_badge(file).0;
                         text = format!("{status} {}", row.label)
                             .encode_utf16()
                             .chain([0])
@@ -11637,6 +11673,7 @@ mod tests {
         };
         TextFile {
             path: "unicode.rs".into(),
+            status: None,
             notice: None,
             old: TextSnapshot::new(old.into()),
             new: TextSnapshot::new(new.into()),
@@ -11836,6 +11873,7 @@ mod tests {
         let source = "### Layout and themes\n";
         let file = TextFile {
             path: "docs/NATIVE-VDIFF.md".into(),
+            status: None,
             notice: None,
             old: TextSnapshot::new(String::new()),
             new: TextSnapshot::new(source.into()),
@@ -11941,9 +11979,41 @@ mod tests {
     }
 
     #[test]
+    fn file_status_badge_respects_explicit_status_for_empty_and_notice_files() {
+        let added_stub = TextFile {
+            path: "Added.txt".into(),
+            status: Some(soda_ui_contract::FileStatus::Added),
+            notice: Some("Source unavailable".into()),
+            old: TextSnapshot::new(String::new()),
+            new: TextSnapshot::new(String::new()),
+            rows: Vec::new(),
+        };
+        let deleted_stub = TextFile {
+            path: "Deleted.txt".into(),
+            status: Some(soda_ui_contract::FileStatus::Deleted),
+            notice: Some("Source unavailable".into()),
+            old: TextSnapshot::new(String::new()),
+            new: TextSnapshot::new(String::new()),
+            rows: Vec::new(),
+        };
+        let modified = TextFile {
+            path: "Edited.txt".into(),
+            status: Some(soda_ui_contract::FileStatus::Modified),
+            notice: None,
+            old: TextSnapshot::new("old\n".into()),
+            new: TextSnapshot::new("new\n".into()),
+            rows: Vec::new(),
+        };
+        assert_eq!(file_status_badge(&added_stub), ('A', RowKind::Insert));
+        assert_eq!(file_status_badge(&deleted_stub), ('D', RowKind::Delete));
+        assert_eq!(file_status_badge(&modified), ('M', RowKind::Insert));
+    }
+
+    #[test]
     fn file_header_exposes_line_ending_conversion_without_source_noise() {
         let files = vec![TextFile {
             path: "SKILL.md".into(),
+            status: None,
             notice: None,
             old: TextSnapshot::new("same\n".into()),
             new: TextSnapshot::new("same\r\n".into()),
@@ -12099,6 +12169,7 @@ mod tests {
                 .collect();
             let file = TextFile {
                 path: "preserved.txt".to_owned(),
+                status: None,
                 notice: None,
                 old: source.clone(),
                 new: source,
@@ -12679,6 +12750,7 @@ mod tests {
         };
         TextFile {
             path: path.into(),
+            status: None,
             notice: Some(notice),
             old: TextSnapshot::new(String::new()),
             new: TextSnapshot::new(String::new()),
@@ -13316,6 +13388,7 @@ mod tests {
                     .collect();
                 TextFile {
                     path: path.to_owned(),
+                    status: None,
                     old: TextSnapshot::new(source.to_owned()),
                     new: TextSnapshot::new(source.to_owned()),
                     notice: None,
@@ -13830,6 +13903,7 @@ mod tests {
         }
         let file = TextFile {
             path: "src/demo.rs".into(),
+            status: None,
             notice: None,
             old: TextSnapshot::new(text.clone()),
             new: TextSnapshot::new(text),
@@ -13916,6 +13990,7 @@ mod tests {
             .collect();
         let file = TextFile {
             path: "wrapped.txt".into(),
+            status: None,
             notice: None,
             old: TextSnapshot::new(text.clone()),
             new: TextSnapshot::new(text),

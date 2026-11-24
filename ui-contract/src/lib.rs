@@ -155,9 +155,17 @@ pub struct DisplayRow {
     pub new: Option<SourceLine>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileStatus {
+    Added,
+    Deleted,
+    Modified,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TextFile {
     pub path: String,
+    pub status: Option<FileStatus>,
     /// An explicit read-only non-source presentation. Never copied as source.
     pub notice: Option<String>,
     pub old: TextSnapshot,
@@ -166,6 +174,19 @@ pub struct TextFile {
 }
 
 impl TextFile {
+    pub fn change_status(&self) -> FileStatus {
+        if let Some(status) = self.status {
+            return status;
+        }
+        if self.old.text().is_empty() && !self.new.text().is_empty() {
+            FileStatus::Added
+        } else if self.new.text().is_empty() && !self.old.text().is_empty() {
+            FileStatus::Deleted
+        } else {
+            FileStatus::Modified
+        }
+    }
+
     pub fn change_rows(&self) -> impl Iterator<Item = usize> + '_ {
         self.rows.iter().enumerate().filter_map(|(index, row)| {
             (row.kind != RowKind::Context
@@ -369,6 +390,7 @@ mod tests {
         let new = TextSnapshot::new(String::new());
         let file = TextFile {
             path: "empty.txt".to_owned(),
+            status: None,
             notice: None,
             old,
             new,

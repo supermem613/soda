@@ -801,4 +801,128 @@ mod tests {
             .required("native viewer should close and stop its runtime cleanly");
         Ok(())
     }
+
+    #[test]
+    fn native_source_adopt_preserves_added_and_deleted_status_for_unselected_files() {
+        let fixture = live_repo();
+        let repository = Repository::open(&fixture.0).required("open fixture repo");
+        fs::write(fixture.0.join("Removed.txt"), "old removed line\n")
+            .required("write file to be deleted");
+        let mut index = repository.index().required("open fixture index");
+        index
+            .add_path(Path::new("Removed.txt"))
+            .required("stage file to be deleted");
+        index.write().required("write index");
+        let parent = repository
+            .head()
+            .required("read head")
+            .peel_to_commit()
+            .required("peel head commit");
+        let tree = repository
+            .find_tree(index.write_tree().required("write tree"))
+            .required("read tree");
+        let signature =
+            Signature::now("Review Test", "review@example.invalid").required("create signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "add removed file",
+                &tree,
+                &[&parent],
+            )
+            .required("commit removed file");
+
+        fs::remove_file(fixture.0.join("Removed.txt")).required("delete file from worktree");
+        fs::write(fixture.0.join("Added.txt"), "brand new line\n")
+            .required("write newly added file");
+
+        let status =
+            crate::status::run(&["--summary".to_owned()], &fixture.0).required("read worktree");
+        let worktree = status["summary"]["worktree"]
+            .as_str()
+            .required("fixture worktree name");
+        let store = WorkspaceStore::new(WorkspacePaths::new(fixture.0.join(".sd")), worktree);
+        store
+            .open_file(
+                "default",
+                OpenedFile {
+                    workspace_path: fixture.0.join("Added.txt").to_string_lossy().into_owned(),
+                    depot_path: "//depot/added.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "0".to_owned(),
+                    opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                    auto: Some(true),
+                },
+                "2026-01-01T00:00:00.000Z",
+            )
+            .required("open added file");
+        store
+            .open_file(
+                "default",
+                OpenedFile {
+                    workspace_path: "Removed.txt".to_owned(),
+                    depot_path: "//depot/removed.txt".to_owned(),
+                    action: "delete".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: "head".to_owned(),
+                    opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
+                    auto: Some(true),
+                },
+                "2026-01-01T00:00:00.000Z",
+            )
+            .required("open deleted file");
+
+        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
+            .required("open native review session");
+        let initial = native_source_adopt(&mut session).required("build initial adopt");
+
+        let added = initial
+            .adopt
+            .files
+            .iter()
+            .find(|file| file.path == "Added.txt")
+            .required("added file in initial adopt");
+        let deleted = initial
+            .adopt
+            .files
+            .iter()
+            .find(|file| file.path == "Removed.txt")
+            .required("deleted file in initial adopt");
+        assert_eq!(
+            added.change_status(),
+            soda_ui_contract::FileStatus::Added,
+            "unselected added file must keep Added status"
+        );
+        assert_eq!(
+            deleted.change_status(),
+            soda_ui_contract::FileStatus::Deleted,
+            "unselected deleted file must keep Deleted status"
+        );
+
+        assert!(session.select_file("Added.txt", Some("default")));
+        let added_adopt = native_source_adopt(&mut session).required("adopt selected added file");
+        let selected_added = &added_adopt.adopt.files[added_adopt.adopt.selected];
+        assert_eq!(selected_added.path, "Added.txt");
+        assert_eq!(selected_added.notice, None);
+        assert_eq!(selected_added.new.text(), "brand new line\n");
+        assert_eq!(
+            selected_added.change_status(),
+            soda_ui_contract::FileStatus::Added
+        );
+
+        assert!(session.select_file("Removed.txt", Some("default")));
+        let deleted_adopt =
+            native_source_adopt(&mut session).required("adopt selected deleted file");
+        let selected_deleted = &deleted_adopt.adopt.files[deleted_adopt.adopt.selected];
+        assert_eq!(selected_deleted.path, "Removed.txt");
+        assert_eq!(selected_deleted.notice, None);
+        assert_eq!(selected_deleted.old.text(), "old removed line\n");
+        assert_eq!(
+            selected_deleted.change_status(),
+            soda_ui_contract::FileStatus::Deleted
+        );
+    }
 }

@@ -17,6 +17,7 @@ fn fixture(index: usize) -> TextFile {
     let text = format!("pub fn file_{index}() {{}}\n");
     TextFile {
         path: format!("src/file_{index:03}.rs"),
+        status: None,
         notice: None,
         old: TextSnapshot::new(String::new()),
         new: TextSnapshot::new(text.clone()),

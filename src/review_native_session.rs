@@ -1053,8 +1053,14 @@ impl NativeReviewSession {
         let shown = self.hydrate_selected(self.generation)?.ok_or_else(|| {
             NativeReviewSessionError::new("soda: selected native review body is unavailable.")
         })?;
+        // Normalize missing add/delete sides symmetrically before comparing because initial
+        // working-set hydration fills the absent side with "" while providers.get_file returns null.
+        let mut shown_cmp = shown.as_object().cloned().unwrap_or_default();
+        fill_missing_history_text(&mut shown_cmp);
+        let mut current_cmp = current.clone();
+        fill_missing_history_text(&mut current_cmp);
         for field in ["oldContent", "newContent", "orig", "changed", "action"] {
-            if shown.get(field) != current.get(field) {
+            if shown_cmp.get(field) != current_cmp.get(field) {
                 return Err(NativeReviewSessionError::new(
                     "soda: selected native review body changed. Refresh before acting.",
                 ));

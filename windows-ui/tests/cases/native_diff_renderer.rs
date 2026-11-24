@@ -18,6 +18,7 @@ fn source_file() -> TextFile {
     };
     TextFile {
         path: "src/greet.rs".into(),
+        status: None,
         notice: None,
         old: TextSnapshot::new(String::new()),
         new: TextSnapshot::new(text.into()),

@@ -274,6 +274,7 @@ fn fixture(path: &str) -> TextFile {
     }
     TextFile {
         path: path.to_owned(),
+        status: None,
         notice: None,
         old: TextSnapshot::new(text.clone()),
         new: TextSnapshot::new(text),
