@@ -4840,6 +4840,8 @@ impl GitRepository {
         if original.path() != Some(index_path.as_path()) {
             return operation();
         }
+        #[cfg(test)]
+        run_test_before_index_lock_hook();
         let result = write_index_transaction(self._repository.path(), |temporary_index, _| {
             let mut private = git2::Index::open(temporary_index)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -7167,6 +7169,44 @@ struct TestHttpsCertificatePin {
 #[cfg(test)]
 thread_local! {
     static TEST_HTTPS_CERTIFICATE_PIN: RefCell<Option<TestHttpsCertificatePin>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_BEFORE_INDEX_LOCK_HOOK:
+        RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestBeforeIndexLockHookGuard {
+    previous: Option<Box<dyn FnOnce()>>,
+}
+
+#[cfg(test)]
+impl TestBeforeIndexLockHookGuard {
+    pub(crate) fn new(hook: impl FnOnce() + 'static) -> Self {
+        let previous =
+            TEST_BEFORE_INDEX_LOCK_HOOK.with(|stored| stored.replace(Some(Box::new(hook))));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestBeforeIndexLockHookGuard {
+    fn drop(&mut self) {
+        TEST_BEFORE_INDEX_LOCK_HOOK.with(|stored| {
+            stored.replace(self.previous.take());
+        });
+    }
+}
+
+#[cfg(test)]
+fn run_test_before_index_lock_hook() {
+    TEST_BEFORE_INDEX_LOCK_HOOK.with(|stored| {
+        if let Some(hook) = stored.borrow_mut().take() {
+            hook();
+        }
+    });
 }
 
 #[cfg(test)]

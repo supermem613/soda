@@ -244,6 +244,14 @@
     {
       "before": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -h  display help for command\n",
       "after": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -b <branch>  check out the selected branch instead of the remote default\n  -h           display help for command\n"
+    },
+    {
+      "before": "    points at `sd stream bind`.\n\n  - push [options] [branch]",
+      "after": "    points at `sd stream bind`. Explicit `sd pull -f` instead replaces the current stream with its\n    existing bound remote tip without merging. It saves local commits, distinct staged and\n    unstaged content, untracked files, and pending metadata before replacement. Backup failure\n    stops replacement. The replaced result includes backup and recoveryCommand. Keep the ZIP and\n    recovery refs in this repository. Recover with `sd recovery import -i <backup>` from the same\n    clean stream. Force pull accepts no branch override. `-n` previews and `-e` remains\n    fetch-only. Normal pull and sync behavior is unchanged.\n\n  - push [options] [branch]"
+    },
+    {
+      "before": "    Bare `sd vdiff` is the canonical interactive entry: it presents the current working set\n    first, then lazily populates the picker with recent history. Explicit source selectors remain",
+      "after": "    Bare `sd vdiff` is the canonical interactive entry: it presents the current working set first,\n    then lazily populates the picker with recent history. Explicit source selectors remain"
     }
   ]
 }
