@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -8,13 +9,14 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 mod rust_style;
+mod structure;
 mod test_policy;
 mod test_sleep;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct Diagnostic {
     rule: &'static str,
-    message: &'static str,
+    message: Cow<'static, str>,
     line: usize,
     column: usize,
 }
@@ -127,7 +129,7 @@ fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span
     let start = span.start();
     Diagnostic {
         rule,
-        message,
+        message: Cow::Borrowed(message),
         line: start.line,
         column: start.column + 1,
     }
@@ -778,7 +780,7 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
 }
 
 fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Finding> {
-    if command == "check-policy" {
+    if command == "check-policy" || command == "check-structure" {
         findings
     } else if command == "check-env" {
         findings
@@ -809,6 +811,7 @@ fn print_usage() {
     eprintln!("       soda-lints check-env <rust-source>...");
     eprintln!("       soda-lints check-tests <rust-source>...");
     eprintln!("       soda-lints check-policy <source>...");
+    eprintln!("       soda-lints check-structure <rust-source>...");
 }
 
 fn main() -> ExitCode {
@@ -823,6 +826,7 @@ fn main() -> ExitCode {
         && command != "check-env"
         && command != "check-tests"
         && command != "check-policy"
+        && command != "check-structure"
     {
         print_usage();
         return ExitCode::from(2);
@@ -835,6 +839,8 @@ fn main() -> ExitCode {
     }
     let findings = match if command == "check-policy" {
         test_sleep::collect_policy_findings(paths)
+    } else if command == "check-structure" {
+        structure::collect_findings(paths)
     } else if command == "check-tests" {
         test_sleep::collect_findings(paths)
     } else {
@@ -871,6 +877,7 @@ mod tests {
         collect_rust_sources, filter_findings_for_command, lint_source, lint_source_at_path,
         Diagnostic, Finding,
     };
+    use std::borrow::Cow;
     use std::fs;
     use std::path::Path;
 
@@ -1587,7 +1594,7 @@ mod tests {
             path: "windows-ui/src/window.rs".to_owned(),
             diagnostic: Diagnostic {
                 rule: "no-environment-config",
-                message: "environment config",
+                message: Cow::Borrowed("environment config"),
                 line: 1,
                 column: 1,
             },
@@ -1596,7 +1603,7 @@ mod tests {
             path: "windows-ui/src/window.rs".to_owned(),
             diagnostic: Diagnostic {
                 rule: "no-native-tree-default-suppression",
-                message: "tree default suppression",
+                message: Cow::Borrowed("tree default suppression"),
                 line: 1,
                 column: 1,
             },
@@ -1651,8 +1658,9 @@ mod tests {
             diagnostics,
             vec![Diagnostic {
                 rule: "no-direct-test-sleep",
-                message:
-                    "wait for an operation or completion signal instead of a real-time test sleep",
+                message: Cow::Borrowed(
+                    "wait for an operation or completion signal instead of a real-time test sleep"
+                ),
                 line: 3,
                 column: 5,
             }]

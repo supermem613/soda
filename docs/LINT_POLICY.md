@@ -228,6 +228,56 @@ source is not rewritten or suppressed to make the new profile pass. Other rules
 have no matches in this selected corpus; their executable fixtures verify the
 recognized good and bad forms. No full semantic-coverage claim is made.
 
+## Structural architecture checks
+
+Run the structural architecture profile directly when auditing crate and module
+boundaries:
+
+```sh
+cargo run --quiet --package soda-lints -- check-structure src windows-ui/src ui-contract/src xtask/src tools/soda-lints/src
+```
+
+This profile is a standalone adoption tool, like `check-policy`. It leaves the
+existing CI commands (`check`, `check-env`, and `check-tests`) unchanged. Output
+uses the same `path:line:column: rule: message` format and exits `0` when clean,
+`1` when structural findings exist, and `2` when an input path cannot be read or
+a Rust source file fails to parse.
+
+The profile enforces six structural rules across each crate rooted at `lib.rs`,
+`main.rs`, or an explicit input file:
+
+| Rule | What it checks |
+| --- | --- |
+| `module-cycle` | Direct or transitive sibling module cycles under a shared parent module, with a shortest cycle witness and tie symbol. |
+| `tangle` | Strongly connected item groups (`>= 2` items) spanning more than one module, or exceeding 7 mutually dependent items within a single module. `impl` blocks attach to the type's home module so relocating an `impl` cannot hide a tangle. |
+| `field-leak` | Outside code mutating or invoking a mutating operation on a struct field (or a `&mut self.<field>` getter) while the struct guards other fields with its own methods. Pure data bags (no guarded fields) and read-only queries on immutable `&T` references are exempt. |
+| `shallow-module` | Exposed non-root modules that expose more than 7 non-delegation functions, or expose 1..=7 functions that are all single-expression forwarding wrappers over deeper modules. |
+| `wide-directory` | Directories holding more than 15 Rust entries (`.rs` files plus subdirectories containing Rust files). |
+| `long-file` | Rust files exceeding 2,000 lines. |
+
+Thresholds are measured on `soda`'s production Rust tree (117 production files
+across 7 directories): 6 of 7 directories hold 1..=7 Rust entries (`src/` holds
+101); file lengths sit at p50 = 696, p75 = 1,657, p85 = 2,023, and p90 = 2,500
+lines, so 2,000 lines separates normal modules from oversized outliers.
+
+Coverage boundaries are explicit: analysis uses `syn` AST parsing without a
+Rust type checker or Cargo metadata expansion. `#[cfg(test)]` modules and items
+are excluded. Macro-generated items, trait-method dispatch on erased types, and
+cross-crate re-exports are not resolved. `field-leak` tracks local bindings,
+parameters, and `&mut self.<field>` getters within a crate; it treats immutable
+`&T` method calls as reads unless the method is an interior-mutability mutator.
+
+These six rule contracts were cleanly reimplemented in Rust from the published
+rule descriptions of `https://github.com/deterministic-machines/deslop-please`
+at MIT commit `f678d10d6e6860e70900ceae919e2d769b0a11ae`. No upstream code was
+copied.
+
+The adoption scan of the command above reports 44 findings across the five
+production crates: 18 `long-file`, 15 `field-leak`, 5 `module-cycle`, 4
+`tangle`, 1 `wide-directory`, and 0 `shallow-module` (with 0 findings in
+`tools/soda-lints/src/structure`). Existing code is not refactored or suppressed
+to make the adoption profile pass.
+
 ## Anti-slop provenance and license boundary
 
 The TypeScript anti-slop implementation in the main repository is vendored from
