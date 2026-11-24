@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,23 +66,30 @@ fn run_with_runner<R: UpdateRunner>(
             "could not locate the native Soda executable: {error}"
         ))
     })?;
-    run_with_runner_from(args, start_dir, &executable, runner)
+    let home_dir = crate::config::platform_home_dir()
+        .map_err(|error| UpdateError::Failed(error.to_string()))?;
+    run_with_runner_from(args, start_dir, &executable, &home_dir, runner)
 }
 
 fn run_with_runner_from<R: UpdateRunner>(
     args: &[String],
     start_dir: &Path,
     executable: &Path,
+    home_dir: &Path,
     runner: &mut R,
 ) -> Result<Value, UpdateError> {
     if !args.is_empty() {
         return Err(UpdateError::Invalid("usage: sd update".to_owned()));
     }
-    let soda_root = resolve_soda_root(start_dir, executable)?;
+    let soda_root = resolve_soda_root(start_dir, executable, home_dir)?;
     run_in_soda_root(&soda_root, runner)
 }
 
-fn resolve_soda_root(start_dir: &Path, executable: &Path) -> Result<PathBuf, UpdateError> {
+fn resolve_soda_root(
+    start_dir: &Path,
+    executable: &Path,
+    home_dir: &Path,
+) -> Result<PathBuf, UpdateError> {
     let executable_dir = executable.parent();
     let mut last_discovery_error = None;
     let mut package_identity_error = None;
@@ -104,6 +112,10 @@ fn resolve_soda_root(start_dir: &Path, executable: &Path) -> Result<PathBuf, Upd
         }
     }
 
+    if let Some(root) = resolve_profile_soda_root(home_dir)? {
+        return Ok(root);
+    }
+
     if let Some(error) = package_identity_error {
         return Err(error);
     }
@@ -119,6 +131,35 @@ fn resolve_soda_root(start_dir: &Path, executable: &Path) -> Result<PathBuf, Upd
     Err(UpdateError::Failed(format!(
         "sd update requires a Soda source checkout; no repository was found from the native executable or launch directory: {detail}"
     )))
+}
+
+fn resolve_profile_soda_root(home_dir: &Path) -> Result<Option<PathBuf>, UpdateError> {
+    let registry = crate::sidequest_registry::read_global_sidequests(home_dir)
+        .map_err(|error| UpdateError::Failed(error.to_string()))?;
+    let mut roots = BTreeSet::new();
+    for entry in registry.sidequests.values() {
+        let candidate = Path::new(&entry.repo_root);
+        if !candidate.is_absolute() {
+            continue;
+        }
+        if let Ok(repository) = GitRepository::discover(candidate) {
+            if let Ok(root) = resolve_soda_root_from_repository(repository) {
+                roots.insert(root);
+            }
+        }
+    }
+    if roots.len() > 1 {
+        let paths = roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>();
+        return Err(UpdateError::Failed(format!(
+            "multiple Soda source checkouts found in {}: {}; run sd update from the intended checkout",
+            crate::sidequest_registry::registry_path(home_dir).display(),
+            paths.join(", ")
+        )));
+    }
+    Ok(roots.into_iter().next())
 }
 
 fn resolve_soda_root_from_repository(repository: GitRepository) -> Result<PathBuf, UpdateError> {
@@ -231,6 +272,7 @@ mod tests {
         CommandInvocation, UpdateError, UpdateRunner, UpdateStage,
     };
     use crate::test_support::Required;
+    use serde_json::json;
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::fs;
@@ -270,12 +312,160 @@ mod tests {
             .required("write Soda Cargo metadata");
             Self { root }
         }
+
+        fn outside_checkout() -> Self {
+            let fixture = Self::new();
+            fs::remove_dir_all(fixture.root.join(".git"))
+                .required("remove outside fixture repository");
+            fixture
+        }
+
+        fn register(&self, home: &Path, name: &str) {
+            let mut registry = crate::sidequest_registry::read_global_sidequests(home)
+                .required("read fixture registry");
+            let entry = serde_json::from_value(json!({
+                "name": name,
+                "path": home.join(".sd").join("sidequests").join(name),
+                "wtName": name,
+                "originWtName": "main",
+                "repoRoot": self.root,
+                "stream": name,
+                "originStream": "default",
+                "originRef": "refs/heads/main",
+                "baseSha": "fixture-base",
+                "state": "orphaned",
+                "createdAt": "2026-11-23T18:00:00Z"
+            }))
+            .required("parse fixture registry entry");
+            registry.sidequests.insert(name.to_owned(), entry);
+            crate::sidecar::write_json_atomic(
+                &crate::sidequest_registry::registry_path(home),
+                &registry,
+            )
+            .required("write fixture registry");
+        }
     }
 
     impl Drop for TestSodaRepository {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.root).required("remove test repository directory");
         }
+    }
+
+    #[test]
+    fn finds_profile_source_for_an_installed_executable_outside_a_checkout() {
+        let home = TestSodaRepository::outside_checkout();
+        let source = TestSodaRepository::new();
+        source.register(&home.root, "finished-soda-work");
+        let expected = source.root.canonicalize().required("canonicalize source");
+        let mut runner = RecordingRunner::default();
+
+        let result = run_with_runner_from(
+            &[],
+            &home.root,
+            &home.root.join(".cargo").join("bin").join("sd.exe"),
+            &home.root,
+            &mut runner,
+        )
+        .required("discover the profile source and run update");
+
+        assert_eq!(result["repoRoot"], expected.display().to_string());
+        assert_eq!(
+            runner
+                .calls
+                .iter()
+                .map(|call| (&call.stage, &call.cwd))
+                .collect::<Vec<_>>(),
+            vec![
+                (&UpdateStage::Sync, &expected),
+                (&UpdateStage::Build, &expected)
+            ]
+        );
+    }
+
+    #[test]
+    fn profile_discovery_deduplicates_roots_and_skips_stale_or_non_soda_entries() {
+        let home = TestSodaRepository::outside_checkout();
+        let stale = TestSodaRepository::new();
+        stale.register(&home.root, "a-stale");
+        fs::remove_dir_all(stale.root.join(".git")).required("remove stale repository");
+        let non_soda = TestSodaRepository::new();
+        fs::write(
+            non_soda.root.join("Cargo.toml"),
+            "[package]\nname = \"other\"\n",
+        )
+        .required("write non-Soda manifest");
+        non_soda.register(&home.root, "b-other");
+        let source = TestSodaRepository::new();
+        source.register(&home.root, "c-source");
+        source.register(&home.root, "d-same-source");
+
+        let result = resolve_soda_root(&home.root, &home.root.join("sd.exe"), &home.root);
+
+        assert_eq!(
+            result,
+            Ok(source.root.canonicalize().required("canonicalize source"))
+        );
+    }
+
+    #[test]
+    fn multiple_profile_sources_require_an_explicit_checkout() {
+        let home = TestSodaRepository::outside_checkout();
+        let first = TestSodaRepository::new();
+        let second = TestSodaRepository::new();
+        first.register(&home.root, "first-source");
+        second.register(&home.root, "second-source");
+        let mut paths = [
+            first
+                .root
+                .canonicalize()
+                .required("canonicalize first source"),
+            second
+                .root
+                .canonicalize()
+                .required("canonicalize second source"),
+        ];
+        paths.sort();
+
+        let result = resolve_soda_root(&home.root, &home.root.join("sd.exe"), &home.root);
+
+        assert_eq!(result, Err(UpdateError::Failed(format!(
+            "multiple Soda source checkouts found in {}: {}, {}; run sd update from the intended checkout",
+            crate::sidequest_registry::registry_path(&home.root).display(),
+            paths[0].display(),
+            paths[1].display()
+        ))));
+    }
+
+    #[test]
+    fn unsupported_profile_registry_is_reported() {
+        let home = TestSodaRepository::outside_checkout();
+        let registry_path = crate::sidequest_registry::registry_path(&home.root);
+        crate::sidecar::write_json_atomic(&registry_path, &json!({"version": 3, "sidequests": {}}))
+            .required("write future registry");
+
+        let result = resolve_soda_root(&home.root, &home.root.join("sd.exe"), &home.root);
+
+        assert_eq!(result, Err(UpdateError::Failed(format!(
+            "sidequest registry {} is version 3, but this soda speaks version 2. Upgrade soda; it will not silently drop sidequest bindings it cannot read.",
+            registry_path.display()
+        ))));
+    }
+
+    #[test]
+    fn direct_sources_take_precedence_over_the_profile() {
+        let home = TestSodaRepository::outside_checkout();
+        let source = TestSodaRepository::new();
+        let registered = TestSodaRepository::new();
+        registered.register(&home.root, "registered-source");
+        let expected = source.root.canonicalize().required("canonicalize source");
+
+        let from_executable =
+            resolve_soda_root(&home.root, &source.root.join("sd.exe"), &home.root);
+        let from_launch = resolve_soda_root(&source.root, &home.root.join("sd.exe"), &home.root);
+
+        assert_eq!(from_executable, Ok(expected.clone()));
+        assert_eq!(from_launch, Ok(expected));
     }
 
     #[test]
@@ -308,9 +498,14 @@ mod tests {
             .required("canonicalize test repository root");
         let mut runner = RecordingRunner::default();
 
-        let result =
-            run_with_runner_from(&[], &nested, &repository.root.join("sd.exe"), &mut runner)
-                .required("run update sequence");
+        let result = run_with_runner_from(
+            &[],
+            &nested,
+            &repository.root.join("sd.exe"),
+            &repository.root,
+            &mut runner,
+        )
+        .required("run update sequence");
 
         assert_eq!(result["repoRoot"], expected.display().to_string());
         assert_eq!(result["synced"], true);
@@ -348,7 +543,7 @@ mod tests {
             .canonicalize()
             .required("canonicalize source checkout");
 
-        let result = resolve_soda_root(&outside, &worktree.join("sd.exe"));
+        let result = resolve_soda_root(&outside, &worktree.join("sd.exe"), &outside);
 
         fs::remove_dir_all(&outside).required("remove launch directory outside checkout");
         assert_eq!(result, Ok(expected));
@@ -370,8 +565,14 @@ mod tests {
             .required("canonicalize source checkout");
         let mut runner = RecordingRunner::default();
 
-        let result = run_with_runner_from(&[], &nested, &non_soda.root.join("sd.exe"), &mut runner)
-            .required("fall back to the launch-directory source checkout");
+        let result = run_with_runner_from(
+            &[],
+            &nested,
+            &non_soda.root.join("sd.exe"),
+            &soda.root,
+            &mut runner,
+        )
+        .required("fall back to the launch-directory source checkout");
 
         assert_eq!(result["repoRoot"], expected.display().to_string());
         assert!(runner.calls.iter().all(|call| call.cwd == expected));
@@ -384,8 +585,13 @@ mod tests {
         let nested = repository.root.join("nested");
         let mut runner = RecordingRunner::default();
 
-        let result =
-            run_with_runner_from(&[], &nested, &repository.root.join("sd.exe"), &mut runner);
+        let result = run_with_runner_from(
+            &[],
+            &nested,
+            &repository.root.join("sd.exe"),
+            &repository.root,
+            &mut runner,
+        );
 
         assert_eq!(
             result,
@@ -415,6 +621,7 @@ mod tests {
             &[],
             &nested,
             &missing_manifest.root.join("sd.exe"),
+            &non_soda.root,
             &mut runner,
         );
         let root = non_soda
@@ -441,6 +648,7 @@ mod tests {
             &[],
             &repository.root,
             &repository.root.join("sd.exe"),
+            &repository.root,
             &mut runner,
         )
         .required("update native Cargo checkout");
@@ -468,8 +676,13 @@ mod tests {
         let nested = repository.root.join("nested");
         let mut runner = RecordingRunner::default();
 
-        let result =
-            run_with_runner_from(&[], &nested, &repository.root.join("sd.exe"), &mut runner);
+        let result = run_with_runner_from(
+            &[],
+            &nested,
+            &repository.root.join("sd.exe"),
+            &repository.root,
+            &mut runner,
+        );
 
         assert_eq!(
             result,

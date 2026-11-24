@@ -337,17 +337,13 @@ commits.
 | Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
 | Back up / ship a step to another machine | copy the `.dpk`, then `sd apply` it there |
 
-Reverting a pending addition keeps its file bytes and cancels its recorded ownership.
-Automatic discovery remains enabled, so retained files can appear again as
-additions in `default`. The `sd status` and `sd opened` lists reflect actual
-current changes, not stale saved records. In a rewind, `sd revert -a` leaves a
-file added after the target pack on disk, and `sd apply -f` only writes paths
-from the pack. To explicitly delete a retained untracked file, preview with
-`sd clean -n`, then run `sd clean`; it writes a recovery archive before removing
-untracked files.
+Reverting a pending addition removes its file and cancels its recorded ownership.
+In a rewind, `sd revert -a` removes opened additions, and `sd apply -f` only
+writes paths from the pack. Pack or shelve additions you need to keep before
+reverting them.
 
 `sd shelf save` writes a shelf archive before it clears selected work, including
-added files. This differs from `sd revert`, which keeps additions on disk.
+added files. `sd revert` removes selected additions without creating a shelf archive.
 If selected files no longer match the archive, cleanup stops and preserves the
 archive and current work.
 
