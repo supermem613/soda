@@ -131,6 +131,28 @@ sd resolve <file> [-c <id>] -u|-i|-b
 sd continue
 ```
 
+### Strict completed-pull retry recovery
+
+If `sd continue` created and advanced the local merge commit but then failed while
+checking out, an `index.lock` may remain owned by another Git writer. This does
+not mean the transaction can be discarded: do not delete `.sd` transaction state
+manually and do not use `sd abort` to reverse the completed commit. Never remove
+another process's lock. After the owning Git writer releases `index.lock`
+naturally, run `sd continue` again. Recovery is only for remote-pull/local-branch
+state with no carried conflict records and no unresolved index stages, and only
+when `HEAD == target`, the two parents are exactly the ordered recorded current
+and incoming commits, and the existing commit tree equals the retained resolved
+index tree. index evidence is required; do not stage, reset, or use
+`sd doctor fix` to force acceptance.
+
+This retry takes the normal index lock, completes index metadata and local branch
+attachment without rewriting worktree paths, preserves later tracked and
+untracked edits (including formerly conflicted paths), clears stale state, reports
+the original completed commit, makes no second commit, and does not push. A later
+`sd continue` after success reports no merge in progress. Evidence that does not
+match is rejected and preserves the transaction. `sd abort` remains unchanged and
+fails closed if the target moved.
+
 `sd resolve` takes one concrete conflicted repo file. It rejects selector syntax
 such as `.`, `...`, `dir/...`, `*`, and `?` because each resolution decision is
 recorded against a single conflict path.
