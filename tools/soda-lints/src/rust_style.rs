@@ -50,7 +50,7 @@ fn direct_diagnostic(
 ) -> Diagnostic {
     Diagnostic {
         rule,
-        message,
+        message: std::borrow::Cow::Borrowed(message),
         line,
         column,
     }

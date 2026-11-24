@@ -375,7 +375,9 @@ pub(super) fn config(source: &str) -> Result<Vec<Diagnostic>, String> {
                     .ok_or("invalid source line for test retry configuration")?;
                 findings.push(Diagnostic {
                     rule: "no-flake-masking",
-                    message: "disable test retries and fix the failing completion contract",
+                    message: std::borrow::Cow::Borrowed(
+                        "disable test retries and fix the failing completion contract",
+                    ),
                     line,
                     column: text.len() - text.trim_start().len() + 1,
                 });
