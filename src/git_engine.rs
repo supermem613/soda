@@ -7627,18 +7627,16 @@ where
 {
     let index_path = git_dir.join("index");
     let lock_path = git_dir.join("index.lock");
-    let mut lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock_path)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
+    let (mut lock, lock_owner) =
+        crate::locks::acquire_git_index_lock(&lock_path).map_err(|error| match error {
+            crate::locks::GitIndexAcquireError::Locked(message) => {
                 GitRepositoryError::Index(GitErrorDetails {
                     code: "Locked".to_owned(),
-                    message: format!("the index is locked: {}", lock_path.display()),
+                    message,
                 })
-            } else {
-                index_file_error(&lock_path, error)
+            }
+            crate::locks::GitIndexAcquireError::Io { path, source } => {
+                index_file_error(&path, source)
             }
         })?;
     let temporary_dir = git_dir.join(format!("index.doctor-{}.tmp", uuid::Uuid::new_v4()));
@@ -7693,6 +7691,7 @@ where
         }
         std::fs::rename(&lock_path, &index_path)
             .map_err(|error| index_file_error(&index_path, error))?;
+        crate::locks::release_git_lock_owner(&lock_path, &lock_owner.token);
         Ok(value)
     });
     match publish {
@@ -7701,6 +7700,7 @@ where
             if let Err(cleanup) = std::fs::remove_file(&lock_path) {
                 cleanup_errors.push(format!("{}: {cleanup}", lock_path.display()));
             }
+            crate::locks::release_git_lock_owner(&lock_path, &lock_owner.token);
             if !cleanup_errors.is_empty() {
                 return Err(GitRepositoryError::Index(GitErrorDetails {
                     code: "IndexWriteCleanup".to_owned(),

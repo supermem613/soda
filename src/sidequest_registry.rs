@@ -144,6 +144,36 @@ pub fn read_global_sidequests(home_dir: &Path) -> Result<SidequestRegistry, Side
 pub(crate) fn read_profile_sidequests(
     profile: &Path,
 ) -> Result<SidequestRegistry, SidequestStoreError> {
+    read_profile_sidequests_with_options(profile, LockOptions::default())
+}
+
+fn read_profile_sidequests_with_options(
+    profile: &Path,
+    options: LockOptions,
+) -> Result<SidequestRegistry, SidequestStoreError> {
+    match fs::symlink_metadata(profile) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(empty_registry()),
+        Err(error) => {
+            return Err(SidequestStoreError::Io {
+                path: profile.join("sidequests.json"),
+                detail: error.to_string(),
+            })
+        }
+    }
+    let resource = locks::LockResource::global_sidequest_registry(profile);
+    locks::run_guarded_resource(&resource, options, || {
+        read_profile_sidequests_unlocked(profile)
+    })
+    .map_err(|error| match error {
+        locks::GuardedError::Operation(inner) => inner,
+        other => SidequestStoreError::Lock(other.to_string()),
+    })
+}
+
+fn read_profile_sidequests_unlocked(
+    profile: &Path,
+) -> Result<SidequestRegistry, SidequestStoreError> {
     let path = profile.join("sidequests.json");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -178,15 +208,27 @@ pub(crate) fn mutate_profile_sidequests<F>(
 where
     F: FnOnce(&mut SidequestRegistry) -> Result<(), SidequestStoreError>,
 {
+    mutate_profile_sidequests_with_options(profile, LockOptions::default(), mutate)
+}
+
+fn mutate_profile_sidequests_with_options<F>(
+    profile: &Path,
+    options: LockOptions,
+    mutate: F,
+) -> Result<SidequestRegistry, SidequestStoreError>
+where
+    F: FnOnce(&mut SidequestRegistry) -> Result<(), SidequestStoreError>,
+{
     fs::create_dir_all(profile).map_err(|error| SidequestStoreError::Io {
         path: profile.to_path_buf(),
         detail: error.to_string(),
     })?;
-    let written = locks::run_guarded(
-        profile.join("sidequest-registry.lock"),
-        LockOptions::default(),
+    let resource = locks::LockResource::global_sidequest_registry(profile);
+    let written = locks::run_guarded_resource(
+        &resource,
+        options,
         || -> Result<SidequestRegistry, SidequestStoreError> {
-            let mut registry = read_profile_sidequests(profile)?;
+            let mut registry = read_profile_sidequests_unlocked(profile)?;
             mutate(&mut registry)?;
             registry.version = REGISTRY_VERSION;
             for entry in registry.sidequests.values_mut() {
@@ -472,6 +514,32 @@ mod tests {
             std::io::Error::other("expected future registry version to return an error")
         })?;
         assert!(error.to_string().contains("version 9"));
+        Ok(())
+    }
+
+    #[test]
+    fn mutate_profile_sidequests_uses_canonical_global_registry_lock(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("canonical-lock")?;
+        let profile = profile_dir(&home);
+        fs::create_dir_all(&profile)?;
+        let fast = LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut held = locks::acquire_resource(
+            &locks::LockResource::global_sidequest_registry(&profile),
+            fast.clone(),
+        )?;
+        let error =
+            super::mutate_profile_sidequests_with_options(&profile, fast.clone(), |_| Ok(()))
+                .err()
+                .ok_or_else(|| std::io::Error::other("expected registry lock contention"))?;
+        assert!(matches!(error, SidequestStoreError::Lock(_)));
+        let read_error = super::read_profile_sidequests_with_options(&profile, fast)
+            .err()
+            .ok_or_else(|| std::io::Error::other("expected registry read lock contention"))?;
+        assert!(matches!(read_error, SidequestStoreError::Lock(_)));
+        held.release()?;
         Ok(())
     }
 }

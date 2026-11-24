@@ -272,7 +272,46 @@ pub fn read_scoped_sidequests(
     sidequests_path: impl AsRef<Path>,
     repo_root: impl AsRef<Path>,
 ) -> Result<Vec<u8>, SnapshotCaptureError> {
-    let sidequests_path = sidequests_path.as_ref();
+    read_scoped_sidequests_with_options(
+        sidequests_path.as_ref(),
+        repo_root.as_ref(),
+        crate::locks::LockOptions::default(),
+    )
+}
+
+fn read_scoped_sidequests_with_options(
+    sidequests_path: &Path,
+    repo_root: &Path,
+    options: crate::locks::LockOptions,
+) -> Result<Vec<u8>, SnapshotCaptureError> {
+    let parent = sidequests_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match fs::symlink_metadata(parent) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return serialize_scoped_sidequests(&Map::new(), sidequests_path);
+        }
+        Err(source) => return Err(io_error(sidequests_path, source)),
+    }
+    let resource = crate::locks::LockResource::for_target_file(sidequests_path);
+    crate::locks::run_guarded_resource(&resource, options, || {
+        read_scoped_sidequests_unlocked(sidequests_path, repo_root)
+    })
+    .map_err(|error| match error {
+        crate::locks::GuardedError::Operation(inner) => inner,
+        other => SnapshotCaptureError::Sidequests {
+            path: sidequests_path.to_path_buf(),
+            reason: other.to_string(),
+        },
+    })
+}
+
+fn read_scoped_sidequests_unlocked(
+    sidequests_path: &Path,
+    repo_root: &Path,
+) -> Result<Vec<u8>, SnapshotCaptureError> {
     let bytes = match fs::read(sidequests_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -281,7 +320,6 @@ pub fn read_scoped_sidequests(
         Err(source) => return Err(io_error(sidequests_path, source)),
     };
     let registry = parse_sidequests_registry(sidequests_path, &bytes)?;
-    let repo_root = repo_root.as_ref();
     let mut scoped = Map::new();
     for (name, entry) in registry {
         let entry_object = entry
@@ -839,7 +877,10 @@ fn walk_workspace(
 }
 
 fn is_excluded_directory(name: &str) -> bool {
-    matches!(name, "journal" | "carry-guard" | "git-hooks" | "vdiff")
+    matches!(
+        name,
+        "journal" | "carry-guard" | "git-hooks" | "vdiff" | "locks"
+    )
 }
 
 fn is_excluded_file(name: &str, relative: &str) -> bool {
@@ -847,14 +888,15 @@ fn is_excluded_file(name: &str, relative: &str) -> bool {
         name,
         "journal"
             | "carry-guard"
-            | "unsubmit-guard"
             | "git-hooks"
             | "vdiff"
             | "meta.json"
             | "repo-id"
             | ".lock"
             | "state.json"
-    ) || relative.split('/').any(|part| part == "carry-guard")
+    ) || name.ends_with(".lock")
+        || name.ends_with(".lock.owner")
+        || relative.split('/').any(|part| part == "carry-guard")
 }
 
 fn slash_path(path: &Path) -> Result<String, SnapshotCaptureError> {
@@ -1349,6 +1391,36 @@ mod tests {
         assert!(captured["sidequests"]["current"].is_object());
         assert!(captured["sidequests"]["other"].is_null());
         assert_eq!(manifest.sidequests.len(), 1);
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn read_scoped_sidequests_acquires_canonical_global_registry_lock() {
+        let root = test_root("sidequests-read-lock");
+        let profile = root.join("profile");
+        let repo = root.join("repo");
+        fs::create_dir_all(&profile).required("create profile");
+        fs::create_dir_all(&repo).required("create repo");
+        let fast = crate::locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut held = crate::locks::acquire_resource(
+            &crate::locks::LockResource::global_sidequest_registry(&profile),
+            fast.clone(),
+        )
+        .required("hold registry lock");
+        let error = super::read_scoped_sidequests_with_options(
+            &profile.join("sidequests.json"),
+            &repo,
+            fast,
+        )
+        .err()
+        .required("expected registry read lock contention");
+        assert!(matches!(
+            error,
+            super::SnapshotCaptureError::Sidequests { .. }
+        ));
+        held.release().required("release registry lock");
         fs::remove_dir_all(root).required("cleanup");
     }
 }

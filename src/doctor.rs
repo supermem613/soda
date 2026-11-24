@@ -883,6 +883,7 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "streams.json",
         "worktrees",
         "shelves",
+        "locks",
         "journal",
         "perf",
         "dev",
@@ -893,7 +894,6 @@ fn known_workspace_entries() -> BTreeSet<&'static str> {
         "git-hooks-trusted",
         "git-hooks-meta.json",
         "resolution-cache.json",
-        "unsubmit-guard",
     ]
     .into_iter()
     .collect()
@@ -922,12 +922,15 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name == ".lock" {
+            if name == ".lock" || name.ends_with(".lock") {
                 return !entry.file_type().is_ok_and(|kind| kind.is_file())
                     || match entry.metadata() {
                         Ok(metadata) => metadata.len() != 0,
                         Err(_) => true,
                     };
+            }
+            if name.ends_with(".lock.owner") {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file());
             }
             name != "journal" && !known.contains(name.as_ref()) && !name.contains(".tmp.")
         })
@@ -1027,14 +1030,10 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             records.push(unverified_temp_record(&path));
             continue;
         }
-        let Some(parent) = path.parent().map(Path::to_path_buf) else {
-            retained += 1;
-            records.push(unverified_temp_record(&path));
-            continue;
-        };
+        let resource = crate::locks::LockResource::for_target_file(&canonical);
         let cleanup = if fix {
-            Some(crate::locks::run_guarded(
-                &parent,
+            Some(crate::locks::run_guarded_resource(
+                &resource,
                 crate::locks::LockOptions::default().with_max_retries(0),
                 || -> Result<(), String> {
                     if crate::review_sessions::default_is_process_alive(pid) {
@@ -3159,6 +3158,102 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
                 ),
             ));
         }
+        let now_ms = crate::locks::current_unix_millis();
+        match crate::locks::classify_git_lock_owner(lock_path) {
+            crate::locks::GitLockOwnership::SodaLive(owner) => {
+                let summary = owner.format_summary(now_ms);
+                return Some(Check::issue(
+                    "git-index",
+                    "git index is locked by a live Soda process",
+                    "wait for or stop the live Soda process; do not remove an active index lock",
+                    CheckRecord::new(
+                        "issue",
+                        "git-index-lock",
+                        false,
+                        Some("live-soda-index-lock"),
+                        &format!("the git index is locked by a live Soda process ({summary})"),
+                        "wait for or stop the live Soda process; do not remove an active index lock",
+                        Some(lock_path),
+                    ),
+                ));
+            }
+            crate::locks::GitLockOwnership::HostMismatch(owner) => {
+                let summary = owner.format_summary(now_ms);
+                return Some(Check::issue(
+                    "git-index",
+                    "git index lock belongs to another host",
+                    "inspect the lock on the owning host before removing it",
+                    CheckRecord::new(
+                        "issue",
+                        "git-index-lock",
+                        false,
+                        Some("host-mismatch-index-lock"),
+                        &format!(
+                            "the git index lock belongs to another host ({summary}); refusing automatic removal"
+                        ),
+                        "inspect the lock on the owning host before removing it",
+                        Some(lock_path),
+                    ),
+                ));
+            }
+            crate::locks::GitLockOwnership::SodaDead(owner) => {
+                let summary = owner.format_summary(now_ms);
+                if !fix {
+                    return Some(Check::issue(
+                        "git-index",
+                        "git index lock belongs to a dead Soda process",
+                        "run `sd doctor fix` to reclaim the dead Soda index lock",
+                        CheckRecord::new(
+                            "issue",
+                            "git-index-lock",
+                            false,
+                            Some("dead-soda-index-lock"),
+                            &format!(
+                                "the git index lock belongs to a dead Soda process ({summary})"
+                            ),
+                            "run `sd doctor fix`",
+                            Some(lock_path),
+                        ),
+                    ));
+                }
+                return match crate::locks::reclaim_dead_soda_git_lock(lock_path) {
+                    Ok(Some(_)) => Some(Check {
+                        name: "git-index",
+                        ok: true,
+                        detail: format!("removed dead Soda git index lock ({summary})"),
+                        hint: None,
+                        records: vec![fixed_record(
+                            "git-index-lock",
+                            Some("dead-soda-index-lock"),
+                            &format!("removed dead Soda git index lock ({summary})"),
+                            "removed",
+                            Some(lock_path),
+                            "removed",
+                        )],
+                    }),
+                    Ok(None) if !lock_path.exists() => Some(Check::ok(
+                        "git-index",
+                        "dead Soda git index lock disappeared during repair; preserved replacement state",
+                    )),
+                    Ok(None) => Some(Check::issue(
+                        "git-index",
+                        "git index lock changed during inspection",
+                        "leave the replacement lock intact and rerun doctor",
+                        CheckRecord::new(
+                            "issue",
+                            "git-index-lock",
+                            false,
+                            Some("changed-index-lock"),
+                            "the git index lock changed after dead-owner inspection",
+                            "leave the replacement lock intact and rerun `sd doctor`",
+                            Some(lock_path),
+                        ),
+                    )),
+                    Err(error) => Some(error_check("git-index", error)),
+                };
+            }
+            crate::locks::GitLockOwnership::Foreign => {}
+        }
         let resolver =
             match ConfigResolver::from_platform(Some(repo_root.to_path_buf()), BTreeMap::new()) {
                 Ok(resolver) => resolver,
@@ -3249,26 +3344,29 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
             ));
         }
         match fs::remove_file(lock_path) {
-            Ok(()) => Some(Check {
-                name: "git-index",
-                ok: true,
-                detail: format!(
-                    "removed stale git index lock at doctor.indexLockStaleHours={}",
-                    resolved.value
-                ),
-                hint: None,
-                records: vec![fixed_record(
-                    "git-index-lock",
-                    Some("stale-index-lock"),
-                    &format!(
-                        "removed stale git index lock after doctor.indexLockStaleHours={}",
+            Ok(()) => {
+                crate::locks::remove_git_lock_owner(lock_path);
+                Some(Check {
+                    name: "git-index",
+                    ok: true,
+                    detail: format!(
+                        "removed stale git index lock at doctor.indexLockStaleHours={}",
                         resolved.value
                     ),
-                    "removed",
-                    Some(lock_path),
-                    "removed",
-                )],
-            }),
+                    hint: None,
+                    records: vec![fixed_record(
+                        "git-index-lock",
+                        Some("stale-index-lock"),
+                        &format!(
+                            "removed stale git index lock after doctor.indexLockStaleHours={}",
+                            resolved.value
+                        ),
+                        "removed",
+                        Some(lock_path),
+                        "removed",
+                    )],
+                })
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Check::ok(
                 "git-index",
                 "stale git index lock disappeared during repair; preserved replacement state",

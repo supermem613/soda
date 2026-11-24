@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
-use crate::locks::{LockError, LockGuard, LockReleaseError};
+use crate::locks::{LockError, LockReleaseError};
 use crate::sidecar::{self, PendingState, SidecarError};
 use crate::snapshot::{
     assert_native_ownership_supported, assert_snapshot_ownership_supported,
@@ -414,12 +414,30 @@ fn restore_scoped_sidequests(
     destination: &Path,
     repo_root: &Path,
 ) -> Result<(), SnapshotRestoreError> {
+    restore_scoped_sidequests_with_options(
+        snapshot_dir,
+        reference,
+        destination,
+        repo_root,
+        crate::locks::LockOptions::default(),
+    )
+}
+
+fn restore_scoped_sidequests_with_options(
+    snapshot_dir: &Path,
+    reference: &crate::undo::UndoSnapshotRef,
+    destination: &Path,
+    repo_root: &Path,
+    options: crate::locks::LockOptions,
+) -> Result<(), SnapshotRestoreError> {
     validate_archive_path(&reference.rel)?;
     let source = join_archive_path(snapshot_dir, &reference.rel);
     let bytes = fs::read(&source).map_err(|error| io_error(&source, error))?;
     let snapshot_registry = parse_sidequests_registry(&source, &bytes)?;
-    let lock_dir = destination.parent().unwrap_or_else(|| Path::new("."));
-    let mut lock = LockGuard::acquire(lock_dir).map_err(SnapshotRestoreError::SidequestsLock)?;
+    let profile_dir = destination.parent().unwrap_or_else(|| Path::new("."));
+    let resource = crate::locks::LockResource::global_sidequest_registry(profile_dir);
+    let mut lock = crate::locks::acquire_resource(&resource, options)
+        .map_err(SnapshotRestoreError::SidequestsLock)?;
     let operation = (|| {
         let mut registry = match fs::read(destination) {
             Ok(bytes) => parse_sidequests_registry(destination, &bytes)?,
@@ -2033,5 +2051,42 @@ mod tests {
         assert!(repository
             .find_reference("refs/sd/streams/feature")
             .is_err());
+    }
+
+    #[test]
+    fn restore_scoped_sidequests_uses_canonical_global_registry_lock() {
+        let fixture = GitFixture::new("sidequest-restore-lock-scope");
+        let snapshot = fixture.root.join("snapshot");
+        let profile = fixture.root.join("profile");
+        fs::create_dir_all(&snapshot).required("create snapshot dir");
+        fs::create_dir_all(&profile).required("create profile dir");
+        let payload = br#"{"version":2,"sidequests":{}}"#;
+        fs::write(snapshot.join("sidequests.json"), payload).required("write snapshot sidequests");
+        let reference = crate::undo::UndoSnapshotRef {
+            file: "sidequests.json".to_owned(),
+            rel: "sidequests.json".to_owned(),
+            state_hash: "unused".to_owned(),
+        };
+        let fast = crate::locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut held = crate::locks::acquire_resource(
+            &crate::locks::LockResource::global_sidequest_registry(&profile),
+            fast.clone(),
+        )
+        .required("hold canonical registry lock");
+        let error = super::restore_scoped_sidequests_with_options(
+            &snapshot,
+            &reference,
+            &profile.join("sidequests.json"),
+            &fixture.root,
+            fast,
+        )
+        .required_err("restore must contend on canonical global sidequest registry lock");
+        assert!(matches!(
+            error,
+            SnapshotRestoreError::SidequestsLock(crate::locks::LockError::Contended { .. })
+        ));
+        held.release().required("release canonical registry lock");
     }
 }

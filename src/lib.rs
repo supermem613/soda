@@ -5831,6 +5831,14 @@ fn build_shelf_archive(
 }
 
 fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    run_shelf_save_with_lock_options(args, repo_root, crate::locks::LockOptions::default())
+}
+
+fn run_shelf_save_with_lock_options(
+    args: &[String],
+    repo_root: &Path,
+    lock_options: crate::locks::LockOptions,
+) -> Result<Value, CliCommandError> {
     let explicit = match args {
         [] => None,
         [changelist] => Some(changelist.as_str()),
@@ -5848,9 +5856,13 @@ fn run_shelf_save(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let (source_cl, inferred) = resolve_shelf_changelist(&initial_state, explicit)?;
     let paths = WorkspacePaths::new(context.store.workspace_root());
-    let publication = crate::locks::run_guarded(
-        context.store.lock_path(),
-        crate::locks::LockOptions::default(),
+    let resources = [
+        crate::locks::LockResource::worktree(context.store.workspace_root(), &context.worktree),
+        crate::locks::LockResource::repo_shelves(context.store.workspace_root()),
+    ];
+    let publication = crate::locks::run_guarded_resources(
+        &resources,
+        lock_options,
         || -> Result<(String, ShelfArchive), String> {
             let state = context
                 .store
@@ -6083,6 +6095,14 @@ fn run_shelf_show(args: &[String], repo_root: &Path) -> Result<Value, CliCommand
 }
 
 fn run_shelf_delete(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    run_shelf_delete_with_lock_options(args, repo_root, crate::locks::LockOptions::default())
+}
+
+fn run_shelf_delete_with_lock_options(
+    args: &[String],
+    repo_root: &Path,
+    lock_options: crate::locks::LockOptions,
+) -> Result<Value, CliCommandError> {
     let [id] = args else {
         return Err(CliCommandError::Invalid(
             "usage: shelf delete <id>".to_owned(),
@@ -6091,21 +6111,27 @@ fn run_shelf_delete(args: &[String], repo_root: &Path) -> Result<Value, CliComma
     if !shelf::is_valid_shelf_id(id) {
         return Err(CliCommandError::Invalid(format!("invalid shelf id {id}")));
     }
-    let context = workspace_context(repo_root)?;
-    let paths = WorkspacePaths::new(context.store.workspace_root());
-    let manifest = shelf_manifest::read_manifest(&paths)
+    let paths = crate::workspace_init::workspace_paths_for_repo_domain(repo_root, timestamp_now()?)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let source_cl = manifest
-        .shelves
-        .get(id)
-        .map(|entry| entry.source_cl.clone())
-        .unwrap_or_default();
-    shelf::read_shelf_archive(&paths, id)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    shelf::remove_shelf_archive(&paths, id)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    shelf_manifest::remove_manifest_entry(&paths, id)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let shelves_lock = crate::locks::LockResource::repo_shelves(paths.root());
+    let source_cl = crate::locks::run_guarded_resource(
+        &shelves_lock,
+        lock_options,
+        || -> Result<String, String> {
+            let manifest =
+                shelf_manifest::read_manifest(&paths).map_err(|error| error.to_string())?;
+            let source_cl = manifest
+                .shelves
+                .get(id)
+                .map(|entry| entry.source_cl.clone())
+                .unwrap_or_default();
+            shelf::read_shelf_archive(&paths, id).map_err(|error| error.to_string())?;
+            shelf::remove_shelf_archive(&paths, id).map_err(|error| error.to_string())?;
+            shelf_manifest::remove_manifest_entry(&paths, id).map_err(|error| error.to_string())?;
+            Ok(source_cl)
+        },
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     Ok(json!([{
         "id": id,
         "sourceCl": source_cl,
@@ -14944,5 +14970,87 @@ mod tests {
             .as_str()
             .required("read End journal write error")
             .contains("End"));
+    }
+
+    #[test]
+    fn shelf_save_and_delete_use_repo_shelves_lock_narrowly() {
+        use crate::workspace_paths::WorkspacePaths;
+
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        assert_eq!(render_at(root, ["init"]).exit_code, SUCCESS_EXIT_CODE);
+        fs::write(root.join("tracked.txt"), b"initial\n").required("seed tracked file");
+        let context = super::workspace_context(root).required("resolve workspace context");
+        context
+            .store
+            .open_file(
+                "default",
+                OpenedFile {
+                    workspace_path: "tracked.txt".to_owned(),
+                    depot_path: "//depot/tracked.txt".to_owned(),
+                    action: "add".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: String::new(),
+                    opened_at: "seed".to_owned(),
+                    auto: None,
+                },
+                "seed",
+            )
+            .required("open added file");
+
+        let paths = WorkspacePaths::from_repo_root(root);
+        let fast = crate::locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+
+        // Holding RepoShelves must block shelf save.
+        let mut shelves_guard = crate::locks::acquire_resource(
+            &crate::locks::LockResource::repo_shelves(paths.root()),
+            fast.clone(),
+        )
+        .required("hold repo shelves lock");
+        let save_err = super::run_shelf_save_with_lock_options(&[], root, fast.clone())
+            .required_err("shelf save must contend on repo shelves lock");
+        assert!(matches!(save_err, super::CliCommandError::Failed(_)));
+        shelves_guard
+            .release()
+            .required("release repo shelves lock");
+
+        // Save succeeds once RepoShelves is free.
+        let saved = super::run_shelf_save_with_lock_options(&[], root, fast.clone())
+            .required("shelf save should succeed");
+        let shelf_id = saved[0]["id"]
+            .as_str()
+            .required("saved shelf id")
+            .to_owned();
+
+        // Holding RepoShelves must block shelf delete.
+        let mut shelves_guard = crate::locks::acquire_resource(
+            &crate::locks::LockResource::repo_shelves(paths.root()),
+            fast.clone(),
+        )
+        .required("hold repo shelves lock before delete");
+        let delete_err = super::run_shelf_delete_with_lock_options(
+            std::slice::from_ref(&shelf_id),
+            root,
+            fast.clone(),
+        )
+        .required_err("shelf delete must contend on repo shelves lock");
+        assert!(matches!(delete_err, super::CliCommandError::Failed(_)));
+        shelves_guard
+            .release()
+            .required("release repo shelves lock");
+
+        // Holding an unrelated worktree lock must NOT block shelf delete.
+        let context = super::workspace_context(root).required("resolve workspace context");
+        let mut wt_guard = crate::locks::acquire_resource(
+            &crate::locks::LockResource::worktree(paths.root(), &context.worktree),
+            fast.clone(),
+        )
+        .required("hold worktree lock");
+        let deleted = super::run_shelf_delete_with_lock_options(&[shelf_id], root, fast)
+            .required("shelf delete must not require worktree lock");
+        assert_eq!(deleted[0]["deleted"], Value::Bool(true));
+        wt_guard.release().required("release worktree lock");
     }
 }

@@ -2448,8 +2448,19 @@ fn mutate_config<F>(path: &Path, mutation: F) -> Result<(), ConfigCommandError>
 where
     F: FnOnce(&mut ConfigFile) -> Result<(), ConfigError>,
 {
-    let lock_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let result = locks::run_guarded(lock_dir, locks::LockOptions::default(), || {
+    mutate_config_with_options(path, locks::LockOptions::default(), mutation)
+}
+
+fn mutate_config_with_options<F>(
+    path: &Path,
+    options: locks::LockOptions,
+    mutation: F,
+) -> Result<(), ConfigCommandError>
+where
+    F: FnOnce(&mut ConfigFile) -> Result<(), ConfigError>,
+{
+    let resource = locks::LockResource::config_file(path);
+    let result = locks::run_guarded_resource(&resource, options, || {
         let mut config = read_config_file(path)?.unwrap_or_else(|| ConfigFile {
             version: CONFIG_VERSION,
             ..ConfigFile::default()
@@ -3888,5 +3899,54 @@ pub(crate) mod tests {
 
         drop(repository);
         fs::remove_dir_all(root).required("remove config CLI test directory");
+    }
+
+    #[test]
+    fn config_mutation_locks_only_the_target_config_file() {
+        let root = std::env::temp_dir().join(format!(
+            "soda-config-file-lock-scope-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let dir = root.join(".sd");
+        fs::create_dir_all(&dir).required("create config dir");
+        let config_a = dir.join("config.json");
+        let config_b = dir.join("other.json");
+        let fast = crate::locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+
+        // Holding a directory lock on the parent or a sibling config file must not block config_a.
+        let mut parent_guard = crate::locks::acquire_resource(
+            &crate::locks::LockResource::directory(&dir),
+            fast.clone(),
+        )
+        .required("hold parent dir lock");
+        let mut sibling_guard = crate::locks::acquire_resource(
+            &crate::locks::LockResource::config_file(&config_b),
+            fast.clone(),
+        )
+        .required("hold sibling config lock");
+        super::mutate_config_with_options(&config_a, fast.clone(), |config| {
+            super::set_config_value(config, ConfigKey::UserName, "Marcus");
+            Ok(())
+        })
+        .required("unrelated locks must not block config_a");
+        sibling_guard.release().required("release sibling lock");
+        parent_guard.release().required("release parent lock");
+
+        // Holding the exact target config file lock must contend.
+        let mut target_guard = crate::locks::acquire_resource(
+            &crate::locks::LockResource::config_file(&config_a),
+            fast.clone(),
+        )
+        .required("hold target config lock");
+        let error = super::mutate_config_with_options(&config_a, fast, |config| {
+            super::set_config_value(config, ConfigKey::UserName, "Blocked");
+            Ok(())
+        })
+        .required_err("same config file lock must contend");
+        assert!(matches!(error, ConfigCommandError::Failed(_)));
+        target_guard.release().required("release target lock");
+        fs::remove_dir_all(root).required("remove config lock test dir");
     }
 }

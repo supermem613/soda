@@ -152,11 +152,35 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, UnsubmitError> {
         workspace,
         worktree: workspace_context.worktree,
     };
-    let repository = workspace_context.repository;
-    let lock_path = context.workspace.unsubmit_guard_dir();
+    run_unsubmit_guarded(
+        &context,
+        &timestamp,
+        mode,
+        dry_run,
+        locks::LockOptions::default(),
+    )
+}
 
-    locks::run_guarded(lock_path, locks::LockOptions::default(), || {
-        run_locked(&repository, &context, &timestamp, mode, dry_run)
+fn run_unsubmit_guarded(
+    context: &UnsubmitContext,
+    timestamp: &str,
+    mode: UnsubmitMode,
+    dry_run: bool,
+    lock_options: locks::LockOptions,
+) -> Result<Value, UnsubmitError> {
+    let worktree_lock = locks::LockResource::worktree(context.workspace.root(), &context.worktree);
+    locks::run_guarded_resource(&worktree_lock, lock_options.clone(), || {
+        // Re-discover the repository under the Worktree lock so HEAD, detached status, and
+        // repository state reflect live Git refs instead of pre-lock cached RepositoryInfo.
+        let repository = GitRepository::discover(&context.repo_root).map_err(git_error)?;
+        run_locked(
+            &repository,
+            context,
+            timestamp,
+            mode,
+            dry_run,
+            &lock_options,
+        )
     })
     .map_err(|error: GuardedError<UnsubmitError>| UnsubmitError::Failed(error.to_string()))
 }
@@ -167,6 +191,7 @@ fn run_locked(
     timestamp: &str,
     mode: UnsubmitMode,
     dry_run: bool,
+    lock_options: &locks::LockOptions,
 ) -> Result<Value, UnsubmitError> {
     let merge_path = context.workspace.merge_transaction_path(&context.worktree);
     if fs::metadata(&merge_path).is_ok() {
@@ -197,7 +222,17 @@ fn run_locked(
                     "cannot preview while an unsubmit transaction exists".to_owned(),
                 ));
             }
-            return resume_transaction(repository, context, &transaction_path, transaction);
+            // Target ref is only known after inspecting the worktree's transaction or HEAD under
+            // the Worktree lock. Acquiring RepoRef here preserves strict ascending scope order.
+            let ref_lock =
+                locks::LockResource::repo_ref(context.workspace.root(), &transaction.target_ref);
+            debug_assert!(locks::LockScopeKind::Worktree < ref_lock.scope());
+            return locks::run_guarded_resource(&ref_lock, lock_options.clone(), || {
+                resume_transaction(repository, context, &transaction_path, transaction)
+            })
+            .map_err(|error: GuardedError<UnsubmitError>| {
+                UnsubmitError::Failed(error.to_string())
+            });
         }
         UnsubmitTransactionState::Complete | UnsubmitTransactionState::Missing => {}
     }
@@ -216,6 +251,33 @@ fn run_locked(
         repository.info().head_name.clone().ok_or_else(|| {
             UnsubmitError::Failed("cannot identify the active branch ref".to_owned())
         })?;
+    // Target ref is only known after inspecting HEAD under the Worktree lock.
+    // Acquiring RepoRef here preserves strict ascending scope order.
+    let ref_lock = locks::LockResource::repo_ref(context.workspace.root(), &target_ref);
+    debug_assert!(locks::LockScopeKind::Worktree < ref_lock.scope());
+    locks::run_guarded_resource(&ref_lock, lock_options.clone(), || {
+        run_locked_for_ref(
+            repository,
+            context,
+            timestamp,
+            mode,
+            dry_run,
+            &transaction_path,
+            target_ref,
+        )
+    })
+    .map_err(|error: GuardedError<UnsubmitError>| UnsubmitError::Failed(error.to_string()))
+}
+
+fn run_locked_for_ref(
+    repository: &GitRepository,
+    context: &UnsubmitContext,
+    timestamp: &str,
+    mode: UnsubmitMode,
+    dry_run: bool,
+    transaction_path: &Path,
+    target_ref: String,
+) -> Result<Value, UnsubmitError> {
     let old_tip = repository.head_commit().map_err(git_error)?;
     let active_target = repository
         .resolve_reference(&target_ref)
@@ -294,8 +356,8 @@ fn run_locked(
             created_at: timestamp.to_owned(),
             updated_at: timestamp.to_owned(),
         };
-        write_transaction(&transaction_path, &transaction)?;
-        return resume_transaction(repository, context, &transaction_path, transaction);
+        write_transaction(transaction_path, &transaction)?;
+        return resume_transaction(repository, context, transaction_path, transaction);
     }
 
     let published = repository
@@ -347,8 +409,8 @@ fn run_locked(
         created_at: timestamp.to_owned(),
         updated_at: timestamp.to_owned(),
     };
-    write_transaction(&transaction_path, &transaction)?;
-    resume_transaction(repository, context, &transaction_path, transaction)
+    write_transaction(transaction_path, &transaction)?;
+    resume_transaction(repository, context, transaction_path, transaction)
 }
 
 fn prepare_range_plan(
@@ -1682,5 +1744,232 @@ mod tests {
             .contains("invalid old tip"));
 
         fs::remove_dir_all(root).required("cleanup lifecycle test directory");
+    }
+
+    #[test]
+    fn unsubmit_locks_active_worktree_and_target_ref_narrowly() {
+        use crate::test_support::RequiredErr;
+
+        let root =
+            std::env::temp_dir().join(format!("soda-unsubmit-lock-scope-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).required("create unsubmit repo dir");
+        let raw_repo = git2::Repository::init(&root).required("init unsubmit repo");
+        let sig = git2::Signature::now("Marcus Markiewicz", "marcus@example.com")
+            .required("git signature");
+        let write_commit = |name: &str, content: &str, parents: &[&git2::Commit<'_>]| {
+            fs::write(root.join(name), content).required("write repo file");
+            let mut index = raw_repo.index().required("open index");
+            index.add_path(Path::new(name)).required("stage file");
+            index.write().required("write index");
+            let tree_id = index.write_tree().required("write tree");
+            let tree = raw_repo.find_tree(tree_id).required("find tree");
+            raw_repo
+                .commit(Some("HEAD"), &sig, &sig, name, &tree, parents)
+                .required("create commit")
+        };
+        let first_oid = write_commit("a.txt", "first\n", &[]);
+        let first_commit = raw_repo
+            .find_commit(first_oid)
+            .required("find first commit");
+        let _second_oid = write_commit("b.txt", "second\n", &[&first_commit]);
+        drop(first_commit);
+        drop(raw_repo);
+
+        crate::workspace_init::initialize(&root, "2026-01-01T00:00:00Z")
+            .required("initialize soda workspace");
+        let workspace_context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+            &root,
+            "2026-01-01T00:00:00Z",
+        )
+        .required("open workspace context");
+        let workspace = super::workspace_paths(&workspace_context.repository).required("paths");
+        let target_ref = workspace_context
+            .repository
+            .info()
+            .head_name
+            .clone()
+            .required("active branch ref");
+        let context = super::UnsubmitContext {
+            repo_root: workspace_context.repo_root,
+            workspace,
+            worktree: workspace_context.worktree,
+        };
+        let fast = locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+
+        // Holding the active worktree lock must block unsubmit.
+        let mut wt_guard = locks::acquire_resource(
+            &locks::LockResource::worktree(context.workspace.root(), &context.worktree),
+            fast.clone(),
+        )
+        .required("hold active worktree lock");
+        let wt_err = super::run_unsubmit_guarded(
+            &context,
+            "2026-01-01T00:00:01Z",
+            UnsubmitMode::Single,
+            true,
+            fast.clone(),
+        )
+        .required_err("unsubmit must contend on active worktree lock");
+        assert!(matches!(wt_err, UnsubmitError::Failed(_)));
+        wt_guard.release().required("release active worktree lock");
+
+        // Holding the active target ref lock must block unsubmit.
+        let mut ref_guard = locks::acquire_resource(
+            &locks::LockResource::repo_ref(context.workspace.root(), &target_ref),
+            fast.clone(),
+        )
+        .required("hold target ref lock");
+        let ref_err = super::run_unsubmit_guarded(
+            &context,
+            "2026-01-01T00:00:02Z",
+            UnsubmitMode::Single,
+            true,
+            fast.clone(),
+        )
+        .required_err("unsubmit must contend on active target ref lock");
+        assert!(matches!(ref_err, UnsubmitError::Failed(_)));
+        ref_guard.release().required("release target ref lock");
+
+        // Holding a different worktree lock and a different ref lock must NOT block unsubmit.
+        let mut other_wt = locks::acquire_resource(
+            &locks::LockResource::worktree(context.workspace.root(), "side-worktree"),
+            fast.clone(),
+        )
+        .required("hold unrelated worktree lock");
+        let mut other_ref = locks::acquire_resource(
+            &locks::LockResource::repo_ref(context.workspace.root(), "refs/heads/unrelated"),
+            fast.clone(),
+        )
+        .required("hold unrelated ref lock");
+        let preview = super::run_unsubmit_guarded(
+            &context,
+            "2026-01-01T00:00:03Z",
+            UnsubmitMode::Single,
+            true,
+            fast,
+        )
+        .required("unrelated worktree and ref locks must not block unsubmit");
+        assert_eq!(preview["reopened"]["total"], json!(1));
+        other_ref.release().required("release unrelated ref lock");
+        other_wt
+            .release()
+            .required("release unrelated worktree lock");
+
+        fs::remove_dir_all(root).required("cleanup unsubmit lock test repo");
+    }
+
+    #[test]
+    fn unsubmit_rediscovers_head_after_branch_switch_under_worktree_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "soda-unsubmit-branch-switch-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).required("create unsubmit branch-switch repo dir");
+        let raw_repo = git2::Repository::init(&root).required("init unsubmit repo");
+        let sig = git2::Signature::now("Marcus Markiewicz", "marcus@example.com")
+            .required("git signature");
+        let write_commit = |name: &str, content: &str, parents: &[&git2::Commit<'_>]| {
+            fs::write(root.join(name), content).required("write repo file");
+            let mut index = raw_repo.index().required("open index");
+            index.add_path(Path::new(name)).required("stage file");
+            index.write().required("write index");
+            let tree_id = index.write_tree().required("write tree");
+            let tree = raw_repo.find_tree(tree_id).required("find tree");
+            raw_repo
+                .commit(Some("HEAD"), &sig, &sig, name, &tree, parents)
+                .required("create commit")
+        };
+        let first_oid = write_commit("a.txt", "first\n", &[]);
+        let first_commit = raw_repo
+            .find_commit(first_oid)
+            .required("find first commit");
+        let second_oid = write_commit("b.txt", "second\n", &[&first_commit]);
+        let second_commit = raw_repo
+            .find_commit(second_oid)
+            .required("find second commit");
+        let original_ref = raw_repo
+            .head()
+            .required("read initial HEAD")
+            .name()
+            .required("initial branch name")
+            .to_owned();
+        raw_repo
+            .branch("switched", &second_commit, false)
+            .required("create switched branch at same commit");
+        drop(second_commit);
+        drop(first_commit);
+        drop(raw_repo);
+
+        crate::workspace_init::initialize(&root, "2026-01-01T00:00:00Z")
+            .required("initialize soda workspace");
+        let workspace_context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+            &root,
+            "2026-01-01T00:00:00Z",
+        )
+        .required("open workspace context before branch switch");
+        let workspace = super::workspace_paths(&workspace_context.repository).required("paths");
+        let context = super::UnsubmitContext {
+            repo_root: workspace_context.repo_root,
+            workspace,
+            worktree: workspace_context.worktree,
+        };
+
+        // Hold the active worktree lock so unsubmit waits while HEAD switches from
+        // `original_ref` to `refs/heads/switched` pointing at the same commit.
+        let mut wt_guard = locks::acquire_resource(
+            &locks::LockResource::worktree(context.workspace.root(), &context.worktree),
+            locks::LockOptions::default(),
+        )
+        .required("hold active worktree lock");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).required("signal worker started");
+            super::run_unsubmit_guarded(
+                &context,
+                "2026-01-01T00:00:01Z",
+                UnsubmitMode::Single,
+                false,
+                locks::LockOptions::default(),
+            )
+        });
+        started_rx.recv().required("wait for worker start");
+
+        let switch_repo = git2::Repository::open(&root).required("reopen repo for branch switch");
+        switch_repo
+            .set_head("refs/heads/switched")
+            .required("switch HEAD to refs/heads/switched");
+        drop(switch_repo);
+        wt_guard.release().required("release active worktree lock");
+
+        let result = worker
+            .join()
+            .required("unsubmit worker thread must not panic")
+            .required("unsubmit must succeed against switched HEAD");
+        assert_eq!(result["reopened"]["total"], json!(1));
+
+        let verify_repo = git2::Repository::open(&root).required("reopen repo to verify refs");
+        let original_after = verify_repo
+            .find_reference(&original_ref)
+            .required("read original ref")
+            .target()
+            .required("original ref target");
+        let switched_after = verify_repo
+            .find_reference("refs/heads/switched")
+            .required("read switched ref")
+            .target()
+            .required("switched ref target");
+        assert_eq!(
+            original_after, second_oid,
+            "original branch must remain untouched after HEAD switched before lock acquisition"
+        );
+        assert_eq!(
+            switched_after, first_oid,
+            "active switched branch must be rewound to parent commit"
+        );
+        drop(verify_repo);
+
+        fs::remove_dir_all(root).required("cleanup branch-switch test repo");
     }
 }

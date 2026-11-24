@@ -603,6 +603,24 @@ pub fn transaction_barrier(
     cli_workspace_with_transaction_barrier(repo_root, timestamp).map(|_| ())
 }
 
+pub fn workspace_paths_for_repo_domain(
+    repo_root: impl AsRef<Path>,
+    timestamp: impl Into<String>,
+) -> Result<WorkspacePaths, WorkspaceInitError> {
+    let timestamp = timestamp.into();
+    let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    let repo_root = repository.info().worktree.clone().ok_or_else(|| {
+        WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
+            code: "MissingWorktree".to_owned(),
+            message: "the current repository has no worktree".to_owned(),
+        }))
+    })?;
+    initialize_with_refresh(&repo_root, timestamp, false)?;
+    let paths = paths_for_repository(&repository)?;
+    let _identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
+    Ok(paths)
+}
+
 fn cli_workspace_impl(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
@@ -656,7 +674,20 @@ fn repair_profile_sidequest_identities(
     profile_dir: &Path,
     current_identity: &RepoIdentity,
 ) -> Result<(), WorkspaceInitError> {
-    let result = locks::run_guarded(profile_dir, locks::LockOptions::default(), || {
+    repair_profile_sidequest_identities_with_options(
+        profile_dir,
+        current_identity,
+        locks::LockOptions::default(),
+    )
+}
+
+fn repair_profile_sidequest_identities_with_options(
+    profile_dir: &Path,
+    current_identity: &RepoIdentity,
+    options: locks::LockOptions,
+) -> Result<(), WorkspaceInitError> {
+    let resource = locks::LockResource::global_sidequest_registry(profile_dir);
+    let result = locks::run_guarded_resource(&resource, options, || {
         repair_profile_sidequest_identities_locked(profile_dir, current_identity)
     });
     match result {
@@ -1010,38 +1041,7 @@ fn create_layout(paths: &WorkspacePaths, worktree_name: &str) -> Result<(), Work
     create_directory(paths.root())?;
     create_directory(&paths.worktree_dir(worktree_name))?;
     create_directory(&paths.shelves_root())?;
-    let guard_dir = paths.unsubmit_guard_dir();
-    create_directory(&guard_dir)?;
-    // Both runtimes retain this sentinel after releasing the unsubmit lease.
-    // Prepare it with the layout so the first other-runtime read need not add it.
-    let sentinel = guard_dir.join(".lock");
-    let prepared = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&sentinel)
-    {
-        Ok(_) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-            fs::symlink_metadata(&sentinel).and_then(|metadata| {
-                if metadata.is_file() && !metadata.file_type().is_symlink() {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unsubmit guard sentinel is not a regular file",
-                    ))
-                }
-            })
-        }
-        Err(source) => Err(source),
-    };
-    prepared.map_err(|source| {
-        WorkspaceInitError::Filesystem(FilesystemError {
-            operation: "prepare shared unsubmit guard".to_owned(),
-            path: sentinel,
-            source,
-        })
-    })?;
+    create_directory(&paths.locks_dir())?;
     Ok(())
 }
 
@@ -1372,30 +1372,15 @@ mod tests {
     }
 
     #[test]
-    fn initialization_prepares_shared_unsubmit_guard_without_replacing_state() {
-        let repository = TestRepository::new("shared-unsubmit-guard");
+    fn initialization_prepares_locks_dir_without_legacy_unsubmit_guard() {
+        let repository = TestRepository::new("locks-layout");
         initialize(repository.path(), "2026-01-02T03:04:05.000Z")
-            .required("initialize interoperable layout");
+            .required("initialize workspace layout");
         let paths = super::WorkspacePaths::from_repo_root(repository.path());
-        let guard = paths.unsubmit_guard_dir();
-        let sentinel = guard.join(".lock");
-        assert_eq!(
-            fs::read(&sentinel).required("read shared guard sentinel"),
-            b""
-        );
-        fs::write(&sentinel, b"existing sentinel").required("preserve existing sentinel contents");
-        fs::create_dir(guard.join(".lock.lock")).required("create live foreign lease");
-        fs::write(guard.join(".lock.lock").join("owner"), b"foreign-owner")
-            .required("record foreign ownership");
+        assert!(paths.locks_dir().is_dir());
+        assert!(!paths.root().join("unsubmit-guard").exists());
         initialize(repository.path(), "2026-01-03T03:04:05.000Z").required("reuse existing layout");
-        assert_eq!(
-            fs::read(&sentinel).required("read retained sentinel"),
-            b"existing sentinel"
-        );
-        assert_eq!(
-            fs::read(guard.join(".lock.lock").join("owner")).required("read retained owner"),
-            b"foreign-owner"
-        );
+        assert!(paths.locks_dir().is_dir());
     }
 
     #[test]
@@ -1809,5 +1794,32 @@ mod tests {
             invalid,
             WorkspaceConfigError::InvalidProfileDir { .. }
         ));
+    }
+
+    #[test]
+    fn sidequest_identity_repair_uses_canonical_global_registry_lock() {
+        let repository = TestRepository::new("sidequest-repair-lock-scope");
+        let profile = repository.path().join(".profile");
+        fs::create_dir_all(&profile).required("create profile dir");
+        let identity = super::RepoIdentity("0123456789abcdef".to_owned());
+        let fast = crate::locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+
+        let mut held = crate::locks::acquire_resource(
+            &crate::locks::LockResource::global_sidequest_registry(&profile),
+            fast.clone(),
+        )
+        .required("hold canonical registry lock");
+        let error =
+            super::repair_profile_sidequest_identities_with_options(&profile, &identity, fast)
+                .required_err("repair must contend on canonical global sidequest registry lock");
+        assert!(matches!(
+            error,
+            WorkspaceInitError::SidequestRegistry(SidequestRegistryError::LockAcquire(
+                crate::locks::LockError::Contended { .. }
+            ))
+        ));
+        held.release().required("release canonical registry lock");
     }
 }

@@ -6,7 +6,6 @@ use std::time::{SystemTime, SystemTimeError, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha1::{Digest, Sha1};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::git_engine::GitRepository;
@@ -342,6 +341,7 @@ pub enum ReviewSessionError {
     },
     WriterBusy {
         path: PathBuf,
+        detail: Option<String>,
     },
     WriterIo {
         path: PathBuf,
@@ -373,9 +373,14 @@ impl fmt::Display for ReviewSessionError {
                 "could not {operation} {}: {source}",
                 path.display()
             ),
-            Self::WriterBusy { path } => {
-                write!(formatter, "review writer is busy at {}", path.display())
-            }
+            Self::WriterBusy { path, detail } => match detail {
+                Some(detail) => write!(
+                    formatter,
+                    "review writer is busy at {} ({detail})",
+                    path.display()
+                ),
+                None => write!(formatter, "review writer is busy at {}", path.display()),
+            },
             Self::WriterIo { path, source } => {
                 write!(
                     formatter,
@@ -420,34 +425,13 @@ type Result<T> = std::result::Result<T, ReviewSessionError>;
 
 #[derive(Debug)]
 pub struct ReviewWriterGuard {
-    file: fs::File,
+    _guard: crate::locks::LockGuard,
 }
 
 impl ReviewWriterGuard {
-    fn new(file: fs::File) -> Self {
-        Self { file }
+    fn new(guard: crate::locks::LockGuard) -> Self {
+        Self { _guard: guard }
     }
-}
-
-impl Drop for ReviewWriterGuard {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
-    }
-}
-
-fn sha1_hex(parts: &[&str]) -> String {
-    let mut hasher = Sha1::new();
-    for (index, part) in parts.iter().enumerate() {
-        if index > 0 {
-            hasher.update(b"\0");
-        }
-        hasher.update(part.as_bytes());
-    }
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn canonical_repo_identity(repo_root: &Path) -> String {
@@ -492,30 +476,25 @@ pub fn acquire_review_writer_guard(
     let owner = common_git_dir.parent().unwrap_or(worktree.as_path());
     let identity = canonical_repo_identity(owner);
     let lock_session_id = canonical_session_lock_id(&session_id);
-    let key = sha1_hex(&[identity.as_str(), lock_session_id.as_str()]);
-    let lock_dir = common_git_dir.join("soda-review-writer-locks");
-    fs::create_dir_all(&lock_dir).map_err(|source| ReviewSessionError::Io {
-        operation: "create review writer lock directory",
-        path: lock_dir.clone(),
-        source,
-    })?;
-    let path = lock_dir.join(format!("{key}.lock"));
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|source| ReviewSessionError::WriterIo {
-            path: path.clone(),
-            source,
-        })?;
-    match file.try_lock() {
-        Ok(()) => Ok(ReviewWriterGuard::new(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(ReviewSessionError::WriterBusy { path }),
-        Err(std::fs::TryLockError::Error(source)) => {
+    let resource =
+        crate::locks::LockResource::review_session(&common_git_dir, &identity, &lock_session_id);
+    let path = resource.lock_file().to_path_buf();
+    let options = crate::locks::LockOptions::default().with_max_retries(0);
+    match crate::locks::acquire_resource(&resource, options) {
+        Ok(guard) => Ok(ReviewWriterGuard::new(guard)),
+        Err(error @ crate::locks::LockError::Contended { .. }) => {
+            Err(ReviewSessionError::WriterBusy {
+                path,
+                detail: Some(error.to_string()),
+            })
+        }
+        Err(crate::locks::LockError::Io { source, .. }) => {
             Err(ReviewSessionError::WriterIo { path, source })
         }
+        Err(error) => Err(ReviewSessionError::InvalidData {
+            path,
+            reason: error.to_string(),
+        }),
     }
 }
 
@@ -1696,6 +1675,35 @@ mod tests {
         };
         assert!(matches!(linked, ReviewSessionError::WriterBusy { .. }));
         drop(first);
+        cleanup(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn review_writer_guard_uses_shared_lock_owner_metadata_without_truncating() -> TestResult {
+        let (root, workspace_dir) = initialized_repo("writer-guard-owner")?;
+        let first = acquire_review_writer_guard(&workspace_dir, "sess-owner")?;
+        let busy = match acquire_review_writer_guard(&workspace_dir, "sess-owner") {
+            Ok(_) => return Err(std::io::Error::other("second writer guard was not busy").into()),
+            Err(error) => error,
+        };
+        assert!(matches!(busy, ReviewSessionError::WriterBusy { .. }));
+        let message = busy.to_string();
+        assert!(
+            message.contains(&format!("pid={}", std::process::id())),
+            "expected writer busy diagnostic to include owner pid, got: {message}"
+        );
+        let owner_path = match &busy {
+            ReviewSessionError::WriterBusy { path, .. } => {
+                crate::locks::owner_metadata_path_for(path)
+            }
+            _ => unreachable!("checked WriterBusy above"),
+        };
+        let owner_raw = fs::read_to_string(&owner_path)?;
+        let owner: crate::locks::LockOwnerRecord = serde_json::from_str(&owner_raw)?;
+        assert_eq!(owner.pid, std::process::id());
+        drop(first);
+        assert!(!owner_path.exists());
         cleanup(&root);
         Ok(())
     }

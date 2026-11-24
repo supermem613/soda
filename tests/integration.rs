@@ -84,6 +84,8 @@ mod golden_corpus;
 mod inherited_hooks;
 #[path = "cases/legacy_recovery.rs"]
 mod legacy_recovery;
+#[path = "cases/lock_scope_resilience.rs"]
+mod lock_scope_resilience;
 #[path = "cases/native_branch_workflows.rs"]
 mod native_branch_workflows;
 #[path = "cases/native_describe_revisions.rs"]

@@ -95,10 +95,6 @@ impl WorkspacePaths {
         self.worktree_dir(worktree).join("carry-guard")
     }
 
-    pub fn unsubmit_guard_dir(&self) -> PathBuf {
-        self.root.join("unsubmit-guard")
-    }
-
     pub fn submit_atomic_dir(&self, worktree: impl AsRef<Path>) -> PathBuf {
         self.worktree_dir(worktree).join("submit-atomic")
     }
@@ -141,6 +137,14 @@ impl WorkspacePaths {
 
     pub fn journal_undo_snapshots_root(&self) -> PathBuf {
         self.journal_undo_dir().join("snapshots")
+    }
+
+    pub fn locks_dir(&self) -> PathBuf {
+        self.root.join("locks")
+    }
+
+    pub fn ref_locks_dir(&self) -> PathBuf {
+        self.locks_dir().join("refs")
     }
 }
 
@@ -198,10 +202,6 @@ mod tests {
         assert_eq!(
             workspace.carry_guard_dir(worktree),
             root.join("carry-guard")
-        );
-        assert_eq!(
-            workspace.unsubmit_guard_dir(),
-            Path::new(r"C:\nonexistent\soda\.sd\unsubmit-guard")
         );
         assert_eq!(
             workspace.submit_atomic_dir(worktree),
@@ -277,5 +277,7 @@ mod tests {
             workspace.journal_undo_snapshots_root(),
             root.join("journal").join("undo").join("snapshots")
         );
+        assert_eq!(workspace.locks_dir(), root.join("locks"));
+        assert_eq!(workspace.ref_locks_dir(), root.join("locks").join("refs"));
     }
 }

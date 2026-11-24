@@ -110,6 +110,14 @@ struct ApplyRequest<'a> {
 }
 
 pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ShelfRestoreError> {
+    run_with_lock_options(args, repo_root, crate::locks::LockOptions::default())
+}
+
+fn run_with_lock_options(
+    args: &[String],
+    repo_root: &Path,
+    lock_options: crate::locks::LockOptions,
+) -> Result<Value, ShelfRestoreError> {
     let options = parse_options(args)?;
     if options.description.is_some() && !options.dry_run {
         return Err(ShelfRestoreError::Invalid(
@@ -119,8 +127,11 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, ShelfRestoreError
     crate::snapshot::assert_native_ownership_before_context(repo_root).map_err(failed)?;
     let context = cli_workspace(repo_root, timestamp_now()).map_err(failed)?;
     let paths = WorkspacePaths::new(context.store.workspace_root());
-    let lock_path = context.store.lock_path();
-    crate::locks::run_guarded(lock_path, crate::locks::LockOptions::default(), || {
+    let resources = [
+        crate::locks::LockResource::worktree(context.store.workspace_root(), &context.worktree),
+        crate::locks::LockResource::repo_shelves(context.store.workspace_root()),
+    ];
+    crate::locks::run_guarded_resources(&resources, lock_options, || {
         restore_locked(&context, &paths, options)
     })
     .map_err(|error| ShelfRestoreError::Failed(error.to_string()))
@@ -1219,5 +1230,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["file.txt"]
         );
+    }
+
+    #[test]
+    fn shelf_restore_contends_on_repo_shelves_lock() {
+        let repository = RestoreRepository::new();
+        let root = repository.root.as_path();
+        let shelf_id = "s-0123456789";
+        cli_workspace(root, "seed").required("initialize restore test workspace");
+        install_restore_shelf(root, shelf_id);
+        let paths = WorkspacePaths::from_repo_root(root);
+        let fast = crate::locks::LockOptions::default()
+            .with_max_retries(0)
+            .with_retry_backoff(1.0, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut held = crate::locks::acquire_resource(
+            &crate::locks::LockResource::repo_shelves(paths.root()),
+            fast.clone(),
+        )
+        .required("hold repo shelves lock");
+        let error =
+            super::run_with_lock_options(&[shelf_id.to_owned(), "-k".to_owned()], root, fast)
+                .required_err("shelf restore must contend on repo shelves lock");
+        assert!(matches!(error, super::ShelfRestoreError::Failed(_)));
+        held.release().required("release repo shelves lock");
     }
 }

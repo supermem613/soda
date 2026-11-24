@@ -12,7 +12,7 @@ use zip::write::SimpleFileOptions;
 use crate::git_engine::GitRepository;
 use crate::interlock;
 use crate::interlock_meta::read_interlock_provenance;
-use crate::locks::{LockGuard, LockOptions};
+use crate::locks::{LockGuard, LockOptions, LockResource, LockSet};
 use crate::sidecar::PendingState;
 use crate::workspace_paths::WorkspacePaths;
 
@@ -294,58 +294,31 @@ pub fn recover(
         absolute_path(repo_root).map_err(|error| failure(error, None, affected.clone()))?;
     validate_worktree_hook_configuration(&roots)
         .map_err(|error| failure(error, None, affected.clone()))?;
-    let lock_paths = recovery_lock_paths(&roots, &affected)?;
-    let created = missing_lock_artifacts(&lock_paths)
-        .map_err(|error| failure(error, None, affected.clone()))?;
-    let mut guards = Vec::new();
-    for path in lock_paths {
-        match LockGuard::acquire_with_options(&path, LockOptions::default().with_max_retries(0)) {
-            Ok(guard) => guards.push(guard),
-            Err(error) => {
-                let sentinel = cleanup_owned_lock_sentinels(&created, &guards).err();
-                let release = release_guards(&mut guards);
-                let cleanup = cleanup_lock_artifacts(&created, &[]);
-                let errors = [sentinel, release, cleanup.err()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>();
-                let detail = append_release(
-                    format!(
-                        "hook recovery lease busy or unavailable at {}: {error}",
-                        path.display()
-                    ),
-                    (!errors.is_empty()).then(|| errors.join("; ")),
-                );
-                return Err(failure(detail, None, affected));
-            }
-        }
-    }
+    // Run read-only preflight before acquiring locks so pre-backup failures (such
+    // as a corrupted Git index or developer-disabled hooks) refuse without creating
+    // missing lock directories, while recover_under_leases still re-validates under
+    // the held LockSet and never unlinks OS lock files.
+    preflight_recovery_state(&roots, &affected, &baseline)?;
+    let lock_resources = recovery_lock_resources(&roots, &affected)?;
+    let mut lock_set =
+        LockSet::acquire(&lock_resources, LockOptions::default().with_max_retries(0)).map_err(
+            |error| {
+                failure(
+                    format!("hook recovery lease busy or unavailable: {error}"),
+                    None,
+                    affected.clone(),
+                )
+            },
+        )?;
     let result = recover_under_leases(
         &roots,
         &affected,
         &baseline,
         &backup,
         &current_root,
-        &mut guards,
+        lock_set.guards(),
     );
-    let sentinel = cleanup_owned_lock_sentinels(&created, &guards).err();
-    let release = release_guards(&mut guards);
-    let retained_directories = if result.is_ok() {
-        affected
-            .iter()
-            .map(|worktree| {
-                WorkspacePaths::from_repo_root(&worktree.repo_root).git_interlock_hooks_dir()
-            })
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let cleanup = cleanup_lock_artifacts(&created, &retained_directories);
-    let errors = [sentinel, release, cleanup.err()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    let release = (!errors.is_empty()).then(|| errors.join("; "));
+    let release = lock_set.release().err().map(|error| error.to_string());
     let result = match (result, release) {
         (Ok(receipt), None) => Ok(receipt),
         (Ok(receipt), Some(release)) => Err(failure(
@@ -414,119 +387,28 @@ fn validate_worktree_hook_configuration(roots: &[Root]) -> Result<(), String> {
     Ok(())
 }
 
-fn missing_lock_artifacts(paths: &[PathBuf]) -> Result<Vec<(PathBuf, bool)>, String> {
-    let mut missing = BTreeMap::new();
-    for path in paths {
-        for directory in path.ancestors() {
-            match fs::symlink_metadata(directory) {
-                Ok(metadata) if metadata.file_type().is_dir() => {}
-                Ok(_) => return Err(format!("unsafe lease directory: {}", directory.display())),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing.insert(directory.to_path_buf(), true);
-                }
-                Err(error) => {
-                    return Err(format!("cannot inspect {}: {error}", directory.display()))
-                }
-            }
-        }
-        let sentinel = path.join(".lock");
-        match fs::symlink_metadata(&sentinel) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            Ok(_) => return Err(format!("unsafe lease sentinel: {}", sentinel.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                missing.insert(sentinel, false);
-            }
-            Err(error) => return Err(format!("cannot inspect {}: {error}", sentinel.display())),
-        }
-    }
-    let mut missing = missing.into_iter().collect::<Vec<_>>();
-    missing.sort_by(|left, right| {
-        left.1.cmp(&right.1).then_with(|| {
-            right
-                .0
-                .components()
-                .count()
-                .cmp(&left.0.components().count())
-        })
-    });
-    Ok(missing)
-}
-
-fn cleanup_owned_lock_sentinels(
-    created: &[(PathBuf, bool)],
-    guards: &[LockGuard],
-) -> Result<(), String> {
-    let mut errors = Vec::new();
-    for (path, _) in created.iter().filter(|(_, directory)| !directory) {
-        let Some(owner) = guards
-            .iter()
-            .find(|guard| Some(guard.lock_dir()) == path.parent())
-        else {
-            match fs::symlink_metadata(path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                _ => errors.push(format!(
-                    "new lease sentinel has no owned lease at {}; retained it",
-                    path.display()
-                )),
-            }
-            continue;
-        };
-        if let Err(error) = owner.refresh() {
-            errors.push(format!(
-                "lease ownership changed at {}; retained sentinel: {error}",
-                path.display()
+fn preflight_recovery_state(
+    roots: &[Root],
+    affected: &[AffectedWorktree],
+    baseline: &Path,
+) -> Result<(), RecoveryError> {
+    for worktree in affected {
+        let inspection = interlock::inspect_developer_git_interlock(&worktree.repo_root)
+            .map_err(|error| failure(error.to_string(), None, affected.to_vec()))?;
+        if inspection.disabled {
+            return Err(failure(
+                format!(
+                    "developer-disabled hooks at {}; use `sd dev git-interlock enable` there before recovery",
+                    worktree.repo_root.display()
+                ),
+                None,
+                affected.to_vec(),
             ));
-            continue;
-        }
-        let result = match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_file() && metadata.len() == 0 => {
-                fs::remove_file(path)
-            }
-            Ok(_) => {
-                errors.push(format!(
-                    "new lease sentinel changed at {}; retained it",
-                    path.display()
-                ));
-                continue;
-            }
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => errors.push(format!(
-                "cannot remove new lease sentinel {}: {error}",
-                path.display()
-            )),
         }
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
-}
-
-fn cleanup_lock_artifacts(created: &[(PathBuf, bool)], retained: &[PathBuf]) -> Result<(), String> {
-    let mut errors = Vec::new();
-    for (path, _) in created.iter().filter(|(_, directory)| *directory) {
-        match fs::remove_dir(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error)
-                if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
-                    && retained.iter().any(|retained| retained.starts_with(path)) => {}
-            Err(error) => errors.push(format!(
-                "cannot remove new lease artifact {}: {error}",
-                path.display()
-            )),
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
+    let _ = capture_state(roots, affected, baseline)
+        .map_err(|error| failure(error, None, affected.to_vec()))?;
+    Ok(())
 }
 
 fn recover_under_leases(
@@ -535,7 +417,7 @@ fn recover_under_leases(
     baseline: &Path,
     backup: &Path,
     current_root: &Path,
-    guards: &mut [LockGuard],
+    guards: &[LockGuard],
 ) -> Result<RecoveryReceipt, RecoveryError> {
     validate_worktree_hook_configuration(roots)
         .map_err(|error| failure(error, None, affected.to_vec()))?;
@@ -887,6 +769,24 @@ fn shared_workspace(root: &Root) -> Result<WorkspacePaths, String> {
         .ok_or_else(|| "common Git directory has no workspace parent".to_owned())
 }
 
+fn recovery_lock_resources(
+    roots: &[Root],
+    affected: &[AffectedWorktree],
+) -> Result<Vec<LockResource>, RecoveryError> {
+    let mut resources = Vec::new();
+    for root in roots {
+        let shared =
+            shared_workspace(root).map_err(|error| failure(error, None, affected.to_vec()))?;
+        resources.push(LockResource::worktree(shared.root(), &root.worktree));
+        for hooks_dir in interlock::hook_lease_paths(&root.repo_root)
+            .map_err(|error| failure(error.to_string(), None, affected.to_vec()))?
+        {
+            resources.push(LockResource::hooks_dir(hooks_dir));
+        }
+    }
+    Ok(resources)
+}
+
 fn recovery_lock_paths(
     roots: &[Root],
     affected: &[AffectedWorktree],
@@ -1206,6 +1106,7 @@ fn is_lock_artifact(path: &Path, lock_paths: &[PathBuf]) -> bool {
             matches!(
                 name,
                 "worktrees"
+                    | "locks"
                     | "journal"
                     | "perf"
                     | "vdiff"
@@ -1217,7 +1118,7 @@ fn is_lock_artifact(path: &Path, lock_paths: &[PathBuf]) -> bool {
     volatile
         || lock_paths
             .iter()
-            .any(|lock| path == lock.join(".lock") || path.starts_with(lock.join(".lock.lock")))
+            .any(|lock| path == lock.join(".lock") || path == lock.join(".lock.owner"))
 }
 
 fn add_file_payload(
@@ -1554,22 +1455,6 @@ fn check_leases(guards: &[LockGuard]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn release_guards(guards: &mut Vec<LockGuard>) -> Option<String> {
-    let mut errors = Vec::new();
-    for guard in guards {
-        if let Err(error) = guard.release() {
-            errors.push(format!("{}: {error}", guard.lock_dir().display()));
-        }
-    }
-    (!errors.is_empty()).then(|| errors.join("; "))
-}
-
-fn append_release(detail: String, release: Option<String>) -> String {
-    release.map_or(detail.clone(), |error| {
-        format!("{detail}; lease release failed: {error}")
-    })
 }
 
 fn failure(
@@ -1972,6 +1857,39 @@ mod tests {
             "{error}"
         );
         assert_eq!(fs::read(&evidence)?, b"external policy sentinel");
+        Ok(())
+    }
+
+    #[test]
+    fn recover_preserves_os_lock_files_without_unlinking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = Fixture::new()?;
+        let root = fixture.0.join("repo");
+        Repository::init(&root)?;
+        crate::lifecycle::init(&root, &[])?;
+        let workspace = WorkspacePaths::from_repo_root(&root);
+        let worktree_lock = workspace.worktree_dir("main").join(".lock");
+        let hooks_lock = workspace.git_interlock_hooks_dir().join(".lock");
+        let baseline = fixture.0.join("user-hooks");
+        fs::create_dir(&baseline)?;
+        let backup = fixture.0.join("backup.zip");
+        recover(&root, &baseline, &backup)?;
+        assert!(
+            worktree_lock.is_file(),
+            "worktree OS lock file must remain on disk after release to avoid split-inode races"
+        );
+        assert!(
+            hooks_lock.is_file(),
+            "hooks OS lock file must remain on disk after release to avoid split-inode races"
+        );
+        let reacquired = LockSet::acquire(
+            &[
+                LockResource::worktree(&root, "main"),
+                LockResource::hooks_dir(workspace.git_interlock_hooks_dir()),
+            ],
+            LockOptions::default(),
+        )?;
+        assert_eq!(reacquired.guards().len(), 2);
         Ok(())
     }
 }

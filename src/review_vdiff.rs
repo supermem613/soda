@@ -227,10 +227,19 @@ type NativeSourceRuntime = (
     std::thread::JoinHandle<Result<(), String>>,
 );
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn spawn_native_source_runtime(
+    session: NativeReviewSession,
+    pending: Arc<Mutex<VecDeque<SourceViewerAdopt>>>,
+) -> Result<NativeSourceRuntime, String> {
+    spawn_native_source_runtime_with_diagnostics(session, pending, None)
+}
+
+#[cfg(windows)]
+fn spawn_native_source_runtime_with_diagnostics(
     mut session: NativeReviewSession,
     pending: Arc<Mutex<VecDeque<SourceViewerAdopt>>>,
+    diagnostic_ready_path: Option<std::path::PathBuf>,
 ) -> Result<NativeSourceRuntime, String> {
     let (sender, receiver) = mpsc::channel::<SourceLiveCommand>();
     let control_sender = sender.clone();
@@ -282,9 +291,16 @@ fn spawn_native_source_runtime(
                                     .push_back(adopt);
                             }
                             Ok(false) => {}
-                            Err(error) => eprintln!(
-                                "soda: deferred native vdiff history discovery failed: {error}"
-                            ),
+                            Err(error) => {
+                                if let Some(ready_path) = diagnostic_ready_path.as_deref() {
+                                    let _ = append_native_diagnostic(
+                                        ready_path,
+                                        &format!(
+                                            "soda: deferred native vdiff history discovery failed: {error}"
+                                        ),
+                                    );
+                                }
+                            }
                         }
                     }
                     SourceLiveCommand::Refresh => {
@@ -746,7 +762,11 @@ pub fn run_native_vdiff_worker(
     let snapshot = session.snapshot();
     let repository = session.repo_root().map(std::path::Path::to_path_buf);
     let pending = Arc::new(Mutex::new(VecDeque::from(vec![initial])));
-    let (sender, worker) = spawn_native_source_runtime(session, pending.clone())?;
+    let (sender, worker) = spawn_native_source_runtime_with_diagnostics(
+        session,
+        pending.clone(),
+        Some(ready_path.to_path_buf()),
+    )?;
     let shutdown = sender.clone();
     let discover_history = sender.clone();
     let initial_adopt = pending

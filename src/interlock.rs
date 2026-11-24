@@ -475,21 +475,20 @@ pub(crate) fn with_hook_leases<T>(
     root: &Path,
     operation: impl FnOnce() -> Result<T, GitInterlockError>,
 ) -> Result<T, GitInterlockError> {
-    let mut guards = Vec::new();
-    let result = (|| {
-        for path in hook_lease_paths(root)? {
-            guards.push(
-                crate::locks::LockGuard::acquire_with_options(
-                    path,
-                    crate::locks::LockOptions::default().with_max_retries(0),
-                )
-                .map_err(|error| {
-                    GitInterlockError::Invalid(format!("hook lease busy or unavailable: {error}"))
-                })?,
-            );
-        }
+    let resources: Vec<crate::locks::LockResource> = hook_lease_paths(root)?
+        .into_iter()
+        .map(crate::locks::LockResource::hooks_dir)
+        .collect();
+    let mut lock_set = crate::locks::LockSet::acquire(
+        &resources,
+        crate::locks::LockOptions::default().with_max_retries(0),
+    )
+    .map_err(|error| {
+        GitInterlockError::Invalid(format!("hook lease busy or unavailable: {error}"))
+    })?;
+    let result: Result<T, GitInterlockError> = (|| {
         let result = operation()?;
-        for guard in &guards {
+        for guard in lock_set.guards() {
             guard.refresh().map_err(|error| {
                 GitInterlockError::Invalid(format!(
                     "hook update may have completed, but lease verification failed: {error}"
@@ -498,23 +497,16 @@ pub(crate) fn with_hook_leases<T>(
         }
         Ok(result)
     })();
-    let mut errors = Vec::new();
-    for guard in &mut guards {
-        if let Err(error) = guard.release() {
-            errors.push(error.to_string());
-        }
-    }
-    if errors.is_empty() {
-        result
-    } else {
+    if let Err(error) = lock_set.release() {
         let detail = match result {
             Ok(_) => "hook update may have completed".to_owned(),
             Err(error) => error.to_string(),
         };
         Err(GitInterlockError::Invalid(format!(
-            "{detail}; hook lease release failed: {}",
-            errors.join("; ")
+            "{detail}; hook lease release failed: {error}"
         )))
+    } else {
+        result
     }
 }
 

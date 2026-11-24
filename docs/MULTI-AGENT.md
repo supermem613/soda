@@ -39,14 +39,25 @@ that already exist:
   the origin while the sidequest is stale, and the stream-ref prune is a
   compare-and-swap to the merged tip (`leaseFailed` if the sidequest advanced), so
   a fold-back never strands or clobbers concurrent work.
-- **State safety under concurrency** — every state mutation runs under a
-  `proper-lockfile` lock (`src/workspace/locks.ts`). Within a repo the CL counter,
-  stream registry, and submit / merge / reconcile / resolve serialize on one
-  repo-level workspace lock; per-worktree pending edits lock per worktree; the
-  global sidequest registry (`~/.sd/sidequests.json`) has its own lock plus an
-  atomic tmp-and-rename write. A crashed process's lock auto-frees after a 30s
-  stale window, so a dead agent cannot deadlock the repo. **Concurrent agents
-  cannot corrupt shared state.**
+- **State safety under concurrency** — every Soda state mutation runs under a
+  shared OS file-lock engine (`src/locks.rs`, backed by `std::fs::File::try_lock()`
+  with sibling `.owner` JSON metadata recording PID, process start time, host,
+  boot time, command, resource, and age). Locks are narrowly scoped and acquired
+  in a fixed global order to prevent deadlocks: global sidequest registry
+  (`<profile>/sidequests.json.lock`), per-file config
+  (`<parent>/<config-file>.lock`), per-worktree lock
+  (`.sd/worktrees/<worktree>/.lock`), repository shelf domain
+  (`.sd/shelves/.lock`), target ref (`.sd/locks/refs/<sha1>.lock`), undo
+  history (`.sd/journal/undo/.lock`), per-review-session writer lock
+  (`<common-git-dir>/soda-review-writer-locks/<sha1>.lock`), and hooks
+  directory lock (`<hooks-dir>/.lock`). When a holder process crashes or is
+  killed, the OS releases its file lock immediately with zero stale wait; live
+  contention reports the owning PID, command, resource, and age. For Git's
+  `index.lock`, Soda writes companion `index.lock.soda-owner` metadata so
+  normal commands auto-reclaim a proved-dead Soda lock once while failing
+  closed on live Soda, cross-host, or foreign Git locks (foreign locks retain
+  age-based cleanup in `sd doctor fix`). **Concurrent agents cannot corrupt
+  shared state.**
 - **Divergence-union reconcile + CAS publish** — `sd pull` / `sd sync` reconcile
   a shared branch by append-only union and disjoint-path merge, and publish with
   a **fast-forward-only compare-and-swap push** that retries when another writer
@@ -124,7 +135,8 @@ These hold across every multi-agent run. A design that breaks one is wrong.
    provenance; omitting it records repository-default provenance. ✅ (enforced by
    the stream lock)
 3. **Fold-back is refresh-first and serialized.** `finish` refuses on a stale
-   sidequest; fold-backs serialize on the repo-level workspace lock and the
+   sidequest; fold-backs serialize on the target worktree and ref locks (plus
+   the global sidequest registry lock during registration updates) and the
    stream-ref prune is a CAS to the merged tip, so only one fold-back mutates the
    origin at a time and a racing prune fails closed. Conflicts are recorded and
    resolved **inside the folding sidequest's worktree**; the origin is never left
@@ -322,10 +334,13 @@ Nobody typed `git worktree`, `git merge`, `git rebase`, or `git push`.
   lock), first-class conflicts, refresh-first fold-back with a CAS lease,
   divergence-union reconcile + CAS publish, DPK packs, JSON-only effect-tagged
   commands.
-- ✅ **Verified concurrency safety:** all state mutations serialize under
-  `proper-lockfile` (repo-level workspace lock, per-worktree pending lock, global
-  registry lock) with a 30s stale auto-free. Concurrent agents cannot corrupt
-  shared state — this is the hard part and it is done.
+- ✅ **Verified concurrency safety:** all Soda state mutations serialize under
+  the shared OS file-lock engine (`src/locks.rs`, `File::try_lock()` with
+  per-resource lock scopes, fixed global acquisition order, sibling `.owner`
+  metadata, and immediate OS release on process crash/kill with zero stale
+  wait; plus `index.lock.soda-owner` dead-owner reclaim for Soda Git index
+  transactions). Concurrent agents cannot corrupt shared state — this is the
+  hard part and it is done.
 - ✅ **Ready with explicit contention behavior:** fold-backs serialize correctly.
   Under a very busy swarm, a caller can see bounded-retry failure instead of FIFO
   queueing. That is a driver backoff concern, not a repo-corruption risk.
@@ -370,7 +385,8 @@ assignment, worker process lifecycle, and the reclaim trigger.
 Resolved for this model (see the sections above for the mechanics):
 
 1. **Integrator model — single.** One integrator owns the base stream and the
-   remote; fold-backs serialize on the repo-level workspace lock.
+   remote; fold-backs serialize on the target worktree and ref locks rather than
+   a single repo-wide lock.
 2. **Base-stream contention — bounded-retry-then-fail.** No FIFO queue in soda;
    retry/backoff belongs to the driver if a busy swarm shows finish contention.
 3. **Reclamation — driver-triggered, no soda timer.** `owner` stored once at
