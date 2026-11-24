@@ -120,7 +120,8 @@ fn normalize_paths(value: &mut Value, paths: &ReferencePaths) {
 }
 
 fn normalized_stream(text: &str, schema: bool, paths: &ReferencePaths) -> Value {
-    match serde_json::from_str::<Value>(text) {
+    let normalized = native_cli::normalize_version_banners(text);
+    match serde_json::from_str::<Value>(&normalized) {
         Ok(mut value) => {
             if let Some(object) = value.as_object_mut() {
                 object.remove("timingMs");
@@ -132,7 +133,7 @@ fn normalized_stream(text: &str, schema: bool, paths: &ReferencePaths) -> Value 
             value
         }
         Err(_) => {
-            let mut value = Value::String(text.to_owned());
+            let mut value = Value::String(normalized);
             normalize_paths(&mut value, paths);
             value
         }
@@ -192,6 +193,10 @@ pub fn assert_group(group: &str) {
         let expected_stdout = native_cli::expected(&case.stdout);
         let expected_stderr = native_cli::expected(&case.stderr);
         if group == "help" {
+            let stdout = native_cli::normalize_version_banners(&stdout);
+            let stderr = native_cli::normalize_version_banners(&stderr);
+            let expected_stdout = native_cli::normalize_version_banners(&expected_stdout);
+            let expected_stderr = native_cli::normalize_version_banners(&expected_stderr);
             assert_eq!(stdout, expected_stdout, "stdout for {:?}", case.args);
             assert_eq!(stderr, expected_stderr, "stderr for {:?}", case.args);
         } else {

@@ -750,6 +750,13 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
             "merge transaction exists but its conflict sidecar is missing".to_owned(),
         ));
     }
+    if transaction.origin == "remote-pull" {
+        if let Some(recovered) =
+            recover_completed_remote_pull(context, &paths, &transaction, &store, &transaction_path)?
+        {
+            return Ok(recovered);
+        }
+    }
     validate_transaction_state(&context.repository, &transaction, &store)?;
     if !store.conflicts.is_empty() {
         return Err(MergeError::Failed(format!(
@@ -1135,6 +1142,113 @@ fn validate_transaction_state(
         )));
     }
     validate_conflict_store(transaction, store)
+}
+
+fn recover_completed_remote_pull(
+    context: &WorkspaceContext,
+    paths: &WorkspacePaths,
+    transaction: &MergeTransaction,
+    store: &conflicts::CarriedConflictStore,
+    transaction_path: &Path,
+) -> Result<Option<Value>, MergeError> {
+    let Some(branch) = transaction
+        .target_ref
+        .strip_prefix("refs/heads/")
+        .filter(|branch| !branch.is_empty())
+    else {
+        return Ok(None);
+    };
+    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
+    let incoming = parse_oid(&transaction.incoming_commit, "merge incoming commit")?;
+    let reference = match context
+        .repository
+        .resolve_reference(&transaction.target_ref)
+    {
+        Ok(reference) => reference,
+        Err(_) => return Ok(None),
+    };
+    let candidate = match reference.target {
+        Some(candidate) => candidate,
+        None => return Ok(None),
+    };
+    let head = match context.repository.head_commit() {
+        Ok(head) => head,
+        Err(_) => return Ok(None),
+    };
+    if candidate == current || head != candidate {
+        return Ok(None);
+    }
+    if validate_transaction_graph(&context.repository, transaction).is_err()
+        || validate_conflict_store(transaction, store).is_err()
+        || !store.conflicts.is_empty()
+    {
+        return Ok(None);
+    }
+    let parents = match context.repository.commit_parents(candidate) {
+        Ok(parents) => parents,
+        Err(_) => return Ok(None),
+    };
+    if parents.as_slice() != [current, incoming] {
+        return Ok(None);
+    }
+    let candidate_tree = match context.repository.commit_tree_id(candidate) {
+        Ok(tree) => tree,
+        Err(_) => return Ok(None),
+    };
+    let proved = finalize_completed_remote_pull_index(
+        &context.repository,
+        branch,
+        candidate,
+        candidate_tree,
+        || clear_state(paths, &context.worktree, transaction_path),
+    )?;
+    if !proved {
+        return Ok(None);
+    }
+    Ok(Some(json!([{
+        "status": "completed",
+        "commit": candidate.to_string(),
+        "parents": [current.to_string(), incoming.to_string()],
+        "stream": transaction.target_ref.trim_start_matches(STREAM_REF_PREFIX),
+    }])))
+}
+
+fn finalize_completed_remote_pull_index<A>(
+    repository: &GitRepository,
+    branch: &str,
+    candidate: Oid,
+    candidate_tree: Oid,
+    after_recovery: A,
+) -> Result<bool, MergeError>
+where
+    A: FnOnce() -> Result<(), MergeError>,
+{
+    // The retained-index proof and branch mutation share one acquired index.lock.
+    let proved = repository
+        .with_index_transaction(|| -> Result<bool, crate::git_engine::GitRepositoryError> {
+            let staged = repository
+                .list_index_entries()?
+                .into_iter()
+                .filter(|entry| (1..=3).contains(&entry.stage))
+                .map(|entry| entry.path)
+                .collect::<Vec<_>>();
+            if !staged.is_empty() {
+                return Ok(false);
+            }
+            let retained_tree = repository.write_tree()?;
+            if candidate_tree != retained_tree {
+                return Ok(false);
+            }
+            repository.read_tree(candidate_tree)?;
+            repository.attach_branch(branch, candidate)?;
+            Ok(true)
+        })
+        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    if !proved {
+        return Ok(false);
+    }
+    after_recovery()?;
+    Ok(true)
 }
 
 fn replay_clean_transaction(
@@ -1668,10 +1782,154 @@ fn parse_mode(args: &[String]) -> Result<MergeMode, MergeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{conflict_record, MergeError};
+    use super::{conflict_record, finalize_completed_remote_pull_index, MergeError};
     use crate::conflicts::SideRef;
-    use crate::git_engine::{GitMergeConflict, GitMergeSide};
+    use crate::git_engine::{
+        GitMergeConflict, GitMergeSide, GitRepository, TestBeforeIndexLockHookGuard,
+    };
+    use git2::{Repository, RepositoryInitOptions, Signature};
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use uuid::Uuid;
+
+    struct UniqueTempRepository {
+        root: PathBuf,
+    }
+
+    impl UniqueTempRepository {
+        fn new() -> Result<Self, std::io::Error> {
+            let root = std::env::temp_dir()
+                .join("soda-merge-test")
+                .join(Uuid::new_v4().to_string());
+            fs::create_dir_all(&root)?;
+            Ok(Self { root })
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
+
+    impl Drop for UniqueTempRepository {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn completed_pull_recovery_rechecks_index_after_lock_boundary(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_repo = UniqueTempRepository::new()?;
+        let root = temp_repo.path();
+
+        let mut options = RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repo = Repository::init_opts(root, &options)?;
+        let mut config = repo.config()?;
+        config.set_str("core.autocrlf", "false")?;
+        config.set_str("core.eol", "lf")?;
+        config.set_str("core.safecrlf", "false")?;
+        config.set_str("user.name", "Relay Merge Regression")?;
+        config.set_str("user.email", "relay-recovery@example.invalid")?;
+
+        fs::write(root.join("conflicted.txt"), b"candidate conflicted bytes\n")?;
+        fs::write(root.join("unrelated.txt"), b"stable unrelated\n")?;
+        let mut index = repo.index()?;
+        index.add_path(Path::new("conflicted.txt"))?;
+        index.add_path(Path::new("unrelated.txt"))?;
+        index.write()?;
+        let candidate_tree = repo.find_tree(index.write_tree()?)?;
+        let signature = Signature::now("Relay Merge Regression", "relay-recovery@example.invalid")?;
+        let candidate = repo.commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "completed pull candidate",
+            &candidate_tree,
+            &[],
+        )?;
+        repo.set_head("refs/heads/main")?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+
+        let index_path = root.join(".git").join("index");
+        let index_before = fs::read(&index_path)?;
+        let candidate_index_tree = GitRepository::discover(root)?.write_tree()?;
+        let candidate_tree_id = candidate_index_tree;
+        assert_ne!(candidate, git2::Oid::ZERO_SHA1);
+        assert_eq!(repo.refname_to_id("refs/heads/main")?, candidate);
+        assert_eq!(repo.head()?.target(), Some(candidate));
+
+        let cleanup_marker = root.join("merge-cleanup-marker");
+        fs::write(&cleanup_marker, b"cleanup remains unchanged\n")?;
+        let cleanup_marker_before = fs::read(&cleanup_marker)?;
+        let mut cleanup_called = false;
+
+        let engine = GitRepository::discover(root)?;
+        let injected = Rc::new(RefCell::new(None::<(Vec<u8>, git2::Oid)>));
+        let hook_error = Rc::new(RefCell::new(None::<String>));
+        let hook_root = root.to_path_buf();
+        let injected_by_hook = Rc::clone(&injected);
+        let hook_error_by_hook = Rc::clone(&hook_error);
+        let _hook_guard = TestBeforeIndexLockHookGuard::new(move || {
+            let operation: Result<(), Box<dyn std::error::Error>> = (|| {
+                fs::write(
+                    hook_root.join("conflicted.txt"),
+                    b"later staged index bytes\n",
+                )?;
+                let hook_repo = Repository::open(&hook_root)?;
+                let mut changed_index = hook_repo.index()?;
+                changed_index.add_path(Path::new("conflicted.txt"))?;
+                changed_index.write()?;
+                let injected_bytes = fs::read(hook_root.join(".git").join("index"))?;
+                let injected_tree = GitRepository::discover(&hook_root)?.write_tree()?;
+                injected_by_hook.replace(Some((injected_bytes, injected_tree)));
+                Ok(())
+            })();
+            if let Err(error) = operation {
+                hook_error_by_hook.replace(Some(error.to_string()));
+            }
+        });
+        let proved = finalize_completed_remote_pull_index(
+            &engine,
+            "main",
+            candidate,
+            candidate_tree_id,
+            || {
+                cleanup_called = true;
+                fs::remove_file(&cleanup_marker).map_err(|error| {
+                    MergeError::Failed(format!("could not remove cleanup marker: {error}"))
+                })
+            },
+        )?;
+
+        if let Some(error) = hook_error.borrow().clone() {
+            return Err(std::io::Error::other(error).into());
+        }
+        assert!(!proved);
+        let index_after = fs::read(&index_path)?;
+        let tree_after = GitRepository::discover(root)?.write_tree()?;
+        let (injected_index, injected_tree) = injected.borrow().clone().ok_or_else(|| {
+            std::io::Error::other("before-index hook must capture injected index and tree")
+        })?;
+        assert_eq!(index_after, injected_index);
+        assert_eq!(tree_after, injected_tree);
+        assert_ne!(index_after, index_before);
+        assert_ne!(tree_after, candidate_tree_id);
+        let unresolved = engine
+            .list_index_entries()?
+            .into_iter()
+            .filter(|entry| (1..=3).contains(&entry.stage))
+            .count();
+        assert_eq!(unresolved, 0);
+        assert_eq!(repo.refname_to_id("refs/heads/main")?, candidate);
+        assert_eq!(repo.head()?.target(), Some(candidate));
+        assert_eq!(fs::read(&cleanup_marker)?, cleanup_marker_before);
+        assert!(!cleanup_called);
+        Ok(())
+    }
 
     fn side_ref(name: &str, current: bool) -> SideRef {
         SideRef {

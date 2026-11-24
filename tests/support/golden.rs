@@ -896,8 +896,9 @@ fn json_for_compare(normalized: &str) -> Option<Value> {
 }
 
 fn assert_stream(name: &str, label: &str, actual: &str, expected: &str) {
-    let expected = native_cli::expected(expected);
-    match (json_for_compare(actual), json_for_compare(&expected)) {
+    let actual = native_cli::normalize_version_banners(actual);
+    let expected = native_cli::normalize_version_banners(&native_cli::expected(expected));
+    match (json_for_compare(&actual), json_for_compare(&expected)) {
         (Some(actual_json), Some(expected_json)) => {
             assert_eq!(
                 actual_json, expected_json,
