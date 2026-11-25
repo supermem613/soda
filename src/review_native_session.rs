@@ -1,6 +1,4 @@
 use std::fmt;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,21 +7,13 @@ use sha2::{Digest, Sha256};
 use soda_ui_contract::{
     NativeActionContext, NativeActionResult, NativeFileAction, NativeMergeChunk, NativeMergeSide,
 };
-use uuid::Uuid;
 
+use crate::review_export::{OfflineCommentStore, ReviewTask, ReviewTaskStatus};
 use crate::review_live_watch::{ReviewLiveSession, ReviewLiveSnapshot};
-use crate::review_navigation::{
-    acknowledge_review_navigation, ReviewNavigationAckStatus, ReviewNavigationTarget,
-};
 use crate::review_providers::{
     create_vdiff_providers, ReviewProviderOptions, ReviewProviders, VdiffSource,
 };
 use crate::review_records::VdiffRecord;
-use crate::review_sessions::{
-    self, acquire_review_writer_guard, BindReviewSessionInput, BoundReviewSession,
-    ReviewRuntimeKind, ReviewSessionRuntimeInput, ReviewSessionSurface,
-    UpdateReviewSessionRuntimeInput,
-};
 use crate::review_source::ReviewActiveSource;
 use crate::review_tdiff::{self, ReviewTdiffError};
 
@@ -108,8 +98,6 @@ pub struct NativeReviewSnapshot {
 pub struct NativeReviewSession {
     live: ReviewLiveSession,
     generation: u64,
-    session_id: Option<String>,
-    capabilities: Vec<String>,
     files: Vec<NativeReviewInventoryFile>,
     sources: Vec<VdiffSource>,
     selected: Option<(String, String)>,
@@ -119,7 +107,7 @@ pub struct NativeReviewSession {
     source_identity: SourceIdentity,
     loading: bool,
     error: Option<String>,
-    bound: Option<BoundReviewSession>,
+    comments: OfflineCommentStore,
     providers: Option<ReviewProviders>,
     action_options: Option<ReviewProviderOptions>,
     action_source: ReviewActiveSource,
@@ -130,16 +118,7 @@ pub struct NativeReviewSession {
     prepared_restore: Option<PreparedWorkingSet>,
     prepared_refresh: Option<PreparedRefresh>,
     accepted_selected_body: Option<(String, String, VdiffRecord)>,
-    pending_visible_navigation: Option<(String, Option<u64>)>,
-    pending_hunk_row: Option<(String, usize)>,
     history_selector: bool,
-}
-
-pub struct NativeAgentSourceTransition {
-    shown: Value,
-    binding_revision: u64,
-    inventory_revision: u64,
-    source_request_revision: u64,
 }
 
 struct PreparedHistory {
@@ -173,10 +152,6 @@ fn typed_selected_body(
     selected_body
 }
 
-fn typed_records_to_values(records: &[VdiffRecord]) -> Vec<Value> {
-    records.iter().cloned().map(Value::Object).collect()
-}
-
 impl NativeReviewSession {
     pub fn captured(records: Vec<VdiffRecord>) -> Self {
         let files = inventory_files(&records);
@@ -186,8 +161,6 @@ impl NativeReviewSession {
         Self {
             live: ReviewLiveSession::new(),
             generation: 0,
-            session_id: None,
-            capabilities: Vec::new(),
             files,
             sources: Vec::new(),
             selected,
@@ -197,7 +170,7 @@ impl NativeReviewSession {
             source_identity: SourceIdentity::Unspecified,
             loading: false,
             error: None,
-            bound: None,
+            comments: OfflineCommentStore::new(),
             providers: None,
             action_options: None,
             action_source: ReviewActiveSource::Captured,
@@ -208,8 +181,6 @@ impl NativeReviewSession {
             prepared_restore: None,
             prepared_refresh: None,
             accepted_selected_body: None,
-            pending_visible_navigation: None,
-            pending_hunk_row: None,
             history_selector: false,
         }
     }
@@ -236,33 +207,6 @@ impl NativeReviewSession {
         } else {
             Vec::new()
         };
-        let now = review_sessions::current_timestamp()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let session_id = format!("native-vdiff-{}", Uuid::new_v4());
-        let runtime = ReviewSessionRuntimeInput::new(
-            ReviewRuntimeKind::NativeViewer,
-            std::process::id(),
-            &now,
-            &now,
-        );
-        let bound = review_sessions::try_bind_review_session(BindReviewSessionInput {
-            session_id: session_id.clone(),
-            surface: ReviewSessionSurface::Vdiff,
-            cwd: working_dir.to_path_buf(),
-            repo_root_hint: Some(options.repo_root.clone()),
-            runtime,
-            records: None,
-            open_task_count: 0,
-            title: Some("sd vdiff".to_owned()),
-            now: Some(now.clone()),
-            generated_at: Some(now.clone()),
-        })
-        .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
-        .ok_or_else(|| {
-            NativeReviewSessionError::new(
-                "soda: native vdiff requires an initialized Soda workspace.",
-            )
-        })?;
         let files = inventory_files(&records);
         let selected = files
             .first()
@@ -271,11 +215,9 @@ impl NativeReviewSession {
         live.set_enabled(true);
         live.begin_refresh();
         live.end_refresh_ok(unix_millis()?);
-        let session = Self {
+        Ok(Self {
             live,
             generation: 1,
-            session_id: Some(session_id),
-            capabilities: vec!["navigate".to_owned()],
             files,
             sources,
             selected,
@@ -285,7 +227,7 @@ impl NativeReviewSession {
             source_identity: SourceIdentity::WorkingSet,
             loading: false,
             error: None,
-            bound: Some(bound),
+            comments: OfflineCommentStore::new(),
             providers: Some(providers),
             action_options: Some(options),
             action_source: active,
@@ -296,79 +238,8 @@ impl NativeReviewSession {
             prepared_restore: None,
             prepared_refresh: None,
             accepted_selected_body: None,
-            pending_visible_navigation: None,
-            pending_hunk_row: None,
             history_selector,
-        };
-        publish_native_canonical(
-            session
-                .bound
-                .as_ref()
-                .ok_or_else(|| NativeReviewSessionError::new("native session is not bound"))?,
-            &session.records,
-            Some(now.clone()),
-            &session.source_identity,
-            session.binding_revision,
-            session.inventory_revision,
-        )?;
-        let mut runtime = ReviewSessionRuntimeInput::new(
-            ReviewRuntimeKind::NativeViewer,
-            std::process::id(),
-            &now,
-            &now,
-        );
-        runtime.capabilities.push("navigate".to_owned());
-        let bound = session
-            .bound
-            .as_ref()
-            .ok_or_else(|| NativeReviewSessionError::new("native session is not bound"))?;
-        review_sessions::update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: bound.workspace_dir.clone(),
-            session_id: bound.session_id.clone(),
-            runtime,
-            now: Some(now),
         })
-        .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        Ok(session)
-    }
-
-    pub fn session_dir(&self) -> Option<&Path> {
-        self.bound.as_ref().map(|bound| bound.session_dir.as_path())
-    }
-
-    pub fn set_control_url(&mut self, url: String) -> Result<(), NativeReviewSessionError> {
-        let bound = self.bound.as_ref().ok_or_else(|| {
-            NativeReviewSessionError::new("native control requires a bound session")
-        })?;
-        let existing =
-            review_sessions::read_review_session(&bound.workspace_dir, &bound.session_id)
-                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
-                .and_then(|session| session.runtime)
-                .ok_or_else(|| {
-                    NativeReviewSessionError::new("native control requires an owned runtime")
-                })?;
-        let now = review_sessions::current_timestamp()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let mut runtime = ReviewSessionRuntimeInput::new(
-            ReviewRuntimeKind::NativeViewer,
-            std::process::id(),
-            existing.started_at,
-            &now,
-        );
-        runtime.url = Some(url);
-        runtime.capabilities = vec![
-            "navigate".to_owned(),
-            "file-hunks".to_owned(),
-            "note".to_owned(),
-        ];
-        self.capabilities = runtime.capabilities.clone();
-        review_sessions::update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: bound.workspace_dir.clone(),
-            session_id: bound.session_id.clone(),
-            runtime,
-            now: Some(now),
-        })
-        .map_err(|error| NativeReviewSessionError::new(error.to_string()))
     }
 
     pub fn prepare_initial_presentation(&mut self) -> Result<(), NativeReviewSessionError> {
@@ -388,384 +259,13 @@ impl NativeReviewSession {
         Ok(())
     }
 
-    pub fn focused_file(
-        &self,
-        file: &str,
-        source_id: Option<&str>,
-    ) -> Result<Value, NativeReviewSessionError> {
-        let source = source_id.unwrap_or("workingSet");
-        let providers = self.providers.as_ref().ok_or_else(|| {
-            NativeReviewSessionError::new("captured input has no live hunk inventory")
-        })?;
-        let records = if source == "workingSet" {
-            load_manifest(providers)?
-        } else {
-            self.advertised_history_oid(source)?;
-            load_history_records(providers, source)?
-        };
-        let record_values = typed_records_to_values(&records);
-        let structure = review_sessions::build_review_session_structure(
-            self.session_id
-                .clone()
-                .ok_or_else(|| NativeReviewSessionError::new("missing review session"))?,
-            &record_values,
-            None,
-        )
-        .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let exact = structure.files.iter().find(|entry| entry.id == file);
-        let candidates = structure
-            .files
-            .iter()
-            .filter(|entry| entry.path == file)
-            .collect::<Vec<_>>();
-        let entry = exact
-            .or_else(|| (candidates.len() == 1).then(|| candidates[0]))
-            .ok_or_else(|| {
-                NativeReviewSessionError::new(format!(
-                    "exact review file is missing or ambiguous: {file}. Candidates: {}",
-                    candidates
-                        .iter()
-                        .map(|entry| entry.id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            })?;
-        let body = if source == "workingSet" {
-            prepare_working_set_selected_body(providers, &records, Some((&entry.path, &entry.cl)))?
-                .map(|(_, _, body)| body)
-                .or_else(|| file_record(&records, &entry.path, &entry.cl).cloned())
-        } else {
-            Some(prepare_history_selected_body(providers, source, &records, Some(&entry.path))?.1)
-        }
-        .ok_or_else(|| NativeReviewSessionError::new("review file body is unavailable"))?;
-        let projected = match crate::review_display::project_text_file(&Value::Object(body.clone()))
-        {
-            Ok(projected) => projected,
-            Err(error) => {
-                return Ok(json!({
-                    "sessionId": self.session_id, "sourceId": source, "fileId": entry.id,
-                    "path": entry.path, "cl": entry.cl, "hunkStatus": "unavailable",
-                    "hunkReason": error.to_string(), "hunks": [],
-                }))
-            }
-        };
-        let diff_digest = crate::review_hunks::diff_digest(&projected);
-        let generation = crate::review_hunks::tuple_digest(&[
-            "sd-native-file/v1",
-            self.session_id.as_deref().unwrap_or_default(),
-            source,
-            &self.binding_revision.to_string(),
-            &self.inventory_revision.to_string(),
-            &entry.id,
-            &diff_digest,
-        ]);
-        let hunks = crate::review_hunks::inventory(&projected, source, &entry.cl, &diff_digest);
-        Ok(json!({
-            "sessionId": self.session_id, "sourceId": source, "fileId": entry.id,
-            "path": entry.path, "cl": entry.cl, "generation": generation,
-            "diffDigest": diff_digest, "hunkStatus": "complete", "hunks": hunks,
-            "oldLineCount": projected.old.text().lines().count(),
-            "newLineCount": projected.new.text().lines().count(),
-        }))
-    }
-
-    pub fn begin_agent_source_transition(
-        &mut self,
-        request: &soda_ui_contract::NativeAgentRequest,
-    ) -> Result<Option<NativeAgentSourceTransition>, NativeReviewSessionError> {
-        if !matches!(
-            request.operation,
-            soda_ui_contract::NativeAgentOperation::Navigate { .. }
-        ) || request.target.source_id.as_deref().unwrap_or("workingSet")
-            == self.bound_history_oid.as_deref().unwrap_or("workingSet")
-        {
-            return Ok(None);
-        }
-        let shown = self.validate_agent_request(request)?;
-        let source = shown["sourceId"]
-            .as_str()
-            .ok_or_else(|| NativeReviewSessionError::new("focused source is missing"))?;
-        if source == "workingSet" {
-            self.request_working_set_source()?;
-        } else {
-            self.request_history_source(source)?;
-        }
-        Ok(Some(NativeAgentSourceTransition {
-            shown,
-            binding_revision: self.binding_revision,
-            inventory_revision: self.inventory_revision,
-            source_request_revision: self.source_request_revision,
-        }))
-    }
-
-    pub fn complete_agent_source_transition(
-        &mut self,
-        request: soda_ui_contract::NativeAgentRequest,
-        transition: NativeAgentSourceTransition,
-    ) -> Result<String, NativeReviewSessionError> {
-        if self.source_request_revision != transition.source_request_revision
-            || transition.binding_revision.checked_add(1) != Some(self.binding_revision)
-            || transition.inventory_revision.checked_add(1) != Some(self.inventory_revision)
-            || self.bound_history_oid.as_deref().unwrap_or("workingSet")
-                != transition.shown["sourceId"]
-            || self.loading
-            || self.error.is_some()
-        {
-            return Err(NativeReviewSessionError::new(
-                "native agent source transition was superseded or failed",
-            ));
-        }
-        let shown = self.focused_file(&request.target.file, request.target.source_id.as_deref())?;
-        let mut before = transition.shown;
-        let mut after = shown.clone();
-        before
-            .as_object_mut()
-            .ok_or_else(|| NativeReviewSessionError::new("focused context is not an object"))?
-            .remove("generation");
-        after
-            .as_object_mut()
-            .ok_or_else(|| NativeReviewSessionError::new("focused context is not an object"))?
-            .remove("generation");
-        if before != after {
-            return Err(NativeReviewSessionError::new(
-                "native context snapshot changed during source binding",
-            ));
-        }
-        // The supplied generation was checked before this requested transition.
-        // Only its own binding may change. The exact source/file/diff stays equal.
-        self.apply_agent_request(request, shown.as_object().cloned().unwrap_or_default())
-    }
-
-    pub fn agent_request(
-        &mut self,
-        request: soda_ui_contract::NativeAgentRequest,
-    ) -> Result<String, NativeReviewSessionError> {
-        let shown = self.validate_agent_request(&request)?;
-        self.apply_agent_request(request, shown.as_object().cloned().unwrap_or_default())
-    }
-
-    fn validate_agent_request(
-        &self,
-        request: &soda_ui_contract::NativeAgentRequest,
-    ) -> Result<Value, NativeReviewSessionError> {
-        use soda_ui_contract::NativeAgentOperation;
-        let target = &request.target;
-        let shown = self.focused_file(&target.file, target.source_id.as_deref())?;
-        if request.operation == NativeAgentOperation::Show {
-            return Ok(shown);
-        }
-        if self.loading || self.pending_history_oid.is_some() || self.error.is_some() {
-            return Err(NativeReviewSessionError::new(
-                "native context source is not ready",
-            ));
-        }
-        let generation = target.generation.as_deref().ok_or_else(|| {
-            NativeReviewSessionError::new(
-                "guarded native context requires -g from focused review show",
-            )
-        })?;
-        if shown["generation"].as_str() != Some(generation) || shown["hunkStatus"] != "complete" {
-            return Err(NativeReviewSessionError::new(
-                "native context snapshot changed. Re-enumerate the exact source and file.",
-            ));
-        }
-        if let Some(hunk) = &target.hunk_id {
-            if !shown["hunks"]
-                .as_array()
-                .is_some_and(|hunks| hunks.iter().any(|entry| entry["id"] == *hunk))
-            {
-                return Err(NativeReviewSessionError::new(
-                    "hunk is not in the exact current inventory",
-                ));
-            }
-        }
-        if let Some(line) = target.line {
-            let lines = shown["oldLineCount"]
-                .as_u64()
-                .unwrap_or_default()
-                .max(shown["newLineCount"].as_u64().unwrap_or_default());
-            if line == 0 || line > lines {
-                return Err(NativeReviewSessionError::new(
-                    "line is outside the exact source",
-                ));
-            }
-        }
-        Ok(shown)
-    }
-
-    fn apply_agent_request(
-        &mut self,
-        request: soda_ui_contract::NativeAgentRequest,
-        shown: VdiffRecord,
-    ) -> Result<String, NativeReviewSessionError> {
-        use crate::task_journal::threads::{post_review_task, PostReviewTaskInput};
-        use soda_ui_contract::NativeAgentOperation;
-        let target = request.target;
-        if request.operation == NativeAgentOperation::Show {
-            return Ok(Value::Object(shown).to_string());
-        }
-        let generation = shown["generation"]
-            .as_str()
-            .ok_or_else(|| NativeReviewSessionError::new("focused generation is missing"))?;
-        let path = shown["path"]
-            .as_str()
-            .ok_or_else(|| NativeReviewSessionError::new("focused file path is missing"))?;
-        let cl = shown["cl"]
-            .as_str()
-            .ok_or_else(|| NativeReviewSessionError::new("focused file changelist is missing"))?;
-        let source = shown["sourceId"]
-            .as_str()
-            .ok_or_else(|| NativeReviewSessionError::new("focused source is missing"))?;
-        let hunk = target
-            .hunk_id
-            .as_deref()
-            .map(|id| {
-                shown["hunks"]
-                    .as_array()
-                    .and_then(|hunks| hunks.iter().find(|hunk| hunk["id"] == id))
-                    .ok_or_else(|| {
-                        NativeReviewSessionError::new("hunk is not in the exact current inventory")
-                    })
-            })
-            .transpose()?;
-        let mut anchor = json!({ "file": path });
-        if let Some(id) = target.hunk_id.as_deref() {
-            anchor["hunkId"] = json!(id);
-        }
-        if let Some(line) = target.line {
-            anchor["line"] = json!(line);
-        }
-        match request.operation {
-            NativeAgentOperation::Show => unreachable!("show returned above"),
-            NativeAgentOperation::Note {
-                body,
-                thread,
-                actor,
-            } => {
-                if let Some(thread_id) = thread.as_deref() {
-                    let bound = self.bound.as_ref().ok_or_else(|| {
-                        NativeReviewSessionError::new("focused native session is not bound")
-                    })?;
-                    let tasks = crate::task_journal::threads::list_review_tasks(
-                        crate::task_journal::threads::ListReviewTasksInput {
-                            workspace_dir: bound.workspace_dir.clone(),
-                            session_id: bound.session_id.clone(),
-                            state: None,
-                        },
-                    )
-                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                    if !tasks.iter().any(|task| {
-                        task.task_id == thread_id
-                            && task
-                                .anchor
-                                .as_ref()
-                                .and_then(|anchor| anchor["file"].as_str())
-                                == Some(path)
-                    }) {
-                        return Err(NativeReviewSessionError::new(
-                            "guarded note thread belongs to a different file",
-                        ));
-                    }
-                }
-                let current = self.focused_file(&target.file, target.source_id.as_deref())?;
-                if current["generation"] != shown["generation"] {
-                    return Err(NativeReviewSessionError::new(
-                        "native context snapshot changed before the journal write",
-                    ));
-                }
-                let bound = self.bound.as_ref().ok_or_else(|| {
-                    NativeReviewSessionError::new("focused native session is not bound")
-                })?;
-                let anchor = thread.is_none().then_some(anchor);
-                let task = post_review_task(PostReviewTaskInput {
-                    workspace_dir: bound.workspace_dir.clone(),
-                    session_id: bound.session_id.clone(),
-                    body,
-                    task_id: thread,
-                    actor,
-                    anchor,
-                    now: None,
-                })
-                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                Ok(
-                    json!({ "op": "note", "sessionId": bound.session_id, "task": {
-                        "threadId": task.task_id, "anchor": task.anchor, "messages": task.messages,
-                        "status": task.status, "queue": task.queue,
-                    }})
-                    .to_string(),
-                )
-            }
-            NativeAgentOperation::Navigate { command_id, actor } => {
-                let current_source = self.bound_history_oid.as_deref().unwrap_or("workingSet");
-                if source != current_source {
-                    return Err(NativeReviewSessionError::new("select the advertised native source before navigating, then re-enumerate its generation"));
-                }
-                if let Some(hunk) = hunk {
-                    let line = if hunk["newCount"].as_u64().unwrap_or_default() != 0 {
-                        &hunk["newStart"]
-                    } else {
-                        &hunk["oldStart"]
-                    };
-                    anchor["line"] = line.clone();
-                }
-                let bound = self.bound.as_ref().ok_or_else(|| {
-                    NativeReviewSessionError::new("focused native session is not bound")
-                })?;
-                let now = review_sessions::current_timestamp()
-                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                let command = json!({
-                    "schemaVersion": 1, "type": "navigate", "id": command_id,
-                    "status": "accepted", "ts": now, "actor": actor, "target": anchor,
-                    "origin": {
-                        "fileIdentity": { "path": path, "cl": cl },
-                        "sourceIdentity": source_identity_value(&self.source_identity),
-                        "bindingRevision": self.binding_revision,
-                        "inventoryRevision": self.inventory_revision,
-                        "snapshotGeneration": generation,
-                        "sourceId": source,
-                    },
-                });
-                let _writer = acquire_review_writer_guard(&bound.workspace_dir, &bound.session_id)
-                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                match review_sessions::read_review_session(&bound.workspace_dir, &bound.session_id)
-                {
-                    Ok(Some(snapshot)) if snapshot.dir == bound.session_dir => {}
-                    Ok(Some(_)) => {
-                        return Err(NativeReviewSessionError::new(
-                            "native navigation session directory changed",
-                        ))
-                    }
-                    Ok(None) => {
-                        return Err(NativeReviewSessionError::new(
-                            "native navigation session was disposed",
-                        ))
-                    }
-                    Err(error) => return Err(NativeReviewSessionError::new(error.to_string())),
-                }
-                crate::sidecar::write_json_atomic(
-                    &bound.session_dir.join("runtime").join("command.json"),
-                    &command,
-                )
-                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                Ok(json!({
-                    "op": "navigate", "status": "accepted", "commandId": command_id,
-                    "sessionId": self.session_id, "target": anchor, "notifiedWorker": true,
-                })
-                .to_string())
-            }
-        }
-    }
-
     pub fn review_context(
         &mut self,
         old_content: &str,
         new_content: &str,
         action: soda_ui_contract::NativeContextAction,
     ) -> Result<soda_ui_contract::NativeContextView, NativeReviewSessionError> {
-        use crate::task_journal::threads::{
-            list_review_tasks, post_review_task, ListReviewTasksInput, PostReviewTaskInput,
-        };
-        use soda_ui_contract::{NativeContextAction, NativeContextView};
+        use soda_ui_contract::{NativeContextAction, NativeContextView, NativeNoteSide};
         if self.loading || self.pending_history_oid.is_some() || self.error.is_some() {
             return Err(NativeReviewSessionError::new(
                 "soda: review context requires a fully loaded current source.",
@@ -818,22 +318,83 @@ impl NativeReviewSession {
             return Ok(NativeContextView {
                 text,
                 threads: Vec::new(),
+                clipboard_text: None,
+                inline_threads: Vec::new(),
+                open_note_count: 0,
+                file_open_counts: Vec::new(),
             });
         }
-        let bound = self.bound.as_ref().ok_or_else(|| {
-            NativeReviewSessionError::new("soda: captured review has no live notes session.")
-        })?;
-        let list = || {
-            list_review_tasks(ListReviewTasksInput {
-                workspace_dir: bound.workspace_dir.clone(),
-                session_id: bound.session_id.clone(),
-                state: None,
-            })
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))
+        if matches!(action, NativeContextAction::CopyAllNotes) {
+            let export = self.format_unresolved_notes_export(self.comments.tasks());
+            let mut choices = Vec::new();
+            for task in self.comments.tasks().iter().filter(|task| {
+                task.anchor
+                    .as_ref()
+                    .and_then(|anchor| anchor["file"].as_str())
+                    == Some(file.as_str())
+            }) {
+                let label = format!("{} {:?}", task.task_id, task.status);
+                choices.push((task.task_id.clone(), label));
+            }
+            let (inline_threads, open_note_count, file_open_counts) =
+                project_inline_thread_summary(&file, self.comments.tasks());
+            let summary = if export.exported_count == 0 {
+                format!(
+                    "Copied empty review export (0 unresolved, {} closed omitted).",
+                    export.omitted_resolved_count
+                )
+            } else {
+                format!(
+                    "Copied {} unresolved review note(s) to clipboard ({} closed omitted).",
+                    export.exported_count, export.omitted_resolved_count
+                )
+            };
+            return Ok(NativeContextView {
+                text: format!("{summary}\r\n\r\n{}", export.markdown.replace('\n', "\r\n")),
+                threads: choices,
+                clipboard_text: Some(export.markdown),
+                inline_threads,
+                open_note_count,
+                file_open_counts,
+            });
+        }
+        enum PendingReviewMutation {
+            Post {
+                body: String,
+                task_id: Option<String>,
+                anchor: Option<Value>,
+            },
+            Resolve {
+                task_id: String,
+                message: Option<String>,
+            },
+            Abandon {
+                task_id: String,
+                reason: Option<String>,
+            },
+            Release {
+                task_id: String,
+                reason: Option<String>,
+            },
+        }
+        let ensure_file_thread = |thread: &str| -> Result<(), NativeReviewSessionError> {
+            if !self.comments.tasks().iter().any(|task| {
+                task.task_id == thread
+                    && task
+                        .anchor
+                        .as_ref()
+                        .and_then(|anchor| anchor["file"].as_str())
+                        == Some(file.as_str())
+            }) {
+                return Err(NativeReviewSessionError::new(
+                    "soda: selected thread does not belong to the current review file.",
+                ));
+            }
+            Ok(())
         };
-        let threads = list()?;
-        let reply = match action {
+        let mutation = match action {
             NativeContextAction::Blame { .. } => unreachable!("blame returned above"),
+            NativeContextAction::CopyAllNotes => unreachable!("copy-all returned above"),
             NativeContextAction::Notes => None,
             NativeContextAction::PostNote { body, line } => {
                 if line.is_some_and(|line| {
@@ -850,55 +411,149 @@ impl NativeReviewSession {
                 if let Some(line) = line {
                     anchor["line"] = json!(line);
                 }
-                Some((body, None, Some(anchor)))
+                Some(PendingReviewMutation::Post {
+                    body,
+                    task_id: None,
+                    anchor: Some(anchor),
+                })
             }
-            NativeContextAction::Reply { thread, body } => {
-                if !threads.iter().any(|task| {
-                    task.task_id == thread
-                        && task
-                            .anchor
-                            .as_ref()
-                            .and_then(|anchor| anchor["file"].as_str())
-                            == Some(file.as_str())
-                }) {
+            NativeContextAction::PostRangeNote { body, range } => {
+                if range.start_line == 0 || range.end_line < range.start_line {
                     return Err(NativeReviewSessionError::new(
-                        "soda: selected thread does not belong to the current review file.",
+                        "soda: note range requires 1-based start_line <= end_line.",
                     ));
                 }
-                Some((body, Some(thread), None))
-            }
-        };
-        let mutated = reply.is_some();
-        if let Some((body, task_id, anchor)) = reply {
-            let fresh = self.fresh_context_body(&file, &cl)?;
-            let current = crate::review_display::project_text_file(&fresh)
-                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-            if current.old.text() != old_content || current.new.text() != new_content {
-                return Err(NativeReviewSessionError::new(
-                    "soda: review context body changed before the journal write. Refresh and confirm the current file.",
-                ));
-            }
-            post_review_task(PostReviewTaskInput {
-                workspace_dir: bound.workspace_dir.clone(),
-                session_id: bound.session_id.clone(),
-                body,
-                task_id,
-                actor: Some("human".to_owned()),
-                anchor,
-                now: None,
-            })
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        }
-        let threads = if mutated {
-            list().map_err(|error| {
-                NativeReviewSessionError {
-                    message: format!("soda: note applied, but transcript refresh failed: {error}. Do not post again."),
-                    mutation_applied: true,
+                let side_has_line = |line: u64| {
+                    shown.rows.iter().any(|row| match range.side {
+                        NativeNoteSide::Old => {
+                            row.old.is_some_and(|source| source.number as u64 == line)
+                        }
+                        NativeNoteSide::New => {
+                            row.new.is_some_and(|source| source.number as u64 == line)
+                        }
+                    })
+                };
+                for line in range.start_line..=range.end_line {
+                    if !side_has_line(line) {
+                        let side_name = match range.side {
+                            NativeNoteSide::Old => "old",
+                            NativeNoteSide::New => "new",
+                        };
+                        return Err(NativeReviewSessionError::new(format!(
+                            "soda: note range line {line} is not in the displayed {side_name} source."
+                        )));
+                    }
                 }
-            })?
-        } else {
-            threads
+                let side_str = match range.side {
+                    NativeNoteSide::Old => "old",
+                    NativeNoteSide::New => "new",
+                };
+                let anchor = json!({
+                    "file": file,
+                    "side": side_str,
+                    "line": range.start_line,
+                    "startLine": range.start_line,
+                    "endLine": range.end_line,
+                });
+                Some(PendingReviewMutation::Post {
+                    body,
+                    task_id: None,
+                    anchor: Some(anchor),
+                })
+            }
+            NativeContextAction::Reply { thread, body } => {
+                ensure_file_thread(&thread)?;
+                Some(PendingReviewMutation::Post {
+                    body,
+                    task_id: Some(thread),
+                    anchor: None,
+                })
+            }
+            NativeContextAction::ResolveThread { thread, message } => {
+                ensure_file_thread(&thread)?;
+                Some(PendingReviewMutation::Resolve {
+                    task_id: thread,
+                    message,
+                })
+            }
+            NativeContextAction::AbandonThread { thread, reason } => {
+                ensure_file_thread(&thread)?;
+                Some(PendingReviewMutation::Abandon {
+                    task_id: thread,
+                    reason,
+                })
+            }
+            NativeContextAction::ReleaseThread { thread, reason } => {
+                ensure_file_thread(&thread)?;
+                Some(PendingReviewMutation::Release {
+                    task_id: thread,
+                    reason,
+                })
+            }
         };
+        if let Some(pending) = mutation {
+            if self.providers.is_some() {
+                let fresh = self.fresh_context_body(&file, &cl)?;
+                let current = crate::review_display::project_text_file(&fresh)
+                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
+                if current.old.text() != old_content || current.new.text() != new_content {
+                    return Err(NativeReviewSessionError::new(
+                        "soda: review context body changed before the comment was saved. Refresh and confirm the current file.",
+                    ));
+                }
+            }
+            match pending {
+                PendingReviewMutation::Post {
+                    body,
+                    task_id: Some(thread_id),
+                    anchor: _,
+                } => {
+                    self.comments
+                        .reply(&thread_id, &body, "human")
+                        .map_err(NativeReviewSessionError::new)?;
+                }
+                PendingReviewMutation::Post {
+                    body,
+                    task_id: None,
+                    anchor,
+                } => {
+                    self.comments
+                        .create_thread(&body, "human", anchor)
+                        .map_err(NativeReviewSessionError::new)?;
+                }
+                PendingReviewMutation::Resolve { task_id, message } => {
+                    self.comments
+                        .set_status(
+                            &task_id,
+                            ReviewTaskStatus::Resolved,
+                            message.as_deref(),
+                            "human",
+                        )
+                        .map_err(NativeReviewSessionError::new)?;
+                }
+                PendingReviewMutation::Abandon { task_id, reason } => {
+                    self.comments
+                        .set_status(
+                            &task_id,
+                            ReviewTaskStatus::Abandoned,
+                            reason.as_deref(),
+                            "human",
+                        )
+                        .map_err(NativeReviewSessionError::new)?;
+                }
+                PendingReviewMutation::Release { task_id, reason } => {
+                    self.comments
+                        .set_status(
+                            &task_id,
+                            ReviewTaskStatus::Active,
+                            reason.as_deref(),
+                            "human",
+                        )
+                        .map_err(NativeReviewSessionError::new)?;
+                }
+            }
+        }
+        let threads = self.comments.tasks();
         let mut text = format!("Review notes — {file} [{cl}]\r\n");
         let mut choices = Vec::new();
         for task in threads.iter().filter(|task| {
@@ -907,33 +562,122 @@ impl NativeReviewSession {
                 .and_then(|anchor| anchor["file"].as_str())
                 == Some(file.as_str())
         }) {
-            let label = format!("{} {:?} {:?}", task.task_id, task.status, task.queue);
+            let label = format!("{} {:?}", task.task_id, task.status);
             choices.push((task.task_id.clone(), label.clone()));
             text.push_str(&format!("\r\n{label}\r\n"));
             if let Some(anchor) = &task.anchor {
                 text.push_str(&format!("Anchor: {anchor}\r\n"));
             }
-            if let Some(actor) = &task.claimed_by {
-                text.push_str(&format!("Claimed by: {actor}\r\n"));
-            }
-            if let Some(reason) = &task.last_reason {
-                text.push_str(&format!("Reason: {reason}\r\n"));
-            }
             for message in &task.messages {
                 text.push_str(&format!("{}: {}\r\n", message.actor, message.body));
             }
-            if task.status == crate::task_journal::events::ReviewTaskStatus::Resolved {
+            if task.status == ReviewTaskStatus::Resolved {
                 if let Some(message) = &task.last_message {
                     text.push_str(&format!("Resolution: {message}\r\n"));
                 }
             }
         }
         if choices.is_empty() {
-            text.push_str("\r\nNo notes for this file. Enter a note and select Post note.");
+            text.push_str("\r\nNo notes for this file.");
         }
+        let (inline_threads, open_note_count, file_open_counts) =
+            project_inline_thread_summary(&file, threads);
         Ok(NativeContextView {
             text,
             threads: choices,
+            clipboard_text: None,
+            inline_threads,
+            open_note_count,
+            file_open_counts,
+        })
+    }
+
+    /// Exports all unresolved in-memory review comments as read-only
+    /// agent instructions.
+    pub fn export_unresolved_notes_markdown(
+        &self,
+    ) -> Result<crate::review_export::ReviewExportResult, NativeReviewSessionError> {
+        Ok(self.format_unresolved_notes_export(self.comments.tasks()))
+    }
+
+    fn format_unresolved_notes_export(
+        &self,
+        tasks: &[ReviewTask],
+    ) -> crate::review_export::ReviewExportResult {
+        let (source_label, source_revision) = match &self.source_identity {
+            SourceIdentity::History { oid } => (format!("commit:{oid}"), oid.clone()),
+            SourceIdentity::WorkingSet => ("working".to_owned(), "working".to_owned()),
+            SourceIdentity::Unspecified => {
+                if let Some(oid) = self.bound_history_oid.as_deref() {
+                    (format!("commit:{oid}"), oid.to_owned())
+                } else {
+                    ("working".to_owned(), "working".to_owned())
+                }
+            }
+        };
+        let context = crate::review_export::ReviewExportContext {
+            source_label,
+            source_revision,
+        };
+        crate::review_export::format_review_instructions(&context, tasks, |task| {
+            self.resolve_export_snippet(task)
+        })
+    }
+
+    fn resolve_export_snippet(
+        &self,
+        task: &ReviewTask,
+    ) -> Option<crate::review_export::ReviewExportSnippet> {
+        let anchor = task.anchor.as_ref()?.as_object()?;
+        let file = anchor.get("file").and_then(Value::as_str)?;
+        let Some(record) = self.records.iter().find(|item| {
+            item.get("kind").and_then(Value::as_str) == Some("file")
+                && item.get("path").and_then(Value::as_str) == Some(file)
+        }) else {
+            return Some(crate::review_export::ReviewExportSnippet {
+                text: format!("Anchored file `{file}` is not present in the current diff source."),
+                stale: true,
+            });
+        };
+        let cl = record
+            .get("cl")
+            .and_then(Value::as_str)
+            .or(self.bound_history_oid.as_deref())
+            .unwrap_or("default");
+        let record_value = self
+            .read_file_body(file, cl)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| Value::Object(record.clone()));
+        let shown = crate::review_display::project_text_file(&record_value).ok()?;
+        let side = anchor
+            .get("side")
+            .and_then(Value::as_str)
+            .unwrap_or("new");
+        let source_text = if side == "old" {
+            shown.old.text()
+        } else {
+            shown.new.text()
+        };
+        let lines: Vec<&str> = source_text.lines().collect();
+        let line = anchor.get("line").and_then(Value::as_u64);
+        let start_line = anchor.get("startLine").and_then(Value::as_u64).or(line)?;
+        let end_line = anchor.get("endLine").and_then(Value::as_u64).unwrap_or(start_line);
+        if start_line == 0 || end_line < start_line || (end_line as usize) > lines.len() {
+            return Some(crate::review_export::ReviewExportSnippet {
+                text: format!("Anchor lines {start_line}..={end_line} are out of range for current {side} side."),
+                stale: true,
+            });
+        }
+        let mut excerpt = String::new();
+        for number in start_line..=end_line {
+            let line_text = lines[(number - 1) as usize];
+            excerpt.push_str(line_text);
+            excerpt.push('\n');
+        }
+        Some(crate::review_export::ReviewExportSnippet {
+            text: excerpt,
+            stale: false,
         })
     }
 
@@ -995,6 +739,46 @@ impl NativeReviewSession {
                 | ReviewActiveSource::PendingChangelist(_)
                 | ReviewActiveSource::HistoryWorkingSet
         )
+    }
+
+    pub fn inline_notes_snapshot(&self) -> soda_ui_contract::NativeInlineNotesSnapshot {
+        let current_file = self
+            .selected
+            .as_ref()
+            .map(|(file, _)| file.as_str())
+            .unwrap_or("");
+        let (inline_threads, open_note_count, file_open_counts) =
+            project_inline_thread_summary(current_file, self.comments.tasks());
+        soda_ui_contract::NativeInlineNotesSnapshot {
+            inline_threads,
+            open_note_count,
+            file_open_counts,
+        }
+    }
+
+    pub fn merge_transaction(&self) -> Option<soda_ui_contract::NativeMergeTransaction> {
+        if !self.supports_actions() {
+            return None;
+        }
+        let options = self.action_options.as_ref()?;
+        let transaction =
+            crate::merge::inspect_active_transaction(&options.workspace_dir, &options.wt_name)
+                .ok()
+                .flatten()?;
+        let remaining_conflicts = crate::conflicts::read_carried_conflicts(
+            &crate::workspace_paths::WorkspacePaths::new(&options.workspace_dir)
+                .conflicts_path(&options.wt_name),
+        )
+        .ok()
+        .map(|conflicts| conflicts.len())
+        .unwrap_or(transaction.conflict_paths.len());
+        Some(soda_ui_contract::NativeMergeTransaction {
+            id: transaction.id,
+            origin: transaction.origin,
+            target_ref: transaction.target_ref,
+            remaining_conflicts,
+            can_continue: remaining_conflicts == 0,
+        })
     }
 
     pub fn inspect_file_actions(&self) -> Result<NativeActionContext, NativeReviewSessionError> {
@@ -1077,7 +861,19 @@ impl NativeReviewSession {
                 .conflicts_path(&options.wt_name),
         )
         .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let revision_bytes = serde_json::to_vec(&(&records, &manifest, &conflicts))
+        let active_tx =
+            crate::merge::inspect_active_transaction(&options.workspace_dir, &options.wt_name)
+                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
+        let merge_transaction = active_tx.as_ref().map(|tx| {
+            soda_ui_contract::NativeMergeTransaction {
+                id: tx.id.clone(),
+                origin: tx.origin.clone(),
+                target_ref: tx.target_ref.clone(),
+                remaining_conflicts: conflicts.len(),
+                can_continue: conflicts.is_empty(),
+            }
+        });
+        let revision_bytes = serde_json::to_vec(&(&records, &manifest, &conflicts, &active_tx))
             .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
         let revision = Sha256::digest(&revision_bytes)
             .iter()
@@ -1122,6 +918,18 @@ impl NativeReviewSession {
                 })
             })
             .collect::<Result<Vec<_>, NativeReviewSessionError>>()?;
+        let staged_conflict = if merge.is_some() {
+            crate::resolve::inspect_staged_conflict(
+                &options.repo_root,
+                &options.workspace_dir,
+                &options.wt_name,
+                path,
+            )
+            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?
+            .map(Box::new)
+        } else {
+            None
+        };
         Ok(NativeActionContext {
             revision,
             file: path.clone(),
@@ -1131,7 +939,98 @@ impl NativeReviewSession {
             changelist_files,
             merge_references,
             merge_chunks,
+            staged_conflict,
+            merge_transaction: merge_transaction.map(Box::new),
         })
+    }
+
+    pub fn apply_merge_transaction_action(
+        &mut self,
+        action: NativeFileAction,
+    ) -> NativeActionResult {
+        if !self.supports_actions() {
+            return NativeActionResult::Refused(
+                "soda: merge transaction controls require a live working-set review.".to_owned(),
+            );
+        }
+        let Some(options) = self.action_options.clone() else {
+            return NativeActionResult::Refused(
+                "soda: captured review source is read-only.".to_owned(),
+            );
+        };
+        let (expected_id, is_continue) = match action {
+            NativeFileAction::ContinueMerge { transaction_id } => (transaction_id, true),
+            NativeFileAction::AbortMerge { transaction_id } => (transaction_id, false),
+            _ => {
+                return NativeActionResult::Refused(
+                    "soda: expected ContinueMerge or AbortMerge action.".to_owned(),
+                );
+            }
+        };
+        let live_tx = match crate::merge::inspect_active_transaction(
+            &options.workspace_dir,
+            &options.wt_name,
+        ) {
+            Ok(Some(tx)) => tx,
+            Ok(None) => {
+                return NativeActionResult::Refused(
+                    "soda: no active merge transaction is in progress.".to_owned(),
+                );
+            }
+            Err(error) => return NativeActionResult::Failed(error.to_string()),
+        };
+        if live_tx.id != expected_id {
+            return NativeActionResult::Refused(
+                "soda: active merge transaction changed; refresh and retry.".to_owned(),
+            );
+        }
+        if is_continue {
+            let conflicts = match crate::conflicts::read_carried_conflicts(
+                &crate::workspace_paths::WorkspacePaths::new(&options.workspace_dir)
+                    .conflicts_path(&options.wt_name),
+            ) {
+                Ok(conflicts) => conflicts,
+                Err(error) => return NativeActionResult::Failed(error.to_string()),
+            };
+            if !conflicts.is_empty() {
+                return NativeActionResult::Refused(format!(
+                    "soda: cannot continue merge; {} unresolved conflict(s) remain.",
+                    conflicts.len()
+                ));
+            }
+        }
+        let result = if is_continue {
+            crate::merge::run_continue_guarded(&options.repo_root, &expected_id)
+        } else {
+            crate::merge::run_abort_guarded(&options.repo_root, &expected_id)
+        };
+        if let Err(error) = result {
+            return match error {
+                crate::merge::MergeError::Invalid(message) => {
+                    NativeActionResult::Refused(format!("soda: {message}"))
+                }
+                crate::merge::MergeError::Failed(message)
+                    if message.contains("no merge in progress")
+                        || message.contains("unresolved conflicts remain")
+                        || message.contains("unresolved index stages remain")
+                        || message.contains("conflict markers remain") =>
+                {
+                    NativeActionResult::Refused(format!("soda: {message}"))
+                }
+                crate::merge::MergeError::Failed(message) => NativeActionResult::Failed(message),
+            };
+        }
+        let message = if is_continue {
+            format!("Continued merge transaction for {}.", live_tx.target_ref)
+        } else {
+            format!("Aborted merge transaction for {}.", live_tx.target_ref)
+        };
+        match self.refresh() {
+            Ok(_) => NativeActionResult::Applied(message),
+            Err(error) => NativeActionResult::AppliedRefreshError(format!(
+                "{message} Native refresh failed: {error}"
+            )),
+        }
     }
 
     pub fn apply_file_action(
@@ -1139,6 +1038,22 @@ impl NativeReviewSession {
         expected: &NativeActionContext,
         action: NativeFileAction,
     ) -> NativeActionResult {
+        if matches!(
+            &action,
+            NativeFileAction::ContinueMerge { .. } | NativeFileAction::AbortMerge { .. }
+        ) {
+            let current = match self.inspect_file_actions() {
+                Ok(current) => current,
+                Err(error) => return NativeActionResult::Refused(error.to_string()),
+            };
+            if &current != expected {
+                return NativeActionResult::Refused(
+                    "soda: native action target changed. Refresh and confirm the current target."
+                        .to_owned(),
+                );
+            }
+            return self.apply_merge_transaction_action(action);
+        }
         let current = match self.inspect_file_actions() {
             Ok(current) => current,
             Err(error) => return NativeActionResult::Refused(error.to_string()),
@@ -1151,7 +1066,9 @@ impl NativeReviewSession {
         }
         let resolution = matches!(
             action,
-            NativeFileAction::ResolveFile { .. } | NativeFileAction::ResolveChunk { .. }
+            NativeFileAction::ResolveFile { .. }
+                | NativeFileAction::ResolveChunk { .. }
+                | NativeFileAction::ApplyStagedResolution { .. }
         );
         if !current.merge_references.is_empty()
             && !resolution
@@ -1160,6 +1077,103 @@ impl NativeReviewSession {
             return NativeActionResult::Refused(
                 "soda: a conflicted native file requires a merge resolution action.".to_owned(),
             );
+        }
+        if let NativeFileAction::ApplyStagedResolution {
+            guard,
+            resolved_bytes,
+            resolved_chunks,
+            provenance,
+        } = action
+        {
+            let Some(live_staged) = current.staged_conflict.as_ref() else {
+                return NativeActionResult::Refused(
+                    "soda: no active conflict is available for staged resolution.".to_owned(),
+                );
+            };
+            if live_staged.guard != guard {
+                return NativeActionResult::Refused(
+                    "soda: staged conflict draft is stale; refresh and re-stage before applying."
+                        .to_owned(),
+                );
+            }
+            let Some(options) = self.action_options.clone() else {
+                return NativeActionResult::Refused(
+                    "soda: captured review source is read-only.".to_owned(),
+                );
+            };
+            let input = crate::resolve::StagedResolutionInput {
+                file: current.file.clone(),
+                guard: crate::resolve::StagedConflictGuard {
+                    conflict_fingerprint: guard.conflict_fingerprint,
+                    decisions_fingerprint: guard.decisions_fingerprint,
+                    expected_worktree_sha256: guard.expected_worktree_sha256,
+                    expected_unresolved_chunks: guard.expected_unresolved_chunks,
+                },
+                resolved_bytes,
+                resolved_chunks,
+                provenance,
+            };
+            if let Err(error) = crate::resolve::apply_staged_resolution(&options.repo_root, &input)
+            {
+                return match error {
+                    crate::resolve::ResolveError::Invalid(message) => {
+                        NativeActionResult::Refused(message)
+                    }
+                    crate::resolve::ResolveError::Failed(message) => {
+                        NativeActionResult::Failed(message)
+                    }
+                };
+            }
+            let applied = format!("Staged conflict resolution applied for {}.", current.file);
+            return match self.refresh() {
+                Ok(_) => NativeActionResult::Applied(applied),
+                Err(error) => NativeActionResult::AppliedRefreshError(format!(
+                    "{applied} Review refresh failed: {error}"
+                )),
+            };
+        }
+        if let NativeFileAction::RevertChunk {
+            old_start,
+            old_end,
+            new_start,
+            new_end,
+        } = action
+        {
+            let patched = match splice_chunk_revert(
+                &current.old_content,
+                &current.new_content,
+                old_start,
+                old_end,
+                new_start,
+                new_end,
+            ) {
+                Ok(patched) => patched,
+                Err(message) => return NativeActionResult::Refused(message),
+            };
+            let Some(options) = self.action_options.clone() else {
+                return NativeActionResult::Refused(
+                    "soda: captured review source is read-only.".to_owned(),
+                );
+            };
+            let app = crate::review_app::ReviewApp::new(
+                options,
+                ReviewActiveSource::PendingChangelist(current.changelist),
+            );
+            let result = if patched == current.old_content {
+                app.apply(&json!({ "action": "revert", "files": [current.file] }))
+            } else {
+                app.revert_chunk(&current.file, &current.new_content, &patched)
+            };
+            if let Err(error) = result {
+                return NativeActionResult::Failed(error);
+            }
+            let applied = "Chunk revert applied.".to_owned();
+            return match self.refresh() {
+                Ok(_) => NativeActionResult::Applied(applied),
+                Err(error) => NativeActionResult::AppliedRefreshError(format!(
+                    "{applied} Review refresh failed: {error}"
+                )),
+            };
         }
         let (payload, applied) = match action {
             NativeFileAction::Inspect => return NativeActionResult::Available(current),
@@ -1171,6 +1185,9 @@ impl NativeReviewSession {
                 json!({ "action": "revert", "files": [current.file] }),
                 "File revert applied.".to_owned(),
             ),
+            NativeFileAction::RevertChunk { .. } => {
+                unreachable!("chunk revert handled above")
+            }
             NativeFileAction::Chunk { changelist, line } => (
                 json!({ "action": "chunk", "file": current.file, "cl": changelist, "line": line }),
                 format!("Chunk assignment at worktree line {line} to [{changelist}] applied."),
@@ -1212,6 +1229,11 @@ impl NativeReviewSession {
                     format!("Chunk [{chunk}] reference [{reference}] resolution applied."),
                 )
             }
+            NativeFileAction::ApplyStagedResolution { .. }
+            | NativeFileAction::ContinueMerge { .. }
+            | NativeFileAction::AbortMerge { .. } => {
+                unreachable!("staged and merge transaction actions handled above")
+            }
         };
         let Some(options) = self.action_options.clone() else {
             return NativeActionResult::Refused(
@@ -1231,58 +1253,6 @@ impl NativeReviewSession {
                 "{applied} Review refresh failed: {error}"
             )),
         }
-    }
-
-    pub fn pending_visible_navigation(&self) -> Option<&(String, Option<u64>)> {
-        self.pending_visible_navigation.as_ref()
-    }
-
-    pub fn pending_navigation_row(&self) -> Option<usize> {
-        self.pending_hunk_row
-            .as_ref()
-            .filter(|(id, _)| {
-                self.pending_visible_navigation
-                    .as_ref()
-                    .is_some_and(|(pending, _)| pending == id)
-            })
-            .map(|(_, row)| *row)
-    }
-
-    pub fn acknowledge_visible_navigation(
-        &mut self,
-        command_id: &str,
-        applied: bool,
-        error: Option<String>,
-    ) -> Result<(), NativeReviewSessionError> {
-        let Some(session_dir) = self.session_dir().map(PathBuf::from) else {
-            return Ok(());
-        };
-        let timestamp = review_sessions::current_timestamp()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let status = if applied {
-            ReviewNavigationAckStatus::Applied
-        } else {
-            ReviewNavigationAckStatus::Failed
-        };
-        if self
-            .pending_visible_navigation
-            .as_ref()
-            .is_some_and(|(pending_id, _)| pending_id == command_id)
-        {
-            self.pending_visible_navigation = None;
-        }
-        let acknowledged =
-            acknowledge_review_navigation(&session_dir, command_id, status, timestamp, error)
-                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        if acknowledged.is_none() {
-            if session_dir.join("runtime").join("command.json").exists() {
-                return Ok(());
-            }
-            return Err(NativeReviewSessionError::new(format!(
-                "soda: live native vdiff could not persist navigation acknowledgement for {command_id}."
-            )));
-        }
-        Ok(())
     }
 
     pub fn repo_root(&self) -> Option<&Path> {
@@ -1309,8 +1279,8 @@ impl NativeReviewSession {
             binding_revision: self.binding_revision,
             inventory_revision: self.inventory_revision,
             live: self.live.snapshot(),
-            session_id: self.session_id.clone(),
-            capabilities: advertised_capabilities(self),
+            session_id: None,
+            capabilities: Vec::new(),
             files: self.files.clone(),
             sources: self.sources.clone(),
             selected: self.selected.clone(),
@@ -1592,28 +1562,6 @@ impl NativeReviewSession {
         let next_inventory_revision = self.inventory_revision.checked_add(1).ok_or_else(|| {
             NativeReviewSessionError::new("live viewer inventory revision exhausted")
         })?;
-        let timestamp = match review_sessions::current_timestamp() {
-            Ok(timestamp) => timestamp,
-            Err(error) => {
-                self.prepared_history = Some(prepared);
-                return Err(NativeReviewSessionError::new(error.to_string()));
-            }
-        };
-        if let Some(bound) = self.bound.as_ref() {
-            if let Err(error) = publish_native_canonical(
-                bound,
-                &prepared.records,
-                Some(timestamp),
-                &SourceIdentity::History {
-                    oid: prepared.oid.clone(),
-                },
-                next_binding_revision,
-                next_inventory_revision,
-            ) {
-                self.prepared_history = Some(prepared);
-                return Err(error);
-            }
-        }
         self.generation = next_generation;
         self.binding_revision = next_binding_revision;
         self.inventory_revision = next_inventory_revision;
@@ -1694,18 +1642,6 @@ impl NativeReviewSession {
         let next_inventory_revision = self.inventory_revision.checked_add(1).ok_or_else(|| {
             NativeReviewSessionError::new("live viewer inventory revision exhausted")
         })?;
-        let now = review_sessions::current_timestamp()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        if let Some(bound) = &self.bound {
-            publish_native_canonical(
-                bound,
-                &prepared.records,
-                Some(now),
-                &SourceIdentity::WorkingSet,
-                next_binding_revision,
-                next_inventory_revision,
-            )?;
-        }
         self.generation = next_generation;
         self.binding_revision = next_binding_revision;
         self.inventory_revision = next_inventory_revision;
@@ -1765,188 +1701,6 @@ impl NativeReviewSession {
         self.prepared_restore = None;
         self.prepared_refresh = None;
         Ok(())
-    }
-
-    pub fn apply_pending_navigation(
-        &mut self,
-    ) -> Result<Option<NativeReviewSnapshot>, NativeReviewSessionError> {
-        let Some(session_dir) = self.session_dir().map(PathBuf::from) else {
-            return Ok(None);
-        };
-        let Some(pending) = read_pending_navigation(&session_dir)? else {
-            return Ok(None);
-        };
-        if let PendingNavigation::Valid { command_id, .. } = &pending {
-            if self
-                .pending_visible_navigation
-                .as_ref()
-                .is_some_and(|(id, _)| id == command_id)
-            {
-                return Ok(None);
-            }
-        }
-        self.generation += 1;
-        let timestamp = review_sessions::current_timestamp()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        match pending {
-            PendingNavigation::Valid {
-                command_id,
-                target,
-                origin,
-            } => {
-                if origin
-                    .as_ref()
-                    .is_some_and(|origin| !self.navigation_origin_matches(origin, &target.file))
-                {
-                    let error = "soda: native vdiff navigation was superseded by a later source."
-                        .to_owned();
-                    self.error = Some(error.clone());
-                    self.pending_visible_navigation = None;
-                    acknowledge_review_navigation(
-                        &session_dir,
-                        &command_id,
-                        ReviewNavigationAckStatus::Failed,
-                        timestamp,
-                        Some(error),
-                    )
-                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                    return Ok(Some(self.snapshot()));
-                }
-                let changelist = origin
-                    .as_ref()
-                    .map(|origin| origin.file_identity.1.as_str());
-                if self.select_file(&target.file, changelist) {
-                    if target.hunk_id.is_some()
-                        || origin
-                            .as_ref()
-                            .is_some_and(|origin| origin.snapshot_generation.is_some())
-                    {
-                        let validation = (|| -> Result<Option<usize>, NativeReviewSessionError> {
-                            let origin = origin.as_ref().ok_or_else(|| {
-                                NativeReviewSessionError::new(
-                                    "canonical hunk navigation requires a guarded source origin",
-                                )
-                            })?;
-                            let generation =
-                                origin.snapshot_generation.as_deref().ok_or_else(|| {
-                                    NativeReviewSessionError::new(
-                                        "canonical hunk navigation requires -g from focused show",
-                                    )
-                                })?;
-                            let file_id = format!("{}\n{}", origin.file_identity.1, target.file);
-                            let shown = self.focused_file(&file_id, origin.source_id.as_deref())?;
-                            if shown["generation"].as_str() != Some(generation) {
-                                return Err(NativeReviewSessionError::new(
-                                    "native hunk snapshot changed before application",
-                                ));
-                            }
-                            let Some(hunk) = target.hunk_id.as_deref() else {
-                                return Ok(None);
-                            };
-                            let ordinal = shown["hunks"]
-                                .as_array()
-                                .and_then(|hunks| {
-                                    hunks.iter().position(|entry| entry["id"] == hunk)
-                                })
-                                .ok_or_else(|| {
-                                    NativeReviewSessionError::new(
-                                        "hunk is not in the exact current inventory",
-                                    )
-                                })?;
-                            let record =
-                                self.hydrate_selected(self.generation)?.ok_or_else(|| {
-                                    NativeReviewSessionError::new("native hunk body is unavailable")
-                                })?;
-                            let projected = crate::review_display::project_text_file(&record)
-                                .map_err(|error| {
-                                    NativeReviewSessionError::new(error.to_string())
-                                })?;
-                            let digest = crate::review_hunks::diff_digest(&projected);
-                            if shown["diffDigest"].as_str() != Some(digest.as_str()) {
-                                return Err(NativeReviewSessionError::new(
-                                    "native displayed hunk body changed. Refresh and re-enumerate.",
-                                ));
-                            }
-                            let row = projected.change_rows().nth(ordinal);
-                            row.map(Some).ok_or_else(|| {
-                                NativeReviewSessionError::new(
-                                    "canonical hunk has no exact native display row",
-                                )
-                            })
-                        })();
-                        match validation {
-                            Ok(Some(row)) => {
-                                self.pending_hunk_row = Some((command_id.clone(), row))
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                self.error = Some(error.to_string());
-                                self.pending_visible_navigation = None;
-                                acknowledge_review_navigation(
-                                    &session_dir,
-                                    &command_id,
-                                    ReviewNavigationAckStatus::Failed,
-                                    timestamp,
-                                    Some(error.to_string()),
-                                )
-                                .map_err(|error| {
-                                    NativeReviewSessionError::new(error.to_string())
-                                })?;
-                                return Ok(Some(self.snapshot()));
-                            }
-                        }
-                    }
-                    self.pending_visible_navigation = Some((command_id, target.line));
-                    Ok(Some(self.snapshot()))
-                } else {
-                    let error = format!("soda: native vdiff has no open file '{}'.", target.file);
-                    self.error = Some(error.clone());
-                    self.pending_visible_navigation = None;
-                    acknowledge_review_navigation(
-                        &session_dir,
-                        &command_id,
-                        ReviewNavigationAckStatus::Failed,
-                        timestamp,
-                        Some(error),
-                    )
-                    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                    Ok(Some(self.snapshot()))
-                }
-            }
-            PendingNavigation::Invalid { command_id, error } => {
-                self.error = Some(error.clone());
-                self.pending_visible_navigation = None;
-                acknowledge_review_navigation(
-                    &session_dir,
-                    &command_id,
-                    ReviewNavigationAckStatus::Failed,
-                    timestamp,
-                    Some(error),
-                )
-                .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-                Ok(Some(self.snapshot()))
-            }
-        }
-    }
-
-    fn navigation_origin_matches(&self, origin: &NavigationOrigin, target_path: &str) -> bool {
-        if origin.file_identity.0 != target_path
-            || origin.binding_revision != self.binding_revision
-            || origin.inventory_revision != self.inventory_revision
-            || !self.files.iter().any(|file| {
-                file.path == origin.file_identity.0 && file.cl == origin.file_identity.1
-            })
-        {
-            return false;
-        }
-        match (&origin.source_identity, &self.source_identity) {
-            (SourceIdentity::WorkingSet, SourceIdentity::WorkingSet) => true,
-            (
-                SourceIdentity::History { oid: origin_oid },
-                SourceIdentity::History { oid: current_oid },
-            ) => origin_oid == current_oid,
-            _ => false,
-        }
     }
 
     pub fn refresh(&mut self) -> Result<NativeReviewSnapshot, NativeReviewSessionError> {
@@ -2033,9 +1787,9 @@ impl NativeReviewSession {
             .as_ref()
             .map(|(path, cl, body)| (cl.clone(), path.clone(), body.clone()));
         // Journal and directory notifications can request a refresh without
-        // changing any source bytes. Preserve the exact owner in that case.
-        if self.bound_history_oid.is_none()
-            && prepared.history_oid == self.bound_history_oid
+        // changing any source bytes. Preserve the exact owner in that case,
+        // whether viewing the working set or a bound history commit.
+        if prepared.history_oid == self.bound_history_oid
             && prepared.records == self.records
             && prepared.sources == self.sources
             && selected_body == self.accepted_selected_body
@@ -2051,23 +1805,7 @@ impl NativeReviewSession {
         let next_inventory_revision = self.inventory_revision.checked_add(1).ok_or_else(|| {
             NativeReviewSessionError::new("live viewer inventory revision exhausted")
         })?;
-        let timestamp = review_sessions::current_timestamp()
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
         let refreshed_at = unix_millis()?;
-        let next_identity = match prepared.history_oid.as_ref() {
-            Some(oid) => SourceIdentity::History { oid: oid.clone() },
-            None => SourceIdentity::WorkingSet,
-        };
-        if let Some(bound) = &self.bound {
-            publish_native_canonical(
-                bound,
-                &prepared.records,
-                Some(timestamp),
-                &next_identity,
-                self.binding_revision,
-                next_inventory_revision,
-            )?;
-        }
         self.generation = next_generation;
         self.inventory_revision = next_inventory_revision;
         if let Some(oid) = prepared.history_oid.as_deref() {
@@ -2095,14 +1833,7 @@ impl NativeReviewSession {
         Ok(())
     }
 
-    pub fn close(mut self) -> Result<(), NativeReviewSessionError> {
-        self.dispose()
-    }
-
-    fn dispose(&mut self) -> Result<(), NativeReviewSessionError> {
-        review_sessions::try_dispose_bound_review_session(self.bound.as_ref())
-            .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        self.bound = None;
+    pub fn close(self) -> Result<(), NativeReviewSessionError> {
         Ok(())
     }
 
@@ -2153,31 +1884,6 @@ impl NativeReviewSession {
                     .map(|file| (file.path.clone(), file.cl.clone()))
             });
         self.bound_history_oid = Some(oid.to_owned());
-    }
-}
-
-impl Drop for NativeReviewSession {
-    fn drop(&mut self) {
-        match self.dispose() {
-            Ok(()) => {}
-            Err(_error) => {}
-        }
-    }
-}
-
-fn advertised_capabilities(session: &NativeReviewSession) -> Vec<String> {
-    let pending = session
-        .session_dir()
-        .and_then(|dir| read_pending_navigation(dir).ok().flatten());
-    if pending.is_some() {
-        session
-            .capabilities
-            .iter()
-            .filter(|capability| capability.as_str() != "navigate")
-            .cloned()
-            .collect()
-    } else {
-        session.capabilities.clone()
     }
 }
 
@@ -2355,39 +2061,6 @@ fn unix_millis() -> Result<u64, NativeReviewSessionError> {
         .as_millis() as u64)
 }
 
-fn source_identity_value(identity: &SourceIdentity) -> Value {
-    match identity {
-        SourceIdentity::History { oid } => json!({ "kind": "history", "oid": oid }),
-        _ => json!({ "kind": "workingSet" }),
-    }
-}
-
-fn publish_native_canonical(
-    bound: &BoundReviewSession,
-    records: &[VdiffRecord],
-    generated_at: Option<String>,
-    source_identity: &SourceIdentity,
-    binding_revision: u64,
-    inventory_revision: u64,
-) -> Result<(), NativeReviewSessionError> {
-    let record_values = typed_records_to_values(records);
-    let mut structure = review_sessions::build_review_session_structure(
-        bound.session_id.clone(),
-        &record_values,
-        generated_at,
-    )
-    .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-    structure.source_identity = Some(source_identity_value(source_identity));
-    structure.binding_revision = Some(binding_revision);
-    structure.inventory_revision = Some(inventory_revision);
-    review_sessions::write_review_session_structure(
-        &bound.workspace_dir,
-        &bound.session_id,
-        &structure,
-    )
-    .map_err(|error| NativeReviewSessionError::new(error.to_string()))
-}
-
 fn file_record<'a>(records: &'a [VdiffRecord], path: &str, cl: &str) -> Option<&'a VdiffRecord> {
     records.iter().find(|record| {
         record.get("kind").and_then(Value::as_str) == Some("file")
@@ -2397,27 +2070,6 @@ fn file_record<'a>(records: &'a [VdiffRecord], path: &str, cl: &str) -> Option<&
                 .and_then(Value::as_str)
                 .is_none_or(|value| value == cl)
     })
-}
-
-enum PendingNavigation {
-    Valid {
-        command_id: String,
-        target: ReviewNavigationTarget,
-        origin: Option<NavigationOrigin>,
-    },
-    Invalid {
-        command_id: String,
-        error: String,
-    },
-}
-
-struct NavigationOrigin {
-    file_identity: (String, String),
-    source_identity: SourceIdentity,
-    binding_revision: u64,
-    inventory_revision: u64,
-    snapshot_generation: Option<String>,
-    source_id: Option<String>,
 }
 
 fn resolve_manifest_file<'a>(
@@ -2448,137 +2100,211 @@ fn resolve_manifest_file<'a>(
         .find(|record| record.get("kind").and_then(Value::as_str) == Some("file"))
 }
 
-fn read_pending_navigation(
-    session_dir: &Path,
-) -> Result<Option<PendingNavigation>, NativeReviewSessionError> {
-    let path = session_dir.join("runtime").join("command.json");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(NativeReviewSessionError::new(format!(
-                "soda: cannot read native navigation at {}: {error}",
-                path.display()
-            )))
+fn project_inline_thread_summary(
+    current_file: &str,
+    tasks: &[ReviewTask],
+) -> (
+    Vec<soda_ui_contract::NativeInlineThread>,
+    usize,
+    Vec<(String, usize)>,
+) {
+    use soda_ui_contract::{NativeInlineMessage, NativeInlineThread, NativeNoteSide};
+
+    let mut open_note_count = 0usize;
+    let mut counts_by_file: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut inline_threads = Vec::new();
+
+    for task in tasks {
+        let is_open = task.status == ReviewTaskStatus::Active;
+        let file = task
+            .anchor
+            .as_ref()
+            .and_then(|anchor| anchor.get("file"))
+            .and_then(Value::as_str);
+        if is_open {
+            open_note_count += 1;
+            if let Some(path) = file {
+                *counts_by_file.entry(path.to_owned()).or_insert(0) += 1;
+            }
         }
-    };
-    let command: Value = serde_json::from_str(&text).map_err(|error| {
-        NativeReviewSessionError::new(format!(
-            "soda: invalid native navigation at {}: {error}",
-            path.display()
-        ))
-    })?;
-    if !matches!(
-        command.get("status").and_then(Value::as_str),
-        Some("pending" | "accepted")
-    ) {
-        return Ok(None);
+        if file != Some(current_file) {
+            continue;
+        }
+        let side = match task
+            .anchor
+            .as_ref()
+            .and_then(|anchor| anchor.get("side"))
+            .and_then(Value::as_str)
+        {
+            Some("old") => NativeNoteSide::Old,
+            _ => NativeNoteSide::New,
+        };
+        let start_line = task
+            .anchor
+            .as_ref()
+            .and_then(|anchor| {
+                anchor
+                    .get("startLine")
+                    .and_then(Value::as_u64)
+                    .or_else(|| anchor.get("line").and_then(Value::as_u64))
+            })
+            .unwrap_or(1)
+            .max(1);
+        let end_line = task
+            .anchor
+            .as_ref()
+            .and_then(|anchor| anchor.get("endLine").and_then(Value::as_u64))
+            .unwrap_or(start_line)
+            .max(start_line);
+        let messages = task
+            .messages
+            .iter()
+            .map(|msg| NativeInlineMessage {
+                actor: msg.actor.clone(),
+                body: msg.body.clone(),
+            })
+            .collect();
+        inline_threads.push(NativeInlineThread {
+            id: task.task_id.clone(),
+            file: current_file.to_owned(),
+            side,
+            start_line,
+            end_line,
+            resolved: !is_open,
+            messages,
+        });
     }
-    let command_id = command
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            NativeReviewSessionError::new(format!(
-                "soda: pending native navigation has no command id at {}",
-                path.display()
-            ))
-        })?
-        .to_owned();
-    if command.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || command.get("type").and_then(Value::as_str) != Some("navigate")
+    inline_threads.sort_by_key(|thread| {
+        (
+            thread.end_line,
+            thread.start_line,
+            matches!(thread.side, NativeNoteSide::New),
+            thread.id.clone(),
+        )
+    });
+    let file_open_counts = counts_by_file.into_iter().collect();
+    (inline_threads, open_note_count, file_open_counts)
+}
+
+fn splice_chunk_revert(
+    old_content: &str,
+    new_content: &str,
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_end: usize,
+) -> Result<String, String> {
+    if old_start > old_end || new_start > new_end || (old_start == old_end && new_start == new_end)
     {
-        return Ok(Some(PendingNavigation::Invalid {
-            command_id,
-            error: format!(
-                "soda: invalid pending native navigation at {}",
-                path.display()
-            ),
-        }));
+        return Err("soda: invalid chunk line range for revert.".to_owned());
     }
-    let Some(target_value) = command.get("target").cloned() else {
-        return Ok(Some(PendingNavigation::Invalid {
-            command_id,
-            error: "navigation command target is required".to_owned(),
-        }));
+    let old_lines: Vec<&str> = old_content.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new_content.split_inclusive('\n').collect();
+    if old_end > old_lines.len() || new_end > new_lines.len() {
+        return Err("soda: chunk revert range is out of bounds for current file.".to_owned());
+    }
+    let mut result = String::with_capacity(new_content.len().max(old_content.len()));
+    for line in &new_lines[..new_start] {
+        result.push_str(line);
+    }
+    for line in &old_lines[old_start..old_end] {
+        result.push_str(line);
+    }
+    for line in &new_lines[new_end..] {
+        result.push_str(line);
+    }
+    if result == new_content {
+        return Err("soda: selected chunk has no changes to revert.".to_owned());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod inline_and_chunk_tests {
+    use super::{project_inline_thread_summary, splice_chunk_revert};
+    use crate::review_export::{
+        ReviewMessageRole, ReviewTask, ReviewTaskStatus, ReviewThreadMessage,
     };
-    match serde_json::from_value::<ReviewNavigationTarget>(target_value) {
-        Ok(target) => match read_navigation_origin(command.get("origin")) {
-            Ok(origin) => Ok(Some(PendingNavigation::Valid {
-                command_id,
-                target,
-                origin,
-            })),
-            Err(error) => Ok(Some(PendingNavigation::Invalid { command_id, error })),
-        },
-        Err(error) => Ok(Some(PendingNavigation::Invalid {
-            command_id,
-            error: format!("invalid navigation command target: {error}"),
-        })),
+    use soda_ui_contract::NativeNoteSide;
+
+    #[test]
+    fn splice_chunk_revert_handles_replace_insert_delete_and_guards() {
+        let old = "a\nb\nc\nd\n";
+        let new = "a\nB1\nB2\nc\nd\n";
+        assert_eq!(
+            splice_chunk_revert(old, new, 1, 2, 1, 3).unwrap(),
+            "a\nb\nc\nd\n"
+        );
+
+        let inserted = "a\nextra\nb\n";
+        assert_eq!(
+            splice_chunk_revert("a\nb\n", inserted, 1, 1, 1, 2).unwrap(),
+            "a\nb\n"
+        );
+
+        let deleted = "a\nc\n";
+        assert_eq!(
+            splice_chunk_revert("a\nb\nc\n", deleted, 1, 2, 1, 1).unwrap(),
+            "a\nb\nc\n"
+        );
+
+        assert!(splice_chunk_revert(old, new, 2, 2, 1, 1).is_err());
+        assert!(splice_chunk_revert(old, new, 0, 99, 0, 1).is_err());
+        assert!(splice_chunk_revert("a\nb\n", "a\nb\n", 0, 1, 0, 1).is_err());
+    }
+
+    #[test]
+    fn project_inline_thread_summary_counts_open_notes_and_orders_current_file() {
+        let make_task = |id: &str, file: &str, side: &str, start: u64, end: u64, status| {
+            ReviewTask {
+                task_id: id.to_owned(),
+                thread_id: id.to_owned(),
+                status,
+                anchor: Some(serde_json::json!({
+                    "file": file,
+                    "side": side,
+                    "startLine": start,
+                    "endLine": end,
+                })),
+                messages: vec![ReviewThreadMessage {
+                    message_id: format!("m-{id}"),
+                    ts: "2026-01-01T00:00:00Z".to_owned(),
+                    role: ReviewMessageRole::Human,
+                    actor: "human".to_owned(),
+                    body: format!("body-{id}"),
+                }],
+                body: format!("body-{id}"),
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                actor: Some("human".to_owned()),
+                last_message: Some(format!("body-{id}")),
+                last_role: Some(ReviewMessageRole::Human),
+            }
+        };
+        let tasks = vec![
+            make_task("t2", "src/a.rs", "new", 10, 12, ReviewTaskStatus::Active),
+            make_task("t1", "src/a.rs", "old", 3, 3, ReviewTaskStatus::Active),
+            make_task("t3", "src/a.rs", "new", 5, 5, ReviewTaskStatus::Resolved),
+            make_task("t4", "src/b.rs", "new", 1, 2, ReviewTaskStatus::Active),
+        ];
+
+        let (threads, open_count, per_file) = project_inline_thread_summary("src/a.rs", &tasks);
+        assert_eq!(open_count, 3);
+        assert_eq!(
+            per_file,
+            vec![("src/a.rs".to_owned(), 2), ("src/b.rs".to_owned(), 1)]
+        );
+        assert_eq!(threads.len(), 3);
+        assert_eq!(threads[0].id, "t1");
+        assert_eq!(threads[0].side, NativeNoteSide::Old);
+        assert!(!threads[0].resolved);
+        assert_eq!(threads[1].id, "t3");
+        assert!(threads[1].resolved);
+        assert_eq!(threads[2].id, "t2");
+        assert_eq!(threads[2].start_line, 10);
+        assert_eq!(threads[2].end_line, 12);
     }
 }
 
-fn read_navigation_origin(value: Option<&Value>) -> Result<Option<NavigationOrigin>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let file_identity = value
-        .get("fileIdentity")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "navigation origin fileIdentity is required".to_owned())?;
-    let path = file_identity
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "navigation origin fileIdentity path is required".to_owned())?;
-    let cl = file_identity
-        .get("cl")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "navigation origin fileIdentity cl is required".to_owned())?;
-    let source_identity = value
-        .get("sourceIdentity")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "navigation origin sourceIdentity is required".to_owned())?;
-    let source_identity = match source_identity.get("kind").and_then(Value::as_str) {
-        Some("workingSet") => SourceIdentity::WorkingSet,
-        Some("history") => {
-            let oid = source_identity
-                .get("oid")
-                .and_then(Value::as_str)
-                .filter(|oid| !oid.is_empty())
-                .ok_or_else(|| "navigation origin history oid is required".to_owned())?;
-            if oid != cl {
-                return Err(
-                    "navigation origin history oid does not match fileIdentity cl".to_owned(),
-                );
-            }
-            SourceIdentity::History {
-                oid: oid.to_owned(),
-            }
-        }
-        _ => return Err("navigation origin sourceIdentity kind is invalid".to_owned()),
-    };
-    let binding_revision = value
-        .get("bindingRevision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "navigation origin bindingRevision is required".to_owned())?;
-    let inventory_revision = value
-        .get("inventoryRevision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "navigation origin inventoryRevision is required".to_owned())?;
-    Ok(Some(NavigationOrigin {
-        file_identity: (path.to_owned(), cl.to_owned()),
-        source_identity,
-        binding_revision,
-        inventory_revision,
-        snapshot_generation: value
-            .get("snapshotGeneration")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        source_id: value
-            .get("sourceId")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    }))
-}
+

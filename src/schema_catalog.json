@@ -55,8 +55,18 @@
           }
         ],
         "flags": [
-          { "name": "-p", "type": "string", "value": "<directory>", "summary": "Explicit user-hook baseline; requires fix and -o." },
-          { "name": "-o", "type": "string", "value": "<backup>", "summary": "New external verified hook-recovery backup; requires fix and -p." }
+          {
+            "name": "-p",
+            "type": "string",
+            "value": "<directory>",
+            "summary": "Explicit user-hook baseline; requires fix and -o."
+          },
+          {
+            "name": "-o",
+            "type": "string",
+            "value": "<backup>",
+            "summary": "New external verified hook-recovery backup; requires fix and -p."
+          }
         ]
       },
       "output": {
@@ -1576,7 +1586,11 @@
           }
         ],
         "flags": [
-          {"name": "-k", "type": "boolean", "summary": "Skip lifecycle hooks for this command."}
+          {
+            "name": "-k",
+            "type": "boolean",
+            "summary": "Skip lifecycle hooks for this command."
+          }
         ]
       },
       "output": {
@@ -1911,187 +1925,6 @@
           "intent": "Diff the committed delta across a revision range.",
           "coverage": "full",
           "sd": "sd diff -i <a> -t <b>"
-        }
-      ]
-    },
-    {
-      "path": [
-        "review"
-      ],
-      "summary": "Agent review control plane without launching UI.",
-      "description": "List/show sessions, post threaded notes, navigate live UI, and drain the pull-based thread inbox (inbox|note|navigate|claim|release|reply|resolve|abandon|mcp) under .sd/review/sessions. Threads hold ordered human/agent messages with status active|resolved|abandoned. Structure-first by default; does not open vdiff or tdiff. `review mcp` is a stdio MCP adapter over the same verbs; stdout is MCP JSON-RPC, not the soda envelope.",
-      "effect": "read",
-      "input": {
-        "positionals": [
-          {
-            "name": "op",
-            "required": false
-          },
-          {
-            "name": "target",
-            "required": false
-          }
-        ],
-        "flags": [
-          {
-            "name": "-f",
-            "type": "string",
-            "value": "<file>",
-            "summary": "show: limit structure; note/navigate: file path."
-          },
-          {
-            "name": "-p",
-            "type": "boolean",
-            "summary": "show: include patch bodies when available."
-          },
-          {
-            "name": "-s",
-            "type": "string",
-            "value": "<id>",
-            "summary": "Session id when the target positional is a thread or task id."
-          },
-          {
-            "name": "-t",
-            "type": "string",
-            "value": "<state>",
-            "summary": "inbox: filter active|resolved|abandoned|waiting|claimed|idle|replied (comma-separated)."
-          },
-          {
-            "name": "-m",
-            "type": "string",
-            "value": "<text>",
-            "summary": "note/release/reply/resolve/abandon message or reason."
-          },
-          {
-            "name": "-r",
-            "type": "string",
-            "value": "<rev>",
-            "summary": "Fail when session rev does not match."
-          },
-          {
-            "name": "-a",
-            "type": "string",
-            "value": "<name>",
-            "summary": "Actor label for note/navigate/claim/reply."
-          },
-          {
-            "name": "-l",
-            "type": "string",
-            "value": "<line>",
-            "summary": "note/navigate: 1-based line (requires -f)."
-          },
-          {
-            "name": "-k",
-            "type": "string",
-            "value": "<hunkId>",
-            "summary": "note/navigate: hunk id (requires -f)."
-          },
-          {
-            "name": "-i",
-            "type": "string",
-            "value": "<sourceId>",
-            "summary": "Exact source id from focused native show."
-          },
-          {
-            "name": "-g",
-            "type": "string",
-            "value": "<generation>",
-            "summary": "Native snapshot generation from focused show."
-          }
-        ]
-      },
-      "output": {
-        "documented": true,
-        "schema": "ReviewResult"
-      },
-      "examples": [
-        "review list",
-        "review show",
-        "review show <session>",
-        "review inbox",
-        "review note -m 'fix null guard' -f src/a.ts -l 12",
-        "review note <thread> -s <session> -m 'follow-up'",
-        "review navigate -f src/a.ts -l 12",
-        "review claim",
-        "review claim <thread> -s <id>",
-        "review reply <thread> -m 'fixed'",
-        "review resolve <thread>",
-        "review abandon <thread> -m 'out of scope'",
-        "review mcp"
-      ],
-      "arguments": [
-        {
-          "name": "op",
-          "summary": "list (default), show, inbox, note, navigate, claim, release, reply, resolve, abandon, or mcp."
-        },
-        {
-          "name": "target",
-          "summary": "Session id for show/inbox/note/navigate, or thread id for note-append/claim/release/reply/resolve/abandon."
-        }
-      ],
-      "labeledExamples": [
-        {
-          "label": "List sessions",
-          "command": "review list",
-          "explanation": "List live and suspended review sessions with liveness."
-        },
-        {
-          "label": "Drain inbox",
-          "command": "review inbox -t waiting",
-          "explanation": "List threads that need an agent reply."
-        },
-        {
-          "label": "Post note",
-          "command": "review note -m 'tighten guard' -f src/a.ts -l 12",
-          "explanation": "Create an active thread with the first human message."
-        },
-        {
-          "label": "Continue thread",
-          "command": "review note <thread> -s <session> -m 'also cover empty string'",
-          "explanation": "Append a human message; reopens resolved/abandoned threads."
-        },
-        {
-          "label": "Navigate live UI",
-          "command": "review navigate -f src/a.ts -l 12",
-          "explanation": "Point the live vdiff window at a file without hanging."
-        },
-        {
-          "label": "Claim next",
-          "command": "review claim",
-          "explanation": "Claim the oldest waiting thread."
-        }
-      ],
-      "criticalCases": [
-        "Agents must use sd review for inspection and thread drain; do not launch interactive vdiff or tdiff just to read structure.",
-        "Envelope command is always review.",
-        "Conversation status is active|resolved|abandoned; claim is separate ownership on active threads.",
-        "Claims have no auto-expiry; release, resolve, or abandon ends ownership.",
-        "note creates or appends human messages; it does not claim work. Human notes on closed threads reopen them to active.",
-        "navigate is capability-negotiated and never hangs waiting for UI apply.",
-        "`review mcp` stdout is MCP JSON-RPC; do not wrap it in the soda envelope."
-      ],
-      "pitfalls": [
-        "show/inbox/claim/note/navigate with no session fails when zero or many sessions exist; pass -s or the session id.",
-        "release, reply, and note require -m.",
-        "note/navigate -l and -k require -f.",
-        "reply requires an active claimed thread.",
-        "navigate is unavailable when the live surface does not advertise navigate (for example tdiff today)."
-      ],
-      "aliases": [],
-      "seeAlso": [
-        {
-          "label": "help",
-          "command": "sd help"
-        }
-      ],
-      "exitCodes": [
-        {
-          "code": 0,
-          "summary": "Command completed successfully."
-        },
-        {
-          "code": 1,
-          "summary": "The command failed."
         }
       ]
     },
@@ -3491,7 +3324,12 @@
           }
         ],
         "flags": [
-          {"name": "-b", "type": "string", "value": "<branch>", "summary": "Check out and bind the selected branch instead of the remote default."}
+          {
+            "name": "-b",
+            "type": "string",
+            "value": "<branch>",
+            "summary": "Check out and bind the selected branch instead of the remote default."
+          }
         ]
       },
       "output": {
@@ -6114,7 +5952,10 @@
       ]
     },
     {
-      "path": ["hooks", "rebind"],
+      "path": [
+        "hooks",
+        "rebind"
+      ],
       "summary": "Back up and rebind valid copied hook provenance to the protected current checkout.",
       "effect": "local",
       "input": {
@@ -6132,7 +5973,9 @@
         "documented": true,
         "schema": "{ action, repoRoot, previousRepositoryRoot, metadataPath, backup, generation, protected }"
       },
-      "examples": ["hooks rebind -o ../original-hooks.json"],
+      "examples": [
+        "hooks rebind -o ../original-hooks.json"
+      ],
       "aliases": [],
       "description": "Require valid native or legacy provenance and healthy enabled current managed hooks. Preserve the configured prior-hook location. Save exact original bytes without overwriting a backup before atomically replacing the repository binding.",
       "labeledExamples": [
@@ -6151,10 +5994,21 @@
         "Missing, tampered, ambiguous, already-current, or disabled provenance is not rebound.",
         "The backup parent must exist and the destination must be new."
       ],
-      "seeAlso": [{"label": "Inspect protection", "command": "sd hooks status"}],
+      "seeAlso": [
+        {
+          "label": "Inspect protection",
+          "command": "sd hooks status"
+        }
+      ],
       "exitCodes": [
-        {"code": 0, "summary": "Backed up and rebound the provenance."},
-        {"code": 1, "summary": "Recovery refused or failed. Inspect the error and retained backup."}
+        {
+          "code": 0,
+          "summary": "Backed up and rebound the provenance."
+        },
+        {
+          "code": 1,
+          "summary": "Recovery refused or failed. Inspect the error and retained backup."
+        }
       ]
     },
     {

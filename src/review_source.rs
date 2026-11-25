@@ -263,7 +263,7 @@ pub fn is_review_history_alias(target: Option<&str>) -> bool {
 }
 
 fn parse_decimal_prefix(value: &str) -> Option<f64> {
-    let value = value.trim_start_matches(crate::review_sessions::is_ecmascript_whitespace);
+    let value = value.trim_start_matches(crate::review_file_navigation::is_ecmascript_whitespace);
     let (sign, digits) = match value.as_bytes().first() {
         Some(b'+') => (1.0, &value[1..]),
         Some(b'-') => (-1.0, &value[1..]),

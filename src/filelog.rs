@@ -187,7 +187,7 @@ fn parse_line_range(value: &str) -> Result<(usize, usize), FilelogError> {
 }
 
 pub(crate) fn parse_maximum(value: &str) -> Result<usize, FilelogError> {
-    let value = value.trim_start_matches(crate::review_sessions::is_ecmascript_whitespace);
+    let value = value.trim_start_matches(crate::review_file_navigation::is_ecmascript_whitespace);
     let value = value.strip_prefix('+').unwrap_or(value);
     let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().map_err(|_| {

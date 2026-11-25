@@ -1110,7 +1110,6 @@ fn is_lock_artifact(path: &Path, lock_paths: &[PathBuf]) -> bool {
                     | "journal"
                     | "perf"
                     | "vdiff"
-                    | "review"
                     | "cl-counter"
                     | "streams.json"
             )

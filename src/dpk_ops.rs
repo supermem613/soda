@@ -139,7 +139,7 @@ fn run_pack(
     let requested = options
         .changelist
         .as_deref()
-        .map(|operand| operand.trim_matches(crate::review_sessions::is_ecmascript_whitespace))
+        .map(|operand| operand.trim_matches(crate::review_file_navigation::is_ecmascript_whitespace))
         .filter(|operand| !operand.is_empty());
     let inferred = requested.is_none();
     let (changelist, description, mut records) = match requested {
@@ -314,7 +314,7 @@ fn submitted_pack(
             "changelist {commit} has no files; nothing to pack."
         )));
     }
-    let collator = crate::task_journal::events::task_collator()
+    let collator = crate::review_file_navigation::task_collator()
         .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
     records.sort_by(|left, right| collator.compare(&left.depot_path, &right.depot_path));
     // Only the selected commit supplies the description, not its ancestors.
@@ -1422,7 +1422,7 @@ fn select_pack_changelist(
             "no non-empty pending changelist.".to_owned(),
         )),
         _ => {
-            let collator = crate::task_journal::events::task_collator()
+            let collator = crate::review_file_navigation::task_collator()
                 .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
             non_empty.sort_by(|left, right| collator.compare(left, right));
             Err(DpkOpsError::Invalid(format!(

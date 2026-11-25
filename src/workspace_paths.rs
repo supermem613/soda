@@ -115,14 +115,6 @@ impl WorkspacePaths {
         self.shelves_root().join(shelf_id).with_extension("dpk")
     }
 
-    pub fn review_sessions_root(&self) -> PathBuf {
-        self.root.join("review").join("sessions")
-    }
-
-    pub fn review_session_dir(&self, session: impl AsRef<Path>) -> PathBuf {
-        self.review_sessions_root().join(session)
-    }
-
     pub fn journal_dir(&self) -> PathBuf {
         self.root.join("journal")
     }
@@ -214,19 +206,13 @@ mod tests {
     }
 
     #[test]
-    fn review_and_journal_paths_are_exact() {
+    fn journal_paths_are_exact() {
         let workspace = paths();
         let root = Path::new(r"C:\nonexistent\soda\.sd");
-        let review_sessions = root.join("review").join("sessions");
         let journal = root.join("journal");
         let undo = journal.join("undo");
 
         assert_eq!(workspace.shelves_root(), root.join("shelves"));
-        assert_eq!(workspace.review_sessions_root(), review_sessions);
-        assert_eq!(
-            workspace.review_session_dir("session-1"),
-            review_sessions.join("session-1")
-        );
         assert_eq!(workspace.journal_dir(), journal);
         assert_eq!(workspace.journal_undo_dir(), undo);
         assert_eq!(

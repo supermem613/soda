@@ -83,6 +83,18 @@ struct StreamEntry {
     name: String,
 }
 
+fn guarded_merge_context(requested_root: &Path) -> Result<(WorkspaceContext, String), MergeError> {
+    crate::snapshot::assert_native_ownership_before_context(requested_root)
+        .map_err(MergeError::Failed)?;
+    let timestamp = timestamp_now()?;
+    let context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+        requested_root,
+        timestamp.clone(),
+    )
+    .map_err(|error| MergeError::Failed(error.to_string()))?;
+    Ok((context, timestamp))
+}
+
 pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> {
     crate::snapshot::assert_native_ownership_before_context(requested_root)
         .map_err(MergeError::Failed)?;
@@ -104,9 +116,29 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, MergeError> 
         } => run_locked(&context, || {
             ancestry_locked(&context, &source, preview, reason.as_deref(), &timestamp)
         }),
-        MergeMode::Continue => run_locked(&context, || continue_merge_locked(&context)),
-        MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context)),
+        MergeMode::Continue => run_locked(&context, || continue_merge_locked(&context, None)),
+        MergeMode::Abort => run_locked(&context, || abort_merge_locked(&context, None)),
     }
+}
+
+pub fn run_continue_guarded(
+    requested_root: &Path,
+    expected_transaction_id: &str,
+) -> Result<Value, MergeError> {
+    let (context, _) = guarded_merge_context(requested_root)?;
+    run_locked(&context, || {
+        continue_merge_locked(&context, Some(expected_transaction_id))
+    })
+}
+
+pub fn run_abort_guarded(
+    requested_root: &Path,
+    expected_transaction_id: &str,
+) -> Result<Value, MergeError> {
+    let (context, _) = guarded_merge_context(requested_root)?;
+    run_locked(&context, || {
+        abort_merge_locked(&context, Some(expected_transaction_id))
+    })
 }
 
 fn ancestry_locked(
@@ -316,6 +348,14 @@ fn ancestry_recovery_path(
         .join(format!("merge-ancestry-{safe_name}-{timestamp}.json")))
 }
 
+pub fn inspect_active_transaction(
+    workspace_dir: &Path,
+    worktree: &str,
+) -> Result<Option<MergeTransaction>, MergeError> {
+    let paths = WorkspacePaths::new(workspace_dir);
+    read_transaction(&paths.merge_transaction_path(worktree))
+}
+
 pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
@@ -343,7 +383,7 @@ pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeErr
 }
 
 pub fn continue_from_submit(context: &WorkspaceContext) -> Result<Value, MergeError> {
-    run_locked(context, || continue_merge_locked(context))
+    run_locked(context, || continue_merge_locked(context, None))
 }
 
 pub struct SidequestRefreshInput<'a> {
@@ -734,7 +774,10 @@ fn start_locked(
     }
 }
 
-fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError> {
+fn continue_merge_locked(
+    context: &WorkspaceContext,
+    expected_transaction_id: Option<&str>,
+) -> Result<Value, MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -742,6 +785,13 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
             "no merge in progress to continue; run 'sd merge <stream>' first".to_owned(),
         )
     })?;
+    if let Some(expected_id) = expected_transaction_id {
+        if transaction.id != expected_id {
+            return Err(MergeError::Invalid(
+                "active merge transaction changed; refresh and retry".to_owned(),
+            ));
+        }
+    }
     let conflict_path = paths.conflicts_path(&context.worktree);
     let (store, existed) = conflicts::read_conflict_store(&conflict_path)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
@@ -910,7 +960,10 @@ fn continue_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError
     }]))
 }
 
-fn abort_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError> {
+fn abort_merge_locked(
+    context: &WorkspaceContext,
+    expected_transaction_id: Option<&str>,
+) -> Result<Value, MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
     let transaction = read_transaction(&transaction_path)?.ok_or_else(|| {
@@ -918,6 +971,13 @@ fn abort_merge_locked(context: &WorkspaceContext) -> Result<Value, MergeError> {
             "no merge in progress to abort; run 'sd merge <stream>' first".to_owned(),
         )
     })?;
+    if let Some(expected_id) = expected_transaction_id {
+        if transaction.id != expected_id {
+            return Err(MergeError::Invalid(
+                "active merge transaction changed; refresh and retry".to_owned(),
+            ));
+        }
+    }
     let conflict_path = paths.conflicts_path(&context.worktree);
     let (store, existed) = conflicts::read_conflict_store(&conflict_path)
         .map_err(|error| MergeError::Failed(error.to_string()))?;

@@ -265,6 +265,14 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
             86,
             "Show spaces, tabs, and line endings without changing source text.",
         ),
+        (
+            89,
+            "Mark the selected file as reviewed for its displayed content and diff options.",
+        ),
+        (
+            49,
+            "Copy all unresolved inline comments across the review as agent instructions.",
+        ),
         (7, "Go to the previous change (Shift+F7)."),
         (79, "Current change and total number of changes."),
         (8, "Go to the next change (F7)."),
@@ -294,12 +302,34 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
             "Choose the source whose content will resolve the conflict.",
         ),
         (22, "Choose the conflict chunk to resolve."),
+        (25, "Stage current (ours) locally without writing to disk."),
+        (26, "Stage incoming (theirs) locally without writing to disk."),
+        (27, "Stage base locally without writing to disk."),
+        (
+            28,
+            "Stage both sides (ours then theirs) locally without writing to disk.",
+        ),
+        (
+            29,
+            "Stage both sides (theirs then ours) locally without writing to disk.",
+        ),
+        (
+            32,
+            "Toggle manual UTF-8 editing of the staged conflict result before Apply.",
+        ),
+        (
+            30,
+            "Undo the previous local staged conflict pick before Apply.",
+        ),
+        (31, "Discard all unsaved local staged conflict picks."),
         (23, "Preview the content from the chosen conflict source."),
-        (43, "Post a review note for the selected file and line."),
-        (44, "Add a reply to the selected review thread."),
+        (50, "Read-only preview of the current (ours) conflict source."),
+        (51, "Read-only preview of the common base conflict source."),
+        (
+            52,
+            "Read-only preview of the incoming (theirs) conflict source.",
+        ),
         (45, "Close the review panel without changing its notes."),
-        (46, "Choose the review thread to read or reply to."),
-        (47, "Enter the review note or reply text."),
         (48, "Read the messages in the selected review thread."),
     ];
     let (commands, _received) = mpsc::channel();
@@ -311,7 +341,10 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(identity.clone()),
         file_identities: vec![identity],
-        sources: vec![(oid.clone(), "Revision".to_owned())],
+        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+            oid.clone(),
+            "Revision",
+        )],
         source_identity: SourceIdentity::History { oid: oid.clone() },
         bound_oid: Some(oid),
         binding_revision: 1,

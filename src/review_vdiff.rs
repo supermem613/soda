@@ -190,7 +190,7 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
     let snapshot = session.snapshot();
     let (files, selected, file_identities) = native_live_files(session)?;
     let active_file_identity = snapshot.selected.clone();
-    let mut viewer = ViewerAdopt {
+    let viewer = ViewerAdopt {
         generation: snapshot.generation.max(1),
         loading: snapshot.loading,
         error: snapshot.error.clone(),
@@ -201,19 +201,22 @@ fn native_source_adopt(session: &mut NativeReviewSession) -> Result<SourceViewer
         active_file_identity: active_file_identity.clone(),
         file_identities: file_identities.clone(),
     };
-    if let Some((command_id, line)) = session.pending_visible_navigation() {
-        viewer.navigation_command_id = Some(command_id.clone());
-        viewer.destination_line = *line;
-    }
     Ok(SourceViewerAdopt {
         actions_enabled: session.supports_actions(),
-        navigation_row: session.pending_navigation_row(),
+        navigation_row: None,
         merge_files: session.merge_file_actions(),
+        merge_transaction: session.merge_transaction(),
+        inline_notes: session.inline_notes_snapshot(),
         adopt: viewer,
         sources: snapshot
             .sources
             .iter()
-            .map(|source| (source.id.clone(), source.label.clone()))
+            .map(|source| soda_ui_contract::NativeSourceEntry {
+                id: source.id.clone(),
+                label: source.label.clone(),
+                author: source.user.clone(),
+                date: source.date.clone(),
+            })
             .collect(),
         source_identity: native_source_identity(&snapshot.source_identity),
         bound_oid: snapshot.bound_history_oid.clone(),
@@ -244,17 +247,6 @@ fn spawn_native_source_runtime_with_diagnostics(
     diagnostic_ready_path: Option<std::path::PathBuf>,
 ) -> Result<NativeSourceRuntime, String> {
     let (sender, receiver) = mpsc::channel::<SourceLiveCommand>();
-    let control_sender = sender.clone();
-    let control = crate::review_native_control::NativeReviewControl::start(move |request| {
-        let (reply, response) = mpsc::channel();
-        control_sender
-            .send(SourceLiveCommand::AgentRequest { request, reply })
-            .map_err(|error| error.to_string())?;
-        response.recv().map_err(|error| error.to_string())?
-    })?;
-    session
-        .set_control_url(control.url.clone())
-        .map_err(|error| error.to_string())?;
     let watch_root = session
         .repo_root()
         .or_else(|| session.workspace_dir())
@@ -389,45 +381,21 @@ fn spawn_native_source_runtime_with_diagnostics(
                             .map_err(|_| "native adopt queue is poisoned".to_owned())?
                             .push_back(adopt);
                     }
-                    SourceLiveCommand::AcknowledgeNavigation {
-                        command_id,
-                        applied,
-                        error,
-                        ..
-                    } => {
-                        let _ = session.acknowledge_visible_navigation(
-                            &command_id,
-                            applied,
-                            error,
-                        );
-                    }
-                    SourceLiveCommand::AgentRequest { request, reply } => {
-                        let response = session
-                            .agent_request(request)
-                            .map_err(|error| error.to_string())
-                            .and_then(|response| {
-                                if session
-                                    .apply_pending_navigation()
-                                    .map_err(|error| error.to_string())?
-                                    .is_some()
-                                {
-                                    let adopt = native_source_adopt(&mut session)?;
-                                    pending
-                                        .lock()
-                                        .map_err(|error| {
-                                            format!("cannot lock native adopt queue: {error}")
-                                        })?
-                                        .push_back(adopt);
-                                }
-                                Ok(response)
-                            });
-                        let _ = reply.send(response);
+                    SourceLiveCommand::AcknowledgeNavigation { .. } => {}
+                    SourceLiveCommand::AgentRequest { reply, .. } => {
+                        let _ = reply.send(Err(
+                            "soda: live review agent control has been removed.".to_owned(),
+                        ));
                     }
                     SourceLiveCommand::ReviewContext { owner, action, reply } => {
                         let mutation = matches!(
                             action,
                             soda_ui_contract::NativeContextAction::PostNote { .. }
+                                | soda_ui_contract::NativeContextAction::PostRangeNote { .. }
                                 | soda_ui_contract::NativeContextAction::Reply { .. }
+                                | soda_ui_contract::NativeContextAction::ResolveThread { .. }
+                                | soda_ui_contract::NativeContextAction::AbandonThread { .. }
+                                | soda_ui_contract::NativeContextAction::ReleaseThread { .. }
                         );
                         let composer =
                             !matches!(action, soda_ui_contract::NativeContextAction::Blame { .. });
@@ -447,18 +415,41 @@ fn spawn_native_source_runtime_with_diagnostics(
                     SourceLiveCommand::FileAction { owner, context, action, reply } => {
                         let inspection =
                             matches!(&action, soda_ui_contract::NativeFileAction::Inspect);
-                        let result = match context {
-                            Some(context) => session.apply_file_action(&context, action),
-                            None => {
-                                let inspection = session.inspect_file_actions();
-                                match inspection {
-                                    Ok(context) => session.apply_file_action(&context, action),
-                                    Err(error) => {
-                                        soda_ui_contract::NativeActionResult::Refused(error.to_string())
+                        let is_merge_tx = matches!(
+                            &action,
+                            soda_ui_contract::NativeFileAction::ContinueMerge { .. }
+                                | soda_ui_contract::NativeFileAction::AbortMerge { .. }
+                        );
+                        let result = if is_merge_tx && context.is_none() {
+                            session.apply_merge_transaction_action(action)
+                        } else {
+                            match context {
+                                Some(context) => session.apply_file_action(&context, action),
+                                None => {
+                                    let inspection = session.inspect_file_actions();
+                                    match inspection {
+                                        Ok(context) => session.apply_file_action(&context, action),
+                                        Err(error) => {
+                                            soda_ui_contract::NativeActionResult::Refused(
+                                                error.to_string(),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         };
+                        if !inspection
+                            && matches!(
+                                &result,
+                                soda_ui_contract::NativeActionResult::Applied(_)
+                            )
+                        {
+                            if let Ok(adopt) = native_source_adopt(&mut session) {
+                                if let Ok(mut queue) = pending.lock() {
+                                    queue.push_back(adopt);
+                                }
+                            }
+                        }
                         let _ = reply.send(soda_windows_ui::NativeActionReply {
                             owner,
                             result,
@@ -481,13 +472,28 @@ fn spawn_native_source_runtime_with_diagnostics(
                         if !refresh_selected {
                             continue;
                         }
+                        let before = session.snapshot();
+                        let before_key = (
+                            before.generation,
+                            before.binding_revision,
+                            before.inventory_revision,
+                            before.error.is_some(),
+                        );
                         match session.refresh() {
-                            Ok(_) => {
-                                let adopt = native_source_adopt(&mut session)?;
-                                pending
-                                    .lock()
-                                    .map_err(|_| "native adopt queue is poisoned".to_owned())?
-                                    .push_back(adopt);
+                            Ok(after) => {
+                                let after_key = (
+                                    after.generation,
+                                    after.binding_revision,
+                                    after.inventory_revision,
+                                    after.error.is_some(),
+                                );
+                                if after_key != before_key {
+                                    let adopt = native_source_adopt(&mut session)?;
+                                    pending
+                                        .lock()
+                                        .map_err(|_| "native adopt queue is poisoned".to_owned())?
+                                        .push_back(adopt);
+                                }
                             }
                             Err(_) => {
                                 let adopt = native_source_adopt(&mut session)?;
@@ -499,21 +505,8 @@ fn spawn_native_source_runtime_with_diagnostics(
                         }
                     }
                 }
-                if session
-                    .apply_pending_navigation()
-                    .map_err(|error| error.to_string())?
-                    .is_some()
-                {
-                    let adopt = native_source_adopt(&mut session)?;
-                    pending
-                        .lock()
-                        .map_err(|_| "native adopt queue is poisoned".to_owned())?
-                        .push_back(adopt);
-                }
             }
-            // Release queued replies before the control ingress joins.
             drop(receiver);
-            drop(control);
             Ok(())
         })
         .map_err(|error| format!("cannot spawn native vdiff runtime: {error}"))?;
@@ -761,7 +754,6 @@ pub fn run_native_vdiff_worker(
     let initial = native_source_adopt(&mut session)?;
     let generation = initial.adopt.generation;
     let files = initial.adopt.files.clone();
-    let snapshot = session.snapshot();
     let repository = session.repo_root().map(std::path::Path::to_path_buf);
     let pending = Arc::new(Mutex::new(VecDeque::from(vec![initial])));
     let (sender, worker) = spawn_native_source_runtime_with_diagnostics(
@@ -795,14 +787,7 @@ pub fn run_native_vdiff_worker(
         generation,
         || {
             publish_native_ready_then_discover_history(
-                || {
-                    write_native_ready(
-                        ready_path,
-                        snapshot.session_id.as_deref(),
-                        generation,
-                        "live",
-                    )
-                },
+                || write_native_ready(ready_path, None, generation, "live"),
                 &discover_history,
             )
         },
@@ -903,7 +888,6 @@ pub fn run(
             let snapshot = session.snapshot();
             return Ok(serde_json::json!([{
                 "window": "native",
-                "sessionId": snapshot.session_id,
                 "generation": snapshot.generation,
                 "source": "live"
             }]));

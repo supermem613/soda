@@ -630,8 +630,7 @@ pub fn record_published(
             }
         }
         pr.insert("lastSeenRemoteTip".to_owned(), json!(tip));
-        let now = crate::review_sessions::current_timestamp()
-            .map_err(|error| StreamError::Failed(error.to_string()))?;
+        let now = crate::review_export::current_utc_timestamp();
         if pr.get("boundAt").is_none_or(Value::is_null) {
             pr.insert("boundAt".to_owned(), json!(now));
         }

@@ -1,14 +1,10 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
 use soda_rs::review_live_watch::{
     watch_review_path, ReviewLiveMode, ReviewLiveSession, ReviewLiveSnapshot, ReviewLiveState,
     ReviewWatchDebouncer, ReviewWatchEvent, ReviewWatchReceiveError, REVIEW_WATCH_DEBOUNCE,
-};
-use soda_rs::review_navigation::{
-    acknowledge_review_navigation, ReviewNavigationAckStatus, ReviewNavigationTarget,
 };
 use uuid::Uuid;
 
@@ -17,29 +13,6 @@ fn temporary_directory() -> PathBuf {
     fs::create_dir_all(&path).expect("temporary directory should be created");
     git2::Repository::init(&path).expect("temporary git repository should be created");
     path
-}
-
-fn seed_navigation_command(session_dir: &Path, command_id: &str) {
-    fs::create_dir_all(session_dir.join("runtime")).expect("runtime directory should be created");
-    fs::write(session_dir.join("journal.ndjson"), b"")
-        .expect("navigation journal should be created");
-    fs::write(
-        session_dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": command_id,
-            "ts": "2026-09-28T23:00:00.000Z",
-            "status": "accepted",
-            "target": {
-                "file": "src/live.ts",
-                "line": 12,
-                "hunkId": "h1"
-            }
-        }))
-        .expect("navigation command should serialize"),
-    )
-    .expect("navigation command should be written");
 }
 
 #[test]
@@ -200,160 +173,4 @@ fn filesystem_watch_delivers_file_change_after_debounce_and_close_is_idempotent(
         handle.close().expect("second close should be idempotent");
     };
     fs::remove_dir_all(&directory).expect("temporary directory should be removed");
-}
-
-#[test]
-fn navigation_acknowledgements_record_file_backed_applied_and_failed_results() {
-    let directory = temporary_directory();
-    {
-        seed_navigation_command(&directory, "command-applied");
-        let applied = acknowledge_review_navigation(
-            &directory,
-            "command-applied",
-            ReviewNavigationAckStatus::Applied,
-            "2026-09-28T23:01:00.000Z",
-            None,
-        )
-        .expect("applied navigation acknowledgement should succeed")
-        .expect("matching command should return an acknowledgement");
-        assert_eq!(applied.command_id, "command-applied");
-        assert_eq!(applied.status, ReviewNavigationAckStatus::Applied);
-        assert_eq!(applied.timestamp, "2026-09-28T23:01:00.000Z");
-        assert_eq!(
-            applied.target,
-            ReviewNavigationTarget {
-                file: "src/live.ts".to_owned(),
-                line: Some(12),
-                hunk_id: Some("h1".to_owned()),
-            }
-        );
-        assert_eq!(applied.error, None);
-
-        let command: Value = serde_json::from_str(
-            &fs::read_to_string(directory.join("runtime").join("command.json"))
-                .expect("updated command should be readable"),
-        )
-        .expect("updated command should be valid JSON");
-        assert_eq!(command["id"], "command-applied");
-        assert_eq!(command["status"], "applied");
-        assert_eq!(command["ts"], "2026-09-28T23:01:00.000Z");
-        assert_eq!(command["target"]["file"], "src/live.ts");
-        let applied_event: Value = serde_json::from_str(
-            fs::read_to_string(directory.join("journal.ndjson"))
-                .expect("applied journal should be readable")
-                .lines()
-                .next()
-                .expect("applied journal should contain an event"),
-        )
-        .expect("applied journal event should be valid JSON");
-        assert_eq!(applied_event["type"], "nav.applied");
-        assert_eq!(applied_event["commandId"], "command-applied");
-        assert_eq!(applied_event["ts"], "2026-09-28T23:01:00.000Z");
-        assert_eq!(applied_event["target"]["file"], "src/live.ts");
-        assert_eq!(applied_event["target"]["line"], 12);
-        assert_eq!(applied_event["target"]["hunkId"], "h1");
-        assert!(
-            applied_event.get("error").is_none(),
-            "applied journal event must omit error when none"
-        );
-
-        fs::remove_dir_all(&directory).expect("applied fixture should be removed");
-        let failed_directory = temporary_directory();
-        seed_navigation_command(&failed_directory, "command-failed");
-        let failed = acknowledge_review_navigation(
-            &failed_directory,
-            "command-failed",
-            ReviewNavigationAckStatus::Failed,
-            "2026-09-28T23:02:00.000Z",
-            Some("file was not found".to_owned()),
-        )
-        .expect("failed navigation acknowledgement should succeed")
-        .expect("matching failed command should return an acknowledgement");
-        assert_eq!(failed.command_id, "command-failed");
-        assert_eq!(failed.status, ReviewNavigationAckStatus::Failed);
-        assert_eq!(failed.error.as_deref(), Some("file was not found"));
-        let failed_command: Value = serde_json::from_str(
-            &fs::read_to_string(failed_directory.join("runtime").join("command.json"))
-                .expect("failed command should be readable"),
-        )
-        .expect("failed command should be valid JSON");
-        assert_eq!(failed_command["status"], "failed");
-        assert_eq!(failed_command["error"], "file was not found");
-        let failed_event: Value = serde_json::from_str(
-            fs::read_to_string(failed_directory.join("journal.ndjson"))
-                .expect("failed journal should be readable")
-                .lines()
-                .next()
-                .expect("failed journal should contain an event"),
-        )
-        .expect("failed journal event should be valid JSON");
-        assert_eq!(failed_event["type"], "nav.failed");
-        assert_eq!(failed_event["commandId"], "command-failed");
-        assert_eq!(failed_event["ts"], "2026-09-28T23:02:00.000Z");
-        assert_eq!(failed_event["target"]["file"], "src/live.ts");
-        assert_eq!(failed_event["target"]["line"], 12);
-        assert_eq!(failed_event["target"]["hunkId"], "h1");
-        assert_eq!(failed_event["error"], "file was not found");
-        fs::remove_dir_all(&failed_directory).expect("failed fixture should be removed");
-    };
-    if directory.exists() {
-        fs::remove_dir_all(&directory).expect("navigation fixture should be removed");
-    }
-}
-
-#[test]
-fn navigation_acknowledgement_requires_matching_command_id() {
-    let directory = temporary_directory();
-    {
-        seed_navigation_command(&directory, "command-current");
-        let command_path = directory.join("runtime").join("command.json");
-        let journal_path = directory.join("journal.ndjson");
-        let command_before = fs::read(&command_path).expect("command fixture should be readable");
-        let journal_before = fs::read(&journal_path).expect("journal fixture should be readable");
-
-        let _acknowledgement = acknowledge_review_navigation(
-            &directory,
-            "command-stale",
-            ReviewNavigationAckStatus::Applied,
-            "2026-09-28T23:03:00.000Z",
-            None,
-        )
-        .expect("stale navigation acknowledgement should be checked");
-
-        assert_eq!(
-            command_before,
-            fs::read(&command_path).expect("command should remain readable"),
-            "stale navigation command ID must not update command file"
-        );
-        assert_eq!(
-            journal_before,
-            fs::read(&journal_path).expect("journal should remain readable"),
-            "stale navigation command ID must not update journal file"
-        );
-        assert!(
-            _acknowledgement.is_none(),
-            "stale navigation command ID must be rejected"
-        );
-    };
-    fs::remove_dir_all(&directory).expect("stale navigation fixture should be removed");
-}
-
-#[test]
-fn navigation_acknowledgement_missing_command_is_a_noop() {
-    let directory = temporary_directory();
-    {
-        let acknowledgement = acknowledge_review_navigation(
-            &directory,
-            "command-missing",
-            ReviewNavigationAckStatus::Applied,
-            "2026-09-28T23:04:00.000Z",
-            None,
-        )
-        .expect("missing navigation command should be a no-op");
-        assert!(
-            acknowledgement.is_none(),
-            "missing navigation command should return no acknowledgement"
-        );
-    };
-    fs::remove_dir_all(&directory).expect("missing command fixture should be removed");
 }

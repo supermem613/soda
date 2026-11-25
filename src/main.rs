@@ -1,7 +1,6 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-use serde_json::{Map, Value};
 use soda_rs::{output_to_stderr, render};
 
 fn main() -> ExitCode {
@@ -111,10 +110,6 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|command| command == "tdiff") {
         return run_tdiff(&args[1..]);
     }
-    if matches!(args.as_slice(), [command, subcommand] if command == "review" && subcommand == "mcp")
-    {
-        return run_review_mcp();
-    }
 
     let write_to_stderr = output_to_stderr(&args);
     match soda_rs::render_with_progress(args) {
@@ -203,90 +198,6 @@ fn run_tdiff(args: &[String]) -> ExitCode {
         args,
         stdin_text.as_deref(),
     ))
-}
-
-fn run_review_mcp() -> ExitCode {
-    let repo_root = match std::env::current_dir() {
-        Ok(path) => path,
-        Err(_) => return write_output(render(["review", "mcp"])),
-    };
-    match soda_rs::review_sessions::is_workspace_initialized(&repo_root) {
-        Ok(true) => {}
-        Ok(false) | Err(_) => return write_output(render(["review", "mcp"])),
-    }
-
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut runner =
-        |verb: &str, target: Option<&str>, options: &Map<String, Value>| -> Result<Value, String> {
-            let args = review_command_args(verb, target, options)?;
-            soda_rs::review_command::run(&args, &repo_root).map_err(|error| match error {
-                soda_rs::review_command::ReviewCommandError::Invalid(message)
-                | soda_rs::review_command::ReviewCommandError::Failed(message) => message,
-                soda_rs::review_command::ReviewCommandError::InvalidSubcommand {
-                    message, ..
-                } => message,
-            })
-        };
-    match soda_rs::review_mcp::run_review_mcp_stdio(stdin.lock(), stdout.lock(), &mut runner) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => write_cli_diagnostic(format!("sd review mcp: {error}"), 1),
-    }
-}
-
-fn review_command_args(
-    verb: &str,
-    target: Option<&str>,
-    options: &Map<String, Value>,
-) -> Result<Vec<String>, String> {
-    let mut args = vec![verb.to_owned()];
-    if let Some(target) = target {
-        args.push(target.to_owned());
-    }
-    for (name, value) in options {
-        let option = match name.as_str() {
-            "thread" | "body" | "rev" => continue,
-            "sessionId" => "--session",
-            "file" => "--file",
-            "patch" => {
-                if value != &Value::Bool(true) {
-                    continue;
-                }
-                "--patch"
-            }
-            "session" => "--session",
-            "state" => "--state",
-            "message" => "--message",
-            "ifMatch" => "--if-match",
-            "actor" => "--actor",
-            "line" => "--line",
-            "hunk" => "--hunk",
-            _ => return Err(format!("unsupported review option '{name}'")),
-        };
-        args.push(option.to_owned());
-        if option != "--patch" {
-            args.push(review_option_value(value));
-        }
-    }
-    Ok(args)
-}
-
-fn review_option_value(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::String(value) => value.clone(),
-        Value::Array(values) => values
-            .iter()
-            .map(|value| match value {
-                Value::Null => String::new(),
-                _ => review_option_value(value),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_owned(),
-    }
 }
 
 fn write_output(output: soda_rs::CliOutput) -> ExitCode {

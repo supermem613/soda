@@ -162,7 +162,6 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(profile_sd_structure_check(repo_root, fix));
     checks.push(repo_sd_structure_check(repo_root, fix));
     checks.push(registered_temp_residue_check(repo_root, fix));
-    checks.push(review_sessions_check(repo_root, fix));
     checks.push(undo_hygiene_check(repo_root, fix));
     checks.push(persistent_state_schema_check(repo_root, fix));
     checks.push(repo_meta_check(repo_root, fix));
@@ -1025,7 +1024,7 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
             continue;
         };
         let canonical_valid = canonical_atomic_target_is_valid(&canonical);
-        if crate::review_sessions::default_is_process_alive(pid) || !canonical_valid {
+        if is_process_alive(pid) || !canonical_valid {
             retained += 1;
             records.push(unverified_temp_record(&path));
             continue;
@@ -1036,7 +1035,7 @@ fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
                 &resource,
                 crate::locks::LockOptions::default().with_max_retries(0),
                 || -> Result<(), String> {
-                    if crate::review_sessions::default_is_process_alive(pid) {
+                    if is_process_alive(pid) {
                         return Err("temporary-file owner is now alive".to_owned());
                     }
                     if !canonical_atomic_target_is_valid(&canonical) {
@@ -1163,102 +1162,14 @@ fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
     }
 }
 
-fn review_sessions_check(repo_root: &Path, fix: bool) -> Check {
-    let context = match repo_context(repo_root) {
-        Ok(context) if workspace_present(&context) => context,
-        Ok(_) => {
-            return Check::ok(
-                "review-sessions",
-                "no soda workspace in scope for review sessions",
-            )
-        }
-        Err(_) => {
-            return Check::ok(
-                "review-sessions",
-                "no soda workspace in scope for review sessions",
-            )
-        }
-    };
-    use crate::review_sessions::ReviewSessionReclaimAction;
-    let scan =
-        match crate::review_sessions::scan_review_sessions_for_reclaim(context.workspace.root()) {
-            Ok(result) => result,
-            Err(error) => return error_check("review-sessions", error),
-        };
-    let mut records = Vec::new();
-    for item in &scan.items {
-        if item.action == ReviewSessionReclaimAction::KeepLive {
-            continue;
-        }
-        let kind = if item.action == ReviewSessionReclaimAction::RemoveMalformed {
-            "malformed-session"
-        } else {
-            "dead-session"
-        };
-        if item.open_task_count.is_some_and(|count| count > 0) {
-            records.push(record(
-                "issue",
-                "review-sessions",
-                false,
-                Some("pending-review-tasks"),
-                "retained a dead review with open tasks",
-                "inspect and resolve the retained review tasks",
-                Some(&item.path),
-            ));
-            continue;
-        }
-        if fix {
-            let result = if item.action == ReviewSessionReclaimAction::RemoveMalformed {
-                fs::remove_dir_all(&item.path).map_err(|error| error.to_string())
-            } else {
-                crate::review_sessions::dispose_review_session(
-                    context.workspace.root(),
-                    &item.session_id,
-                )
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-            };
-            records.push(match result {
-                Ok(()) => fixed_record(
-                    "review-sessions",
-                    Some(kind),
-                    &item.detail,
-                    "removed",
-                    Some(&item.path),
-                    "removed",
-                ),
-                Err(error) => record(
-                    "fix",
-                    "review-sessions",
-                    false,
-                    Some(kind),
-                    &error,
-                    "resolve the filesystem error and retry sd doctor fix",
-                    Some(&item.path),
-                ),
-            });
-        } else {
-            records.push(record(
-                "issue",
-                "review-sessions",
-                false,
-                Some(kind),
-                &item.detail,
-                "run sd doctor fix",
-                Some(&item.path),
-            ));
-        }
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
     }
-    if records.is_empty() {
-        return Check::ok("review-sessions", "review sessions healthy");
-    }
-    Check {
-        name: "review-sessions",
-        ok: records.iter().all(|record| record["ok"] == true),
-        detail: format!("review sessions: {} finding(s)", records.len()),
-        hint: Some("run `sd doctor fix` to remove malformed review sessions".to_owned()),
-        records,
-    }
+    let mut system = sysinfo::System::new();
+    let process_id = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[process_id]), true);
+    system.process(process_id).is_some()
 }
 
 fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
@@ -4108,78 +4019,6 @@ mod tests {
         assert_eq!(
             fs::read(path).required("retained writer data"),
             b"an active writer may own this"
-        );
-        fs::remove_dir_all(root).required("cleanup");
-    }
-
-    #[test]
-    fn audit_fix_keeps_live_native_review_sessions() {
-        use crate::review_sessions::*;
-        let root = test_repo("live-review");
-        initialize_test_workspace(&root);
-        let workspace = root.join(".sd");
-        create_review_session(CreateReviewSessionInput {
-            workspace_dir: workspace.clone(),
-            repo_root: root.clone(),
-            session_id: "live".to_owned(),
-            surface: ReviewSessionSurface::Vdiff,
-            cwd: root.clone(),
-            open_task_count: 0,
-            title: None,
-            now: None,
-        })
-        .required("create native session");
-        update_review_session_runtime(UpdateReviewSessionRuntimeInput {
-            workspace_dir: workspace.clone(),
-            session_id: "live".to_owned(),
-            runtime: ReviewSessionRuntimeInput::new(
-                ReviewRuntimeKind::VdiffWorker,
-                std::process::id(),
-                "fixture",
-                "fixture",
-            ),
-            now: None,
-        })
-        .required("live runtime");
-        review_sessions_check(&root, true);
-        assert_eq!(
-            read_review_session(&workspace, "live")
-                .required("read live review")
-                .required("retained live review")
-                .session_id,
-            "live"
-        );
-        fs::remove_dir_all(root).required("cleanup");
-    }
-
-    #[test]
-    fn audit_fix_retains_dead_reviews_with_open_tasks() {
-        use crate::review_sessions::*;
-        let root = test_repo("dead-review-tasks");
-        initialize_test_workspace(&root);
-        let workspace = root.join(".sd");
-        create_review_session(CreateReviewSessionInput {
-            workspace_dir: workspace.clone(),
-            repo_root: root.clone(),
-            session_id: "pending".to_owned(),
-            surface: ReviewSessionSurface::Vdiff,
-            cwd: root.clone(),
-            open_task_count: 1,
-            title: None,
-            now: None,
-        })
-        .required("pending review");
-        let check = review_sessions_check(&root, true);
-        assert_eq!(
-            (
-                check.ok,
-                read_review_session(&workspace, "pending")
-                    .required("read retained review")
-                    .required("retained task journal")
-                    .manifest
-                    .open_task_count
-            ),
-            (false, 1)
         );
         fs::remove_dir_all(root).required("cleanup");
     }

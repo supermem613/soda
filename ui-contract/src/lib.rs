@@ -3,17 +3,82 @@
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeSourceEntry {
+    pub id: String,
+    pub label: String,
+    pub author: Option<String>,
+    pub date: Option<String>,
+}
+
+impl NativeSourceEntry {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            author: None,
+            date: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeNoteSide {
+    Old,
+    New,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeNoteRange {
+    pub side: NativeNoteSide,
+    pub start_line: u64,
+    pub end_line: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeContextAction {
     Blame { old: bool },
     Notes,
     PostNote { body: String, line: Option<u64> },
+    PostRangeNote { body: String, range: NativeNoteRange },
     Reply { thread: String, body: String },
+    ResolveThread { thread: String, message: Option<String> },
+    AbandonThread { thread: String, reason: Option<String> },
+    ReleaseThread { thread: String, reason: Option<String> },
+    CopyAllNotes,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeInlineMessage {
+    pub actor: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeInlineThread {
+    pub id: String,
+    pub file: String,
+    pub side: NativeNoteSide,
+    pub start_line: u64,
+    pub end_line: u64,
+    pub resolved: bool,
+    pub messages: Vec<NativeInlineMessage>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NativeInlineNotesSnapshot {
+    pub inline_threads: Vec<NativeInlineThread>,
+    pub open_note_count: usize,
+    pub file_open_counts: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeContextView {
     pub text: String,
     pub threads: Vec<(String, String)>,
+    pub clipboard_text: Option<String>,
+    pub inline_threads: Vec<NativeInlineThread>,
+    pub open_note_count: usize,
+    pub file_open_counts: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,16 +110,84 @@ pub struct NativeAgentRequest {
     pub operation: NativeAgentOperation,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeStagedPick {
+    Ours,
+    Theirs,
+    Base,
+    BothOursFirst,
+    BothTheirsFirst,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NativeConflictSegment {
+    Stable {
+        text: String,
+    },
+    Conflict {
+        id: String,
+        ordinal: u64,
+        base: Option<String>,
+        ours: Option<String>,
+        theirs: Option<String>,
+        decided: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeStagedConflictGuard {
+    pub conflict_fingerprint: String,
+    pub decisions_fingerprint: String,
+    pub expected_worktree_sha256: Option<String>,
+    pub expected_unresolved_chunks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeStagedConflict {
+    pub guard: NativeStagedConflictGuard,
+    pub segments: Vec<NativeConflictSegment>,
+    pub whole_file_ours: Option<Vec<u8>>,
+    pub whole_file_theirs: Option<Vec<u8>>,
+    pub whole_file_base: Option<Vec<u8>>,
+    pub editable_utf8: bool,
+    pub has_utf8_bom: bool,
+    pub line_ending: String,
+    pub non_utf8_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeMergeTransaction {
+    pub id: String,
+    pub origin: String,
+    pub target_ref: String,
+    pub remaining_conflicts: usize,
+    pub can_continue: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeFileAction {
     Inspect,
     Assign { changelist: String },
     Chunk { changelist: String, line: u64 },
     Revert,
+    RevertChunk {
+        old_start: usize,
+        old_end: usize,
+        new_start: usize,
+        new_end: usize,
+    },
     RevertChangelist,
     SubmitChangelist,
     ResolveFile { reference: String },
     ResolveChunk { reference: String, chunk: String },
+    ApplyStagedResolution {
+        guard: NativeStagedConflictGuard,
+        resolved_bytes: Option<Vec<u8>>,
+        resolved_chunks: Vec<String>,
+        provenance: String,
+    },
+    ContinueMerge { transaction_id: String },
+    AbortMerge { transaction_id: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,6 +200,8 @@ pub struct NativeActionContext {
     pub changelist_files: Vec<String>,
     pub merge_references: Vec<NativeMergeSide>,
     pub merge_chunks: Vec<NativeMergeChunk>,
+    pub staged_conflict: Option<Box<NativeStagedConflict>>,
+    pub merge_transaction: Option<Box<NativeMergeTransaction>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

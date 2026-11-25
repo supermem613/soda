@@ -1,9 +1,25 @@
 //! Private Windows binding boundary. No platform handles cross its public API.
 #[cfg(windows)]
+mod conflict_draft;
+mod conflict_preview;
+
+#[cfg(windows)]
 mod diff_layout;
 
 #[cfg(windows)]
+mod inline_comments;
+
+#[cfg(windows)]
+mod picker;
+
+#[cfg(windows)]
+mod reviewed;
+
+#[cfg(windows)]
 mod window;
+
+#[cfg(windows)]
+pub use soda_ui_contract::NativeSourceEntry;
 
 #[cfg(windows)]
 pub use window::{

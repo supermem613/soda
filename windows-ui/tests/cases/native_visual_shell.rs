@@ -7,6 +7,44 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+#[repr(C)]
+struct TestCopyData {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *mut std::ffi::c_void,
+}
+
+unsafe fn probe_pane_text(frame: HWND, kind: usize) -> String {
+    let pane = find_child(frame, w!("SodaNativeDiffPane"));
+    assert!(!pane.is_invalid(), "native diff pane must exist for probe");
+    let response = std::env::temp_dir().join(format!(
+        "soda-visual-probe-{}-{}-{}.txt",
+        std::process::id(),
+        kind,
+        pane.0 as isize
+    ));
+    let _ = std::fs::remove_file(&response);
+    let wide: Vec<u16> = response
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut copy = TestCopyData {
+        dw_data: kind,
+        cb_data: (wide.len() * 2) as u32,
+        lp_data: wide.as_ptr() as *mut std::ffi::c_void,
+    };
+    SendMessageW(
+        pane,
+        WM_COPYDATA,
+        Some(WPARAM(0)),
+        Some(LPARAM(&mut copy as *mut TestCopyData as isize)),
+    );
+    let text = std::fs::read_to_string(&response).expect("pane probe response must be written");
+    let _ = std::fs::remove_file(&response);
+    text
+}
+
 #[test]
 fn history_source_combo_is_vertically_aligned_with_change_caption() {
     use soda_windows_ui::{SourceIdentity, SourceRuntime};
@@ -22,10 +60,12 @@ fn history_source_combo_is_vertically_aligned_with_change_caption() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(identity.clone()),
         file_identities: vec![identity],
-        sources: vec![(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-            "Recent change".to_owned(),
-        )],
+        sources: vec![soda_windows_ui::NativeSourceEntry {
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            label: "Recent change".to_owned(),
+            author: Some("Marcus Markiewicz".to_owned()),
+            date: Some("2026-11-24".to_owned()),
+        }],
         source_identity: SourceIdentity::WorkingSet,
         bound_oid: None,
         binding_revision: 1,
@@ -49,7 +89,15 @@ fn history_source_combo_is_vertically_aligned_with_change_caption() {
             let combo_center = combo_rect.top + (combo_rect.bottom - combo_rect.top) / 2;
             assert_eq!(
                 caption_center, combo_center,
-                "Change caption and history ComboBox must share a visual center; caption={caption_rect:?}, combo={combo_rect:?}"
+                "Change caption and history picker button must share a visual center; caption={caption_rect:?}, combo={combo_rect:?}"
+            );
+            let labels: Vec<String> = probe_pane_text(frame, 3)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(
+                labels.get(1).map(String::as_str),
+                Some("aaaaaaaa · 2026-11-24 · Marcus Markiewicz — Recent change")
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0))
                 .map_err(|error| error.to_string())?;
@@ -76,8 +124,8 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
     let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
     let identity = ("src/alpha.rs".to_owned(), "shell".to_owned());
     let sources = vec![
-        (first.clone(), "First".into()),
-        (second.clone(), "Second".into()),
+        soda_windows_ui::NativeSourceEntry::new(first.clone(), "First"),
+        soda_windows_ui::NativeSourceEntry::new(second.clone(), "Second"),
     ];
     let runtime = SourceRuntime {
         generation: 1,
@@ -108,6 +156,8 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                 actions_enabled: false,
                 navigation_row: None,
                 merge_files: Vec::new(),
+                merge_transaction: None,
+                inline_notes: Default::default(),
                 adopt: ViewerAdopt {
                     generation: 1,
                     loading: true,
@@ -134,7 +184,6 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                 let frame = HWND(handle as *mut _);
                 let proof = std::panic::catch_unwind(|| {
                     let toolbar = find_child(frame, w!("ToolbarWindow32"));
-                    let combo = find_child(frame, w!("ComboBox"));
                     // Use the existing source-adoption test's admission budget and poll interval.
                     let wait = |enabled: bool| {
                         let deadline = Instant::now() + Duration::from_secs(10);
@@ -177,10 +226,10 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                             );
                         }
                     }
-                    assert_eq!(
-                        SendMessageW(combo, CB_GETCURSEL, None, None).0,
-                        1,
-                        "disabled source commands preserve the accepted history selection"
+                    let current_source = probe_pane_text(frame, 4);
+                    assert!(
+                        current_source.starts_with(&first[..8]),
+                        "disabled source commands preserve the accepted history selection, got {current_source:?}"
                     );
                     let mut ready = loading;
                     ready.adopt.loading = false;
@@ -206,7 +255,7 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                     pending.lock().unwrap().push_back(ready);
                     soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
-                    while SendMessageW(combo, CB_GETCURSEL, None, None).0 != 2 {
+                    while !probe_pane_text(frame, 4).starts_with(&second[..8]) {
                         assert!(
                             Instant::now() < deadline,
                             "accepted history did not converge"
@@ -581,7 +630,10 @@ fn reference_source_picker_has_its_caption_and_sidebar_note() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(identity.clone()),
         file_identities: vec![identity],
-        sources: vec![("a".repeat(40), "Previous change".to_owned())],
+        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+            "a".repeat(40),
+            "Previous change",
+        )],
         source_identity: SourceIdentity::WorkingSet,
         bound_oid: None,
         binding_revision: 1,
@@ -674,8 +726,9 @@ fn approved_toolbar_matches_the_sketch_command_order() {
                     visible.push(button.idCommand);
                 }
             }
-            // Retained controls keep their relative order from the approved toolbar.
-            assert_eq!(visible, [66, 62, 63, 64, 65, 85, 86, 7, 79, 8, 73]);
+            // Retained controls keep their relative order from the approved toolbar,
+            // with Reviewed (89) and Copy all (49) placed after display toggles.
+            assert_eq!(visible, [66, 62, 63, 64, 65, 85, 86, 89, 49, 7, 79, 8, 73]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -986,7 +1039,10 @@ fn reference_live_search_repaint_replaces_the_previous_control_background() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(("src/alpha.rs".to_owned(), "default".to_owned())),
         file_identities: vec![("src/alpha.rs".to_owned(), "default".to_owned())],
-        sources: vec![("a".repeat(40), "Previous change".to_owned())],
+        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+            "a".repeat(40),
+            "Previous change",
+        )],
         source_identity: SourceIdentity::WorkingSet,
         bound_oid: None,
         binding_revision: 1,
@@ -1059,7 +1115,10 @@ fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(("src/alpha.rs".to_owned(), "default".to_owned())),
         file_identities: vec![("src/alpha.rs".to_owned(), "default".to_owned())],
-        sources: vec![("a".repeat(40), "Previous change".to_owned())],
+        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+            "a".repeat(40),
+            "Previous change",
+        )],
         source_identity: SourceIdentity::WorkingSet,
         bound_oid: None,
         binding_revision: 1,
@@ -1085,52 +1144,31 @@ fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
                 Some(WPARAM(memory.0 as usize)),
                 Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
             );
-            let background = GetPixel(memory, rect.right / 2, rect.bottom / 2).0;
-            let dark_text = (2..rect.bottom - 2)
-                .any(|y| (2..rect.right / 2).any(|x| GetPixel(memory, x, y).0 == 0x0031_2a25));
-            SelectObject(memory, previous);
-            let _ = DeleteObject(bitmap.into());
-            SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
-            let mut info = COMBOBOXINFO {
-                cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
-                ..Default::default()
-            };
-            GetComboBoxInfo(combo, &mut info).map_err(|e| e.to_string())?;
-            GetClientRect(info.hwndList, &mut rect).map_err(|e| e.to_string())?;
-            let bitmap = CreateCompatibleBitmap(screen, rect.right, rect.bottom);
-            let previous = SelectObject(memory, bitmap.into());
-            SendMessageW(
-                info.hwndList,
-                WM_PRINT,
-                Some(WPARAM(memory.0 as usize)),
-                Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
-            );
-            let mut row = RECT::default();
-            SendMessageW(
-                info.hwndList,
-                LB_GETITEMRECT,
-                Some(WPARAM(1)),
-                Some(LPARAM(&mut row as *mut _ as isize)),
-            );
-            let mut row_colors = std::collections::BTreeMap::new();
-            for y in row.top..row.bottom {
-                for x in row.left..row.right {
-                    *row_colors.entry(GetPixel(memory, x, y).0).or_insert(0) += 1;
-                }
-            }
-            let popup_background = row_colors
-                .into_iter()
-                .max_by_key(|(_, count)| *count)
-                .map(|(color, _)| color);
+            let has_dark_surface = (2..rect.bottom - 2).any(|y| {
+                (2..rect.right - 2).any(|x| {
+                    let px = GetPixel(memory, x, y).0;
+                    let r = px & 0xff;
+                    let g = (px >> 8) & 0xff;
+                    let b = (px >> 16) & 0xff;
+                    r < 45 && g < 50 && b < 60 && (r > 0 || g > 0 || b > 0)
+                })
+            });
+            let light_text = (2..rect.bottom - 2).any(|y| {
+                (2..rect.right - 2).any(|x| {
+                    let px = GetPixel(memory, x, y).0;
+                    let r = px & 0xff;
+                    let g = (px >> 8) & 0xff;
+                    let b = (px >> 16) & 0xff;
+                    r > 150 && g > 150 && b > 150
+                })
+            });
             SelectObject(memory, previous);
             let _ = DeleteObject(bitmap.into());
             let _ = DeleteDC(memory);
             ReleaseDC(Some(frame), screen);
-            SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(0)), None);
-            assert_eq!(
-                (background, dark_text, popup_background),
-                (0x00d3_d3d3, true, Some(0x00d3_d3d3)),
-                "the closed source picker and its open list must use light grey and readable dark text"
+            assert!(
+                has_dark_surface && light_text,
+                "dark-mode source picker button must render a dark surface with readable light text; has_dark_surface={has_dark_surface}, light_text={light_text}"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -2558,7 +2596,10 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
     let beta = ("tests/beta.rs".to_owned(), "navigation".to_owned());
     let alpha = ("src/alpha.rs".to_owned(), "shell".to_owned());
     let oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
-    let sources = vec![(oid.clone(), "Accepted history".to_owned())];
+    let sources = vec![soda_windows_ui::NativeSourceEntry::new(
+        oid.clone(),
+        "Accepted history",
+    )];
     let runtime = SourceRuntime {
         generation: 1,
         commands,
@@ -2578,13 +2619,13 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize)).map_err(|e| e.to_string())?;
             SetWindowTextW(GetDlgItem(Some(frame), 60).map_err(|e| e.to_string())?, w!("beta")).map_err(|e| e.to_string())?;
-            let source = find_child(frame, w!("ComboBox"));
-            assert!(IsWindowVisible(source).as_bool(), "multiple real sources keep their native dropdown");
-            assert_eq!(SendMessageW(source, CB_GETCOUNT, None, None).0, 2);
+            let source = GetDlgItem(Some(frame), 24).map_err(|e| e.to_string())?;
+            assert!(IsWindowVisible(source).as_bool(), "multiple real sources keep their source picker trigger");
+            assert_eq!(probe_pane_text(frame, 3).lines().count(), 2);
             SendMessageW(frame, WM_COMMAND, Some(WPARAM(66)), None);
             assert!(matches!(received.try_recv().unwrap(), SourceLiveCommand::Refresh));
             let refresh = SourceViewerAdopt {
-                actions_enabled: false, navigation_row: None, merge_files: Vec::new(),
+                actions_enabled: false, navigation_row: None, merge_files: Vec::new(), merge_transaction: None, inline_notes: Default::default(),
                 adopt: ViewerAdopt {
                     generation: 2, loading: false, error: None,
                     files: vec![fixture("tests/beta.rs"), fixture("src/alpha.rs")], selected: 0,

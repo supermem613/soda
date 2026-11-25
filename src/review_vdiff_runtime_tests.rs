@@ -355,72 +355,51 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_durable_navigation_reaches_the_native_actor_tick() -> Result<(), String> {
+    fn offline_inline_comments_do_not_create_session_or_writer_lock_files() {
         let fixture = live_repo();
-        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
-            .required("open live navigation session");
-        native_source_adopt(&mut session).required("load initial native navigation state");
-        let session_id = session
-            .snapshot()
-            .session_id
-            .clone()
-            .required("live navigation session id");
-        let pending = Arc::new(Mutex::new(std::collections::VecDeque::new()));
-        let (commands, worker) =
-            spawn_native_source_runtime(session, pending.clone()).required("start native actor");
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), "default".to_owned()])
+                .required("open offline live review session");
+        let adopt = native_source_adopt(&mut session).required("load initial source adopt");
+        let selected = &adopt.adopt.files[adopt.adopt.selected];
+        let (git_dir, common_git_dir) = session.git_dirs().required("read Git directories");
 
-        let args = vec![
-            "navigate".to_owned(),
-            session_id,
-            "-f".to_owned(),
-            "tracked.txt".to_owned(),
-            "-l".to_owned(),
-            "2".to_owned(),
-        ];
-        let accepted = match crate::review_command::run(&args, &fixture.0) {
-            Ok(accepted) => accepted,
-            Err(error) => return Err(format!("ordinary navigation request failed: {error:?}")),
-        };
-        assert_eq!(accepted["status"], "accepted");
-        let command_id = accepted["commandId"]
-            .as_str()
-            .required("ordinary navigation command id")
-            .to_owned();
+        let posted = session
+            .review_context(
+                selected.old.text(),
+                selected.new.text(),
+                soda_ui_contract::NativeContextAction::PostNote {
+                    line: Some(1),
+                    body: "verify offline comment export".to_owned(),
+                },
+            )
+            .required("post offline inline note");
+        assert_eq!(posted.inline_threads.len(), 1);
+        assert_eq!(posted.open_note_count, 1);
 
-        let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
-        let adopt = loop {
-            if let Some(adopt) = pending
-                .lock()
-                .required("native navigation adopt queue")
-                .pop_front()
-            {
-                if adopt.adopt.navigation_command_id.as_deref() == Some(command_id.as_str()) {
-                    break adopt;
-                }
-            }
-            assert!(
-                Instant::now() < deadline,
-                "ordinary durable navigation must reach the native actor tick"
-            );
-            thread::yield_now();
-        };
-        assert_eq!(
-            adopt.adopt.navigation_command_id.as_deref(),
-            Some(command_id.as_str())
+        let exported = session
+            .review_context(
+                selected.old.text(),
+                selected.new.text(),
+                soda_ui_contract::NativeContextAction::CopyAllNotes,
+            )
+            .required("export offline inline notes");
+        let markdown = exported
+            .clipboard_text
+            .as_deref()
+            .required("clipboard markdown");
+        assert!(markdown.contains("verify offline comment export"));
+        assert!(markdown.contains(selected.path.as_str()));
+        assert_eq!(exported.open_note_count, 1);
+        assert!(
+            !fixture.0.join(".sd").join("review").exists(),
+            "offline review must not create .sd/review"
         );
-        assert_eq!(adopt.adopt.destination_line, Some(2));
-        assert_eq!(
-            adopt.adopt.files[adopt.adopt.selected].path.as_str(),
-            "tracked.txt"
+        assert!(
+            !git_dir.join("soda-review-writer-locks").exists()
+                && !common_git_dir.join("soda-review-writer-locks").exists(),
+            "offline review must not create soda-review-writer-locks"
         );
-
-        commands
-            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
-            .required("stop native actor");
-        worker
-            .join()
-            .map_err(|_| "native actor thread panicked".to_owned())??;
-        Ok(())
     }
 
     #[test]
@@ -524,6 +503,36 @@ mod tests {
                 &session, &fixture.0, &ref_event,
             ));
         }
+    }
+
+    #[test]
+    fn unchanged_history_refresh_preserves_generation_and_inventory() {
+        let fixture = live_repo();
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
+                .required("open live history session");
+        let _ = session
+            .refresh_history_catalogue()
+            .required("load history catalogue");
+        let oid = session
+            .snapshot()
+            .sources
+            .first()
+            .map(|source| source.id.clone())
+            .required("at least one advertised history commit");
+        session
+            .select_history_source(&oid)
+            .required("select advertised history commit");
+        let before = session.snapshot();
+        let after = session.refresh().required("refresh unchanged history commit");
+        assert_eq!(
+            after.generation, before.generation,
+            "unchanged history refresh must not bump generation"
+        );
+        assert_eq!(
+            after.inventory_revision, before.inventory_revision,
+            "unchanged history refresh must not bump inventory_revision"
+        );
     }
 
     #[test]
@@ -923,6 +932,30 @@ mod tests {
         assert_eq!(
             selected_deleted.change_status(),
             soda_ui_contract::FileStatus::Deleted
+        );
+    }
+
+    #[test]
+    fn native_source_adopt_preserves_commit_author_and_date_metadata() {
+        let fixture = live_repo();
+        let mut session = NativeReviewSession::open_live(&fixture.0, &[]).required("open live");
+        session
+            .prepare_initial_presentation()
+            .required("prepare initial presentation");
+        let _ = session
+            .refresh_history_catalogue()
+            .required("load history sources");
+        let adopt = native_source_adopt(&mut session).required("adopt with history metadata");
+        assert!(
+            !adopt.sources.is_empty(),
+            "history sources must be populated after load_sources"
+        );
+        let first = &adopt.sources[0];
+        assert_eq!(first.author.as_deref(), Some("Review Test"));
+        let date = first.date.as_deref().required("commit ISO date");
+        assert!(
+            date.len() >= 10 && date.contains('-'),
+            "expected ISO date string, got {date}"
         );
     }
 }

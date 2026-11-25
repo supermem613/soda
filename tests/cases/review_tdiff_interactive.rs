@@ -4,21 +4,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{json, Value};
+use soda_rs::review_export::{ReviewMessageRole, ReviewTaskStatus};
 use soda_rs::review_live_watch::{watch_review_path, ReviewLiveSession, REVIEW_WATCH_DEBOUNCE};
-use soda_rs::review_sessions::{
-    create_review_session, review_session_dir, BoundReviewSession, CreateReviewSessionInput,
-    ReviewSessionSurface,
-};
 use soda_rs::review_tdiff_interactive::{
-    action_requires_confirmation, apply_pending_navigation,
-    apply_pending_navigation_with_thread_panel, apply_thread_command, build_action,
-    command_for_key, format_live_status, poll_live_watch, review_terminal_layout, sigterm_outcome,
+    action_requires_confirmation, apply_thread_command, build_action, command_for_key,
+    format_live_status, poll_live_watch, review_terminal_layout, sigterm_outcome,
     thread_overlay_rows, with_terminal_session, ActionInput, InteractiveCommand,
     InteractiveRunOutcome, ReviewFileNavigation, ReviewSelection, ReviewThreadPanel,
     ReviewViewport, TerminalControl, TerminalLifecycle, TerminalSessionState,
-};
-use soda_rs::task_journal::threads::{
-    list_review_tasks, ListReviewTasksInput, ReviewMessageRole, ReviewTaskStatus,
 };
 
 #[test]
@@ -307,29 +300,13 @@ fn derives_navigation_and_diff_viewports_from_terminal_size() {
 }
 
 #[test]
-fn thread_controls_mutate_the_bound_journal_and_project_a_visible_panel() {
-    let workspace_dir = temp_directory("threads");
-    let session_id = "tdiff-thread-ui";
-    create_review_session(CreateReviewSessionInput::new(
-        &workspace_dir,
-        &workspace_dir,
-        session_id,
-        ReviewSessionSurface::Tdiff,
-        &workspace_dir,
-    ))
-    .unwrap();
-    let bound = BoundReviewSession {
-        workspace_dir: workspace_dir.clone(),
-        session_id: session_id.to_owned(),
-        session_dir: review_session_dir(&workspace_dir, session_id),
-    };
+fn thread_controls_mutate_offline_store_and_project_a_visible_panel() {
     let mut panel = ReviewThreadPanel::default();
 
     assert_eq!(
         apply_thread_command(
             &mut panel,
             InteractiveCommand::ThreadOverlay,
-            Some(&bound),
             Some("src/lib.rs"),
             None,
         )
@@ -339,7 +316,6 @@ fn thread_controls_mutate_the_bound_journal_and_project_a_visible_panel() {
     let create_status = apply_thread_command(
         &mut panel,
         InteractiveCommand::ThreadCompose,
-        Some(&bound),
         Some("src/lib.rs"),
         Some("check this change"),
     )
@@ -347,24 +323,17 @@ fn thread_controls_mutate_the_bound_journal_and_project_a_visible_panel() {
     let task_id = panel.selected_task_id().unwrap().to_owned();
     assert_eq!(create_status, format!("note {task_id}"));
 
-    let tasks = list_review_tasks(ListReviewTasksInput {
-        workspace_dir: workspace_dir.clone(),
-        session_id: session_id.to_owned(),
-        state: None,
-    })
-    .unwrap();
-    assert_eq!(tasks.len(), 1);
+    assert_eq!(panel.threads().len(), 1);
     assert_eq!(
-        tasks[0].anchor,
+        panel.threads()[0].anchor,
         Some(json!({"file": "src/lib.rs", "line": 1}))
     );
-    assert_eq!(tasks[0].messages[0].role, ReviewMessageRole::Human);
+    assert_eq!(panel.threads()[0].messages[0].role, ReviewMessageRole::Human);
 
     assert_eq!(
         apply_thread_command(
             &mut panel,
             InteractiveCommand::ThreadReply,
-            Some(&bound),
             Some("src/lib.rs"),
             Some("follow-up"),
         )
@@ -385,25 +354,17 @@ fn thread_controls_mutate_the_bound_journal_and_project_a_visible_panel() {
         apply_thread_command(
             &mut panel,
             InteractiveCommand::ThreadResolve,
-            Some(&bound),
             Some("src/lib.rs"),
             Some("done"),
         )
         .unwrap(),
         format!("resolved {task_id}")
     );
-    let resolved = list_review_tasks(ListReviewTasksInput {
-        workspace_dir: workspace_dir.clone(),
-        session_id: session_id.to_owned(),
-        state: None,
-    })
-    .unwrap();
-    assert_eq!(resolved[0].status, ReviewTaskStatus::Resolved);
+    assert_eq!(panel.threads()[0].status, ReviewTaskStatus::Resolved);
 
     let second_status = apply_thread_command(
         &mut panel,
         InteractiveCommand::ThreadCompose,
-        Some(&bound),
         Some("src/lib.rs"),
         Some("obsolete concern"),
     )
@@ -414,45 +375,13 @@ fn thread_controls_mutate_the_bound_journal_and_project_a_visible_panel() {
         apply_thread_command(
             &mut panel,
             InteractiveCommand::ThreadAbandon,
-            Some(&bound),
             Some("src/lib.rs"),
             Some("not applicable"),
         )
         .unwrap(),
         format!("abandoned {second_id}")
     );
-    let final_tasks = list_review_tasks(ListReviewTasksInput {
-        workspace_dir: workspace_dir.clone(),
-        session_id: session_id.to_owned(),
-        state: None,
-    })
-    .unwrap();
-    assert_eq!(final_tasks[1].status, ReviewTaskStatus::Abandoned);
-
-    fs::remove_dir_all(workspace_dir).unwrap();
-}
-
-#[test]
-fn thread_mutations_fail_when_no_review_session_is_bound() {
-    let expected = "soda: review notes are unavailable until a soda workspace session binds.";
-    for command in [
-        InteractiveCommand::ThreadCompose,
-        InteractiveCommand::ThreadReply,
-        InteractiveCommand::ThreadResolve,
-        InteractiveCommand::ThreadAbandon,
-    ] {
-        assert_eq!(
-            apply_thread_command(
-                &mut ReviewThreadPanel::default(),
-                command,
-                None,
-                Some("src/lib.rs"),
-                Some("message"),
-            )
-            .unwrap_err(),
-            expected
-        );
-    }
+    assert_eq!(panel.threads()[1].status, ReviewTaskStatus::Abandoned);
 }
 
 #[test]
@@ -637,234 +566,6 @@ fn retains_the_selected_file_when_records_reload_in_a_new_order() {
 }
 
 #[test]
-fn applies_pending_file_and_line_navigation_and_acknowledges_it() {
-    let directory = temp_directory("navigation-applied");
-    write_navigation_command(
-        &directory,
-        json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-line",
-            "ts": "2026-09-30T01:00:00.000Z",
-            "status": "accepted",
-            "target": {
-                "file": "src/b.rs",
-                "line": 12
-            }
-        }),
-    );
-    let review_records = vec![
-        json!({
-            "kind": "file",
-            "path": "src/a.rs",
-            "cl": "default",
-            "action": "edit",
-            "diff": "@@ -1 +1 @@\n-old\n+new"
-        }),
-        json!({
-            "kind": "file",
-            "path": "src/b.rs",
-            "cl": "default",
-            "action": "edit",
-            "diff": "@@ -10,3 +10,3 @@\n context\n-old\n+new\n tail"
-        }),
-    ];
-    let mut selection = ReviewSelection::default();
-    let mut viewport = ReviewViewport::default();
-    let mut thread_panel = ReviewThreadPanel::default();
-
-    let status = apply_pending_navigation_with_thread_panel(
-        &directory,
-        &review_records,
-        &mut selection,
-        &mut viewport,
-        &mut thread_panel,
-    )
-    .unwrap();
-
-    assert_eq!(status.as_deref(), Some("navigate src/b.rs"));
-    assert_eq!(
-        selection.selected(&review_records).unwrap().unwrap()["path"],
-        "src/b.rs"
-    );
-    assert_eq!(viewport.offset(), 4);
-    assert_eq!(
-        apply_thread_command(
-            &mut thread_panel,
-            InteractiveCommand::ThreadOverlay,
-            None,
-            Some("src/b.rs"),
-            None,
-        )
-        .unwrap(),
-        "threads open"
-    );
-    assert!(thread_overlay_rows(&thread_panel, Some("src/b.rs"), 80)
-        .iter()
-        .any(|row| row.contains("THREADS src/b.rs:12")));
-    let command: Value =
-        serde_json::from_str(&fs::read_to_string(command_path(&directory)).unwrap()).unwrap();
-    assert_eq!(command["status"], "applied");
-    assert!(command.get("error").is_none());
-    let journal = fs::read_to_string(directory.join("journal.ndjson")).unwrap();
-    assert!(journal.contains("\"type\":\"nav.applied\""));
-    assert_eq!(
-        apply_pending_navigation(&directory, &review_records, &mut selection, &mut viewport)
-            .unwrap(),
-        None
-    );
-
-    let refreshed_records = vec![
-        json!({
-            "kind": "file",
-            "path": "src/b.rs",
-            "cl": "default",
-            "action": "edit",
-            "diff": "@@ -12 +12 @@\n-old\n+new"
-        }),
-        json!({
-            "kind": "file",
-            "path": "src/c.rs",
-            "cl": "default",
-            "action": "edit",
-            "diff": ""
-        }),
-    ];
-    selection.reconcile(&refreshed_records).unwrap();
-    assert_eq!(
-        selection.selected(&refreshed_records).unwrap().unwrap()["path"],
-        "src/b.rs"
-    );
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn rejects_unavailable_navigation_targets_and_acknowledges_failure() {
-    for (label, target, expected_error) in [
-        (
-            "missing-file",
-            json!({"file": "src/missing.rs"}),
-            "file not in review: src/missing.rs",
-        ),
-        (
-            "missing-line",
-            json!({"file": "src/a.rs", "line": 99}),
-            "line not in review diff: src/a.rs:99",
-        ),
-        (
-            "unavailable-hunk",
-            json!({"file": "src/a.rs", "hunkId": "hunk-1"}),
-            "hunk navigation is unavailable in terminal review: hunk-1",
-        ),
-    ] {
-        let directory = temp_directory(label);
-        write_navigation_command(
-            &directory,
-            json!({
-                "schemaVersion": 1,
-                "type": "navigate",
-                "id": format!("nav-{label}"),
-                "ts": "2026-09-30T01:00:00.000Z",
-                "status": "accepted",
-                "target": target
-            }),
-        );
-        let review_records = vec![json!({
-            "kind": "file",
-            "path": "src/a.rs",
-            "cl": "default",
-            "action": "edit",
-            "diff": "@@ -1 +1 @@\n-old\n+new"
-        })];
-        let mut selection = ReviewSelection::default();
-        let mut viewport = ReviewViewport::default();
-
-        let status =
-            apply_pending_navigation(&directory, &review_records, &mut selection, &mut viewport)
-                .unwrap();
-
-        assert_eq!(
-            status.as_deref(),
-            Some(format!("navigate failed {}", target["file"].as_str().unwrap()).as_str())
-        );
-        let command: Value =
-            serde_json::from_str(&fs::read_to_string(command_path(&directory)).unwrap()).unwrap();
-        assert_eq!(command["status"], "failed");
-        assert_eq!(command["error"], expected_error);
-        let journal = fs::read_to_string(directory.join("journal.ndjson")).unwrap();
-        assert!(journal.contains("\"type\":\"nav.failed\""));
-        fs::remove_dir_all(directory).unwrap();
-    }
-}
-
-#[test]
-fn malformed_navigation_targets_are_acknowledged_failed_once() {
-    for (label, target, expected_error) in [
-        (
-            "absent-target",
-            None,
-            "navigation command target is required",
-        ),
-        (
-            "malformed-target",
-            Some(json!({"file": 7})),
-            "invalid navigation command target:",
-        ),
-    ] {
-        let directory = temp_directory(label);
-        let mut command = json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": format!("nav-{label}"),
-            "ts": "2026-09-30T01:00:00.000Z",
-            "status": "accepted"
-        });
-        if let Some(target) = target {
-            command["target"] = target;
-        }
-        write_navigation_command(&directory, command);
-        let review_records = records(&[("src/a.rs", "default")]);
-        let mut selection = ReviewSelection::default();
-        let mut viewport = ReviewViewport::default();
-
-        let status =
-            apply_pending_navigation(&directory, &review_records, &mut selection, &mut viewport)
-                .unwrap();
-
-        assert_eq!(status.as_deref(), Some("navigate failed"));
-        let command: Value =
-            serde_json::from_str(&fs::read_to_string(command_path(&directory)).unwrap()).unwrap();
-        assert_eq!(command["status"], "failed");
-        assert_eq!(command["target"], json!({"file": ""}));
-        assert_eq!(
-            command["invalidTarget"],
-            if label == "absent-target" {
-                Value::Null
-            } else {
-                json!({"file": 7})
-            }
-        );
-        assert!(
-            command["error"]
-                .as_str()
-                .unwrap()
-                .starts_with(expected_error),
-            "unexpected malformed-target error: {}",
-            command["error"]
-        );
-        let journal = fs::read_to_string(directory.join("journal.ndjson")).unwrap();
-        assert!(journal.contains("\"type\":\"nav.failed\""));
-        assert!(journal.contains(&format!("\"commandId\":\"nav-{label}\"")));
-        assert_eq!(
-            apply_pending_navigation(&directory, &review_records, &mut selection, &mut viewport)
-                .unwrap(),
-            None
-        );
-        fs::remove_dir_all(directory).unwrap();
-    }
-}
-
-#[test]
 fn restores_the_terminal_when_interactive_work_fails() {
     #[derive(Default)]
     struct Terminal {
@@ -1043,28 +744,3 @@ fn records(files: &[(&str, &str)]) -> Vec<Value> {
         .collect()
 }
 
-fn temp_directory(label: &str) -> std::path::PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory = std::env::temp_dir().join(format!(
-        "soda-tdiff-{label}-{}-{unique}",
-        std::process::id()
-    ));
-    fs::create_dir_all(directory.join("runtime")).unwrap();
-    git2::Repository::init(&directory).unwrap();
-    directory
-}
-
-fn command_path(directory: &std::path::Path) -> std::path::PathBuf {
-    directory.join("runtime").join("command.json")
-}
-
-fn write_navigation_command(directory: &std::path::Path, command: Value) {
-    fs::write(
-        command_path(directory),
-        serde_json::to_vec(&command).unwrap(),
-    )
-    .unwrap();
-}

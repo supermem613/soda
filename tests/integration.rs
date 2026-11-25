@@ -140,24 +140,10 @@ mod review_file_navigation;
 mod review_live_watch;
 #[path = "cases/review_live_watch_multi_root.rs"]
 mod review_live_watch_multi_root;
-#[path = "cases/review_mcp.rs"]
-mod review_mcp;
-#[path = "cases/review_mcp_cli.rs"]
-mod review_mcp_cli;
 #[path = "cases/review_native_live.rs"]
 mod review_native_live;
 #[path = "cases/review_native_session.rs"]
 mod review_native_session;
-#[path = "cases/review_navigation_ack_contract.rs"]
-mod review_navigation_ack_contract;
-#[path = "cases/review_session_number_parity.rs"]
-mod review_session_number_parity;
-#[path = "cases/review_task_journal.rs"]
-mod review_task_journal;
-#[path = "cases/review_task_journal_events.rs"]
-mod review_task_journal_events;
-#[path = "cases/review_task_journal_threads.rs"]
-mod review_task_journal_threads;
 #[path = "cases/review_tdiff_captured.rs"]
 mod review_tdiff_captured;
 #[path = "cases/review_tdiff_interactive.rs"]

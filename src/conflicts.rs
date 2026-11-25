@@ -19,6 +19,7 @@ pub const CARRIED_CONFLICTS_VERSION: u32 = 3;
 pub const CARRY_JOURNAL_VERSION: u32 = 1;
 
 pub(crate) fn contains_conflict_marker(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let mut phase = 0;
     for line in bytes.split(|byte| *byte == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);

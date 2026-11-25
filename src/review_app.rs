@@ -62,8 +62,7 @@ impl ReviewApp {
             .into_iter()
             .map(|file| review_file_path(&file))
             .collect::<Result<Vec<_>, _>>()?;
-        let timestamp =
-            crate::review_sessions::current_timestamp().map_err(|error| error.to_string())?;
+        let timestamp = crate::review_export::current_utc_timestamp();
         let bound_source = match &self.source {
             ReviewActiveSource::PendingChangelist(id) => Some(id.as_str()),
             _ => None,
@@ -87,6 +86,35 @@ impl ReviewApp {
                 .collect::<Result<Vec<_>, _>>()?,
         );
         self.run_native(command)?;
+        Ok(())
+    }
+
+    pub fn revert_chunk(
+        &self,
+        file: &str,
+        expected_new: &str,
+        patched: &str,
+    ) -> Result<(), String> {
+        self.authorize(&self.store())?;
+        let rel = review_file_path(file)?;
+        let full_path = self.options.repo_root.join(&rel);
+        let live_text = match std::fs::read(&full_path) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map_err(|_| format!("soda: cannot revert chunk in non-UTF-8 file {rel}."))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("soda: failed reading {rel}: {error}")),
+        };
+        if live_text != expected_new {
+            return Err(
+                "soda: file changed on disk before chunk revert. Refresh and retry.".to_owned(),
+            );
+        }
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("soda: failed creating parent directory for {rel}: {error}"))?;
+        }
+        std::fs::write(&full_path, patched.as_bytes())
+            .map_err(|error| format!("soda: failed writing chunk revert to {rel}: {error}"))?;
         Ok(())
     }
 

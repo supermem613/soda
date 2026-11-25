@@ -6,10 +6,6 @@ use git2::{Repository, Signature};
 use serde_json::json;
 use soda_rs::review_live_watch::{ReviewLiveMode, ReviewLiveState};
 use soda_rs::review_native_session::NativeReviewSession;
-use soda_rs::review_sessions::{
-    self, BindReviewSessionInput, ReviewRuntimeKind, ReviewSessionRuntimeInput,
-    ReviewSessionSurface,
-};
 use soda_rs::sidecar::OpenedFile;
 use soda_rs::workspace_init;
 use soda_rs::workspace_paths::WorkspacePaths;
@@ -246,19 +242,8 @@ fn live_working_tree_session_binds_inventory_and_rejects_stale_hydration() {
     let mut session =
         NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-tree session");
     let snapshot = session.snapshot();
-    let session_id = snapshot
-        .session_id
-        .as_deref()
-        .expect("live session must bind a review session");
     assert_eq!(snapshot.live.mode, ReviewLiveMode::On);
     assert_eq!(snapshot.live.state, ReviewLiveState::Live);
-    assert!(
-        snapshot
-            .capabilities
-            .iter()
-            .any(|capability| capability == "navigate"),
-        "live session must advertise navigate for the agent control bridge"
-    );
     assert!(
         snapshot
             .files
@@ -266,16 +251,6 @@ fn live_working_tree_session_binds_inventory_and_rejects_stale_hydration() {
             .any(|file| file.path == "tracked.txt" && file.cl == "default" && !file.hydrated),
         "inventory must list the pending file without a hydrated body: {:?}",
         snapshot.files
-    );
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let bound = review_sessions::list_review_sessions(&workspace)
-        .expect("list sessions")
-        .into_iter()
-        .find(|entry| entry.session_id == session_id)
-        .expect("bound session is visible to the agent inventory");
-    assert_eq!(
-        bound.runtime.as_ref().map(|runtime| runtime.kind.clone()),
-        Some(ReviewRuntimeKind::NativeViewer)
     );
 
     let generation = snapshot.generation;
@@ -351,33 +326,6 @@ fn missing_stream_is_a_visible_source_error() {
     assert!(
         error.to_string().contains("missing-stream"),
         "source error must name the missing stream, got {error}"
-    );
-}
-
-#[test]
-fn captured_session_is_not_a_live_bound_session() {
-    let session = NativeReviewSession::captured(vec![serde_json::json!({
-        "kind": "file",
-        "path": "tracked.txt",
-        "cl": "default",
-        "action": "edit",
-        "oldContent": "before\n",
-        "newContent": "after\n"
-    })
-    .as_object()
-    .cloned()
-    .expect("captured fixture must be a JSON object")]);
-    let snapshot = session.snapshot();
-    assert_eq!(snapshot.session_id, None);
-    assert_eq!(snapshot.live.mode, ReviewLiveMode::Off);
-    assert_eq!(snapshot.live.state, ReviewLiveState::Idle);
-    assert!(snapshot.capabilities.is_empty());
-    assert!(
-        session
-            .hydrate_selected(snapshot.generation)
-            .expect("captured hydrate")
-            .is_none(),
-        "captured input has no lazy live hydration"
     );
 }
 
@@ -462,206 +410,6 @@ fn missing_commit_is_a_visible_source_error() {
             .contains("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
         "source error must name the missing commit, got {error}"
     );
-}
-
-#[test]
-fn pending_navigate_selects_inventory_file_and_acks() {
-    let (fixture, _) = live_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("open live session");
-    let session_dir = session
-        .session_dir()
-        .expect("bound session directory")
-        .to_path_buf();
-    let generation = session.snapshot().generation;
-    fs::write(
-        session_dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-1",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "tracked.txt", "line": 1 }
-        }))
-        .expect("serialize navigate command"),
-    )
-    .expect("write navigate command");
-    let applied = session
-        .apply_pending_navigation()
-        .expect("apply navigate")
-        .expect("pending navigate exists");
-    assert!(applied.generation > generation);
-    assert_eq!(
-        applied.selected.as_ref().map(|(path, _)| path.as_str()),
-        Some("tracked.txt")
-    );
-    let command: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(session_dir.join("runtime").join("command.json")).expect("read ack"),
-    )
-    .expect("parse ack");
-    assert_eq!(command["status"], "accepted");
-    assert_eq!(
-        session.pending_visible_navigation(),
-        Some(&("nav-1".to_owned(), Some(1))),
-        "apply must keep the destination line until STA visible ack"
-    );
-    let again = session
-        .apply_pending_navigation()
-        .expect("re-read unacked navigate");
-    assert!(
-        again.is_none(),
-        "same unacked navigate must not bump generation"
-    );
-    session.close().expect("dispose navigated session");
-}
-
-#[test]
-fn acknowledge_visible_navigation_surfaces_persistence_failure() {
-    let (fixture, _) = live_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("open live session");
-    let session_dir = session
-        .session_dir()
-        .expect("bound session directory")
-        .to_path_buf();
-    fs::write(
-        session_dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-persist",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "tracked.txt", "line": 1 }
-        }))
-        .expect("serialize persist navigate"),
-    )
-    .expect("write persist navigate");
-    session
-        .apply_pending_navigation()
-        .expect("apply persist navigate")
-        .expect("pending persist navigate exists");
-    fs::remove_file(session_dir.join("runtime").join("command.json"))
-        .expect("remove command file to fail persistence");
-    let error = session
-        .acknowledge_visible_navigation("nav-persist", true, None)
-        .expect_err("missing command file must not look like a successful ack");
-    let message = error.to_string();
-    assert!(
-        message.contains("nav-persist"),
-        "persistence failure must name the command, got {message}"
-    );
-    session.close().expect("dispose persist-failure session");
-}
-
-#[test]
-fn acknowledge_stale_command_id_keeps_newer_accepted() {
-    let (fixture, _) = live_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("open live session");
-    let session_dir = session
-        .session_dir()
-        .expect("bound session directory")
-        .to_path_buf();
-    fs::write(
-        session_dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-old",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "tracked.txt", "line": 1 }
-        }))
-        .expect("serialize older navigate"),
-    )
-    .expect("write older navigate");
-    session
-        .apply_pending_navigation()
-        .expect("apply older navigate")
-        .expect("older pending navigate exists");
-    fs::write(
-        session_dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-new",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "tracked.txt", "line": 1 }
-        }))
-        .expect("serialize newer navigate"),
-    )
-    .expect("write newer navigate");
-    session
-        .apply_pending_navigation()
-        .expect("apply newer navigate")
-        .expect("newer pending navigate exists");
-    session
-        .acknowledge_visible_navigation("nav-old", true, None)
-        .expect("stale command id must not fail newer pending command");
-    let command: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(session_dir.join("runtime").join("command.json"))
-            .expect("read newer command after stale ack"),
-    )
-    .expect("parse newer command after stale ack");
-    assert_eq!(command["id"], "nav-new");
-    assert_eq!(
-        command["status"], "accepted",
-        "stale ack must not apply or fail the newer command, got {command}"
-    );
-    session
-        .acknowledge_visible_navigation("nav-new", true, None)
-        .expect("matching newer command must persist Applied");
-    let applied: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(session_dir.join("runtime").join("command.json"))
-            .expect("read Applied newer command"),
-    )
-    .expect("parse Applied newer command");
-    assert_eq!(applied["id"], "nav-new");
-    assert_eq!(
-        applied["status"], "applied",
-        "matching newer command must become Applied, got {applied}"
-    );
-    session.close().expect("dispose stale-id session");
-}
-
-#[test]
-fn pending_command_hides_navigate_capability() {
-    let (fixture, _) = live_repo();
-    let session = NativeReviewSession::open_live(&fixture.0, &[]).expect("open live session");
-    assert!(
-        session
-            .snapshot()
-            .capabilities
-            .iter()
-            .any(|value| value == "navigate"),
-        "idle live session must advertise navigate"
-    );
-    fs::write(
-        session
-            .session_dir()
-            .expect("bound session directory")
-            .join("runtime")
-            .join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-pending",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "tracked.txt", "line": 1 }
-        }))
-        .expect("serialize pending navigate"),
-    )
-    .expect("write pending navigate");
-    assert!(
-        !session
-            .snapshot()
-            .capabilities
-            .iter()
-            .any(|value| value == "navigate"),
-        "pending unconsumed navigate must not be advertised"
-    );
-    session.close().expect("dispose pending session");
 }
 
 #[test]
@@ -778,10 +526,6 @@ fn live_history_source_binds_advertised_full_oid() {
     let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
         .expect("open live history working-set session");
     let before = session.snapshot();
-    let session_id = before
-        .session_id
-        .clone()
-        .expect("history session must keep the bound review session");
     assert!(
         before
             .sources
@@ -810,11 +554,6 @@ fn live_history_source_binds_advertised_full_oid() {
         .select_history_source(&first)
         .expect("bind advertised full oid");
     let snapshot = session.snapshot();
-    assert_eq!(
-        snapshot.session_id.as_deref(),
-        Some(session_id.as_str()),
-        "history bind must keep the same session id"
-    );
     assert!(
         snapshot
             .files
@@ -944,11 +683,6 @@ fn live_history_restore_working_set() {
     let (fixture, first, _) = history_source_repo();
     let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
         .expect("open live history session");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound session");
     session
         .select_history_source(&first)
         .expect("bind advertised full oid");
@@ -956,7 +690,6 @@ fn live_history_restore_working_set() {
         .restore_history_working_set()
         .expect("restore initial history working set");
     let snapshot = session.snapshot();
-    assert_eq!(snapshot.session_id.as_deref(), Some(session_id.as_str()));
     assert_eq!(snapshot.bound_history_oid, None);
     assert!(
         snapshot
@@ -1033,55 +766,6 @@ fn live_history_commit_keeps_a_when_queued_b_fails() {
         .expect("A body");
     assert_eq!(hydrated["newContent"], "history-one\n");
     session.close().expect("dispose queued-B history session");
-}
-
-#[test]
-fn live_history_keeps_session_navigation() {
-    let (fixture, first, _) = history_source_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
-        .expect("open live history session");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound session");
-    session
-        .select_history_source(&first)
-        .expect("bind advertised full oid");
-    let session_dir = session
-        .session_dir()
-        .expect("bound session directory")
-        .to_path_buf();
-    fs::write(
-        session_dir.join("runtime").join("command.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "type": "navigate",
-            "id": "nav-history",
-            "ts": "2026-01-01T00:00:00.000Z",
-            "status": "accepted",
-            "target": { "file": "tracked.txt", "line": 1 }
-        }))
-        .expect("serialize navigate command"),
-    )
-    .expect("write navigate command");
-    let applied = session
-        .apply_pending_navigation()
-        .expect("apply history navigate")
-        .expect("pending navigate exists");
-    assert_eq!(applied.session_id.as_deref(), Some(session_id.as_str()));
-    assert_eq!(
-        applied
-            .selected
-            .as_ref()
-            .map(|(path, cl)| (path.as_str(), cl.as_str())),
-        Some(("tracked.txt", first.as_str()))
-    );
-    assert_eq!(
-        session.pending_visible_navigation(),
-        Some(&("nav-history".to_owned(), Some(1)))
-    );
-    session.close().expect("dispose history navigation session");
 }
 
 fn history_empty_repo() -> (Fixture, String, String) {
@@ -1295,32 +979,6 @@ fn live_history_catalogue_reorder_keeps_bound_file() {
 }
 
 #[test]
-fn live_history_commit_publishes_canonical_structure() {
-    let (fixture, first, _) = history_source_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
-        .expect("open live history session");
-    session
-        .select_history_source(&first)
-        .expect("bind advertised full oid");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound session");
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let structure = review_sessions::read_review_session_structure(&workspace, &session_id)
-        .expect("read canonical structure")
-        .expect("canonical structure exists after history commit");
-    assert_eq!(structure.session_id, session_id);
-    assert_eq!(structure.files.len(), 1);
-    assert_eq!(structure.files[0].path, "tracked.txt");
-    assert_eq!(structure.files[0].cl, first);
-    session
-        .close()
-        .expect("dispose canonical structure session");
-}
-
-#[test]
 fn live_history_commit_keeps_staged_selected_body_after_blob_removed() {
     let (fixture, first, _) = history_source_repo();
     let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
@@ -1378,17 +1036,6 @@ fn live_restore_prepare_keeps_history_when_working_set_body_fails() {
         "select tracked history file"
     );
     let before_snapshot = session.snapshot();
-    let session_id = before_snapshot
-        .session_id
-        .as_deref()
-        .expect("bound session");
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let before_structure = review_sessions::read_review_session_structure(&workspace, session_id)
-        .expect("read committed history structure")
-        .expect("history structure");
-    let session_dir = session.session_dir().expect("bound session directory");
-    let structure_path = session_dir.join("structure.json");
-    let before_structure_bytes = fs::read(&structure_path).expect("read history structure bytes");
     let worktree_lock = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -1443,10 +1090,6 @@ fn live_restore_prepare_keeps_history_when_working_set_body_fails() {
         "failed body preparation must preserve the committed history source"
     );
     assert_eq!(
-        after_snapshot.session_id, before_snapshot.session_id,
-        "failed restore must preserve the bound session owner"
-    );
-    assert_eq!(
         after_snapshot.binding_revision, before_snapshot.binding_revision,
         "failed restore must preserve the source binding revision"
     );
@@ -1454,73 +1097,12 @@ fn live_restore_prepare_keeps_history_when_working_set_body_fails() {
         after_snapshot.inventory_revision, before_snapshot.inventory_revision,
         "failed restore must preserve the inventory revision"
     );
-    let after_structure = review_sessions::read_review_session_structure(&workspace, session_id)
-        .expect("read retained history structure")
-        .expect("retained history structure");
-    assert_eq!(
-        after_structure, before_structure,
-        "failed preparation must not replace canonical structure"
-    );
-    assert_eq!(
-        fs::read(&structure_path).expect("read retained history structure bytes"),
-        before_structure_bytes,
-        "failed preparation must preserve canonical structure bytes"
-    );
     let hydrated = session
         .hydrate_selected(after_snapshot.generation)
         .expect("hydrate selected history body")
         .expect("selected history body");
     assert_eq!(hydrated["newContent"], "history-one\n");
     session.close().expect("dispose failed-restore session");
-}
-
-#[test]
-fn navigate_origin_fails_after_later_history_commit() {
-    let (fixture, first, head) = history_source_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
-        .expect("open live history session");
-    session
-        .select_history_source(&first)
-        .expect("bind first history source");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound session");
-    let args = [
-        "navigate",
-        session_id.as_str(),
-        "-f",
-        "tracked.txt",
-        "-l",
-        "2",
-    ]
-    .map(str::to_owned);
-    let accepted = soda_rs::review_command::run(&args, &fixture.0).expect("request navigation");
-    assert_eq!(accepted["status"], "accepted");
-    session
-        .select_history_source(&head)
-        .expect("commit later history source");
-    session
-        .apply_pending_navigation()
-        .expect("reject navigation from older source")
-        .expect("stale navigation produces an acknowledgement snapshot");
-    let command: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            session
-                .session_dir()
-                .expect("bound session directory")
-                .join("runtime")
-                .join("command.json"),
-        )
-        .expect("read navigation acknowledgement"),
-    )
-    .expect("parse navigation acknowledgement");
-    assert_eq!(
-        command["status"], "failed",
-        "navigation from the earlier source must fail after a later history commit: {command}"
-    );
-    session.close().expect("dispose stale-navigation session");
 }
 
 #[test]
@@ -1756,66 +1338,6 @@ fn live_history_commit_keeps_prepared_second_selected_body_after_blob_removed() 
 }
 
 #[test]
-fn public_navigate_accepts_direct_commit_working_set() {
-    let (fixture, first, _) = history_source_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &["-c".to_owned(), first.clone()])
-        .expect("open live direct-commit working set");
-    let snapshot = session.snapshot();
-    assert_eq!(
-        snapshot.source_identity,
-        soda_rs::review_native_session::SourceIdentity::WorkingSet
-    );
-    let session_id = snapshot.session_id.clone().expect("bound session");
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let structure = review_sessions::read_review_session_structure(&workspace, &session_id)
-        .expect("read structure")
-        .expect("structure");
-    let hex_cl = structure
-        .files
-        .iter()
-        .any(|file| file.cl.len() == 40 && file.cl.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert!(
-        hex_cl,
-        "direct-commit working set must expose a 40-hex file CL: {structure:?}"
-    );
-    assert_eq!(
-        structure.source_identity,
-        Some(json!({ "kind": "workingSet" }))
-    );
-    let path = structure.files[0].path.clone();
-    let args = ["navigate", session_id.as_str(), "-f", path.as_str()].map(str::to_owned);
-    let accepted = soda_rs::review_command::run(&args, &fixture.0).expect("request navigation");
-    assert_eq!(accepted["status"], "accepted");
-    let applied = session
-        .apply_pending_navigation()
-        .expect("apply direct-commit navigation")
-        .expect("navigation snapshot");
-    assert_eq!(
-        applied
-            .selected
-            .as_ref()
-            .map(|(selected_path, _)| selected_path.as_str()),
-        Some(path.as_str())
-    );
-    let command: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            session
-                .session_dir()
-                .expect("bound session directory")
-                .join("runtime")
-                .join("command.json"),
-        )
-        .expect("read navigation command"),
-    )
-    .expect("parse navigation command");
-    assert_eq!(command["origin"]["sourceIdentity"]["kind"], "workingSet");
-    assert_ne!(command["status"], "failed");
-    session
-        .close()
-        .expect("dispose direct-commit navigation session");
-}
-
-#[test]
 fn restore_keeps_selected_second_working_set_body() {
     let (fixture, oid) = history_two_file_repo();
     let status =
@@ -1879,278 +1401,6 @@ fn restore_keeps_selected_second_working_set_body() {
     session
         .close()
         .expect("dispose restored second-selected session");
-}
-
-#[test]
-fn same_source_refresh_rejects_stale_navigation_origin() {
-    let (fixture, _) = live_repo();
-    let mut session =
-        NativeReviewSession::open_live(&fixture.0, &[]).expect("open live working-tree session");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound session");
-    let args = ["navigate", session_id.as_str(), "-f", "tracked.txt"].map(str::to_owned);
-    let accepted = soda_rs::review_command::run(&args, &fixture.0).expect("request navigation");
-    assert_eq!(accepted["status"], "accepted");
-    session.refresh().expect("refresh same working set");
-    session
-        .apply_pending_navigation()
-        .expect("reject stale origin after refresh")
-        .expect("stale navigation snapshot");
-    let command: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(
-            session
-                .session_dir()
-                .expect("bound session directory")
-                .join("runtime")
-                .join("command.json"),
-        )
-        .expect("read navigation acknowledgement"),
-    )
-    .expect("parse navigation acknowledgement");
-    assert_eq!(
-        command["status"], "failed",
-        "same-source refresh must reject the earlier origin: {command}"
-    );
-    session.close().expect("dispose stale-refresh session");
-}
-
-fn empty_soda_workspace() -> Fixture {
-    let root = std::env::temp_dir().join(format!("soda-native-empty-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root).expect("create empty fixture directory");
-    let repository = Repository::init(&root).expect("initialize git repository");
-    fs::write(root.join("tracked.txt"), "before\n").expect("write committed content");
-    let mut index = repository.index().expect("read index");
-    index
-        .add_path(Path::new("tracked.txt"))
-        .expect("add fixture");
-    index.write().expect("persist index");
-    let tree = repository
-        .find_tree(index.write_tree().expect("write tree"))
-        .expect("read tree");
-    let signature =
-        Signature::now("Review Test", "review@example.invalid").expect("create signature");
-    repository
-        .commit(Some("HEAD"), &signature, &signature, "before", &tree, &[])
-        .expect("commit fixture");
-    workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z")
-        .expect("initialize soda workspace");
-    Fixture(root)
-}
-
-#[test]
-fn por363_native_canonical_publication_is_complete_and_atomic() {
-    review_sessions::begin_structure_publication_trace();
-    let (fixture, first, _) = history_source_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
-        .expect("open live history session");
-    let open_writes = review_sessions::take_structure_publications();
-    assert_eq!(
-        open_writes.len(),
-        1,
-        "open_live must publish one complete canonical structure: {open_writes:?}"
-    );
-    assert!(
-        open_writes[0]["sourceIdentity"].is_object(),
-        "open_live first write must include sourceIdentity: {}",
-        open_writes[0]
-    );
-    assert!(
-        open_writes[0]["bindingRevision"].as_u64().is_some(),
-        "open_live first write must include bindingRevision: {}",
-        open_writes[0]
-    );
-    assert!(
-        open_writes[0]["inventoryRevision"].as_u64().is_some(),
-        "open_live first write must include inventoryRevision: {}",
-        open_writes[0]
-    );
-    session
-        .select_history_source(&first)
-        .expect("commit first history source");
-    let commit_writes = review_sessions::take_structure_publications();
-    assert_eq!(
-        commit_writes.len(),
-        1,
-        "history commit must publish one complete canonical structure: {commit_writes:?}"
-    );
-    assert_eq!(
-        commit_writes[0]["sourceIdentity"]["kind"], "history",
-        "history commit must stamp history identity: {}",
-        commit_writes[0]
-    );
-    assert!(
-        commit_writes[0]["bindingRevision"].as_u64().is_some()
-            && commit_writes[0]["inventoryRevision"].as_u64().is_some(),
-        "history commit must stamp revisions: {}",
-        commit_writes[0]
-    );
-    session
-        .close()
-        .expect("dispose atomic canonical publication session");
-}
-
-#[test]
-fn por363_empty_native_inventory_rejects_unresolved_navigate_dest() {
-    let fixture = empty_soda_workspace();
-    let session = NativeReviewSession::open_live(&fixture.0, &[])
-        .expect("open empty native working-set session");
-    assert!(
-        session.snapshot().files.is_empty(),
-        "empty native inventory must have no files"
-    );
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound empty native session");
-    let result = soda_rs::review_command::run(
-        &["navigate", session_id.as_str(), "-f", "tracked.txt"].map(str::to_owned),
-        &fixture.0,
-    );
-    match result {
-        Ok(value) => panic!(
-            "empty native must reject unresolved dest, not accept originless navigate: {value}"
-        ),
-        Err(error) => {
-            let text = format!("{error:?}");
-            assert!(
-                text.contains("tracked.txt")
-                    || text.contains("no open file")
-                    || text.contains("empty"),
-                "unresolved dest reject must name the dest: {text}"
-            );
-        }
-    }
-    session
-        .close()
-        .expect("dispose empty native navigation session");
-}
-
-#[test]
-fn por363_partial_native_ownership_fails_navigate() {
-    let fixture = empty_soda_workspace();
-    let session = NativeReviewSession::open_live(&fixture.0, &[])
-        .expect("open native session for partial ownership");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound partial native session");
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let mut structure = review_sessions::read_review_session_structure(&workspace, &session_id)
-        .expect("read canonical structure")
-        .expect("canonical structure exists");
-    structure.binding_revision = None;
-    structure.inventory_revision = None;
-    review_sessions::write_review_session_structure(&workspace, &session_id, &structure)
-        .expect("write partial native ownership");
-    let result = soda_rs::review_command::run(
-        &["navigate", session_id.as_str(), "-f", "tracked.txt"].map(str::to_owned),
-        &fixture.0,
-    );
-    match result {
-        Ok(value) => {
-            panic!("partial native ownership must fail explicitly, not legacy/originless: {value}")
-        }
-        Err(error) => {
-            let text = format!("{error:?}");
-            assert!(
-                text.contains("native") || text.contains("binding") || text.contains("ownership"),
-                "partial native failure must name native ownership: {text}"
-            );
-        }
-    }
-    session
-        .close()
-        .expect("dispose partial native ownership session");
-}
-
-#[test]
-fn por363_malformed_native_identity_fails_navigate() {
-    let fixture = empty_soda_workspace();
-    let session = NativeReviewSession::open_live(&fixture.0, &[])
-        .expect("open native session for malformed identity");
-    let session_id = session
-        .snapshot()
-        .session_id
-        .clone()
-        .expect("bound malformed native session");
-    let workspace = review_sessions::repo_workspace_dir(&fixture.0).expect("workspace");
-    let mut structure = review_sessions::read_review_session_structure(&workspace, &session_id)
-        .expect("read canonical structure")
-        .expect("canonical structure exists");
-    structure.source_identity = Some(json!("workingSet"));
-    review_sessions::write_review_session_structure(&workspace, &session_id, &structure)
-        .expect("write malformed native identity");
-    let result = soda_rs::review_command::run(
-        &["navigate", session_id.as_str(), "-f", "tracked.txt"].map(str::to_owned),
-        &fixture.0,
-    );
-    match result {
-        Ok(value) => {
-            panic!("malformed native identity must fail explicitly, not legacy/originless: {value}")
-        }
-        Err(error) => {
-            let text = format!("{error:?}");
-            assert!(
-                text.contains("native") || text.contains("identity") || text.contains("ownership"),
-                "malformed native failure must name native ownership: {text}"
-            );
-        }
-    }
-    session
-        .close()
-        .expect("dispose malformed native identity session");
-}
-
-#[test]
-fn por363_native_navigate_not_ready_before_canonical_binding() {
-    let fixture = empty_soda_workspace();
-    let session_id = format!("native-vdiff-{}", Uuid::new_v4());
-    let now = "2026-01-01T00:00:00.000Z".to_owned();
-    let mut runtime = ReviewSessionRuntimeInput::new(
-        ReviewRuntimeKind::NativeViewer,
-        std::process::id(),
-        &now,
-        &now,
-    );
-    runtime.capabilities.push("navigate".to_owned());
-    review_sessions::try_bind_review_session(BindReviewSessionInput {
-        session_id: session_id.clone(),
-        surface: ReviewSessionSurface::Vdiff,
-        cwd: fixture.0.clone(),
-        repo_root_hint: Some(fixture.0.clone()),
-        runtime,
-        records: None,
-        open_task_count: 0,
-        title: Some("sd vdiff".to_owned()),
-        now: Some(now.clone()),
-        generated_at: Some(now),
-    })
-    .expect("bind native runtime before canonical structure")
-    .expect("initialized workspace");
-    let result = soda_rs::review_command::run(
-        &["navigate", session_id.as_str(), "-f", "tracked.txt"].map(str::to_owned),
-        &fixture.0,
-    );
-    match result {
-        Ok(value) => {
-            panic!("native navigate must not admit before complete canonical binding: {value}")
-        }
-        Err(error) => {
-            let text = format!("{error:?}");
-            assert!(
-                text.contains("native")
-                    || text.contains("ready")
-                    || text.contains("binding")
-                    || text.contains("canonical"),
-                "unreadiness must name missing native binding: {text}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -2434,57 +1684,14 @@ fn native_merge_actions_require_exact_reference_chunk_and_conflict_revision() {
 }
 
 #[test]
-fn native_action_reports_applied_mutation_when_canonical_refresh_fails() {
-    use soda_ui_contract::{NativeActionResult, NativeFileAction};
-
-    let (fixture, _) = live_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live action source");
-    let context = session
-        .inspect_file_actions()
-        .expect("current confirmation");
-    let structure = session
-        .session_dir()
-        .expect("owned session")
-        .join("structure.json");
-    fs::remove_file(&structure).expect("remove owned structure");
-    fs::create_dir(&structure).expect("block canonical file publication with an owned directory");
-    let result = session.apply_file_action(
-        &context,
-        NativeFileAction::Assign {
-            changelist: "refresh-failure".to_owned(),
-        },
-    );
-    assert!(
-        matches!(&result, NativeActionResult::AppliedRefreshError(message) if message.contains("assignment") && message.contains("refresh failed")),
-        "{result:?}"
-    );
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("actual state");
-    let state = WorkspaceStore::new(
-        WorkspacePaths::new(fixture.0.join(".sd")),
-        status["summary"]["worktree"].as_str().expect("worktree"),
-    )
-    .read("2026-10-15T00:00:00.000Z")
-    .expect("persistent ownership");
-    assert_eq!(
-        state.changelists["refresh-failure"].files[0].workspace_path,
-        "tracked.txt"
-    );
-    assert_eq!(
-        fs::read(fixture.0.join("tracked.txt")).expect("assigned bytes"),
-        b"after\n"
-    );
-}
-
-#[test]
-fn native_note_revalidates_the_actual_body_before_journal_mutation() {
-    use soda_rs::task_journal::threads::{list_review_tasks, ListReviewTasksInput};
+fn native_note_revalidates_the_actual_body_before_offline_mutation() {
     use soda_ui_contract::NativeContextAction;
     let (fixture, _) = live_repo();
     let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live context");
     session
         .prepare_initial_presentation()
         .expect("accepted initial body");
-    session
+    let first = session
         .review_context(
             "before\n",
             "after\n",
@@ -2494,6 +1701,7 @@ fn native_note_revalidates_the_actual_body_before_journal_mutation() {
             },
         )
         .expect("first actual note");
+    assert_eq!(first.inline_threads.len(), 1);
     fs::write(
         fixture.0.join("tracked.txt"),
         "changed-before-watch-adoption\n",
@@ -2510,135 +1718,19 @@ fn native_note_revalidates_the_actual_body_before_journal_mutation() {
         )
         .expect_err("changed actual bytes must refuse the stale note");
     assert!(refusal.to_string().contains("body changed"), "{refusal}");
-    let tasks = list_review_tasks(ListReviewTasksInput {
-        workspace_dir: review_sessions::repo_workspace_dir(&fixture.0).expect("workspace"),
-        session_id: session.snapshot().session_id.expect("session"),
-        state: None,
-    })
-    .expect("actual journal after refusal");
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].messages[0].body, "Confirmed original snapshot.");
+    let view = session
+        .review_context("before\n", "after\n", NativeContextAction::Notes)
+        .expect("inspect offline store after refusal");
+    assert_eq!(view.inline_threads.len(), 1);
+    assert_eq!(
+        view.inline_threads[0].messages[0].body,
+        "Confirmed original snapshot."
+    );
     assert_eq!(
         fs::read(fixture.0.join("tracked.txt")).expect("actual source"),
         b"changed-before-watch-adoption\n"
     );
-}
-
-fn phase3_agent_request(
-    shown: &serde_json::Value,
-    operation: soda_ui_contract::NativeAgentOperation,
-    line: Option<u64>,
-) -> soda_ui_contract::NativeAgentRequest {
-    soda_ui_contract::NativeAgentRequest {
-        target: soda_ui_contract::NativeAgentTarget {
-            file: shown["fileId"].as_str().expect("exact file ID").to_owned(),
-            source_id: Some(shown["sourceId"].as_str().expect("source").to_owned()),
-            generation: Some(shown["generation"].as_str().expect("generation").to_owned()),
-            line,
-            hunk_id: None,
-        },
-        operation,
-    }
-}
-
-#[test]
-fn native_canonical_navigation_keeps_overlapping_changelist_identity() {
-    let (fixture, _) = live_repo();
-    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
-    let store = WorkspaceStore::new(
-        WorkspacePaths::new(fixture.0.join(".sd")),
-        status["summary"]["worktree"]
-            .as_str()
-            .expect("worktree name"),
-    );
-    store
-        .create_changelist("reviewed", "reviewed", "2026-01-01T00:00:00.000Z")
-        .expect("second membership");
-    store
-        .with_pending_lock("2026-01-01T00:00:00.000Z", |state| {
-            let file = state.changelists["default"].files[0].clone();
-            state
-                .changelists
-                .get_mut("reviewed")
-                .expect("second changelist")
-                .files
-                .push(file);
-            Ok(())
-        })
-        .expect("inherited overlapping membership fixture");
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live session");
-    session
-        .prepare_initial_presentation()
-        .expect("accepted body");
-    let shown = session
-        .focused_file("reviewed\ntracked.txt", None)
-        .expect("exact membership");
-    let request = phase3_agent_request(
-        &shown,
-        soda_ui_contract::NativeAgentOperation::Navigate {
-            command_id: Uuid::new_v4().to_string(),
-            actor: "phase3-agent".to_owned(),
-        },
-        None,
-    );
-    session
-        .agent_request(request)
-        .expect("accepted exact target");
-    session
-        .apply_pending_navigation()
-        .expect("apply target")
-        .expect("navigation snapshot");
-    assert_eq!(
-        session.snapshot().selected,
-        Some(("tracked.txt".to_owned(), "reviewed".to_owned()))
-    );
-}
-
-#[test]
-fn native_guarded_note_checks_the_exact_source_line_range() {
-    use soda_rs::task_journal::threads::{list_review_tasks, ListReviewTasksInput};
-    use soda_ui_contract::NativeAgentOperation;
-    let (fixture, _) = live_repo();
-    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live session");
-    session
-        .prepare_initial_presentation()
-        .expect("accepted body");
-    let shown = session.focused_file("tracked.txt", None).expect("source");
-    session
-        .agent_request(phase3_agent_request(
-            &shown,
-            NativeAgentOperation::Note {
-                body: "The actual first source line.".to_owned(),
-                thread: None,
-                actor: None,
-            },
-            Some(1),
-        ))
-        .expect("actual source anchor");
-    let error = session
-        .agent_request(phase3_agent_request(
-            &shown,
-            NativeAgentOperation::Note {
-                body: "Outside this source.".to_owned(),
-                thread: None,
-                actor: None,
-            },
-            Some(2),
-        ))
-        .expect_err("out-of-source line");
-    assert!(
-        error.to_string().contains("outside the exact source"),
-        "{error}"
-    );
-    let tasks = list_review_tasks(ListReviewTasksInput {
-        workspace_dir: review_sessions::repo_workspace_dir(&fixture.0).expect("workspace"),
-        session_id: session.snapshot().session_id.expect("session"),
-        state: None,
-    })
-    .expect("actual journal");
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].messages[0].body, "The actual first source line.");
-    assert_eq!(tasks[0].anchor.as_ref().expect("anchor")["line"], 1);
+    assert!(!fixture.0.join(".sd").join("review").exists());
 }
 
 #[test]
@@ -2751,3 +1843,588 @@ fn initial_selected_added_and_deleted_files_allow_action_inspection() {
         }
     }
 }
+
+#[test]
+fn copy_all_notes_exports_unresolved_threads_offline_without_creating_session_files() {
+    use soda_ui_contract::NativeContextAction;
+
+    let (fixture, _) = live_repo();
+    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live context");
+    session
+        .prepare_initial_presentation()
+        .expect("accepted initial body");
+
+    let first = session
+        .review_context(
+            "before\n",
+            "after\n",
+            NativeContextAction::PostNote {
+                body: "Keep this unresolved note.".to_owned(),
+                line: Some(1),
+            },
+        )
+        .expect("post unresolved note");
+    assert_eq!(first.threads.len(), 1);
+    let active_id = first.threads[0].0.clone();
+
+    let second = session
+        .review_context(
+            "before\n",
+            "after\n",
+            NativeContextAction::PostNote {
+                body: "Resolve this note before export.".to_owned(),
+                line: Some(1),
+            },
+        )
+        .expect("post second note");
+    assert_eq!(second.threads.len(), 2);
+    let closed_id = second
+        .threads
+        .iter()
+        .find(|(id, _)| *id != active_id)
+        .expect("second thread id")
+        .0
+        .clone();
+
+    session
+        .review_context(
+            "before\n",
+            "after\n",
+            NativeContextAction::ResolveThread {
+                thread: closed_id.clone(),
+                message: Some("handled".to_owned()),
+            },
+        )
+        .expect("human resolves second thread");
+
+    let view = session
+        .review_context("before\n", "after\n", NativeContextAction::CopyAllNotes)
+        .expect("copy all notes succeeds");
+    let clipboard = view.clipboard_text.expect("clipboard markdown populated");
+    assert_eq!(
+        clipboard,
+        "```diff\n+++ b/tracked.txt\n@@ +1 @@\n+after\n```\nKeep this unresolved note.\n"
+    );
+    assert_eq!(view.threads.len(), 2, "panel thread choices stay intact");
+    assert_eq!(view.open_note_count, 1);
+    assert!(
+        !fixture.0.join(".sd").join("review").exists(),
+        "offline review must not create .sd/review"
+    );
+}
+
+#[test]
+fn range_comments_support_deleted_old_lines_and_human_completion_controls_enforce_freshness() {
+    use soda_ui_contract::{NativeContextAction, NativeNoteRange, NativeNoteSide};
+
+    let root = std::env::temp_dir().join(format!("soda-native-range-{}", Uuid::new_v4()));
+    let fixture = Fixture(root.clone());
+    fs::create_dir_all(&root).expect("create fixture dir");
+    let old_text = "before-1\nbefore-2\nbefore-3\n";
+    let new_text = "after-1\nafter-2\n";
+    let repository = Repository::init(&root).expect("init git repo");
+    fs::write(root.join("tracked.txt"), old_text).expect("write multiline base");
+    let mut index = repository.index().expect("index");
+    index.add_path(Path::new("tracked.txt")).expect("add");
+    index.write().expect("write index");
+    let tree = repository
+        .find_tree(index.write_tree().expect("write tree"))
+        .expect("tree");
+    let signature = Signature::now("Review Test", "review@example.invalid").expect("sig");
+    repository
+        .commit(Some("HEAD"), &signature, &signature, "multiline base", &tree, &[])
+        .expect("commit");
+    workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z").expect("init soda");
+    fs::write(root.join("tracked.txt"), new_text).expect("write multiline edit");
+
+    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("open live session");
+    session
+        .prepare_initial_presentation()
+        .expect("prepare initial body");
+
+    // Post a deleted-line range comment on the old side (lines 2..=3).
+    let posted_old = session
+        .review_context(
+            old_text,
+            new_text,
+            NativeContextAction::PostRangeNote {
+                body: "Explain why lines 2-3 were deleted.".to_owned(),
+                range: NativeNoteRange {
+                    side: NativeNoteSide::Old,
+                    start_line: 2,
+                    end_line: 3,
+                },
+            },
+        )
+        .expect("old-side deleted-line range note should succeed");
+    assert_eq!(posted_old.threads.len(), 1);
+    let old_thread_id = posted_old.threads[0].0.clone();
+
+    // Post a multi-line range comment on the new side (lines 1..=2).
+    let posted_new = session
+        .review_context(
+            old_text,
+            new_text,
+            NativeContextAction::PostRangeNote {
+                body: "Verify both new lines.".to_owned(),
+                range: NativeNoteRange {
+                    side: NativeNoteSide::New,
+                    start_line: 1,
+                    end_line: 2,
+                },
+            },
+        )
+        .expect("new-side range note should succeed");
+    assert_eq!(posted_new.threads.len(), 2);
+    let new_thread_id = posted_new
+        .threads
+        .iter()
+        .find(|(id, _)| id != &old_thread_id)
+        .expect("second thread")
+        .0
+        .clone();
+
+    // Out-of-range line on new side (line 3 does not exist in new_text) must be rejected.
+    assert!(session
+        .review_context(
+            old_text,
+            new_text,
+            NativeContextAction::PostRangeNote {
+                body: "invalid".to_owned(),
+                range: NativeNoteRange {
+                    side: NativeNoteSide::New,
+                    start_line: 2,
+                    end_line: 3,
+                },
+            },
+        )
+        .is_err());
+
+    // CopyAllNotes exports the deleted-line range snippet cleanly with git diff markers.
+    let copied = session
+        .review_context(old_text, new_text, NativeContextAction::CopyAllNotes)
+        .expect("copy all");
+    let md = copied.clipboard_text.expect("clipboard markdown");
+    assert!(
+        md.contains("--- a/tracked.txt\n@@ -2,2 @@\n-before-2\n-before-3\n"),
+        "{md}"
+    );
+    assert!(
+        md.contains("+++ b/tracked.txt\n@@ +1,2 @@\n+after-1\n+after-2\n"),
+        "{md}"
+    );
+
+    // Human resolves old_thread_id and abandons new_thread_id.
+    let after_resolve = session
+        .review_context(
+            old_text,
+            new_text,
+            NativeContextAction::ResolveThread {
+                thread: old_thread_id.clone(),
+                message: Some("checked manually".to_owned()),
+            },
+        )
+        .expect("human resolve should succeed");
+    assert_eq!(after_resolve.open_note_count, 1);
+
+    let after_abandon = session
+        .review_context(
+            old_text,
+            new_text,
+            NativeContextAction::AbandonThread {
+                thread: new_thread_id.clone(),
+                reason: Some("no longer relevant".to_owned()),
+            },
+        )
+        .expect("human abandon should succeed");
+    assert_eq!(after_abandon.open_note_count, 0);
+
+    // Mutate file on disk without refreshing: source freshness guard must block posting.
+    fs::write(fixture.0.join("tracked.txt"), "after-1\nafter-2-edited\n").expect("mutate file");
+    let stale_err = session
+        .review_context(
+            old_text,
+            new_text,
+            NativeContextAction::PostRangeNote {
+                body: "should fail stale".to_owned(),
+                range: NativeNoteRange {
+                    side: NativeNoteSide::New,
+                    start_line: 1,
+                    end_line: 1,
+                },
+            },
+        )
+        .expect_err("stale file body must block range comment write");
+    assert!(
+        stale_err.to_string().contains("body changed"),
+        "{stale_err}"
+    );
+}
+
+#[test]
+fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_drafts() {
+    use soda_ui_contract::{NativeActionResult, NativeFileAction};
+
+    let (fixture, _) = live_repo();
+    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let worktree = status["summary"]["worktree"]
+        .as_str()
+        .expect("worktree name");
+    let paths = WorkspacePaths::new(fixture.0.join(".sd"));
+    let conflict_path = paths.conflicts_path(worktree);
+    fs::create_dir_all(conflict_path.parent().expect("conflict parent")).expect("conflict dir");
+    let conflicts = json!({"version":3,"conflicts":[{
+        "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
+        "createdAt":"2026-10-15T00:00:00.000Z",
+        "base":"YmVmb3JlCg==","ours":"cmVzb2x2ZWQK","theirs":"aW5jb21pbmcK",
+        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
+        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    }]});
+    fs::write(&conflict_path, conflicts.to_string()).expect("write carried conflict");
+
+    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live conflict");
+    let context = session
+        .inspect_file_actions()
+        .expect("inspect conflict actions");
+    let staged = context
+        .staged_conflict
+        .clone()
+        .expect("staged_conflict populated for live conflict");
+    assert!(staged.editable_utf8);
+    assert_eq!(staged.line_ending, "LF");
+    assert_eq!(staged.guard.expected_unresolved_chunks.len(), 1);
+    let chunk_id = staged.guard.expected_unresolved_chunks[0].clone();
+
+    // Incomplete chunk coverage must be refused without touching worktree or conflict store.
+    let incomplete = session.apply_file_action(
+        &context,
+        NativeFileAction::ApplyStagedResolution {
+            guard: staged.guard.clone(),
+            resolved_bytes: Some(b"resolved\nincoming\n".to_vec()),
+            resolved_chunks: Vec::new(),
+            provenance: "staged-both-ours-first".to_owned(),
+        },
+    );
+    assert!(
+        matches!(&incomplete, NativeActionResult::Refused(msg) if msg.contains("incomplete")),
+        "expected incomplete refusal, got {incomplete:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("tracked.txt")).expect("worktree untouched"),
+        "after\n"
+    );
+
+    // Stale guard must be refused.
+    let mut stale_guard = staged.guard.clone();
+    stale_guard.expected_worktree_sha256 = Some("0000".to_owned());
+    let stale = session.apply_file_action(
+        &context,
+        NativeFileAction::ApplyStagedResolution {
+            guard: stale_guard,
+            resolved_bytes: Some(b"resolved\nincoming\n".to_vec()),
+            resolved_chunks: vec![chunk_id.clone()],
+            provenance: "staged-both-ours-first".to_owned(),
+        },
+    );
+    assert!(
+        matches!(&stale, NativeActionResult::Refused(msg) if msg.contains("stale")),
+        "expected stale refusal, got {stale:?}"
+    );
+
+    // Valid take-both Apply writes worktree and clears conflict store.
+    let applied = session.apply_file_action(
+        &context,
+        NativeFileAction::ApplyStagedResolution {
+            guard: staged.guard.clone(),
+            resolved_bytes: Some(b"resolved\nincoming\n".to_vec()),
+            resolved_chunks: vec![chunk_id],
+            provenance: "staged-both-ours-first".to_owned(),
+        },
+    );
+    assert!(
+        matches!(&applied, NativeActionResult::Applied(msg) if msg.contains("tracked.txt")),
+        "expected Applied, got {applied:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("tracked.txt")).expect("resolved worktree"),
+        "resolved\nincoming\n"
+    );
+    let remaining = soda_rs::conflicts::read_carried_conflicts(&conflict_path).expect("conflicts");
+    assert!(remaining.is_empty(), "conflict should be cleared after Apply");
+}
+
+#[test]
+fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
+    use soda_ui_contract::{NativeActionResult, NativeFileAction};
+    let (fixture, _) = live_repo();
+    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let worktree = status["summary"]["worktree"]
+        .as_str()
+        .expect("worktree name");
+    let paths = WorkspacePaths::new(fixture.0.join(".sd"));
+    let conflict_path = paths.conflicts_path(worktree);
+    fs::create_dir_all(conflict_path.parent().expect("conflict parent")).expect("conflict dir");
+    // UTF-8 BOM + LF on ours/base/theirs ("before\n", "ours\n", "theirs\n").
+    let conflicts = json!({"version":3,"conflicts":[{
+        "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
+        "createdAt":"2026-10-15T00:00:00.000Z",
+        "base":"77u/YmVmb3JlCg==","ours":"77u/b3Vycwo=","theirs":"77u/dGhlaXJzCg==",
+        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
+        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    }]});
+    fs::write(&conflict_path, conflicts.to_string()).expect("write carried conflict");
+
+    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("live conflict");
+    let context = session
+        .inspect_file_actions()
+        .expect("inspect conflict actions");
+    let staged = context
+        .staged_conflict
+        .clone()
+        .expect("staged_conflict populated");
+    assert!(staged.editable_utf8);
+    assert!(staged.has_utf8_bom);
+    assert_eq!(staged.line_ending, "LF");
+    let chunk_id = staged.guard.expected_unresolved_chunks[0].clone();
+
+    // Conflict markers in manual edit bytes must be refused before disk mutation.
+    let marker_refusal = session.apply_file_action(
+        &context,
+        NativeFileAction::ApplyStagedResolution {
+            guard: staged.guard.clone(),
+            resolved_bytes: Some(b"\xEF\xBB\xBF<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n".to_vec()),
+            resolved_chunks: vec![chunk_id.clone()],
+            provenance: "staged-manual-edit".to_owned(),
+        },
+    );
+    assert!(
+        matches!(&marker_refusal, NativeActionResult::Refused(msg) if msg.contains("conflict markers")),
+        "expected conflict marker refusal, got {marker_refusal:?}"
+    );
+
+    // Valid UTF-8 BOM + LF manual edit writes exact bytes and clears conflict store.
+    let manual_bytes = b"\xEF\xBB\xBFours + theirs \xE2\x9C\x93\n".to_vec();
+    let applied = session.apply_file_action(
+        &context,
+        NativeFileAction::ApplyStagedResolution {
+            guard: staged.guard.clone(),
+            resolved_bytes: Some(manual_bytes.clone()),
+            resolved_chunks: vec![chunk_id],
+            provenance: "staged-manual-edit".to_owned(),
+        },
+    );
+    assert!(
+        matches!(&applied, NativeActionResult::Applied(msg) if msg.contains("tracked.txt")),
+        "expected Applied, got {applied:?}"
+    );
+    assert_eq!(
+        fs::read(fixture.0.join("tracked.txt")).expect("resolved bytes"),
+        manual_bytes
+    );
+    let remaining = soda_rs::conflicts::read_carried_conflicts(&conflict_path).expect("conflicts");
+    assert!(remaining.is_empty());
+
+    // LF Ours + MIXED Theirs must report line_ending == "MIXED", and canonical
+    // symlink side mode (120000) must disable editable_utf8.
+    let mixed_conflicts = json!({"version":3,"conflicts":[{
+        "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
+        "createdAt":"2026-10-15T00:00:00.000Z",
+        "base":"YmVmb3JlCg==","ours":"b3Vycwo=","theirs":"Y3JsZg0KbGYK",
+        "baseMode":"100644","oursMode":"100644","theirsMode":"100644",
+        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    }]});
+    fs::write(&conflict_path, mixed_conflicts.to_string()).expect("write mixed conflict");
+    let mixed_staged = soda_rs::resolve::inspect_staged_conflict(
+        &fixture.0,
+        &fixture.0.join(".sd"),
+        worktree,
+        "tracked.txt",
+    )
+    .expect("inspect mixed")
+    .expect("mixed staged");
+    assert_eq!(mixed_staged.line_ending, "MIXED");
+
+    let symlink_conflicts = json!({"version":3,"conflicts":[{
+        "path":"tracked.txt","cls":["default"],"origin":"branch-divergence",
+        "createdAt":"2026-10-15T00:00:00.000Z",
+        "base":"YmVmb3JlCg==","ours":"dGFyZ2V0","theirs":"b3RoZXI=",
+        "baseMode":"100644","oursMode":"120000","theirsMode":"100644",
+        "currentRef":{"ref":"refs/heads/main","name":"main","kind":"stream","location":"local","current":true,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "otherRef":{"ref":"refs/heads/topic","name":"topic","kind":"stream","location":"local","current":false,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    }]});
+    fs::write(&conflict_path, symlink_conflicts.to_string()).expect("write symlink conflict");
+    let symlink_staged = soda_rs::resolve::inspect_staged_conflict(
+        &fixture.0,
+        &fixture.0.join(".sd"),
+        worktree,
+        "tracked.txt",
+    )
+    .expect("inspect symlink")
+    .expect("symlink staged");
+    assert!(!symlink_staged.editable_utf8);
+    assert!(symlink_staged
+        .non_utf8_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("Symlink")));
+}
+
+#[test]
+fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
+    use soda_ui_contract::{NativeActionResult, NativeFileAction};
+    let setup_conflict_repo = || -> (Fixture, PathBuf) {
+        let root = std::env::temp_dir().join(format!("soda-native-merge-tx-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("create fixture dir");
+        let fixture = Fixture(root.clone());
+        let submit_shared = |root: &Path, content: &str, msg: &str| {
+            fs::write(root.join("shared.txt"), content).expect("write shared.txt");
+            let out = soda_rs::render_at(root, ["submit", "-d", msg]);
+            assert_eq!(out.exit_code, 0, "submit failed: {}", out.stdout);
+        };
+        let repo = Repository::init(&root).expect("init git repo");
+        let mut cfg = repo.config().expect("git config");
+        cfg.set_str("user.name", "Marcus Markiewicz").expect("name");
+        cfg.set_str("user.email", "marcusm@example.com").expect("email");
+        cfg.set_bool("core.autocrlf", false).expect("autocrlf");
+        drop(cfg);
+        fs::write(root.join("shared.txt"), "base\n").expect("write base");
+        let mut index = repo.index().expect("index");
+        index.add_path(Path::new("shared.txt")).expect("add base");
+        index.write().expect("persist index");
+        let tree_oid = index.write_tree().expect("write tree");
+        let tree = repo.find_tree(tree_oid).expect("find tree");
+        let sig = Signature::now("Marcus Markiewicz", "marcusm@example.com").expect("sig");
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .expect("init commit");
+        drop(tree);
+        drop(index);
+        drop(repo);
+
+        workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z").expect("sd init");
+        soda_rs::stream::run(&["create".to_owned(), "topic".to_owned()], &root)
+            .expect("create topic stream");
+        soda_rs::stream::run(&["create".to_owned(), "feature".to_owned()], &root)
+            .expect("create feature stream");
+        soda_rs::stream::run(&["switch".to_owned(), "topic".to_owned()], &root)
+            .expect("switch topic stream");
+        submit_shared(&root, "theirs\n", "topic change");
+        soda_rs::stream::run(&["switch".to_owned(), "feature".to_owned()], &root)
+            .expect("switch feature");
+        submit_shared(&root, "ours\n", "feature change");
+
+        let merge_res = soda_rs::merge::run(&["topic".to_owned()], &root)
+            .expect("merge returns conflict status");
+        assert_eq!(merge_res[0]["status"], "conflicted");
+        (fixture, root)
+    };
+
+    // 1. Guarded Continue through core merge transaction.
+    let (_fixture1, repo_root) = setup_conflict_repo();
+
+    let mut session = NativeReviewSession::open_live(&repo_root, &[]).expect("live conflict");
+    let tx = session
+        .merge_transaction()
+        .expect("active merge transaction exposed");
+    assert_eq!(tx.remaining_conflicts, 1);
+    assert!(!tx.can_continue);
+
+    // Wrong transaction ID must be refused.
+    let stale_tx = session.apply_merge_transaction_action(NativeFileAction::ContinueMerge {
+        transaction_id: "wrong-tx-id".to_owned(),
+    });
+    assert!(
+        matches!(&stale_tx, NativeActionResult::Refused(msg) if msg.contains("transaction changed")),
+        "expected stale tx refusal, got {stale_tx:?}"
+    );
+
+    // Continue while conflicts remain must be refused.
+    let blocked_continue = session.apply_merge_transaction_action(NativeFileAction::ContinueMerge {
+        transaction_id: tx.id.clone(),
+    });
+    assert!(
+        matches!(&blocked_continue, NativeActionResult::Refused(msg) if msg.contains("unresolved conflict")),
+        "expected conflict-blocked refusal, got {blocked_continue:?}"
+    );
+
+    // Resolve via staged Apply, then ContinueMerge succeeds through core merge transaction.
+    let context = session
+        .inspect_file_actions()
+        .expect("inspect conflict actions");
+    assert_eq!(context.merge_transaction.as_ref().map(|t| t.id.as_str()), Some(tx.id.as_str()));
+    let staged = context.staged_conflict.clone().expect("staged conflict");
+    let chunk_id = staged.guard.expected_unresolved_chunks[0].clone();
+    let applied = session.apply_file_action(
+        &context,
+        NativeFileAction::ApplyStagedResolution {
+            guard: staged.guard.clone(),
+            resolved_bytes: Some(b"ours\ntheirs\n".to_vec()),
+            resolved_chunks: vec![chunk_id],
+            provenance: "staged-both-ours-first".to_owned(),
+        },
+    );
+    assert!(matches!(&applied, NativeActionResult::Applied(_)), "{applied:?}");
+
+    let ready_tx = session
+        .merge_transaction()
+        .expect("tx still active awaiting continue");
+    assert_eq!(ready_tx.remaining_conflicts, 0);
+    assert!(ready_tx.can_continue);
+
+    let continued = session.apply_merge_transaction_action(NativeFileAction::ContinueMerge {
+        transaction_id: ready_tx.id,
+    });
+    assert!(
+        matches!(&continued, NativeActionResult::Applied(msg) if msg.contains("Continued merge")),
+        "expected Applied continue, got {continued:?}"
+    );
+    assert!(session.merge_transaction().is_none(), "transaction cleared after continue");
+    assert_eq!(
+        fs::read_to_string(repo_root.join("shared.txt")).expect("continued file"),
+        "ours\ntheirs\n"
+    );
+
+    // 2. Guarded Abort in an isolated conflict repo restores pre-merge file content.
+    let (_fixture2, repo_root2) = setup_conflict_repo();
+    let mut session2 = NativeReviewSession::open_live(&repo_root2, &[]).expect("live conflict 2");
+    let tx2 = session2
+        .merge_transaction()
+        .expect("second active transaction");
+    assert_eq!(tx2.remaining_conflicts, 1);
+
+    let stale_abort = session2.apply_merge_transaction_action(NativeFileAction::AbortMerge {
+        transaction_id: "wrong-tx-id".to_owned(),
+    });
+    assert!(
+        matches!(&stale_abort, NativeActionResult::Refused(msg) if msg.contains("transaction changed")),
+        "expected stale abort refusal, got {stale_abort:?}"
+    );
+    // Also prove the locked core entry points refuse a stale transaction ID directly,
+    // preventing TOCTOU races if a transaction is aborted and restarted between inspect and lock.
+    let locked_stale_continue = soda_rs::merge::run_continue_guarded(&repo_root2, "wrong-tx-id");
+    assert!(
+        matches!(&locked_stale_continue, Err(soda_rs::merge::MergeError::Invalid(msg)) if msg.contains("transaction changed")),
+        "expected locked continue stale-tx refusal, got {locked_stale_continue:?}"
+    );
+    let locked_stale_abort = soda_rs::merge::run_abort_guarded(&repo_root2, "wrong-tx-id");
+    assert!(
+        matches!(&locked_stale_abort, Err(soda_rs::merge::MergeError::Invalid(msg)) if msg.contains("transaction changed")),
+        "expected locked abort stale-tx refusal, got {locked_stale_abort:?}"
+    );
+
+    let aborted = session2.apply_merge_transaction_action(NativeFileAction::AbortMerge {
+        transaction_id: tx2.id,
+    });
+    assert!(
+        matches!(&aborted, NativeActionResult::Applied(msg) if msg.contains("Aborted merge")),
+        "expected Applied abort, got {aborted:?}"
+    );
+    assert!(session2.merge_transaction().is_none(), "transaction cleared after abort");
+    assert_eq!(
+        fs::read_to_string(repo_root2.join("shared.txt")).expect("restored file"),
+        "ours\n"
+    );
+}
+
+

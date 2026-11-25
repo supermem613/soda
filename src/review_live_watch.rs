@@ -166,7 +166,9 @@ pub fn classify_native_live_watch_path(
 fn git_identity_event(path: &Path, git_dir: Option<&Path>) -> Option<bool> {
     let relative = path.strip_prefix(git_dir?).ok()?;
     match relative.components().next() {
-        Some(Component::Normal(name)) if name == "objects" || name == "hooks" || name == "logs" => {
+        Some(Component::Normal(name))
+            if name == "objects" || name == "hooks" || name == "logs" =>
+        {
             Some(false)
         }
         Some(_) | None => Some(true),

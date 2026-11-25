@@ -44,19 +44,14 @@ pub mod restore;
 pub mod review_app;
 pub mod review_captured;
 pub mod review_captured_input;
-pub mod review_command;
 pub mod review_conflict_chunks;
 pub mod review_display;
+pub mod review_export;
 pub mod review_file_navigation;
-pub mod review_hunks;
 pub mod review_live_watch;
-pub mod review_mcp;
-pub mod review_native_control;
 pub mod review_native_session;
-pub mod review_navigation;
 pub mod review_providers;
 pub mod review_records;
-pub mod review_sessions;
 pub mod review_source;
 pub mod review_tdiff;
 pub mod review_tdiff_interactive;
@@ -78,7 +73,6 @@ pub mod snapshot;
 pub mod status;
 pub mod stream;
 pub mod stream_ops;
-pub mod task_journal;
 pub mod undo;
 pub mod unsubmit;
 mod update;
@@ -661,37 +655,6 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     if args.first().is_some_and(|command| command == "tdiff") {
         return render_tdiff_at(repo_root.as_ref(), &args[1..], None);
     }
-    if args.first().is_some_and(|command| command == "review") {
-        match crate::review_sessions::is_workspace_initialized(repo_root.as_ref()) {
-            Ok(true) => {}
-            Ok(false) => {
-                let repo_root = repo_root.as_ref().display();
-                return CliOutput {
-                    stdout: error_envelope(
-                        "review",
-                        &format!("soda: {repo_root} - not a soda workspace."),
-                        Some("Run sd init to initialize soda in this repository."),
-                        started_at.elapsed().as_millis(),
-                    ),
-                    stderr: String::new(),
-                    exit_code: COMMAND_ERROR_EXIT_CODE,
-                };
-            }
-
-            Err(error) => {
-                return CliOutput {
-                    stdout: error_envelope(
-                        "review",
-                        &format!("soda: {error}"),
-                        Some(USAGE_HINT),
-                        started_at.elapsed().as_millis(),
-                    ),
-                    stderr: String::new(),
-                    exit_code: COMMAND_ERROR_EXIT_CODE,
-                };
-            }
-        }
-    }
     if args
         .first()
         .is_some_and(|command| matches!(command.as_str(), "submit" | "revert"))
@@ -893,48 +856,6 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             [command, rest @ ..] if command == "doctor" => {
                 run_doctor_command(rest, repo_root.as_ref(), started_at)
             }
-            [command, rest @ ..] if command == "review" => {
-                match crate::review_command::run(rest, repo_root.as_ref()) {
-                    Ok(data) => CliOutput {
-                        stdout: success_envelope(command, &data, started_at.elapsed().as_millis()),
-                        stderr: String::new(),
-                        exit_code: SUCCESS_EXIT_CODE,
-                    },
-                    Err(crate::review_command::ReviewCommandError::Invalid(error)) => CliOutput {
-                        stdout: error_envelope(
-                            command,
-                            &format!("soda: {error}"),
-                            Some(USAGE_HINT),
-                            started_at.elapsed().as_millis(),
-                        ),
-                        stderr: String::new(),
-                        exit_code: INVALID_INPUT_EXIT_CODE,
-                    },
-                    Err(crate::review_command::ReviewCommandError::InvalidSubcommand {
-                        message,
-                        hint,
-                    }) => CliOutput {
-                        stdout: error_envelope(
-                            command,
-                            &format!("soda: {message}"),
-                            Some(hint),
-                            started_at.elapsed().as_millis(),
-                        ),
-                        stderr: String::new(),
-                        exit_code: INVALID_INPUT_EXIT_CODE,
-                    },
-                    Err(crate::review_command::ReviewCommandError::Failed(error)) => CliOutput {
-                        stdout: error_envelope(
-                            command,
-                            &format!("soda: {error}"),
-                            Some(USAGE_HINT),
-                            started_at.elapsed().as_millis(),
-                        ),
-                        stderr: String::new(),
-                        exit_code: COMMAND_ERROR_EXIT_CODE,
-                    },
-                }
-            }
             [command, rest @ ..] if command == "sidequest" => {
                 run_sidequest_command(rest, repo_root.as_ref(), started_at)
             }
@@ -1135,10 +1056,6 @@ fn staging_is_read_only(args: &[String]) -> Result<bool, crate::git_engine::GitR
         "hooks" => matches!(subcommand, "" | "status"),
         "dev" => args.get(2).is_none_or(|arg| arg == "status"),
         "recovery" => matches!(subcommand, "" | "scan"),
-        "review" => matches!(
-            subcommand,
-            "" | "list" | "show" | "inbox" | "navigate" | "mcp"
-        ),
         _ => false,
     })
 }
@@ -2145,7 +2062,6 @@ fn runtime_journal_write_errors_preserve_plain_output_and_return_stderr() {
 }
 
 const WORKSPACE_COMMANDS: &[&str] = &[
-    "review",
     "change",
     "reword",
     "revert",

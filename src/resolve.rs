@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::conflicts::{self, CarriedConflict, CarriedConflictStore};
 use crate::git_engine::{rel_repo_path, GitFileMode, GitRepository};
@@ -31,6 +33,558 @@ impl fmt::Display for ResolveError {
 }
 
 impl std::error::Error for ResolveError {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedConflictGuard {
+    pub conflict_fingerprint: String,
+    pub decisions_fingerprint: String,
+    pub expected_worktree_sha256: Option<String>,
+    pub expected_unresolved_chunks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedResolutionInput {
+    pub file: String,
+    pub guard: StagedConflictGuard,
+    pub resolved_bytes: Option<Vec<u8>>,
+    pub resolved_chunks: Vec<String>,
+    pub provenance: String,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    let sum = digest.finalize();
+    let mut out = String::with_capacity(sum.len() * 2);
+    for byte in sum {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn conflict_source_fingerprint(conflict: &CarriedConflict) -> String {
+    if let Some(hash) = conflict
+        .triple_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return hash.to_owned();
+    }
+    let mut digest = Sha256::new();
+    for field in [
+        conflict.base.as_deref(),
+        conflict.ours.as_deref(),
+        conflict.theirs.as_deref(),
+        conflict.base_mode.as_deref(),
+        conflict.ours_mode.as_deref(),
+        conflict.theirs_mode.as_deref(),
+    ] {
+        match field {
+            Some(value) => {
+                digest.update([1u8]);
+                digest.update((value.len() as u64).to_le_bytes());
+                digest.update(value.as_bytes());
+            }
+            None => digest.update([0u8]),
+        }
+    }
+    let sum = digest.finalize();
+    let mut out = String::with_capacity(sum.len() * 2);
+    for byte in sum {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn conflict_decisions_fingerprint(conflict: &CarriedConflict) -> String {
+    let mut digest = Sha256::new();
+    if let Some(decisions) = &conflict.decisions {
+        for (chunk_id, decision) in decisions {
+            digest.update((chunk_id.len() as u64).to_le_bytes());
+            digest.update(chunk_id.as_bytes());
+            digest.update((decision.kind.len() as u64).to_le_bytes());
+            digest.update(decision.kind.as_bytes());
+            digest.update((decision.r#ref.len() as u64).to_le_bytes());
+            digest.update(decision.r#ref.as_bytes());
+        }
+    }
+    let sum = digest.finalize();
+    let mut out = String::with_capacity(sum.len() * 2);
+    for byte in sum {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn capture_staged_conflict_guard(
+    conflict: &CarriedConflict,
+    worktree_bytes: Option<&[u8]>,
+) -> Result<StagedConflictGuard, ResolveError> {
+    let base = decode_carried_side(conflict.base.as_deref())?;
+    let ours = decode_carried_side(conflict.ours.as_deref())?;
+    let theirs = decode_carried_side(conflict.theirs.as_deref())?;
+    let parsed = chunks_of(base.as_deref(), ours.as_deref(), theirs.as_deref())
+        .map_err(ResolveError::Failed)?;
+    let expected_unresolved_chunks = parsed
+        .chunks
+        .into_iter()
+        .filter_map(|chunk| match chunk {
+            ConflictChunk::Conflict { id, .. } => {
+                let already_decided = conflict
+                    .decisions
+                    .as_ref()
+                    .is_some_and(|decisions| decisions.contains_key(&id));
+                (!already_decided).then_some(id)
+            }
+            ConflictChunk::Stable { .. } => None,
+        })
+        .collect();
+    Ok(StagedConflictGuard {
+        conflict_fingerprint: conflict_source_fingerprint(conflict),
+        decisions_fingerprint: conflict_decisions_fingerprint(conflict),
+        expected_worktree_sha256: worktree_bytes.map(sha256_hex),
+        expected_unresolved_chunks,
+    })
+}
+
+fn detect_line_endings_across<'a>(sides: impl IntoIterator<Item = &'a [u8]>) -> &'static str {
+    let mut crlf = false;
+    let mut lf = false;
+    for bytes in sides {
+        for (index, byte) in bytes.iter().enumerate() {
+            if *byte == b'\n' {
+                if index > 0 && bytes[index - 1] == b'\r' {
+                    crlf = true;
+                } else {
+                    lf = true;
+                }
+            }
+        }
+    }
+    match (crlf, lf) {
+        (true, true) => "MIXED",
+        (true, false) => "CRLF",
+        _ => "LF",
+    }
+}
+
+pub fn inspect_staged_conflict(
+    repo_root: &Path,
+    workspace_dir: &Path,
+    worktree: &str,
+    relative: &str,
+) -> Result<Option<soda_ui_contract::NativeStagedConflict>, ResolveError> {
+    let paths = WorkspacePaths::new(workspace_dir);
+    let conflict_path = paths.conflicts_path(worktree);
+    let (store, existed) = conflicts::read_conflict_store(&conflict_path)
+        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+    let Some(record) = existed
+        .then(|| {
+            store
+                .conflicts
+                .iter()
+                .find(|conflict| conflict.path == relative)
+        })
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let repository = GitRepository::discover(repo_root)
+        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+    let snapshot = capture_legacy_worktree_snapshot(&repository, repo_root, relative)?;
+    let guard = capture_staged_conflict_guard(record, snapshot.bytes.as_deref())?;
+    let base = decode_carried_side(record.base.as_deref())?;
+    let ours = decode_carried_side(record.ours.as_deref())?;
+    let theirs = decode_carried_side(record.theirs.as_deref())?;
+
+    let has_symlink_mode = snapshot.mode == Some(0o120000)
+        || [
+            record.ours_mode.as_deref(),
+            record.theirs_mode.as_deref(),
+            record.base_mode.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|mode| mode == "120000");
+
+    let non_utf8_reason = if has_symlink_mode {
+        Some("Symlink conflict cannot be edited as text.".to_owned())
+    } else if [
+        base.as_deref(),
+        ours.as_deref(),
+        theirs.as_deref(),
+        snapshot.bytes.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|bytes| bytes.contains(&0) || std::str::from_utf8(bytes).is_err())
+    {
+        Some("Binary or non-UTF-8 conflict content cannot be edited as text.".to_owned())
+    } else {
+        None
+    };
+    let editable_utf8 = non_utf8_reason.is_none();
+    let has_utf8_bom = [
+        ours.as_deref(),
+        base.as_deref(),
+        theirs.as_deref(),
+        snapshot.bytes.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+    .is_some_and(|bytes| bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+    let line_ending = if editable_utf8 {
+        detect_line_endings_across(
+            [
+                ours.as_deref(),
+                base.as_deref(),
+                theirs.as_deref(),
+                snapshot.bytes.as_deref(),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .to_owned()
+    } else {
+        "LF".to_owned()
+    };
+
+    let mut segments = Vec::new();
+    if editable_utf8 {
+        let parsed = chunks_of(base.as_deref(), ours.as_deref(), theirs.as_deref())
+            .map_err(ResolveError::Failed)?;
+        let mut unresolved_ordinal = 0u64;
+        for chunk in parsed.chunks {
+            match chunk {
+                ConflictChunk::Stable { bytes } => {
+                    let text = String::from_utf8(bytes).map_err(|_| {
+                        ResolveError::Failed(
+                            "unexpected non-UTF-8 stable conflict segment".to_owned(),
+                        )
+                    })?;
+                    segments.push(soda_ui_contract::NativeConflictSegment::Stable { text });
+                }
+                ConflictChunk::Conflict {
+                    id,
+                    base: chunk_base,
+                    ours: chunk_ours,
+                    theirs: chunk_theirs,
+                } => {
+                    let base_text = chunk_base
+                        .map(String::from_utf8)
+                        .transpose()
+                        .map_err(|_| {
+                            ResolveError::Failed("unexpected non-UTF-8 base chunk".to_owned())
+                        })?;
+                    let ours_text = chunk_ours
+                        .map(String::from_utf8)
+                        .transpose()
+                        .map_err(|_| {
+                            ResolveError::Failed("unexpected non-UTF-8 ours chunk".to_owned())
+                        })?;
+                    let theirs_text = chunk_theirs
+                        .map(String::from_utf8)
+                        .transpose()
+                        .map_err(|_| {
+                            ResolveError::Failed("unexpected non-UTF-8 theirs chunk".to_owned())
+                        })?;
+                    let decided = record
+                        .decisions
+                        .as_ref()
+                        .and_then(|decisions| decisions.get(&id))
+                        .map(|decision| match decision.r#ref.as_str() {
+                            "base" => base_text.clone().unwrap_or_default(),
+                            "ours" => ours_text.clone().unwrap_or_default(),
+                            "theirs" => theirs_text.clone().unwrap_or_default(),
+                            _ => String::new(),
+                        });
+                    let ordinal = if decided.is_none() {
+                        let current = unresolved_ordinal;
+                        unresolved_ordinal += 1;
+                        current
+                    } else {
+                        0
+                    };
+                    segments.push(soda_ui_contract::NativeConflictSegment::Conflict {
+                        id,
+                        ordinal,
+                        base: base_text,
+                        ours: ours_text,
+                        theirs: theirs_text,
+                        decided,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(Some(soda_ui_contract::NativeStagedConflict {
+        guard: soda_ui_contract::NativeStagedConflictGuard {
+            conflict_fingerprint: guard.conflict_fingerprint,
+            decisions_fingerprint: guard.decisions_fingerprint,
+            expected_worktree_sha256: guard.expected_worktree_sha256,
+            expected_unresolved_chunks: guard.expected_unresolved_chunks,
+        },
+        segments,
+        whole_file_ours: ours,
+        whole_file_theirs: theirs,
+        whole_file_base: base,
+        editable_utf8,
+        has_utf8_bom,
+        line_ending,
+        non_utf8_reason,
+    }))
+}
+
+pub fn apply_staged_resolution(
+    requested_root: &Path,
+    input: &StagedResolutionInput,
+) -> Result<Value, ResolveError> {
+    crate::snapshot::assert_native_ownership_before_context(requested_root)
+        .map_err(ResolveError::Failed)?;
+    let repository = GitRepository::discover(requested_root)
+        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+    let repo_root = repository.info().worktree.as_deref().ok_or_else(|| {
+        ResolveError::Failed("staged resolution requires a non-bare repository".to_owned())
+    })?;
+    let path = Path::new(&input.file);
+    let relative = input.file.replace('\\', "/");
+    if path.is_absolute()
+        || relative.is_empty()
+        || relative
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(ResolveError::Invalid(
+            "staged resolution requires a repository-relative file path".to_owned(),
+        ));
+    }
+    if !repo_root.join(".sd").exists() {
+        return Err(ResolveError::Failed(
+            "staged resolution requires an adopted Soda workspace".to_owned(),
+        ));
+    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ResolveError::Failed("system clock is before Unix epoch".to_owned()))?
+        .as_millis()
+        .to_string();
+    let context = cli_workspace(requested_root, timestamp)
+        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    run_locked(&context.store.lock_path(), || {
+        apply_staged_resolution_locked(
+            &context.repository,
+            &paths,
+            &context.worktree,
+            repo_root,
+            &relative,
+            input,
+        )
+    })
+}
+
+pub(crate) fn apply_staged_resolution_locked(
+    repository: &GitRepository,
+    paths: &WorkspacePaths,
+    worktree: &str,
+    repo_root: &Path,
+    relative: &str,
+    input: &StagedResolutionInput,
+) -> Result<Value, ResolveError> {
+    apply_staged_resolution_locked_with_writer(
+        repository,
+        paths,
+        worktree,
+        repo_root,
+        relative,
+        input,
+        |path, store| {
+            conflicts::write_conflict_store_state(path, store)
+                .map_err(|error| ResolveError::Failed(error.to_string()))
+        },
+    )
+}
+
+fn apply_staged_resolution_locked_with_writer<F>(
+    repository: &GitRepository,
+    paths: &WorkspacePaths,
+    worktree: &str,
+    repo_root: &Path,
+    relative: &str,
+    input: &StagedResolutionInput,
+    mut write_store: F,
+) -> Result<Value, ResolveError>
+where
+    F: FnMut(&Path, &CarriedConflictStore) -> Result<(), ResolveError>,
+{
+    assert_no_carry_journal(paths, worktree)?;
+    let conflict_path = paths.conflicts_path(worktree);
+    let (mut store, existed) = conflicts::read_conflict_store(&conflict_path)
+        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+    let index = store
+        .conflicts
+        .iter()
+        .position(|conflict| conflict.path == relative)
+        .filter(|_| existed)
+        .ok_or_else(|| {
+            ResolveError::Invalid(format!(
+                "conflict at {relative} was already finalized or removed; refresh before applying"
+            ))
+        })?;
+    let record = store.conflicts[index].clone();
+    if record.view_flushed == Some(false) {
+        return Err(ResolveError::Invalid(format!(
+            "unflushed conflict view for {relative}; refresh before applying"
+        )));
+    }
+
+    let snapshot = capture_legacy_worktree_snapshot(repository, repo_root, relative)?;
+    if snapshot.mode == Some(0o120000) {
+        return Err(ResolveError::Invalid(format!(
+            "staged resolution requires a regular worktree file: {relative}"
+        )));
+    }
+    let live_guard = capture_staged_conflict_guard(&record, snapshot.bytes.as_deref())?;
+    if live_guard.conflict_fingerprint != input.guard.conflict_fingerprint {
+        return Err(ResolveError::Invalid(format!(
+            "conflict sources changed for {relative}; refresh and re-stage before applying"
+        )));
+    }
+    if live_guard.decisions_fingerprint != input.guard.decisions_fingerprint {
+        return Err(ResolveError::Invalid(format!(
+            "conflict decisions changed for {relative}; refresh and re-stage before applying"
+        )));
+    }
+    if live_guard.expected_worktree_sha256 != input.guard.expected_worktree_sha256 {
+        return Err(ResolveError::Invalid(format!(
+            "worktree file {relative} changed externally; refresh before applying"
+        )));
+    }
+    if live_guard.expected_unresolved_chunks != input.guard.expected_unresolved_chunks {
+        return Err(ResolveError::Invalid(format!(
+            "unresolved conflict chunks changed for {relative}; refresh before applying"
+        )));
+    }
+
+    let expected_set: BTreeSet<&str> = live_guard
+        .expected_unresolved_chunks
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let provided_set: BTreeSet<&str> = input.resolved_chunks.iter().map(String::as_str).collect();
+    let missing: Vec<&str> = expected_set.difference(&provided_set).copied().collect();
+    if !missing.is_empty() {
+        return Err(ResolveError::Invalid(format!(
+            "staged resolution for {relative} is incomplete; unresolved chunks remain: {}",
+            missing.join(", ")
+        )));
+    }
+    let unknown: Vec<&str> = provided_set.difference(&expected_set).copied().collect();
+    if !unknown.is_empty() {
+        return Err(ResolveError::Invalid(format!(
+            "staged resolution for {relative} references unknown or already-resolved chunks: {}",
+            unknown.join(", ")
+        )));
+    }
+
+    if input
+        .resolved_bytes
+        .as_deref()
+        .is_some_and(conflicts::contains_conflict_marker)
+    {
+        return Err(ResolveError::Invalid(format!(
+            "conflict markers remain in staged resolution for {relative}"
+        )));
+    }
+
+    let mode = if input.resolved_bytes.is_some() {
+        let fallback_mode = conflicts::mode_to_git(
+            record
+                .ours_mode
+                .as_deref()
+                .or(record.theirs_mode.as_deref())
+                .or(record.base_mode.as_deref()),
+        )
+        .map_err(ResolveError::Failed)?;
+        let candidate = snapshot.mode.or(fallback_mode).or(Some(0o100644));
+        regular_worktree_mode(candidate, true, relative)?
+    } else {
+        None
+    };
+
+    let provenance = if input.provenance.trim().is_empty() {
+        "staged-resolve"
+    } else {
+        input.provenance.trim()
+    };
+
+    let original_store = store.clone();
+    if let Err(error) =
+        merge::materialize_write(repo_root, relative, input.resolved_bytes.as_deref(), mode)
+    {
+        let original = error.to_string();
+        return match restore_legacy_worktree_snapshot(repo_root, relative, &snapshot) {
+            Ok(()) => Err(ResolveError::Failed(original)),
+            Err(rollback) => Err(ResolveError::Failed(format!(
+                "{original}; worktree rollback failed: {rollback}"
+            ))),
+        };
+    }
+
+    store.conflicts.remove(index);
+    if let Err(error) = write_store(&conflict_path, &store) {
+        let original = error.to_string();
+        return match restore_legacy_worktree_snapshot(repo_root, relative, &snapshot) {
+            Ok(()) => Err(ResolveError::Failed(original)),
+            Err(rollback) => Err(ResolveError::Failed(format!(
+                "{original}; worktree rollback failed: {rollback}"
+            ))),
+        };
+    }
+
+    // Only accepted Apply results are recorded in resolution_cache. If cache
+    // persistence fails, restore both conflict_store and worktree so the three
+    // artifacts never silently diverge.
+    if let Err(error) = resolution_cache::record_whole_file_resolution(
+        paths,
+        record.triple_hash.as_deref(),
+        input.resolved_bytes.as_deref(),
+        mode,
+        provenance,
+    ) {
+        let original = error.to_string();
+        let mut rollback_errors = Vec::new();
+        if let Err(store_err) =
+            conflicts::write_conflict_store_state(&conflict_path, &original_store)
+        {
+            rollback_errors.push(format!("conflict store rollback failed: {store_err}"));
+        }
+        if let Err(wt_err) = restore_legacy_worktree_snapshot(repo_root, relative, &snapshot) {
+            rollback_errors.push(format!("worktree rollback failed: {wt_err}"));
+        }
+        if rollback_errors.is_empty() {
+            return Err(ResolveError::Failed(original));
+        }
+        return Err(ResolveError::Failed(format!(
+            "{original}; {}",
+            rollback_errors.join("; ")
+        )));
+    }
+
+    Ok(json!([{
+        "status": "resolved",
+        "path": relative,
+        "accepted": provenance,
+        "chunks": expected_set.len(),
+    }]))
+}
 
 pub fn run_chunk(
     file: &str,
@@ -2084,5 +2638,372 @@ mod chunk_tests {
             before_file
         );
         assert!(source_path.is_dir());
+    }
+
+    fn staged_apply_fixture(name: &str) -> (PathBuf, TempRoot, GitRepository, WorkspacePaths, CarriedConflict) {
+        use std::collections::BTreeMap;
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .test_value("system clock is after the Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-staged-apply-{name}-{unique}"));
+        let cleanup = TempRoot(root.clone());
+        fs::create_dir_all(&root).test_value("create staged apply fixture root");
+        git2::Repository::init(&root).test_value("init git repo for staged apply fixture");
+        let repository = GitRepository::discover(&root).test_value("discover git repo");
+        let paths = WorkspacePaths::from_repo_root(&root);
+        let conflict_path = paths.conflicts_path("main");
+        fs::create_dir_all(
+            conflict_path
+                .parent()
+                .test_value("conflict path has parent"),
+        )
+        .test_value("create conflict store parent");
+        let conflict = CarriedConflict {
+            path: "tracked.txt".to_owned(),
+            current_ref: Some(conflicts::SideRef {
+                r#ref: "refs/heads/main".to_owned(),
+                name: "main".to_owned(),
+                kind: "branch".to_owned(),
+                location: "local".to_owned(),
+                current: true,
+                commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                extra: BTreeMap::new(),
+            }),
+            other_ref: Some(conflicts::SideRef {
+                r#ref: "refs/heads/topic".to_owned(),
+                name: "topic".to_owned(),
+                kind: "branch".to_owned(),
+                location: "local".to_owned(),
+                current: false,
+                commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                extra: BTreeMap::new(),
+            }),
+            cls: vec!["default".to_owned()],
+            base: Some(conflicts::encode_base64(b"top\nORIG\nmid\nORIG2\nbot\n")),
+            ours: Some(conflicts::encode_base64(b"top\nAAA\nmid\nXXX\nbot\n")),
+            theirs: Some(conflicts::encode_base64(b"top\nBBB\nmid\nYYY\nbot\n")),
+            base_mode: Some("100644".to_owned()),
+            ours_mode: Some("100644".to_owned()),
+            theirs_mode: Some("100644".to_owned()),
+            materialized: None,
+            view_flushed: None,
+            created_at: "2026-09-29T00:00:00.000Z".to_owned(),
+            origin: Some("carry".to_owned()),
+            triple_hash: Some("staged-triple-hash".to_owned()),
+            decisions: None,
+            extra: BTreeMap::new(),
+        };
+        conflicts::write_conflict_store(&conflict_path, vec![conflict.clone()])
+            .test_value("write staged apply conflict fixture");
+        fs::write(root.join("tracked.txt"), b"<<<<<<< ours\nAAA\n=======\nBBB\n>>>>>>> theirs\n")
+            .test_value("write initial conflicted worktree");
+        (root, cleanup, repository, paths, conflict)
+    }
+
+    #[test]
+    fn staged_apply_succeeds_and_records_cache_only_on_apply() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("happy");
+        let worktree_bytes = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&worktree_bytes))
+            .test_value("capture staged guard");
+        assert_eq!(guard.expected_unresolved_chunks.len(), 2);
+        // No cache entry exists before Apply.
+        assert!(!paths.resolution_cache_path().exists());
+
+        let resolved = b"top\nAAA\nBBB\nmid\nYYY\nbot\n".to_vec();
+        let input = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(resolved.clone()),
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+        let receipt = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &input,
+        )
+        .test_value("guarded staged apply should succeed");
+        assert_eq!(receipt[0]["status"], "resolved");
+        assert_eq!(receipt[0]["accepted"], "staged-resolve");
+        assert_eq!(fs::read(root.join("tracked.txt")).test_value("read resolved worktree"), resolved);
+        let (store, _) = conflicts::read_conflict_store(&paths.conflicts_path("main"))
+            .test_value("read cleared conflict store");
+        assert!(store.conflicts.is_empty());
+        let cache = resolution_cache::read_workspace_resolution_cache(&paths)
+            .test_value("read resolution cache after apply");
+        let cached = cache.entries.get("file:staged-triple-hash");
+        match cached {
+            Some(resolution_cache::ResolutionCacheValue::Whole(entry)) => {
+                assert_eq!(entry.provenance, "staged-resolve");
+                assert_eq!(
+                    entry
+                        .decoded_resolution("file:staged-triple-hash")
+                        .test_value("decode cached bytes"),
+                    Some(resolved)
+                );
+            }
+            other => panic!("expected whole-file cache entry after accepted Apply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn staged_apply_rejects_external_worktree_edit_under_lock() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("ext-edit");
+        let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
+            .test_value("capture guard");
+        // External editor modifies worktree after draft capture.
+        fs::write(root.join("tracked.txt"), b"external manual edit\n")
+            .test_value("write external edit");
+        let input = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(b"top\nAAA\nmid\nXXX\nbot\n".to_vec()),
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+        let error = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &input,
+        )
+        .expect_err("external worktree edit must fail Apply");
+        assert!(error.to_string().contains("worktree"));
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("read preserved external edit"),
+            b"external manual edit\n"
+        );
+        let (store, _) = conflicts::read_conflict_store(&paths.conflicts_path("main"))
+            .test_value("read unchanged conflict store");
+        assert_eq!(store.conflicts.len(), 1);
+        assert!(!paths.resolution_cache_path().exists());
+    }
+
+    #[test]
+    fn staged_apply_rejects_concurrent_decision_and_finalization() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("concurrent");
+        let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
+            .test_value("capture guard");
+        let first_chunk = guard.expected_unresolved_chunks[0].clone();
+
+        // Concurrent CLI chunk decision modifies decisions while keeping file present.
+        let mut updated = conflict.clone();
+        let mut decisions = std::collections::BTreeMap::new();
+        decisions.insert(
+            first_chunk,
+            conflicts::ChunkDecision {
+                kind: "take-ref".to_owned(),
+                r#ref: "ours".to_owned(),
+            },
+        );
+        updated.decisions = Some(decisions);
+        conflicts::write_conflict_store(&paths.conflicts_path("main"), vec![updated])
+            .test_value("write concurrent decision");
+
+        let input = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(b"top\nAAA\nmid\nXXX\nbot\n".to_vec()),
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+        let decision_err = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &input,
+        )
+        .expect_err("concurrent chunk decision must reject stale Apply");
+        assert!(decision_err.to_string().contains("decisions"));
+        assert!(!paths.resolution_cache_path().exists());
+
+        // Concurrent finalization removes the conflict record completely.
+        conflicts::write_conflict_store(&paths.conflicts_path("main"), vec![])
+            .test_value("clear conflict store concurrently");
+        let gone_err = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &input,
+        )
+        .expect_err("concurrently finalized conflict must reject Apply");
+        assert!(gone_err.to_string().contains("finalized"));
+        assert_eq!(fs::read(root.join("tracked.txt")).test_value("worktree unchanged"), original);
+        assert!(!paths.resolution_cache_path().exists());
+    }
+
+    #[test]
+    fn staged_apply_rejects_incomplete_chunks_and_markers() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("incomplete");
+        let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
+            .test_value("capture guard");
+
+        let incomplete = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(b"top\nAAA\nmid\nXXX\nbot\n".to_vec()),
+            resolved_chunks: vec![guard.expected_unresolved_chunks[0].clone()],
+            provenance: "staged-resolve".to_owned(),
+        };
+        let incomplete_err = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &incomplete,
+        )
+        .expect_err("missing unresolved chunk must reject Apply");
+        assert!(incomplete_err.to_string().contains("incomplete"));
+
+        let marked = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(b"<<<<<<< ours\nAAA\n=======\nBBB\n>>>>>>> theirs\n".to_vec()),
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+        let marker_err = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &marked,
+        )
+        .expect_err("conflict markers must reject Apply");
+        assert!(marker_err.to_string().contains("conflict markers"));
+        assert_eq!(fs::read(root.join("tracked.txt")).test_value("worktree unchanged"), original);
+        assert!(!paths.resolution_cache_path().exists());
+    }
+
+    #[test]
+    fn staged_apply_rolls_back_worktree_and_conflict_store_on_cache_write_failure() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("cache-rollback");
+        let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let original_store_bytes =
+            fs::read(paths.conflicts_path("main")).test_value("read original conflict store");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
+            .test_value("capture guard");
+
+        // Block resolution-cache.json with a directory so Step C fails after worktree + store writes.
+        let cache_path = paths.resolution_cache_path();
+        fs::create_dir_all(&cache_path).test_value("create blocking cache directory");
+
+        let input = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(b"top\nAAA\nmid\nXXX\nbot\n".to_vec()),
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+        let error = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &input,
+        )
+        .expect_err("cache write failure must fail Apply and roll back");
+        assert!(!error.to_string().is_empty());
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("worktree restored after cache failure"),
+            original
+        );
+        let (restored_store, _) = conflicts::read_conflict_store(&paths.conflicts_path("main"))
+            .test_value("conflict store restored after cache failure");
+        assert_eq!(restored_store.conflicts.len(), 1);
+        assert_eq!(restored_store.conflicts[0].path, "tracked.txt");
+        assert!(!original_store_bytes.is_empty());
+    }
+
+    #[test]
+    fn staged_apply_rolls_back_worktree_on_conflict_store_write_failure() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("store-rollback");
+        let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
+            .test_value("capture guard");
+        let input = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: Some(b"top\nAAA\nmid\nXXX\nbot\n".to_vec()),
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+
+        let error = apply_staged_resolution_locked_with_writer(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &input,
+            |_path, _store| Err(ResolveError::Failed("injected store write failure".to_owned())),
+        )
+        .expect_err("store write failure must fail Apply and roll back worktree");
+        assert!(error.to_string().contains("injected store write failure"));
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("worktree restored after store failure"),
+            original
+        );
+        let (store, _) = conflicts::read_conflict_store(&paths.conflicts_path("main"))
+            .test_value("conflict store preserved after store write failure");
+        assert_eq!(store.conflicts.len(), 1);
+        assert!(
+            !paths.resolution_cache_path().exists(),
+            "cache must not be written when conflict store persistence fails"
+        );
+    }
+
+    #[test]
+    fn staged_apply_supports_delete_resolution_and_keeps_sibling_conflicts() {
+        let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("delete-res");
+        let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
+        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
+            .test_value("capture guard");
+        let conflict_path = paths.conflicts_path("main");
+        let mut second = conflict.clone();
+        second.path = "other.txt".to_owned();
+        conflicts::write_conflict_store(&conflict_path, vec![conflict, second])
+            .test_value("write two-conflict store");
+
+        let delete_input = StagedResolutionInput {
+            file: "tracked.txt".to_owned(),
+            guard: guard.clone(),
+            resolved_bytes: None,
+            resolved_chunks: guard.expected_unresolved_chunks.clone(),
+            provenance: "staged-resolve".to_owned(),
+        };
+        let receipt = apply_staged_resolution_locked(
+            &repository,
+            &paths,
+            "main",
+            &root,
+            "tracked.txt",
+            &delete_input,
+        )
+        .test_value("staged delete resolution should succeed");
+        assert_eq!(receipt[0]["status"], "resolved");
+        assert!(!root.join("tracked.txt").exists());
+        let (remaining, _) = conflicts::read_conflict_store(&conflict_path)
+            .test_value("read remaining conflict store");
+        assert_eq!(remaining.conflicts.len(), 1);
+        assert_eq!(remaining.conflicts[0].path, "other.txt");
+        assert!(!original.is_empty());
     }
 }

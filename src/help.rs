@@ -466,7 +466,7 @@ fn command_route(command: &str) -> &'static str {
         | "submit" | "unsubmit" => "change",
         "reword" | "describe" | "annotate" | "filelog" | "history" | "files" | "label"
         | "labels" | "print" | "redo" | "undo" => "history",
-        "apply" | "materialize" | "pack" | "review" | "tdiff" | "vdiff" => "artifacts",
+        "apply" | "materialize" | "pack" | "tdiff" | "vdiff" => "artifacts",
         "sidequest" => "sidequest",
         "config" | "doctor" | "repair" | "journal" | "report" | "recovery" | "schema"
         | "update" | "help" => "meta",
@@ -517,7 +517,6 @@ fn top_level_usage(command: &str) -> Option<&'static str> {
         "report" => "report [options] [op] [zip]",
         "resolve" => "resolve [options] <file>",
         "revert" => "revert [options] [files...]",
-        "review" => "review [options] [op] [target]",
         "rewind" => "rewind [options] <path@rev>",
         "reword" => "reword [options] [commit-ish]",
         "schema" => "schema [options] [path...]",

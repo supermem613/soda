@@ -38,7 +38,6 @@ pub enum LockScopeKind {
     RepoShelves,
     RepoRef,
     RepoUndoHistory,
-    ReviewSession,
     HooksDir,
     Directory,
     GitIndex,
@@ -122,14 +121,6 @@ pub const LOCK_MATRIX: &[LockMatrixEntry] = &[
             "undo::clear_undo_history",
             "undo::undo_last",
         ],
-    },
-    LockMatrixEntry {
-        scope: LockScopeKind::ReviewSession,
-        resource_name: "review-session",
-        granularity: "repository-session",
-        protected_state: "<common-git-dir>/soda-review-writer-locks and session files",
-        lock_artifact: "<common-git-dir>/soda-review-writer-locks/<sha1>.lock",
-        writers: &["review_sessions::acquire_review_writer_guard"],
     },
     LockMatrixEntry {
         scope: LockScopeKind::HooksDir,
@@ -239,21 +230,6 @@ impl LockResource {
             scope: LockScopeKind::RepoUndoHistory,
             label: "repo:undo-history".to_owned(),
             lock_file: dir.join(".lock"),
-        }
-    }
-
-    pub fn review_session(
-        common_git_dir: impl AsRef<Path>,
-        canonical_repo: &str,
-        canonical_session_id: &str,
-    ) -> Self {
-        let lock_dir =
-            normalize_lock_root(common_git_dir.as_ref()).join("soda-review-writer-locks");
-        let digest = sha1_hex(&[canonical_repo, canonical_session_id]);
-        Self {
-            scope: LockScopeKind::ReviewSession,
-            label: format!("review-session:{canonical_session_id}"),
-            lock_file: lock_dir.join(format!("{digest}.lock")),
         }
     }
 
@@ -1725,7 +1701,6 @@ mod tests {
         assert!(scopes.contains(&LockScopeKind::RepoShelves));
         assert!(scopes.contains(&LockScopeKind::RepoRef));
         assert!(scopes.contains(&LockScopeKind::RepoUndoHistory));
-        assert!(scopes.contains(&LockScopeKind::ReviewSession));
         assert!(scopes.contains(&LockScopeKind::HooksDir));
         assert!(scopes.contains(&LockScopeKind::GitIndex));
     }

@@ -20,9 +20,8 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetMenu,
     GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, GetWindowLongW,
-    GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK, CBN_SELCHANGE,
-    CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, ES_READONLY, GWL_STYLE,
-    HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_GETTEXT,
+    GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK, CB_SETCURSEL,
+    ES_READONLY, GWL_STYLE, HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_GETTEXT,
     WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL, WM_SETTEXT,
 };
 
@@ -66,7 +65,7 @@ unsafe extern "system" fn child(hwnd: HWND, data: LPARAM) -> windows::core::BOOL
         if class == "SodaNativeDiffPane" {
             found.pane = hwnd;
         }
-        if class == "ComboBox" && GetDlgCtrlID(hwnd) == 24 {
+        if GetDlgCtrlID(hwnd) == 24 {
             found.combo = hwnd;
         }
         true.into()
@@ -370,7 +369,7 @@ pub fn send_split_command_for_pid(pid: u32) -> Result<()> {
     Ok(())
 }
 
-/// Read History source ComboBox item labels for `pid`.
+/// Read History source picker item labels for `pid`.
 pub fn history_combo_labels_for_pid(pid: u32) -> Result<Vec<String>> {
     let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
@@ -379,40 +378,18 @@ pub fn history_combo_labels_for_pid(pid: u32) -> Result<Vec<String>> {
             if Instant::now() >= deadline {
                 return Err(windows::core::Error::new(
                     HRESULT(0x80004005u32 as i32),
-                    format!("live viewer has no History source ComboBox pid={pid}"),
+                    format!("live viewer has no History source picker pid={pid}"),
                 ));
             }
             std::thread::yield_now();
             continue;
         }
-        let mut labels = Vec::new();
-        unsafe {
-            let count = SendMessageW(found.combo, CB_GETCOUNT, None, None).0;
-            for index in 0..count.max(0) {
-                let len = SendMessageW(
-                    found.combo,
-                    CB_GETLBTEXTLEN,
-                    Some(WPARAM(index as usize)),
-                    None,
-                )
-                .0;
-                if len < 0 {
-                    continue;
-                }
-                let mut text = vec![0u16; (len as usize).saturating_add(1)];
-                let copied = SendMessageW(
-                    found.combo,
-                    CB_GETLBTEXT,
-                    Some(WPARAM(index as usize)),
-                    Some(LPARAM(text.as_mut_ptr() as isize)),
-                )
-                .0;
-                if copied < 0 {
-                    continue;
-                }
-                labels.push(utf16_lossy(&text, copied));
-            }
-        }
+        let raw = native_pane_text(found.pane, 3)?;
+        let labels: Vec<String> = if raw.is_empty() {
+            Vec::new()
+        } else {
+            raw.split('\n').map(str::to_owned).collect()
+        };
         if !labels.is_empty() || Instant::now() >= deadline {
             return Ok(labels);
         }
@@ -420,43 +397,16 @@ pub fn history_combo_labels_for_pid(pid: u32) -> Result<Vec<String>> {
     }
 }
 
-/// Read the current History source ComboBox label for `pid`.
+/// Read the current History source picker label for `pid`.
 pub fn current_history_source_label_for_pid(pid: u32) -> Result<String> {
     let found = locate(pid)?;
     if found.combo.is_invalid() {
         return Err(windows::core::Error::new(
             HRESULT(0x80004005u32 as i32),
-            format!("live viewer has no History source ComboBox pid={pid}"),
+            format!("live viewer has no History source picker pid={pid}"),
         ));
     }
-    unsafe {
-        let index = SendMessageW(found.combo, CB_GETCURSEL, None, None).0;
-        if index < 0 {
-            return Ok(String::new());
-        }
-        let len = SendMessageW(
-            found.combo,
-            CB_GETLBTEXTLEN,
-            Some(WPARAM(index as usize)),
-            None,
-        )
-        .0;
-        if len < 0 {
-            return Ok(String::new());
-        }
-        let mut text = vec![0u16; (len as usize).saturating_add(1)];
-        let copied = SendMessageW(
-            found.combo,
-            CB_GETLBTEXT,
-            Some(WPARAM(index as usize)),
-            Some(LPARAM(text.as_mut_ptr() as isize)),
-        )
-        .0;
-        if copied < 0 {
-            return Ok(String::new());
-        }
-        Ok(utf16_lossy(&text, copied))
-    }
+    native_pane_text(found.pane, 4)
 }
 
 pub fn history_source_center_delta_for_pid(pid: u32) -> Result<i32> {
@@ -479,8 +429,7 @@ pub fn history_source_center_delta_for_pid(pid: u32) -> Result<i32> {
     }
 }
 
-/// Select a History source ComboBox item whose label contains `oid_prefix`.
-/// Uses the owned ComboBox strings and posts CBN_SELCHANGE to the frame.
+/// Select a History source picker item whose label contains `oid_prefix`.
 pub fn select_history_source_for_pid(pid: u32, oid_prefix: &str) -> Result<()> {
     let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
@@ -489,61 +438,42 @@ pub fn select_history_source_for_pid(pid: u32, oid_prefix: &str) -> Result<()> {
             if Instant::now() >= deadline {
                 return Err(windows::core::Error::new(
                     HRESULT(0x80004005u32 as i32),
-                    format!("live viewer has no History source ComboBox pid={pid}"),
+                    format!("live viewer has no History source picker pid={pid}"),
                 ));
             }
-
             std::thread::yield_now();
             continue;
         }
-        unsafe {
-            let count = SendMessageW(found.combo, CB_GETCOUNT, None, None).0;
-            if count > 0 {
-                for index in 0..count {
-                    let len = SendMessageW(
-                        found.combo,
-                        CB_GETLBTEXTLEN,
-                        Some(WPARAM(index as usize)),
-                        None,
-                    )
-                    .0;
-                    if len < 0 {
-                        continue;
-                    }
-                    let mut text = vec![0u16; (len as usize).saturating_add(1)];
-                    let copied = SendMessageW(
-                        found.combo,
-                        CB_GETLBTEXT,
-                        Some(WPARAM(index as usize)),
-                        Some(LPARAM(text.as_mut_ptr() as isize)),
-                    )
-                    .0;
-                    if copied < 0 {
-                        continue;
-                    }
-                    let label = utf16_lossy(&text, copied);
-                    if label.contains(oid_prefix) {
-                        SendMessageW(
-                            found.combo,
-                            CB_SETCURSEL,
-                            Some(WPARAM(index as usize)),
-                            None,
-                        );
-                        SendMessageW(
-                            found.frame,
-                            WM_COMMAND,
-                            Some(WPARAM((CBN_SELCHANGE as usize) << 16)),
-                            Some(LPARAM(found.combo.0 as isize)),
-                        );
-                        return Ok(());
-                    }
-                }
+        let raw = native_pane_text(found.pane, 3)?;
+        let labels: Vec<&str> = if raw.is_empty() {
+            Vec::new()
+        } else {
+            raw.split('\n').collect()
+        };
+        if let Some((index, _)) = labels
+            .iter()
+            .enumerate()
+            .find(|(_, label)| label.contains(oid_prefix))
+        {
+            let mut copy = NativeCopyData {
+                dw_data: 5,
+                cb_data: 0,
+                lp_data: std::ptr::null_mut(),
+            };
+            unsafe {
+                SendMessageW(
+                    found.pane,
+                    WM_COPYDATA,
+                    Some(WPARAM(index)),
+                    Some(LPARAM((&mut copy as *mut NativeCopyData) as isize)),
+                );
             }
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(windows::core::Error::new(
                 HRESULT(0x80004005u32 as i32),
-                format!("live History source ComboBox has no item {oid_prefix} pid={pid}"),
+                format!("live History source picker has no item {oid_prefix} pid={pid}"),
             ));
         }
         std::thread::yield_now();

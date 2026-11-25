@@ -289,6 +289,8 @@ fn visible_file_selection_retains_tree_items_viewport_and_collapsed_folders() {
                         actions_enabled: true,
                         navigation_row: None,
                         merge_files: Vec::new(),
+                        merge_transaction: None,
+                        inline_notes: Default::default(),
                         adopt: ViewerAdopt {
                             generation,
                             loading: false,
@@ -607,7 +609,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
             let frame = HWND(frame as *mut _);
             let result = std::panic::catch_unwind(|| {
                 pending.lock().unwrap().push_back(SourceViewerAdopt {
-                    actions_enabled: true, navigation_row: None, merge_files: Vec::new(),
+                    actions_enabled: true, navigation_row: None, merge_files: Vec::new(), merge_transaction: None, inline_notes: Default::default(),
                     adopt: ViewerAdopt {
                         generation: 2, loading: false, error: None, files: vec![file], selected: 0,
                         destination_line: None, navigation_command_id: None,
@@ -634,7 +636,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                 let context = NativeActionContext {
                     revision: "fixture-revision".into(), file: owner.file.clone(), changelist: owner.changelist.clone(),
                     old_content: owner.old_content.clone(), new_content: owner.new_content.clone(),
-                    changelist_files: vec![owner.file.clone()], merge_references: Vec::new(), merge_chunks: Vec::new(),
+                    changelist_files: vec![owner.file.clone()], merge_references: Vec::new(), merge_chunks: Vec::new(), staged_conflict: None, merge_transaction: None,
                 };
                 reply.send(NativeActionReply { owner: owner.clone(), result: NativeActionResult::Available(context.clone()), inspection: true }).unwrap();
                 soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
@@ -950,6 +952,8 @@ fn source_status_tracks_loading_real_error_read_only_and_ready_adoptions() {
                             actions_enabled: source == SourceIdentity::WorkingSet,
                             navigation_row: None,
                             merge_files: Vec::new(),
+                            merge_transaction: None,
+                            inline_notes: Default::default(),
                             adopt: ViewerAdopt {
                                 generation: step,
                                 loading,
@@ -1048,6 +1052,8 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
                             actions_enabled: true,
                             navigation_row: None,
                             merge_files: Vec::new(),
+                            merge_transaction: None,
+                            inline_notes: Default::default(),
                             adopt: ViewerAdopt {
                                 generation,
                                 loading: false,
@@ -1139,7 +1145,7 @@ fn retained_body_loading_notice_keeps_one_native_status_row_and_accessible_text(
             let result = std::panic::catch_unwind(|| {
                 let notice = "Loading source: preserve the selected source body, the exact sidebar viewport, and all action results while the current source worker reads the current file & checks its revision. This diagnostic must remain fully available through status details at the approved narrow frame width.";
                 pending.lock().unwrap().push_back(SourceViewerAdopt {
-                    actions_enabled: false, navigation_row: None, merge_files: Vec::new(),
+                    actions_enabled: false, navigation_row: None, merge_files: Vec::new(), merge_transaction: None, inline_notes: Default::default(),
                     adopt: ViewerAdopt {
                         generation: 2, loading: true, error: None,
                         files: vec![TextFile { notice: Some(notice.into()), ..file }], selected: 0,

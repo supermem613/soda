@@ -1,11 +1,149 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use icu_collator::CollatorBorrowed;
+use icu_collator::{options::CollatorOptions, CollatorBorrowed, CollatorPreferences};
+use icu_locale::Locale;
 use serde_json::Value;
+use sys_locale::get_locale;
 
-use crate::review_sessions::{is_ecmascript_whitespace, number_value};
-use crate::task_journal::events::task_collator;
+pub(crate) fn task_collator() -> Result<CollatorBorrowed<'static>, ReviewFileNavigationError> {
+    let locale_name = get_locale().ok_or_else(|| {
+        ReviewFileNavigationError::Collation("host locale is unavailable".to_owned())
+    })?;
+    let locale = locale_name.parse::<Locale>().map_err(|error| {
+        ReviewFileNavigationError::Collation(format!(
+            "invalid host locale {locale_name:?}: {error:?}"
+        ))
+    })?;
+    let preferences: CollatorPreferences = locale.into();
+    CollatorBorrowed::try_new(preferences, CollatorOptions::default()).map_err(|error| {
+        ReviewFileNavigationError::Collation(format!("collator setup failed: {error:?}"))
+    })
+}
+
+pub(crate) fn is_ecmascript_whitespace(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0009}'
+            | '\u{000a}'
+            | '\u{000b}'
+            | '\u{000c}'
+            | '\u{000d}'
+            | '\u{0020}'
+            | '\u{00a0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+pub(crate) fn number_value(value: &Value) -> Option<f64> {
+    if let Some(number) = value.as_f64() {
+        return number.is_finite().then_some(number);
+    }
+    let value = value.as_str()?.trim_matches(is_ecmascript_whitespace);
+    if value.is_empty() {
+        return None;
+    }
+    let parsed = if let Some(digits) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        parse_radix_number(digits, 16)
+    } else if let Some(digits) = value
+        .strip_prefix("0b")
+        .or_else(|| value.strip_prefix("0B"))
+    {
+        parse_radix_number(digits, 2)
+    } else if let Some(digits) = value
+        .strip_prefix("0o")
+        .or_else(|| value.strip_prefix("0O"))
+    {
+        parse_radix_number(digits, 8)
+    } else {
+        value.parse::<f64>().ok()
+    }?;
+    parsed.is_finite().then_some(parsed)
+}
+
+fn parse_radix_number(digits: &str, radix: u32) -> Option<f64> {
+    if digits.is_empty() {
+        return None;
+    }
+    let bits_per_digit = radix.trailing_zeros() as usize;
+    let mut first = None;
+    let mut significant_digits = 0usize;
+    for digit in digits.chars() {
+        let value = digit.to_digit(radix)?;
+        if value != 0 || first.is_some() {
+            first.get_or_insert(value);
+            significant_digits += 1;
+        }
+    }
+    let first = match first {
+        Some(first) => first,
+        None => return Some(0.0),
+    };
+    let leading_bits = (32 - first.leading_zeros()) as usize;
+    let exponent = leading_bits
+        .checked_add((significant_digits - 1).checked_mul(bits_per_digit)?)?
+        .checked_sub(1)?;
+    if exponent > 1023 {
+        return Some(f64::INFINITY);
+    }
+    let mut significand = 0u64;
+    let mut kept = 0;
+    let mut guard = false;
+    let mut sticky = false;
+    let mut started = false;
+    for digit in digits.chars() {
+        let value = digit.to_digit(radix)?;
+        if !started && value == 0 {
+            continue;
+        }
+        started = true;
+        let width = if significand == 0 && kept == 0 {
+            (32 - value.leading_zeros()) as usize
+        } else {
+            bits_per_digit
+        };
+        for shift in (0..width).rev() {
+            let bit = (value >> shift) & 1;
+            if kept < 53 {
+                significand = (significand << 1) | u64::from(bit);
+                kept += 1;
+            } else if kept == 53 {
+                guard = bit != 0;
+                kept += 1;
+            } else {
+                sticky |= bit != 0;
+            }
+        }
+    }
+    if kept < 53 {
+        significand <<= 53 - kept;
+    }
+    if guard && (sticky || significand & 1 != 0) {
+        significand += 1;
+    }
+    let mut exponent = exponent;
+    if significand == 1 << 53 {
+        significand >>= 1;
+        exponent += 1;
+    }
+    if exponent > 1023 {
+        return Some(f64::INFINITY);
+    }
+    Some(f64::from_bits(
+        ((exponent as u64 + 1023) << 52) | (significand & ((1 << 52) - 1)),
+    ))
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReviewFileIndexEntry {
