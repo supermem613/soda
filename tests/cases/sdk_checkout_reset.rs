@@ -587,71 +587,101 @@ pub mod fixtures {
         }
     }
 
-    #[test]
-    fn sdk_checkout_reference_attribute_selection() {
+    fn assert_sdk_checkout_reference_attribute_selection(operation: &str) {
         let oracle = verify_frozen_oracle().expect("SETUP oracle");
         let backend = oracle
             .entrypoint
             .parent()
             .unwrap()
             .join("chunk-5OFI3CXK.js");
-        for operation in NONSTAGE {
-            for selection in ["target-change", "worktree-change", "index-fallback"] {
-                let mut fixture = DisposableFixture::new(true);
-                assert!(
-                    fixture
-                        .run(ControlRuntime::Native, ControlCommand::Init, &oracle)
-                        .success
-                );
-                let (start, target) = seed(&fixture, "utf16be");
-                let target = change_target_attributes(&fixture, target, attributes("utf16le"));
-                match selection {
-                    "worktree-change" => {
-                        fs::write(fixture.cwd.join(".gitattributes"), attributes("crlf")).unwrap();
-                    }
-                    "index-fallback" => {
-                        fs::remove_file(fixture.cwd.join(".gitattributes")).unwrap();
-                    }
-                    "target-change" => {}
-                    _ => unreachable!(),
+        for selection in ["target-change", "worktree-change", "index-fallback"] {
+            let mut fixture = DisposableFixture::new(true);
+            assert!(
+                fixture
+                    .run(ControlRuntime::Native, ControlCommand::Init, &oracle)
+                    .success
+            );
+            let (start, target) = seed(&fixture, "utf16be");
+            let target = change_target_attributes(&fixture, target, attributes("utf16le"));
+            match selection {
+                "worktree-change" => {
+                    fs::write(fixture.cwd.join(".gitattributes"), attributes("crlf")).unwrap();
                 }
-                let before = fixture.snapshot_origin();
-                let state_before = projection(&fixture, start, target);
-                let config = fs::read(fixture.cwd.join(".git").join("config")).unwrap();
-                let receipt = reference(&fixture, operation, target, &backend);
-                let state = projection(&fixture, start, target);
-                let after = fixture.snapshot_origin();
-                assert_eq!(
-                    after.profile, before.profile,
-                    "PROTECTION attribute profile"
-                );
-                assert_eq!(
-                    after.registry, before.registry,
-                    "PROTECTION attribute registry"
-                );
-                assert_eq!(
-                    fs::read(fixture.cwd.join(".git").join("config")).unwrap(),
-                    config
-                );
-                for (path, value) in &before.worktree {
-                    if path != "tracked.txt" && path != ".gitattributes" {
-                        assert_eq!(after.worktree.get(path), Some(value), "PROTECTION {path}");
-                    }
+                "index-fallback" => {
+                    fs::remove_file(fixture.cwd.join(".gitattributes")).unwrap();
                 }
-                let events = driver_receipt(&fixture);
-                fixture.cleanup().expect("CLEANUP attribute fixture");
-                let row = json!({"operation":operation,"selection":selection,"before":state_before,
-                        "state":state,"receipt":receipt,"driverEvents":events,"protected":true,
-                        "rawIndexPreserved":after.index == before.index,
-                        "allWorktreePreserved":after.worktree == before.worktree,
-                        "cleanup":"removed-owned-root"});
-                assert_reference_qualification(
-                    "attributes",
-                    &format!("{operation}/{selection}"),
-                    &row,
-                );
-                println!("SDK_CHECKOUT_ATTRIBUTES={row}");
+                "target-change" => {}
+                _ => unreachable!(),
             }
+            let before = fixture.snapshot_origin();
+            let state_before = projection(&fixture, start, target);
+            let config = fs::read(fixture.cwd.join(".git").join("config")).unwrap();
+            let receipt = reference(&fixture, operation, target, &backend);
+            let state = projection(&fixture, start, target);
+            let after = fixture.snapshot_origin();
+            assert_eq!(
+                after.profile, before.profile,
+                "PROTECTION attribute profile"
+            );
+            assert_eq!(
+                after.registry, before.registry,
+                "PROTECTION attribute registry"
+            );
+            assert_eq!(
+                fs::read(fixture.cwd.join(".git").join("config")).unwrap(),
+                config
+            );
+            for (path, value) in &before.worktree {
+                if path != "tracked.txt" && path != ".gitattributes" {
+                    assert_eq!(after.worktree.get(path), Some(value), "PROTECTION {path}");
+                }
+            }
+            let events = driver_receipt(&fixture);
+            fixture.cleanup().expect("CLEANUP attribute fixture");
+            let row = json!({"operation":operation,"selection":selection,"before":state_before,
+                    "state":state,"receipt":receipt,"driverEvents":events,"protected":true,
+                    "rawIndexPreserved":after.index == before.index,
+                    "allWorktreePreserved":after.worktree == before.worktree,
+                    "cleanup":"removed-owned-root"});
+            assert_reference_qualification("attributes", &format!("{operation}/{selection}"), &row);
+            println!("SDK_CHECKOUT_ATTRIBUTES={row}");
         }
+    }
+
+    // Split per NONSTAGE operation so libtest can schedule the 21 fixture runs across its
+    // 8-thread pool instead of leaving 7 cores idle on a 24s tail straggler.
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_path() {
+        assert_sdk_checkout_reference_attribute_selection("path");
+    }
+
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_path_at() {
+        assert_sdk_checkout_reference_attribute_selection("path_at");
+    }
+
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_detached() {
+        assert_sdk_checkout_reference_attribute_selection("detached");
+    }
+
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_branch() {
+        assert_sdk_checkout_reference_attribute_selection("branch");
+    }
+
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_reset() {
+        assert_sdk_checkout_reference_attribute_selection("reset");
+    }
+
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_merge_ff() {
+        assert_sdk_checkout_reference_attribute_selection("merge_ff");
+    }
+
+    #[test]
+    fn sdk_checkout_reference_attribute_selection_restore_head() {
+        assert_sdk_checkout_reference_attribute_selection("restore_head");
     }
 }
