@@ -516,7 +516,7 @@ fn captured_rows_redraw_at_the_dpi_change_message_scale() -> Result<()> {
     assert!(!previous.0.is_null(), "physical screenshot coordinates");
     let _thread_dpi = ThreadDpi(previous);
     let (process, found) = launch()?;
-    soda_native_test_support::wait_document_contains(found.pid, "let value_1")?;
+    soda_native_test_support::wait_document_contains(found.pid, "TWO")?;
     let before = until(|| {
         soda_native_test_support::visible_text_for_pid(found.pid)
             .ok()

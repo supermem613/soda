@@ -533,7 +533,7 @@ pub fn wait_document_contains(pid: u32, needle: &str) -> Result<String> {
     let mut last_error = None;
     loop {
         match document_text_for_pid(pid) {
-            Ok(text) if text.contains(needle) || Instant::now() >= deadline => return Ok(text),
+            Ok(text) if text.contains(needle) => return Ok(text),
             Ok(_) => {}
             Err(error) => {
                 if Instant::now() >= deadline {
