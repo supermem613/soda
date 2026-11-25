@@ -1038,8 +1038,18 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
                         None,
                     )
                     .0;
-                    let count = GetDlgItem(Some(frame), 70).unwrap();
-                    assert_eq!(text(count), "1 / 2 files");
+                    let status = GetDlgItem(Some(frame), 14).unwrap();
+                    let status_count = || {
+                        text(status)
+                            .lines()
+                            .last()
+                            .unwrap_or("")
+                            .split(" | ")
+                            .next()
+                            .unwrap_or("")
+                            .to_owned()
+                    };
+                    assert_eq!(status_count(), "1 / 2 files");
                     for (generation, files, expected) in [
                         (2, vec![fixture(0), fixture(1), fixture(2)], "1 / 3 files"),
                         (3, vec![fixture(0)], "1 file"),
@@ -1082,7 +1092,7 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
                             }
                         }
                         assert_eq!(
-                            text(count),
+                            status_count(),
                             expected,
                             "filtered-out inventory changes still update the total"
                         );

@@ -48,7 +48,7 @@ check does not fix or accept any of these findings.
 
 ### Layout and themes
 
-The native viewer uses the approved layout: aligned pane headers above a
+The native viewer uses the approved layout: a file header above a
 compact toolbar, separate Base / Working copy labels, a left overview lane,
 line-number and change-marker gutters, and amber/red change fills. The file
 header shows the directory, filename and addition/deletion totals.

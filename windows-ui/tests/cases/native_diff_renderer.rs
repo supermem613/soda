@@ -357,13 +357,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     SendMessageW(pane, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
                     let control_deadline = Instant::now() + Duration::from_secs(10);
                     loop {
-                        let controls = [
-                            (14, "status"),
-                            (60, "search"),
-                            (61, "header"),
-                            (69, "heading"),
-                            (70, "count"),
-                        ];
+                        let controls = [(14, "status"), (60, "search"), (61, "header")];
                         let missing: Vec<_> = controls
                             .into_iter()
                             .filter(|(id, _)| match GetDlgItem(Some(viewer.frame), *id) {
@@ -427,12 +421,9 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         ("status", 14),
                         ("search", 60),
                         ("header", 61),
-                        ("heading", 69),
-                        ("count", 70),
                         ("columns", 80),
                         ("source", 81),
                         ("caption", 82),
-                        ("note", 83),
                     ] {
                         if let Ok(control) = GetDlgItem(Some(viewer.frame), id) {
                             if !control.is_invalid() {

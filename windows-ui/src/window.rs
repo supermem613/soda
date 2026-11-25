@@ -105,7 +105,6 @@ mod shell {
     const COLUMNS: usize = 80;
     const SOURCE_LABEL: usize = 81;
     const SOURCE_CAPTION: usize = 82;
-    const SIDEBAR_NOTE: usize = 83;
     pub(super) const HELP: usize = 84;
     pub(super) const IGNORE_WHITESPACE: usize = 85;
     pub(super) const SHOW_WHITESPACE: usize = 86;
@@ -133,7 +132,6 @@ mod shell {
     pub(super) unsafe fn draw_columns(
         item: &DRAWITEMSTRUCT,
         font: HFONT,
-        metadata_font: HFONT,
         theme: Theme,
         split: bool,
     ) {
@@ -164,42 +162,10 @@ mod shell {
             } else {
                 vec![(start, item.rcItem.right, "Base / Working copy")]
             };
-            for (index, (left, right, text)) in labels.into_iter().enumerate() {
-                SelectObject(item.hDC, metadata_font.into());
-                SetTextColor(item.hDC, palette.faint);
-                let revision = if split {
-                    if index == 0 {
-                        "old"
-                    } else {
-                        "new"
-                    }
-                } else {
-                    "old   new"
-                };
-                let mut revision: Vec<u16> = revision.encode_utf16().collect();
-                let mut measured = RECT::default();
-                DrawTextW(
-                    item.hDC,
-                    &mut revision,
-                    &mut measured,
-                    DT_CALCRECT | DT_SINGLELINE,
-                );
-                let mut metadata = RECT {
-                    left: (right - inset - measured.right).max(left + inset),
-                    right: right - inset,
-                    ..item.rcItem
-                };
-                DrawTextW(
-                    item.hDC,
-                    &mut revision,
-                    &mut metadata,
-                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
-                );
-                SelectObject(item.hDC, font.into());
-                SetTextColor(item.hDC, palette.muted);
+            for (left, right, text) in labels {
                 let mut rectangle = RECT {
                     left: left + inset,
-                    right: (metadata.left - inset).max(left + inset),
+                    right: (right - inset).max(left + inset),
                     ..item.rcItem
                 };
                 let mut wide: Vec<u16> = text.encode_utf16().collect();
@@ -273,7 +239,7 @@ mod shell {
 
     pub(super) struct FooterPresentation {
         pub left: [String; 3],
-        pub right: [String; 3],
+        pub right: [String; 2],
     }
 
     impl FooterPresentation {
@@ -581,13 +547,10 @@ mod shell {
         pub search_field: HWND,
         pub clear_search: HWND,
         pub header: HWND,
-        pub heading: HWND,
-        pub count: HWND,
         pub source: HWND,
         pub columns: HWND,
         pub source_caption: HWND,
-        pub note: HWND,
-        pub(super) metadata_font: std::cell::RefCell<Option<super::ControlFont>>,
+        pub(super) mono_font: std::cell::RefCell<Option<super::ControlFont>>,
         tree_images: std::cell::RefCell<Option<TreeImages>>,
         pub(super) style_fonts: std::cell::RefCell<Vec<super::ControlFont>>,
         menu_labels: Vec<std::rc::Rc<MenuLabel>>,
@@ -647,7 +610,6 @@ mod shell {
                     None,
                 )
             };
-            let heading = child(w!("STATIC"), w!("Opened"), 69, WINDOW_STYLE(0x000d))?;
             let search_field = child(
                 w!("STATIC"),
                 w!(""),
@@ -683,8 +645,6 @@ mod shell {
                 clear_search,
                 // SS_OWNERDRAW is the Win32 STATIC style, not the BUTTON style.
                 header: child(w!("STATIC"), w!(""), HEADER, WINDOW_STYLE(0x000d))?,
-                heading,
-                count: child(w!("STATIC"), w!(""), 70, WINDOW_STYLE(0x000d))?,
                 source: child(
                     w!("STATIC"),
                     w!("Read-only snapshot"),
@@ -703,13 +663,7 @@ mod shell {
                     SOURCE_CAPTION,
                     WINDOW_STYLE(0x0200),
                 )?,
-                note: child(
-                    w!("STATIC"),
-                    w!("Read-only snapshot"),
-                    SIDEBAR_NOTE,
-                    WINDOW_STYLE(0x000d),
-                )?,
-                metadata_font: std::cell::RefCell::new(None),
+                mono_font: std::cell::RefCell::new(None),
                 tree_images: std::cell::RefCell::new(None),
                 style_fonts: std::cell::RefCell::new(Vec::new()),
                 menu_labels: Vec::new(),
@@ -742,18 +696,15 @@ mod shell {
             }
         }
 
-        pub fn controls(&self) -> [HWND; 10] {
+        pub fn controls(&self) -> [HWND; 7] {
             [
                 self.search,
                 self.search_field,
                 self.clear_search,
                 self.header,
-                self.heading,
-                self.count,
                 self.source,
                 self.columns,
                 self.source_caption,
-                self.note,
             ]
         }
 
@@ -1416,58 +1367,6 @@ mod shell {
         }
     }
 
-    pub(super) unsafe fn draw_pane_label(
-        item: &DRAWITEMSTRUCT,
-        text: &str,
-        font: HFONT,
-        theme: Theme,
-    ) {
-        let palette = theme.palette();
-        // SAFETY: The owned STATIC supplies its drawing HDC. Local text/fonts live until restored.
-        unsafe {
-            fill(item.hDC, &item.rcItem, palette.raised);
-            fill(
-                item.hDC,
-                &RECT {
-                    top: item.rcItem.bottom - 1,
-                    ..item.rcItem
-                },
-                palette.border,
-            );
-            let mut rectangle = item.rcItem;
-            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(item.hwndItem);
-            let inset = ((12 * dpi + 48) / 96) as i32;
-            rectangle.left += inset;
-            rectangle.right -= inset;
-            let old = SelectObject(item.hDC, font.into());
-            SetBkMode(item.hDC, TRANSPARENT);
-            SetTextColor(item.hDC, palette.muted);
-            if item.CtlID == 69 {
-                let mut glyph = rectangle;
-                glyph.right = glyph.left + ((16 * dpi + 48) / 96) as i32;
-                draw_icon(item.hDC, &glyph, BRANCH_ICON, palette.muted, theme, dpi);
-                rectangle.left = glyph.right + ((8 * dpi + 48) / 96) as i32;
-                SetTextColor(item.hDC, palette.foreground);
-            }
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            DrawTextW(
-                item.hDC,
-                &mut wide,
-                &mut rectangle,
-                DT_SINGLELINE
-                    | DT_VCENTER
-                    | DT_END_ELLIPSIS
-                    | DT_NOPREFIX
-                    | if item.CtlID == 70 {
-                        DT_RIGHT
-                    } else {
-                        DRAW_TEXT_FORMAT::default()
-                    },
-            );
-            SelectObject(item.hDC, old);
-        }
-    }
-
     unsafe fn menu_label<'a>(data: usize) -> &'a MenuLabel {
         // SAFETY: The frame retains Chrome's stable label allocation through menu destruction.
         unsafe { &*(data as *const MenuLabel) }
@@ -1710,9 +1609,16 @@ mod shell {
             let top = origin.y - window.top - 1;
             let left = origin.x - window.left;
             let right = left + client.right;
-            for x in left..right {
-                let _ = windows::Win32::Graphics::Gdi::SetPixelV(dc, x, top, palette.border);
-            }
+            fill(
+                dc,
+                &RECT {
+                    left,
+                    top,
+                    right,
+                    bottom: top + 1,
+                },
+                palette.border,
+            );
             ReleaseDC(Some(hwnd), dc);
             Ok(())
         }
@@ -5192,15 +5098,12 @@ impl State {
                 );
             }
             let mut styled = Vec::new();
-            for (control, size, weight, face) in [
-                (self.toolbar, 11, 400, None),
-                (self.chrome.heading, 13, 600, None),
-                (self.chrome.header, 12, 600, None),
-                (self.chrome.count, 11, 400, Some("Consolas")),
-                (self.chrome.columns, 11, 400, None),
-                (self.action_label, 11, 400, None),
-                (self.chrome.source_caption, 11, 400, None),
-                (self.chrome.note, 11, 400, None),
+            for (control, size, weight) in [
+                (self.toolbar, 11, 400),
+                (self.chrome.header, 12, 600),
+                (self.chrome.columns, 11, 400),
+                (self.action_label, 11, 400),
+                (self.chrome.source_caption, 11, 400),
             ] {
                 if control.is_invalid() {
                     continue;
@@ -5208,12 +5111,6 @@ impl State {
                 let mut description = metrics.lfMessageFont;
                 description.lfHeight = -(((size * self.dpi_y.get() + 48) / 96) as i32);
                 description.lfWeight = weight;
-                if let Some(face) = face {
-                    description.lfFaceName.fill(0);
-                    for (to, from) in description.lfFaceName.iter_mut().zip(face.encode_utf16()) {
-                        *to = from;
-                    }
-                }
                 let font = windows::Win32::Graphics::Gdi::CreateFontIndirectW(&description);
                 if font.is_invalid() {
                     return Err(windows::core::Error::from_thread());
@@ -5232,7 +5129,7 @@ impl State {
                 .style_fonts
                 .replace(styled.into_iter().map(|(_, font)| font).collect());
             let mut description = metrics.lfMessageFont;
-            description.lfHeight = -(((10 * self.dpi_y.get() + 48) / 96) as i32);
+            description.lfHeight = -(((11 * self.dpi_y.get() + 48) / 96) as i32);
             description.lfFaceName.fill(0);
             for (to, from) in description
                 .lfFaceName
@@ -5246,7 +5143,7 @@ impl State {
                 return Err(windows::core::Error::from_thread());
             }
             self.chrome
-                .metadata_font
+                .mono_font
                 .replace(Some(ControlFont(font, cleanup.clone())));
         }
         // No borrow survives native dispatch. Replacement is installed on both
@@ -6554,6 +6451,12 @@ impl State {
         unsafe {
             let mut rect = RECT::default();
             GetClientRect(frame, &mut rect)?;
+            let mut previous_tree = RECT::default();
+            let previous_tree_width = if GetWindowRect(self.tree, &mut previous_tree).is_ok() {
+                Some(previous_tree.right - previous_tree.left)
+            } else {
+                None
+            };
             // Initial chrome proportions are the independently measured 96-DPI reference.
             let scale = self.dpi_x.get() as f32 / 96.0;
             let toolbar_height = (38.0 * self.dpi_y.get() as f32 / 96.0)
@@ -6760,7 +6663,6 @@ impl State {
                 rect.bottom = (rect.bottom - status_height).max(0);
             }
             let content_top = header_height + toolbar_height + action_height;
-            let heading_height = header_height;
             let sidebar_top = if action_height > 0 { content_top } else { 0 };
             let source_height = (if has_sources { 36.0 } else { 26.0 } * scale).round() as i32;
             let inset = (10.0 * scale).round() as i32;
@@ -6769,7 +6671,7 @@ impl State {
                 self.chrome.source_caption,
                 if has_sources { SW_SHOW } else { SW_HIDE },
             );
-            let source_top = sidebar_top + heading_height + gap;
+            let source_top = sidebar_top + gap;
             let source_slot_height = source_height - gap;
             let caption_width = if has_sources {
                 let dc = windows::Win32::Graphics::Gdi::GetDC(Some(self.chrome.source_caption));
@@ -6828,9 +6730,8 @@ impl State {
                 source_slot_height,
                 true,
             )?;
-            self.layout_sidebar_heading(tree_width, sidebar_top, heading_height)?;
             let search_left = inset;
-            let search_top = sidebar_top + heading_height + source_height + gap;
+            let search_top = sidebar_top + source_height + gap;
             let search_width = (tree_width - inset * 2).max(0);
             let search_height = (28.0 * scale).round() as i32;
             MoveWindow(
@@ -6885,7 +6786,7 @@ impl State {
                 header_height,
                 true,
             )?;
-            let tree_top = sidebar_top + heading_height + source_height + toolbar_height + gap;
+            let tree_top = sidebar_top + source_height + toolbar_height + gap;
             let pane_top = content_top + columns_height;
             MoveWindow(
                 self.chrome.columns,
@@ -6921,23 +6822,12 @@ impl State {
                     true,
                 )?;
             }
-            // Reference tree-note is 11px/1.4 plus 8px vertical padding and a 1px border.
-            let note_height = ((11.0 * 1.4 + 8.0 * 2.0 + 1.0) * scale).ceil() as i32;
-            let note_top = (rect.bottom - review_height - note_height).max(tree_top);
-            MoveWindow(
-                self.chrome.note,
-                0,
-                note_top,
-                tree_width,
-                (rect.bottom - review_height - note_top).max(0),
-                true,
-            )?;
             MoveWindow(
                 self.tree,
                 0,
                 tree_top,
                 tree_width,
-                (note_top - tree_top).max(0),
+                (rect.bottom - review_height - tree_top).max(0),
                 true,
             )?;
             MoveWindow(
@@ -6948,6 +6838,17 @@ impl State {
                 (rect.bottom - pane_top - review_height).max(0),
                 true,
             )?;
+            // Invalidate the swept splitter track on the parent frame so previous
+            // splitter borders in the exposed sidebar gaps are erased.
+            if let Some(old_edge) = previous_tree_width.filter(|&edge| edge != tree_width) {
+                let dirty = RECT {
+                    left: old_edge.min(tree_width),
+                    top: 0,
+                    right: old_edge.max(tree_width) + separator,
+                    bottom: rect.bottom,
+                };
+                let _ = InvalidateRect(Some(frame), Some(&dirty), true);
+            }
             let _ = InvalidateRect(Some(self.pane), None, false);
             Ok(())
         }
@@ -8512,7 +8413,7 @@ impl State {
                 unsafe {
                     let _ = InvalidateRect(Some(self.tree), None, false);
                 }
-                self.sync_file_count()?;
+                self.publish_shell_status()?;
                 if let Some(item) = self
                     .tree_items
                     .borrow()
@@ -8644,90 +8545,11 @@ impl State {
             }
             *self.tree_items.borrow_mut() = items;
             *self.tree_rows.borrow_mut() = rows;
-            self.sync_file_count()?;
+            self.publish_shell_status()?;
             self.sync_file_header()
         })();
         self.applying_adopt.set(was_applying);
         result
-    }
-
-    fn sync_file_count(&self) -> windows::core::Result<()> {
-        let label = {
-            let items = self.tree_items.borrow();
-            let count = items.iter().filter(|item| item.0 != 0).count();
-            if count == items.len() {
-                format!("{count} file{}", if count == 1 { "" } else { "s" })
-            } else {
-                format!("{count} / {} files", items.len())
-            }
-        };
-        let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
-        // SAFETY: The owned count STATIC copies this live NUL-terminated label synchronously.
-        unsafe {
-            SetWindowTextW(self.chrome.count, PCWSTR(label.as_ptr()))?;
-            let mut tree = RECT::default();
-            let mut heading = RECT::default();
-            GetWindowRect(self.tree, &mut tree)?;
-            GetWindowRect(self.chrome.heading, &mut heading)?;
-            let mut origin = windows::Win32::Foundation::POINT {
-                x: heading.left,
-                y: heading.top,
-            };
-            windows::Win32::Graphics::Gdi::ScreenToClient(self.frame, &mut origin).ok()?;
-            if heading.bottom > heading.top {
-                self.layout_sidebar_heading(
-                    tree.right - tree.left,
-                    origin.y,
-                    heading.bottom - heading.top,
-                )?;
-            }
-            Ok(())
-        }
-    }
-
-    fn layout_sidebar_heading(
-        &self,
-        width: i32,
-        top: i32,
-        height: i32,
-    ) -> windows::core::Result<()> {
-        use windows::Win32::Graphics::Gdi::*;
-        let text: Vec<_> = self
-            .action_edit_text(self.chrome.count)?
-            .encode_utf16()
-            .collect();
-        // SAFETY: This STA owns the controls and restores their DC before releasing it.
-        unsafe {
-            let dc = GetDC(Some(self.chrome.count));
-            if dc.is_invalid() {
-                return Err(windows::core::Error::from_thread());
-            }
-            let font = HFONT(SendMessageW(self.chrome.count, WM_GETFONT, None, None).0 as *mut _);
-            let previous = SelectObject(dc, font.into());
-            let mut size = windows::Win32::Foundation::SIZE::default();
-            let measured = GetTextExtentPoint32W(dc, &text, &mut size).ok();
-            SelectObject(dc, previous);
-            ReleaseDC(Some(self.chrome.count), dc);
-            measured?;
-            let inset = ((24 * self.dpi_x.get() + 48) / 96) as i32;
-            let count_width = (size.cx + inset).min(width).max(0);
-            MoveWindow(
-                self.chrome.heading,
-                0,
-                top,
-                (width - count_width).max(0),
-                height,
-                true,
-            )?;
-            MoveWindow(
-                self.chrome.count,
-                (width - count_width).max(0),
-                top,
-                count_width,
-                height,
-                true,
-            )
-        }
     }
 
     fn file_header<R>(&self, present: impl FnOnce(&FileHeaderPresentation<'_>) -> R) -> R {
@@ -10023,10 +9845,8 @@ impl State {
                         );
                     }
                 }
-                DrawMenuBar(self.frame)?;
-                if self.theme.get() == shell::Theme::Dark {
-                    let _ = shell::draw_menu_border(self.frame, self.theme.get().palette());
-                }
+                // Only popup submenu items changed above; do not call DrawMenuBar here
+                // because redrawing the top-level menu bar causes a visible white flash.
             }
         }
         self.publish_shell_status()
@@ -10583,20 +10403,32 @@ impl State {
                 .and_then(|row| row.new.or(row.old))
                 .map(|line| line.number)
         });
-        Ok(shell::FooterPresentation {
-            left: [
+        let file_count = {
+            let items = self.tree_items.borrow();
+            if items.len() == files.len() {
+                let visible = items.iter().filter(|item| item.0 != 0).count();
+                if visible == items.len() {
+                    format!("{visible} file{}", if visible == 1 { "" } else { "s" })
+                } else {
+                    format!("{visible} / {} files", items.len())
+                }
+            } else {
                 format!(
                     "{} file{}",
                     files.len(),
                     if files.len() == 1 { "" } else { "s" }
-                ),
+                )
+            }
+        };
+        Ok(shell::FooterPresentation {
+            left: [
+                file_count,
                 source,
                 files
                     .get(file_index)
                     .map_or_else(String::new, |file| file.path.clone()),
             ],
             right: [
-                "F7 / Shift+F7 Change".to_owned(),
                 format!(
                     "Ln {}",
                     line.map_or_else(|| "-".to_owned(), |line| line.to_string())
@@ -10607,16 +10439,6 @@ impl State {
     }
 
     fn publish_shell_status(&self) -> windows::core::Result<()> {
-        if !self.chrome.note.is_invalid() {
-            let source = self.action_edit_text(self.chrome.source)?;
-            if self.action_edit_text(self.chrome.note)? != source {
-                let text: Vec<u16> = source.encode_utf16().chain([0]).collect();
-                // SAFETY: This STA owns the note and SetWindowTextW copies its caption.
-                unsafe {
-                    SetWindowTextW(self.chrome.note, PCWSTR(text.as_ptr()))?;
-                }
-            }
-        }
         if self.action_label == HWND::default() {
             return Ok(());
         }
@@ -12833,41 +12655,6 @@ unsafe extern "system" fn procedure(
                         }
                         return LRESULT(1);
                     }
-                    if item.hwndItem == state.chrome.note {
-                        use windows::Win32::Graphics::Gdi::*;
-                        let palette = state.theme.get().palette();
-                        shell::fill(item.hDC, &item.rcItem, palette.surface);
-                        shell::fill(
-                            item.hDC,
-                            &RECT {
-                                bottom: item.rcItem.top + 1,
-                                ..item.rcItem
-                            },
-                            palette.border,
-                        );
-                        if let Ok(text) = state.action_edit_text(item.hwndItem) {
-                            let font = HFONT(
-                                SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _,
-                            );
-                            let previous = SelectObject(item.hDC, font.into());
-                            SetBkMode(item.hDC, TRANSPARENT);
-                            SetTextColor(item.hDC, palette.muted);
-                            let inset = ((12 * state.dpi_x.get() + 48) / 96) as i32;
-                            let mut bounds = RECT {
-                                left: inset,
-                                right: item.rcItem.right - inset,
-                                ..item.rcItem
-                            };
-                            DrawTextW(
-                                item.hDC,
-                                &mut text.encode_utf16().collect::<Vec<_>>(),
-                                &mut bounds,
-                                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-                            );
-                            SelectObject(item.hDC, previous);
-                        }
-                        return LRESULT(1);
-                    }
                     if item.hwndItem == state.action_label {
                         match state.action_edit_text(state.action_label) {
                             Ok(text) => {
@@ -12921,10 +12708,12 @@ unsafe extern "system" fn procedure(
                                         })
                                     })
                             });
-                            let counts_font = windows::Win32::Graphics::Gdi::HFONT(
-                                SendMessageW(state.chrome.count, WM_GETFONT, None, None).0
-                                    as *mut _,
-                            );
+                            let counts_font = state
+                                .chrome
+                                .mono_font
+                                .borrow()
+                                .as_ref()
+                                .map_or(font, |font| font.0);
                             shell::draw_header(
                                 item,
                                 &title,
@@ -12936,35 +12725,14 @@ unsafe extern "system" fn procedure(
                             return LRESULT(1);
                         }
                     }
-                    if [
-                        state.chrome.heading,
-                        state.chrome.count,
-                        state.chrome.columns,
-                    ]
-                    .contains(&item.hwndItem)
-                    {
+                    if item.hwndItem == state.chrome.columns {
                         if let Some(font) = state.control_font.borrow().as_ref().map(|font| font.0)
                         {
                             let styled = windows::Win32::Graphics::Gdi::HFONT(
                                 SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _,
                             );
                             let font = if styled.is_invalid() { font } else { styled };
-                            if item.hwndItem == state.chrome.columns {
-                                shell::draw_columns(
-                                    item,
-                                    font,
-                                    state
-                                        .chrome
-                                        .metadata_font
-                                        .borrow()
-                                        .as_ref()
-                                        .map_or(font, |font| font.0),
-                                    state.theme.get(),
-                                    state.split.get(),
-                                );
-                            } else if let Ok(text) = state.action_edit_text(item.hwndItem) {
-                                shell::draw_pane_label(item, &text, font, state.theme.get());
-                            }
+                            shell::draw_columns(item, font, state.theme.get(), state.split.get());
                             return LRESULT(1);
                         }
                     }
@@ -13035,15 +12803,20 @@ unsafe extern "system" fn procedure(
                             if draw.nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT
                                 && draw.nmcd.lItemlParam.0 >= 0
                             {
-                                use windows::Win32::Graphics::Gdi::*;
                                 let index = draw.nmcd.lItemlParam.0 as usize;
                                 let file = state.files.borrow().get(index).cloned();
                                 let reviewed = state.file_is_reviewed(index);
                                 if let Some(file) = file {
-                                    let status_font = HFONT(
-                                        SendMessageW(state.chrome.count, WM_GETFONT, None, None).0
-                                            as *mut _,
-                                    );
+                                    let status_font = state
+                                        .chrome
+                                        .mono_font
+                                        .borrow()
+                                        .as_ref()
+                                        .map(|font| font.0)
+                                        .or_else(|| {
+                                            state.control_font.borrow().as_ref().map(|font| font.0)
+                                        })
+                                        .unwrap_or_default();
                                     let open_comments = state
                                         .review
                                         .file_open_counts
@@ -13847,7 +13620,7 @@ fn run_inner(
                 WINDOW_EX_STYLE::default(),
                 w!("SodaNativeReview"),
                 PCWSTR(title_wide.as_ptr()),
-                WS_OVERLAPPEDWINDOW,
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 1361,
@@ -14877,6 +14650,135 @@ mod tests {
     }
 
     #[test]
+    fn file_switch_preserves_menu_bar_without_redraw() {
+        const WM_UAHDRAWMENU: u32 = 0x0091;
+        thread_local! {
+            static MENU_PAINTS: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
+        }
+
+        // SAFETY: Replaces only this test frame's WndProc on its owning STA and forwards all messages.
+        unsafe extern "system" fn count_menu_paints(
+            hwnd: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            MENU_PAINTS.with(|counts| {
+                let (ncpaint, uah, draw_item) = counts.get();
+                let is_menu_draw = message == WM_DRAWITEM
+                    && lparam.0 != 0
+                    && unsafe {
+                        (*(lparam.0 as *const windows::Win32::UI::Controls::DRAWITEMSTRUCT)).CtlType
+                            == windows::Win32::UI::Controls::ODT_MENU
+                    };
+                counts.set((
+                    ncpaint + usize::from(message == WM_NCPAINT),
+                    uah + usize::from(message == WM_UAHDRAWMENU),
+                    draw_item + usize::from(is_menu_draw),
+                ));
+            });
+            unsafe { procedure(hwnd, message, wparam, lparam) }
+        }
+
+        // SAFETY: EnumThreadWindows supplies live HWNDs on this test's STA.
+        unsafe extern "system" fn own_frame(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+            unsafe {
+                let mut name = [0; 64];
+                let length = GetClassNameW(hwnd, &mut name);
+                if String::from_utf16_lossy(&name[..length as usize]) == "SodaNativeReview" {
+                    *(data.0 as *mut HWND) = hwnd;
+                }
+            }
+            true.into()
+        }
+
+        let _desktop = renderer_test_resource::ActiveDesktop::reserve().unwrap();
+        let make_file = |path: &str, line: &str| TextFile {
+            path: path.into(),
+            status: None,
+            notice: None,
+            old: TextSnapshot::new("before\n".into()),
+            new: TextSnapshot::new(format!("{line}\n")),
+            rows: vec![
+                soda_ui_contract::DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(soda_ui_contract::SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(6),
+                    }),
+                    new: None,
+                },
+                soda_ui_contract::DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(soda_ui_contract::SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(line.len()),
+                    }),
+                },
+            ],
+        };
+        let mut settled = (0, 0, 0);
+        let mut after_switch = (0, 0, 0);
+        let mut selected_after_next = 0;
+        let mut selected_after_prev = 1;
+        run(
+            vec![
+                make_file("src/alpha.rs", "alpha_after"),
+                make_file("src/beta.rs", "beta_after"),
+            ],
+            || unsafe {
+                use windows::Win32::Graphics::Gdi::*;
+                let mut frame = HWND::default();
+                EnumThreadWindows(
+                    GetCurrentThreadId(),
+                    Some(own_frame),
+                    LPARAM(&mut frame as *mut _ as isize),
+                )
+                .ok()
+                .map_err(|error| error.to_string())?;
+                let state = &*(GetWindowLongPtrW(frame, GWLP_USERDATA) as *const State);
+                MENU_PAINTS.with(|counts| counts.set((0, 0, 0)));
+                SetWindowLongPtrW(frame, GWLP_WNDPROC, count_menu_paints as *const () as isize);
+                RedrawWindow(
+                    Some(frame),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                )
+                .ok()
+                .map_err(|error| error.to_string())?;
+                settled = MENU_PAINTS.with(Cell::get);
+                SendMessageW(frame, WM_COMMAND, Some(WPARAM(NEXT_FILE_COMMAND)), None);
+                selected_after_next = state.selected.get();
+                SendMessageW(frame, WM_COMMAND, Some(WPARAM(PREVIOUS_FILE_COMMAND)), None);
+                selected_after_prev = state.selected.get();
+                RedrawWindow(Some(frame), None, None, RDW_ALLCHILDREN | RDW_UPDATENOW)
+                    .ok()
+                    .map_err(|error| error.to_string())?;
+                after_switch = MENU_PAINTS.with(Cell::get);
+                SetWindowLongPtrW(frame, GWLP_WNDPROC, procedure as *const () as isize);
+                PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0))
+                    .map_err(|error| error.to_string())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(selected_after_next, 1);
+        assert_eq!(selected_after_prev, 0);
+        assert!(
+            settled.0 > 0 && settled.2 > 0,
+            "the probe must observe real initial menu bar painting: settled={settled:?}"
+        );
+        assert_eq!(
+            after_switch, settled,
+            "switching files must not redraw the top-level menu bar"
+        );
+    }
+
+    #[test]
     fn file_status_badge_respects_explicit_status_for_empty_and_notice_files() {
         let added_stub = TextFile {
             path: "Added.txt".into(),
@@ -15747,7 +15649,7 @@ mod tests {
             state.publish_command_state()?;
             let text = state.action_edit_text(state.action_label)?;
             assert!(
-                text.starts_with("Ready\n2 files | Working changes | a.txt |")
+                text.starts_with("Ready\n1 / 2 files | Working changes | a.txt |")
                     && text.ends_with("UTF-8")
             );
             let geometry = status_closure_geometry(state)?;
@@ -15879,7 +15781,7 @@ mod tests {
             "every measured text row has actual STATIC glyph paint"
         );
         assert!(
-            text.starts_with("Ready\n2 files | Working changes | a.txt |")
+            text.starts_with("Ready\n1 / 2 files | Working changes | a.txt |")
                 && text.ends_with("UTF-8")
         );
         Ok(())
@@ -15933,13 +15835,10 @@ mod tests {
             for control in [
                 &mut state.chrome.search_field,
                 &mut state.chrome.clear_search,
-                &mut state.chrome.heading,
-                &mut state.chrome.count,
                 &mut state.chrome.header,
                 &mut state.chrome.source,
                 &mut state.chrome.columns,
                 &mut state.chrome.source_caption,
-                &mut state.chrome.note,
             ] {
                 *control = CreateWindowExW(
                     WINDOW_EX_STYLE::default(),
@@ -17676,6 +17575,112 @@ mod tests {
             assert!(
                 state.error.borrow().is_none(),
                 "native frame messages must not hide a resize or DPI error"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn sidebar_drag_invalidates_previous_splitter_in_sidebar_gaps() -> Result<(), String> {
+        with_renderer(|state| {
+            use windows::Win32::Graphics::Gdi::*;
+            let to_client_rect = |control: HWND| -> windows::core::Result<RECT> {
+                // SAFETY: Owned child control and frame handles are live on this STA.
+                unsafe {
+                    let mut rect = RECT::default();
+                    GetWindowRect(control, &mut rect)?;
+                    let mut top_left = windows::Win32::Foundation::POINT {
+                        x: rect.left,
+                        y: rect.top,
+                    };
+                    let mut bottom_right = windows::Win32::Foundation::POINT {
+                        x: rect.right,
+                        y: rect.bottom,
+                    };
+                    ScreenToClient(state.frame, &mut top_left).ok()?;
+                    ScreenToClient(state.frame, &mut bottom_right).ok()?;
+                    Ok(RECT {
+                        left: top_left.x,
+                        top: top_left.y,
+                        right: bottom_right.x,
+                        bottom: bottom_right.y,
+                    })
+                }
+            };
+            // SAFETY: Flush any pending paints so the update region starts empty.
+            unsafe {
+                RedrawWindow(
+                    Some(state.frame),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                )
+                .ok()?;
+            }
+            let tree_before = to_client_rect(state.tree)?;
+            let source_before = to_client_rect(state.chrome.source)?;
+            let search_before = to_client_rect(state.chrome.search_field)?;
+            let pane_before = to_client_rect(state.pane)?;
+            let old_edge = tree_before.right - tree_before.left;
+            let scale = state.dpi_x.get() as f32 / 96.0;
+            let delta = (60.0 * scale).round() as i32;
+            let from = (
+                pane_before.left - (3.0 * scale).round() as i32,
+                pane_before.top + 20,
+            );
+            let to = (from.0 + delta, from.1);
+            let packed = |point: (i32, i32)| {
+                LPARAM((point.0 as u16 as u32 | ((point.1 as u16 as u32) << 16)) as isize)
+            };
+            // SAFETY: Synchronous mouse drag against the owned frame.
+            unsafe {
+                SendMessageW(
+                    state.frame,
+                    WM_LBUTTONDOWN,
+                    Some(WPARAM(0)),
+                    Some(packed(from)),
+                );
+                SendMessageW(
+                    state.frame,
+                    WM_MOUSEMOVE,
+                    Some(WPARAM(MK_LBUTTON.0 as usize)),
+                    Some(packed(to)),
+                );
+                SendMessageW(state.frame, WM_LBUTTONUP, Some(WPARAM(0)), Some(packed(to)));
+            }
+            let tree_after = to_client_rect(state.tree)?;
+            let new_edge = tree_after.right - tree_after.left;
+            assert_eq!(new_edge - old_edge, delta);
+            let gaps = [
+                ("top_gap", (source_before.top / 2).max(1)),
+                (
+                    "source_to_search_gap",
+                    (source_before.bottom + search_before.top) / 2,
+                ),
+                (
+                    "search_to_tree_gap",
+                    (search_before.bottom + tree_before.top) / 2,
+                ),
+            ];
+            // SAFETY: Inspect the frame's pending update region before any WM_PAINT runs.
+            let missing: Vec<_> = unsafe {
+                let region = CreateRectRgn(0, 0, 0, 0);
+                let _ = GetUpdateRgn(state.frame, region, false);
+                let mut missing = Vec::new();
+                for (name, y) in gaps {
+                    if !PtInRegion(region, old_edge, y).as_bool() {
+                        missing.push((name, old_edge, y));
+                    }
+                    if !PtInRegion(region, new_edge, y).as_bool() {
+                        missing.push((name, new_edge, y));
+                    }
+                }
+                let _ = DeleteObject(region.into());
+                missing
+            };
+            assert!(
+                missing.is_empty(),
+                "dragging the sidebar splitter must invalidate both old ({old_edge}) and new ({new_edge}) splitter edges across all sidebar gaps; missing={missing:?}"
             );
             Ok(())
         })

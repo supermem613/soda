@@ -438,15 +438,37 @@ fn reference_column_title_starts_in_the_header_inset() {
             let mut bounds = windows::Win32::Foundation::RECT::default();
             GetClientRect(columns, &mut bounds).map_err(|e| e.to_string())?;
             let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(columns);
-            let dc = GetDC(Some(columns));
+            let screen = GetDC(Some(columns));
+            let memory = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
+            let previous = SelectObject(memory, bitmap.into());
+            let _ = SendMessageW(
+                columns,
+                WM_PRINTCLIENT,
+                Some(WPARAM(memory.0 as usize)),
+                Some(LPARAM(PRF_CLIENT as isize)),
+            );
             let ink = (((12 * dpi + 48) / 96) as i32..((31 * dpi + 48) / 96) as i32)
                 .flat_map(|x| (0..bounds.bottom - 1).map(move |y| (x, y)))
-                .filter(|&(x, y)| GetPixel(dc, x, y).0 != 0x00221e1b)
+                .filter(|&(x, y)| GetPixel(memory, x, y).0 != 0x00221e1b)
                 .count();
-            ReleaseDC(Some(columns), dc);
+            let right_edge_start = (bounds.right - ((72 * dpi + 48) / 96) as i32).max(0);
+            let non_surface: Vec<_> = (right_edge_start..bounds.right)
+                .flat_map(|x| (0..bounds.bottom - 1).map(move |y| (x, y, GetPixel(memory, x, y).0)))
+                .filter(|&(_, _, pixel)| pixel != 0x00221e1b)
+                .take(5)
+                .collect();
+            SelectObject(memory, previous);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            ReleaseDC(Some(columns), screen);
             assert!(
                 ink > 0,
                 "the Base label starts 12 DIP into the pane, not after the overview"
+            );
+            assert!(
+                non_surface.is_empty(),
+                "the right edge of the columns bar must stay uniform surface fill without old/new labels: bounds={bounds:?}, non_surface={non_surface:#x?}"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -617,7 +639,7 @@ fn reference_window_uses_the_blue_sd_application_badge() {
 }
 
 #[test]
-fn reference_source_picker_has_its_caption_and_sidebar_note() {
+fn reference_source_picker_has_its_caption_and_tree_fills_to_status() {
     use soda_windows_ui::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
@@ -646,16 +668,20 @@ fn reference_source_picker_has_its_caption_and_sidebar_note() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
-            let labels: Vec<_> = [82, 83]
-                .into_iter()
-                .map(|id| {
-                    let control = GetDlgItem(Some(frame), id).unwrap_or_default();
-                    let mut text = vec![0; "Working set".encode_utf16().count() + 1];
-                    let length = GetWindowTextW(control, &mut text) as usize;
-                    String::from_utf16_lossy(&text[..length])
-                })
-                .collect();
-            assert_eq!(labels, ["Change", "Working set"]);
+            let caption = GetDlgItem(Some(frame), 82).map_err(|e| e.to_string())?;
+            let mut text = vec![0; GetWindowTextLengthW(caption) as usize + 1];
+            let length = GetWindowTextW(caption, &mut text) as usize;
+            assert_eq!(String::from_utf16_lossy(&text[..length]), "Change");
+            let mut tree = windows::Win32::Foundation::RECT::default();
+            let mut status = windows::Win32::Foundation::RECT::default();
+            GetWindowRect(find_child(frame, w!("SysTreeView32")), &mut tree)
+                .map_err(|e| e.to_string())?;
+            GetWindowRect(GetDlgItem(Some(frame), 14).unwrap(), &mut status)
+                .map_err(|e| e.to_string())?;
+            assert_eq!(
+                tree.bottom, status.top,
+                "sidebar tree fills directly to the status bar without a bottom sidebar footer"
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -674,17 +700,27 @@ fn approved_layout_aligns_headers_above_compact_toolbar() {
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
             let mut header = windows::Win32::Foundation::RECT::default();
-            let mut heading = windows::Win32::Foundation::RECT::default();
+            let mut source = windows::Win32::Foundation::RECT::default();
             let mut toolbar = windows::Win32::Foundation::RECT::default();
+            let mut tree = windows::Win32::Foundation::RECT::default();
+            let mut status = windows::Win32::Foundation::RECT::default();
             GetWindowRect(GetDlgItem(Some(frame), 61).unwrap(), &mut header)
                 .map_err(|e| e.to_string())?;
-            GetWindowRect(GetDlgItem(Some(frame), 69).unwrap(), &mut heading)
+            GetWindowRect(GetDlgItem(Some(frame), 81).unwrap(), &mut source)
                 .map_err(|e| e.to_string())?;
             GetWindowRect(find_child(frame, w!("ToolbarWindow32")), &mut toolbar)
                 .map_err(|e| e.to_string())?;
+            GetWindowRect(find_child(frame, w!("SysTreeView32")), &mut tree)
+                .map_err(|e| e.to_string())?;
+            GetWindowRect(GetDlgItem(Some(frame), 14).unwrap(), &mut status)
+                .map_err(|e| e.to_string())?;
             assert!(
-                header.top == heading.top && header.bottom == toolbar.top,
-                "approved sketch places aligned pane headers above the toolbar: header={header:?}, heading={heading:?}, toolbar={toolbar:?}"
+                header.bottom == toolbar.top && source.top < header.bottom,
+                "sidebar source row starts in the top band beside the file header: header={header:?}, source={source:?}, toolbar={toolbar:?}"
+            );
+            assert_eq!(
+                tree.bottom, status.top,
+                "sidebar tree extends directly to the status bar: tree={tree:?}, status={status:?}"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0))
                 .map_err(|e| e.to_string())
@@ -1501,7 +1537,7 @@ fn reference_search_constrains_native_edit_within_the_fixed_field() {
 }
 
 #[test]
-fn reference_sidebar_count_uses_the_full_inventory_without_a_repeated_ratio() {
+fn reference_footer_exposes_real_file_source_and_change_line() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows_ui::run(
         vec![fixture("src/alpha.rs")],
@@ -1509,30 +1545,20 @@ fn reference_sidebar_count_uses_the_full_inventory_without_a_repeated_ratio() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
-            let count = GetDlgItem(Some(frame), 70).map_err(|e| e.to_string())?;
-            let mut text = vec![0; GetWindowTextLengthW(count) as usize + 1];
-            let length = GetWindowTextW(count, &mut text);
-            assert_eq!(String::from_utf16_lossy(&text[..length as usize]), "1 file");
+            let status = GetDlgItem(Some(frame), 14).map_err(|e| e.to_string())?;
+            let mut text = vec![0; GetWindowTextLengthW(status) as usize + 1];
+            let length = GetWindowTextW(status, &mut text);
+            assert_eq!(
+                String::from_utf16_lossy(&text[..length as usize])
+                    .lines()
+                    .last(),
+                Some("1 file | Read-only snapshot | src/alpha.rs | Ln 25 | UTF-8")
+            );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
     )
     .unwrap();
-}
-
-#[test]
-fn reference_footer_exposes_real_file_source_and_change_line() {
-    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(vec![fixture("src/alpha.rs")], || unsafe {
-        let mut frame=HWND::default();
-        EnumWindows(Some(own_frame),LPARAM(&mut frame as *mut _ as isize)).map_err(|e|e.to_string())?;
-        let status=GetDlgItem(Some(frame),14).map_err(|e|e.to_string())?;
-        let mut text=vec![0;GetWindowTextLengthW(status) as usize+1];
-        let length=GetWindowTextW(status,&mut text);
-        assert_eq!(String::from_utf16_lossy(&text[..length as usize]).lines().last(),
-            Some("1 file | Read-only snapshot | src/alpha.rs | F7 / Shift+F7 Change | Ln 25 | UTF-8"));
-        PostMessageW(Some(frame),WM_CLOSE,WPARAM(0),LPARAM(0)).map_err(|e|e.to_string())
-    },|_|Ok(())).unwrap();
 }
 
 #[test]
@@ -2018,9 +2044,8 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
             let mut fonts = Vec::new();
             for control in [
                 find_child(frame, w!("ToolbarWindow32")),
-                GetDlgItem(Some(frame), 69).map_err(|e| e.to_string())?,
-                GetDlgItem(Some(frame), 70).map_err(|e| e.to_string())?,
                 GetDlgItem(Some(frame), 61).map_err(|e| e.to_string())?,
+                GetDlgItem(Some(frame), 80).map_err(|e| e.to_string())?,
             ] {
                 let font = SendMessageW(control, WM_GETFONT, None, None);
                 let mut metrics = LOGFONTW::default();
@@ -2034,14 +2059,13 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
                 );
                 fonts.push((metrics.lfHeight, metrics.lfWeight));
             }
-            // The approved CSS uses 11px controls, a 13px semibold title and a 12px semibold filename.
+            // The approved CSS uses 11px controls and a 12px semibold filename.
             assert_eq!(
                 fonts,
                 [
                     (-((11 * dpi + 48) / 96), 400),
-                    (-((13 * dpi + 48) / 96), 600),
-                    (-((11 * dpi + 48) / 96), 400),
                     (-((12 * dpi + 48) / 96), 600),
+                    (-((11 * dpi + 48) / 96), 400),
                 ]
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
