@@ -223,35 +223,22 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
             "-D",
             "warnings",
         ],
+        // Build all unit and integration test targets plus bin artifacts (sd, soda-lints) in one
+        // unified workspace graph so feature resolution stays identical and cold-target xtask
+        // process tests find target/debug/sd.exe before unit tests execute.
+        vec![
+            "test",
+            "--workspace",
+            "--lib",
+            "--bins",
+            "--test",
+            "integration",
+            "--no-run",
+        ],
         vec!["test", "--workspace", "--lib", "--bins", "--no-fail-fast"],
         vec![
             "test",
-            "-p",
-            "soda-rs",
-            "--test",
-            "integration",
-            "--no-fail-fast",
-        ],
-        vec![
-            "test",
-            "-p",
-            "soda-lints",
-            "--test",
-            "integration",
-            "--no-fail-fast",
-        ],
-        vec![
-            "test",
-            "-p",
-            "soda-windows-ui",
-            "--test",
-            "integration",
-            "--no-fail-fast",
-        ],
-        vec![
-            "test",
-            "-p",
-            "git2",
+            "--workspace",
             "--test",
             "integration",
             "--no-fail-fast",
@@ -303,18 +290,16 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
     .into_iter()
     .map(|args| args.into_iter().map(str::to_owned).collect())
     .collect();
-    commands[2].extend([
+    commands[3].extend([
         "--".to_owned(),
         "--test-threads".to_owned(),
         unit_threads.to_string(),
     ]);
-    for index in [3, 4, 5, 6] {
-        commands[index].extend([
-            "--".to_owned(),
-            "--test-threads".to_owned(),
-            integration_threads.to_string(),
-        ]);
-    }
+    commands[4].extend([
+        "--".to_owned(),
+        "--test-threads".to_owned(),
+        integration_threads.to_string(),
+    ]);
     commands
 }
 
@@ -406,7 +391,19 @@ mod tests {
         assert!(clippy.contains(&"warnings".to_owned()));
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
         assert_eq!(
-            commands[7],
+            commands[2],
+            [
+                "test",
+                "--workspace",
+                "--lib",
+                "--bins",
+                "--test",
+                "integration",
+                "--no-run",
+            ]
+        );
+        assert_eq!(
+            commands[5],
             [
                 "run",
                 "--quiet",
@@ -421,7 +418,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            commands[8],
+            commands[6],
             [
                 "run",
                 "--quiet",
@@ -433,7 +430,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            commands[9],
+            commands[7],
             [
                 "run",
                 "--quiet",
@@ -596,7 +593,7 @@ mod tests {
     #[test]
     fn ci_caps_unit_tests_at_measured_thread_floor() {
         let actual =
-            [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[2].clone());
+            [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[3].clone());
         let expected = ["1", "1", "1", "2", "4", "4", "4"].map(|threads| {
             [
                 "test",
@@ -615,14 +612,20 @@ mod tests {
     #[test]
     fn ci_uses_fixture_thread_cap_for_integration_buckets() {
         let commands = super::ci_commands_for_cpu_count(32);
-        assert_eq!(commands[2].last().map(String::as_str), Some("4"));
-        for command in commands.iter().take(7).skip(3) {
-            assert_eq!(
-                command.last().map(String::as_str),
-                Some("8"),
-                "test bucket must use the measured thread cap"
-            );
-        }
+        assert_eq!(commands[3].last().map(String::as_str), Some("4"));
+        assert_eq!(
+            commands[4],
+            [
+                "test",
+                "--workspace",
+                "--test",
+                "integration",
+                "--no-fail-fast",
+                "--",
+                "--test-threads",
+                "8",
+            ]
+        );
     }
 
     #[test]
