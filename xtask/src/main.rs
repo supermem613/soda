@@ -30,6 +30,9 @@ fn run(args: Vec<String>) -> Result<i32> {
     };
     match command.as_str() {
         "ci" if rest.is_empty() => ci(root),
+        "ci-lint" if rest.is_empty() => ci_lint(root),
+        "ci-unit" if rest.is_empty() => ci_unit(root),
+        "ci-integration" if rest.is_empty() => ci_integration(root),
         "check-catalogs" if rest.is_empty() => {
             let commands = catalogs::check(root)?;
             println!("Validated {commands} native command contracts.");
@@ -67,9 +70,7 @@ fn run(args: Vec<String>) -> Result<i32> {
 
 fn help() {
     println!(
-        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  check-catalogs    Validate the native schema and command contracts
-  check-test-targets    Reject direct workspace integration-test targets
-  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]\n  ditl --left <sd-binary> --right <sd-binary> [--gaps <json>]\n  vcs-mode [--cwd <path>] [--sd <native-sd>]"
+        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  ci-lint    Run Rust formatting, Clippy, catalogs, test-target guard, and soda-lints\n  ci-unit    Run workspace Rust unit tests\n  ci-integration    Run workspace Rust integration tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]\n  ditl --left <sd-binary> --right <sd-binary> [--gaps <json>]\n  vcs-mode [--cwd <path>] [--sd <native-sd>]"
     );
 }
 
@@ -198,25 +199,38 @@ fn check_test_targets(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::
     Ok(target_dir)
 }
 
-fn ci_commands() -> Vec<Vec<String>> {
-    let available_cpus = std::thread::available_parallelism()
+fn available_cpus() -> usize {
+    std::thread::available_parallelism()
         .map(|cpus| cpus.get())
-        .unwrap_or(1);
-    ci_commands_for_cpu_count(available_cpus)
+        .unwrap_or(1)
 }
 
-fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
+fn ci_thread_counts(available_cpus: usize) -> (usize, usize) {
     // Measured on soda-rs --lib (22-CPU Windows): 4t=59.2s, 8t=42.1s, 12t=52.8s, 16t=57.5s.
     const MAX_UNIT_TEST_THREADS: usize = 8;
     // Measured on soda-rs --test integration (excl live): 8t=206.2s; 12t regresses above 200s.
     const MAX_INTEGRATION_TEST_THREADS: usize = 8;
 
     let half_cpus = (available_cpus / 2).max(1);
-    let unit_threads = half_cpus.min(MAX_UNIT_TEST_THREADS);
-    let integration_threads = half_cpus.min(MAX_INTEGRATION_TEST_THREADS);
+    (
+        half_cpus.min(MAX_UNIT_TEST_THREADS),
+        half_cpus.min(MAX_INTEGRATION_TEST_THREADS),
+    )
+}
+
+fn owned_args(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+fn ci_commands() -> Vec<Vec<String>> {
+    ci_commands_for_cpu_count(available_cpus())
+}
+
+fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
+    let (unit_threads, integration_threads) = ci_thread_counts(available_cpus);
     let mut commands: Vec<Vec<String>> = vec![
-        vec!["fmt", "--all", "--", "--check"],
-        vec![
+        owned_args(&["fmt", "--all", "--", "--check"]),
+        owned_args(&[
             "clippy",
             "--no-deps",
             "--workspace",
@@ -227,11 +241,11 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
             "--",
             "-D",
             "warnings",
-        ],
+        ]),
         // Build all unit and integration test targets plus bin artifacts (sd, soda-lints) in one
         // unified workspace graph so feature resolution stays identical and cold-target xtask
         // process tests find target/debug/sd.exe before unit tests execute.
-        vec![
+        owned_args(&[
             "test",
             "--workspace",
             "--lib",
@@ -239,19 +253,16 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
             "--test",
             "integration",
             "--no-run",
-        ],
-        vec!["test", "--workspace", "--lib", "--bins", "--no-fail-fast"],
-        vec![
+        ]),
+        owned_args(&["test", "--workspace", "--lib", "--bins", "--no-fail-fast"]),
+        owned_args(&[
             "test",
             "--workspace",
             "--test",
             "integration",
             "--no-fail-fast",
-        ],
-    ]
-    .into_iter()
-    .map(|args| args.into_iter().map(str::to_owned).collect())
-    .collect();
+        ]),
+    ];
     commands[3].extend([
         "--".to_owned(),
         "--test-threads".to_owned(),
@@ -263,6 +274,90 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
         integration_threads.to_string(),
     ]);
     commands
+}
+
+fn ci_lint_commands() -> Vec<Vec<String>> {
+    vec![
+        owned_args(&["fmt", "--all", "--", "--check"]),
+        owned_args(&[
+            "clippy",
+            "--no-deps",
+            "--workspace",
+            "--exclude",
+            "git2",
+            "--all-targets",
+            "--all-features",
+            "--",
+            "-D",
+            "warnings",
+        ]),
+        owned_args(&["build", "--package", "soda-lints", "--bin", "soda-lints"]),
+    ]
+}
+
+fn ci_unit_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
+    let (unit_threads, _) = ci_thread_counts(available_cpus);
+    vec![
+        // xtask process tests launch target/debug/sd.exe directly on cold targets.
+        owned_args(&["build", "--package", "soda-rs", "--bin", "sd"]),
+        owned_args(&["test", "--workspace", "--lib", "--bins", "--no-run"]),
+        vec![
+            "test".to_owned(),
+            "--workspace".to_owned(),
+            "--lib".to_owned(),
+            "--bins".to_owned(),
+            "--no-fail-fast".to_owned(),
+            "--".to_owned(),
+            "--test-threads".to_owned(),
+            unit_threads.to_string(),
+        ],
+    ]
+}
+
+fn ci_integration_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
+    let (_, integration_threads) = ci_thread_counts(available_cpus);
+    vec![
+        owned_args(&["test", "--workspace", "--test", "integration", "--no-run"]),
+        vec![
+            "test".to_owned(),
+            "--workspace".to_owned(),
+            "--test".to_owned(),
+            "integration".to_owned(),
+            "--no-fail-fast".to_owned(),
+            "--".to_owned(),
+            "--test-threads".to_owned(),
+            integration_threads.to_string(),
+        ],
+    ]
+}
+
+fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
+    let cargo = PathBuf::from("cargo");
+    for args in commands {
+        eprintln!("cargo {}", args.join(" "));
+        let status = Command::new(&cargo).args(args).current_dir(root).status()?;
+        if !status.success() {
+            return Err(format!("cargo {} failed: {status}", args.join(" ")).into());
+        }
+    }
+    Ok(())
+}
+
+fn run_soda_lints(root: &Path, target_dir: &Path) -> Result<()> {
+    // Run the soda-lints binary directly instead of `cargo run --package soda-lints`,
+    // which breaks workspace feature unification and recompiles soda-lints on cold targets (~12s).
+    let soda_lints = soda_lints_binary(target_dir);
+    for args in ci_soda_lints_commands() {
+        eprintln!("{} {}", soda_lints.display(), args.join(" "));
+        let status = Command::new(&soda_lints)
+            .args(&args)
+            .current_dir(root)
+            .status()?;
+        if !status.success() {
+            return Err(format!("soda-lints {} failed: {status}", args.join(" ")).into());
+        }
+    }
+    Ok(())
 }
 
 fn ci_soda_lints_commands() -> Vec<Vec<String>> {
@@ -291,31 +386,28 @@ fn soda_lints_binary(target_dir: &Path) -> PathBuf {
 fn ci(root: &Path) -> Result<i32> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
-    let cargo = PathBuf::from("cargo");
-    for args in ci_commands() {
-        eprintln!("cargo {}", args.join(" "));
-        let status = Command::new(&cargo)
-            .args(&args)
-            .current_dir(root)
-            .status()?;
-        if !status.success() {
-            return Err(format!("cargo {} failed: {status}", args.join(" ")).into());
-        }
-    }
-    // Run the soda-lints binary already built by the unified workspace prebuild instead of
-    // `cargo run --package soda-lints`, which breaks workspace feature unification and
-    // recompiles soda-lints on cold targets (~12s).
-    let soda_lints = soda_lints_binary(&target_dir);
-    for args in ci_soda_lints_commands() {
-        eprintln!("{} {}", soda_lints.display(), args.join(" "));
-        let status = Command::new(&soda_lints)
-            .args(&args)
-            .current_dir(root)
-            .status()?;
-        if !status.success() {
-            return Err(format!("soda-lints {} failed: {status}", args.join(" ")).into());
-        }
-    }
+    run_cargo_commands(root, &ci_commands())?;
+    run_soda_lints(root, &target_dir)?;
+    Ok(0)
+}
+
+fn ci_lint(root: &Path) -> Result<i32> {
+    let target_dir = check_test_targets(root)?;
+    catalogs::check(root)?;
+    run_cargo_commands(root, &ci_lint_commands())?;
+    run_soda_lints(root, &target_dir)?;
+    Ok(0)
+}
+
+fn ci_unit(root: &Path) -> Result<i32> {
+    let commands = ci_unit_commands_for_cpu_count(available_cpus());
+    run_cargo_commands(root, &commands)?;
+    Ok(0)
+}
+
+fn ci_integration(root: &Path) -> Result<i32> {
+    let commands = ci_integration_commands_for_cpu_count(available_cpus());
+    run_cargo_commands(root, &commands)?;
     Ok(0)
 }
 
@@ -569,5 +661,39 @@ mod tests {
             actual.map(|command| command.iter().map(String::as_str).collect::<Vec<_>>()),
             Some(expected.to_vec())
         );
+    }
+
+    #[test]
+    fn ci_split_subcommands_cover_full_ci_gates_and_workflow() {
+        let lint = super::ci_lint_commands();
+        let unit = super::ci_unit_commands_for_cpu_count(16);
+        let integration = super::ci_integration_commands_for_cpu_count(16);
+        let full = super::ci_commands_for_cpu_count(16);
+
+        assert_eq!(lint[0], full[0], "ci-lint must run fmt check");
+        assert_eq!(lint[1], full[1], "ci-lint must run workspace clippy");
+        assert_eq!(
+            lint[2],
+            ["build", "--package", "soda-lints", "--bin", "soda-lints"]
+        );
+        assert_eq!(
+            unit[0],
+            ["build", "--package", "soda-rs", "--bin", "sd"],
+            "ci-unit must build sd binary for cold-target xtask process tests"
+        );
+        assert_eq!(unit[2], full[3], "ci-unit must run workspace unit tests");
+        assert_eq!(
+            integration[1], full[4],
+            "ci-integration must run workspace integration tests"
+        );
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let workflow = fs::read_to_string(root.join(".github").join("workflows").join("ci.yml"))
+            .expect("read CI workflow");
+        assert!(workflow.contains("cargo xtask ci-lint"));
+        assert!(workflow.contains("cargo xtask ci-unit"));
+        assert!(workflow.contains("cargo xtask ci-integration"));
     }
 }

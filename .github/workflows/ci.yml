@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  rust:
-    name: Rust core
+  rust-lint:
+    name: Rust lint
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,8 +19,33 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          key: rust-lint
           workspaces: ". -> target"
-      - run: cargo xtask ci
+      - run: cargo xtask ci-lint
+
+  rust-unit:
+    name: Rust unit tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-unit
+          workspaces: ". -> target"
+      - run: cargo xtask ci-unit
+
+  rust-integration:
+    name: Rust integration tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-integration
+          workspaces: ". -> target"
+      - run: cargo xtask ci-integration
 
   extensions:
     name: TypeScript extensions
