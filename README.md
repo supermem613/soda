@@ -289,8 +289,12 @@ Rerun it after changing Rust code to rebuild and replace the installed binary.
 `sd update` finds its source checkout from the executable directory, then the
 launch directory, then repository roots recorded in `~/.sd/sidequests.json`.
 Profile candidates must be valid Soda source checkouts. If more than one matches,
-run `sd update` from the intended checkout. The command syncs and builds the
-source. Rerun the installation command above to replace an installed executable.
+run `sd update` from the intended checkout. The command syncs the source, then
+runs `cargo install --path . --locked --bin sd --force` to build and replace the
+installed executable. On Windows, it first releases the running executable's
+file lock while retaining a runnable copy. A build or installation failure is an
+error, not a successful update. Success reports `synced`, `built`, and `installed`
+as `true`.
 Cargo installs executables into its install root's `bin` directory. By default
 on Windows, this is `%USERPROFILE%\.cargo\bin`; that directory must be on the
 current user's `PATH`. If Cargo uses a custom install root, put that root's
