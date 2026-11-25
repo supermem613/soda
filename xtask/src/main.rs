@@ -36,7 +36,7 @@ fn run(args: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         "check-test-targets" if rest.is_empty() => {
-            check_test_targets(root)?;
+            let _ = check_test_targets(root)?;
             println!("Validated workspace integration-test targets.");
             Ok(0)
         }
@@ -130,7 +130,7 @@ fn validate_test_targets(metadata: &serde_json::Value) -> std::result::Result<()
     Ok(())
 }
 
-fn check_test_targets(root: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn check_test_targets(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
     let output = Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(root)
@@ -140,6 +140,10 @@ fn check_test_targets(root: &Path) -> std::result::Result<(), Box<dyn std::error
     }
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     validate_test_targets(&metadata).map_err(std::io::Error::other)?;
+    let target_dir = metadata["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or("cargo metadata missing target_directory")?;
 
     let approved_roots = [
         (root.to_path_buf(), "soda-rs"),
@@ -191,7 +195,7 @@ fn check_test_targets(root: &Path) -> std::result::Result<(), Box<dyn std::error
             }
         }
     }
-    Ok(())
+    Ok(target_dir)
 }
 
 fn ci_commands() -> Vec<Vec<String>> {
@@ -202,10 +206,11 @@ fn ci_commands() -> Vec<Vec<String>> {
 }
 
 fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
-    const MAX_UNIT_TEST_THREADS: usize = 4;
+    // Measured on soda-rs --lib (22-CPU Windows): 4t=59.2s, 8t=42.1s, 12t=52.8s, 16t=57.5s.
+    const MAX_UNIT_TEST_THREADS: usize = 8;
+    // Measured on soda-rs --test integration (excl live): 8t=206.2s; 12t regresses above 200s.
     const MAX_INTEGRATION_TEST_THREADS: usize = 8;
 
-    // Unit and fixture-heavy suites have different measured I/O contention floors.
     let half_cpus = (available_cpus / 2).max(1);
     let unit_threads = half_cpus.min(MAX_UNIT_TEST_THREADS);
     let integration_threads = half_cpus.min(MAX_INTEGRATION_TEST_THREADS);
@@ -243,49 +248,6 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
             "integration",
             "--no-fail-fast",
         ],
-        vec![
-            "run",
-            "--quiet",
-            "--package",
-            "soda-lints",
-            "--",
-            "check-env",
-            "src",
-            "tests",
-            "windows-ui",
-            "xtask",
-        ],
-        vec![
-            "run",
-            "--quiet",
-            "--package",
-            "soda-lints",
-            "--",
-            "check",
-            "src",
-        ],
-        vec![
-            "run",
-            "--quiet",
-            "--package",
-            "soda-lints",
-            "--",
-            "check",
-            "windows-ui/src",
-        ],
-        vec![
-            "run",
-            "--quiet",
-            "--package",
-            "soda-lints",
-            "--",
-            "check-tests",
-            "src",
-            "tests",
-            "windows-ui",
-            "ui-contract",
-            "xtask",
-        ],
     ]
     .into_iter()
     .map(|args| args.into_iter().map(str::to_owned).collect())
@@ -303,8 +265,35 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
     commands
 }
 
+fn ci_soda_lints_commands() -> Vec<Vec<String>> {
+    vec![
+        vec!["check-env", "src", "tests", "windows-ui", "xtask"],
+        vec!["check", "src"],
+        vec!["check", "windows-ui/src"],
+        vec![
+            "check-tests",
+            "src",
+            "tests",
+            "windows-ui",
+            "ui-contract",
+            "xtask",
+        ],
+    ]
+    .into_iter()
+    .map(|args| args.into_iter().map(str::to_owned).collect())
+    .collect()
+}
+
+fn soda_lints_binary(target_dir: &Path) -> PathBuf {
+    target_dir.join("debug").join(if cfg!(windows) {
+        "soda-lints.exe"
+    } else {
+        "soda-lints"
+    })
+}
+
 fn ci(root: &Path) -> Result<i32> {
-    check_test_targets(root)?;
+    let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
     let cargo = PathBuf::from("cargo");
     for args in ci_commands() {
@@ -315,6 +304,20 @@ fn ci(root: &Path) -> Result<i32> {
             .status()?;
         if !status.success() {
             return Err(format!("cargo {} failed: {status}", args.join(" ")).into());
+        }
+    }
+    // Run the soda-lints binary already built by the unified workspace prebuild instead of
+    // `cargo run --package soda-lints`, which breaks workspace feature unification and
+    // recompiles soda-lints on cold targets (~12s).
+    let soda_lints = soda_lints_binary(&target_dir);
+    for args in ci_soda_lints_commands() {
+        eprintln!("{} {}", soda_lints.display(), args.join(" "));
+        let status = Command::new(&soda_lints)
+            .args(&args)
+            .current_dir(root)
+            .status()?;
+        if !status.success() {
+            return Err(format!("soda-lints {} failed: {status}", args.join(" ")).into());
         }
     }
     Ok(0)
@@ -402,45 +405,13 @@ mod tests {
                 "--no-run",
             ]
         );
+        let lint_commands = super::ci_soda_lints_commands();
         assert_eq!(
-            commands[5],
-            [
-                "run",
-                "--quiet",
-                "--package",
-                "soda-lints",
-                "--",
-                "check-env",
-                "src",
-                "tests",
-                "windows-ui",
-                "xtask",
-            ]
+            lint_commands[0],
+            ["check-env", "src", "tests", "windows-ui", "xtask"]
         );
-        assert_eq!(
-            commands[6],
-            [
-                "run",
-                "--quiet",
-                "--package",
-                "soda-lints",
-                "--",
-                "check",
-                "src",
-            ]
-        );
-        assert_eq!(
-            commands[7],
-            [
-                "run",
-                "--quiet",
-                "--package",
-                "soda-lints",
-                "--",
-                "check",
-                "windows-ui/src",
-            ]
-        );
+        assert_eq!(lint_commands[1], ["check", "src"]);
+        assert_eq!(lint_commands[2], ["check", "windows-ui/src"]);
     }
 
     #[test]
@@ -448,7 +419,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask has a repository parent");
-        super::check_test_targets(root).expect("workspace integration targets must be grouped");
+        let _ =
+            super::check_test_targets(root).expect("workspace integration targets must be grouped");
     }
 
     #[test]
@@ -594,7 +566,7 @@ mod tests {
     fn ci_caps_unit_tests_at_measured_thread_floor() {
         let actual =
             [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[3].clone());
-        let expected = ["1", "1", "1", "2", "4", "4", "4"].map(|threads| {
+        let expected = ["1", "1", "1", "2", "7", "8", "8"].map(|threads| {
             [
                 "test",
                 "--workspace",
@@ -612,7 +584,7 @@ mod tests {
     #[test]
     fn ci_uses_fixture_thread_cap_for_integration_buckets() {
         let commands = super::ci_commands_for_cpu_count(32);
-        assert_eq!(commands[3].last().map(String::as_str), Some("4"));
+        assert_eq!(commands[3].last().map(String::as_str), Some("8"));
         assert_eq!(
             commands[4],
             [
@@ -630,13 +602,8 @@ mod tests {
 
     #[test]
     fn ci_runs_the_test_sleep_source_lint() {
-        let commands = super::ci_commands();
+        let commands = super::ci_soda_lints_commands();
         let expected = [
-            "run",
-            "--quiet",
-            "--package",
-            "soda-lints",
-            "--",
             "check-tests",
             "src",
             "tests",
