@@ -678,29 +678,66 @@ fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
     lint_source_with_policy(source, false, false, false, false, &[], Path::new(""))
 }
 
-fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
+fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
     let update_process_path = Path::new("src").join("update_process.rs");
     let owned_process_path = Path::new("src").join("owned_process.rs");
     let native_vdiff_worker_path = Path::new("src").join("review_vdiff.rs");
     let hook_protocol_path = Path::new("src").join("hook_protocol.rs");
     let git_engine_path = Path::new("src").join("git_engine.rs");
-    let diagnostics = lint_source_with_policy(
-        source,
-        path.ends_with(update_process_path)
+    let mut visitor = LintVisitor {
+        allow_process_spawn: path.ends_with(update_process_path)
             || path.ends_with(owned_process_path)
             || path.ends_with(native_vdiff_worker_path)
             || path.ends_with(&hook_protocol_path),
-        path.ends_with(git_engine_path),
-        false,
-        path.to_string_lossy()
+        allow_configured_credential_helper: path.ends_with(git_engine_path),
+        allow_unsafe_code: path
+            .to_string_lossy()
             .replace('\\', "/")
             .contains("windows-ui/src/"),
-        &[],
-        path,
-    )?;
+        allow_platform_environment: false,
+        external_environment_keys: &[],
+        ..LintVisitor::default()
+    };
+    visitor.visit_file(syntax);
+    visitor.diagnostics
+}
+
+fn filter_ci_lint_diagnostics(normalized: &str, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    if normalized.starts_with("src/") {
+        diagnostics
+    } else if normalized.starts_with("windows-ui/src/") {
+        diagnostics
+            .into_iter()
+            .filter(|diagnostic| {
+                matches!(
+                    diagnostic.rule,
+                    "no-environment-config"
+                        | "no-native-tree-default-suppression"
+                        | "no-selected-tree-accent-bar"
+                )
+            })
+            .collect()
+    } else if normalized.starts_with("tests/")
+        || normalized.starts_with("windows-ui/")
+        || normalized.starts_with("xtask/")
+    {
+        diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.rule == "no-environment-config")
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn lint_source_at_path(path: &Path, source: &str) -> Result<Vec<Diagnostic>, String> {
+    let syntax = syn::parse_file(source).map_err(|error| format!("parse error: {error}"))?;
+    let mut diagnostics = lint_syntax_at_path(path, &syntax);
+    diagnostics.extend(test_sleep::lint(path, &syntax));
     Ok(diagnostics)
 }
 
+#[cfg(test)]
 fn lint_source_with_policy(
     source: &str,
     allow_process_spawn: bool,
@@ -862,7 +899,7 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
 }
 
 fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Finding> {
-    if command == "check-policy" || command == "check-structure" {
+    if command == "check-ci" || command == "check-policy" || command == "check-structure" {
         findings
     } else if command == "check-env" {
         findings
@@ -890,6 +927,7 @@ fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Fin
 
 fn print_usage() {
     eprintln!("usage: soda-lints check <rust-source>...");
+    eprintln!("       soda-lints check-ci <rust-source>...");
     eprintln!("       soda-lints check-env <rust-source>...");
     eprintln!("       soda-lints check-tests <rust-source>...");
     eprintln!("       soda-lints check-policy <source>...");
@@ -905,6 +943,7 @@ fn main() -> ExitCode {
     let arguments = args.collect::<Vec<_>>();
 
     if command != "check"
+        && command != "check-ci"
         && command != "check-env"
         && command != "check-tests"
         && command != "check-policy"
@@ -919,7 +958,9 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::from(2);
     }
-    let findings = match if command == "check-policy" {
+    let findings = match if command == "check-ci" {
+        test_sleep::collect_ci_findings(paths)
+    } else if command == "check-policy" {
         test_sleep::collect_policy_findings(paths)
     } else if command == "check-structure" {
         structure::collect_findings(paths)
@@ -1761,6 +1802,66 @@ mod tests {
         assert_eq!(diagnostics[0].column, 15);
         assert_eq!(diagnostics[1].line, 1);
         assert!(diagnostics[1].column > diagnostics[0].column);
+    }
+
+    #[test]
+    fn check_ci_filters_each_workspace_root_in_one_pass() {
+        let env_diag = Diagnostic {
+            rule: "no-environment-config",
+            message: Cow::Borrowed("env"),
+            line: 1,
+            column: 1,
+        };
+        let output_diag = Diagnostic {
+            rule: "no-production-output",
+            message: Cow::Borrowed("out"),
+            line: 2,
+            column: 1,
+        };
+        let tree_diag = Diagnostic {
+            rule: "no-selected-tree-accent-bar",
+            message: Cow::Borrowed("tree"),
+            line: 3,
+            column: 1,
+        };
+        let sample = vec![env_diag.clone(), output_diag.clone(), tree_diag.clone()];
+
+        let src_rules: Vec<&str> = super::filter_ci_lint_diagnostics("src/lib.rs", sample.clone())
+            .into_iter()
+            .map(|diag| diag.rule)
+            .collect();
+        assert_eq!(
+            src_rules,
+            vec![
+                "no-environment-config",
+                "no-production-output",
+                "no-selected-tree-accent-bar",
+            ]
+        );
+
+        let ui_src_rules: Vec<&str> =
+            super::filter_ci_lint_diagnostics("windows-ui/src/window.rs", sample.clone())
+                .into_iter()
+                .map(|diag| diag.rule)
+                .collect();
+        assert_eq!(
+            ui_src_rules,
+            vec!["no-environment-config", "no-selected-tree-accent-bar"]
+        );
+
+        for path in [
+            "tests/integration.rs",
+            "windows-ui/tests/integration.rs",
+            "xtask/src/main.rs",
+        ] {
+            let rules: Vec<&str> = super::filter_ci_lint_diagnostics(path, sample.clone())
+                .into_iter()
+                .map(|diag| diag.rule)
+                .collect();
+            assert_eq!(rules, vec!["no-environment-config"], "root {path}");
+        }
+
+        assert!(super::filter_ci_lint_diagnostics("ui-contract/src/lib.rs", sample).is_empty());
     }
 
     #[test]

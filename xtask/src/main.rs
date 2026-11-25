@@ -266,19 +266,15 @@ fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
 }
 
 fn ci_soda_lints_commands() -> Vec<Vec<String>> {
-    vec![
-        vec!["check-env", "src", "tests", "windows-ui", "xtask"],
-        vec!["check", "src"],
-        vec!["check", "windows-ui/src"],
-        vec![
-            "check-tests",
-            "src",
-            "tests",
-            "windows-ui",
-            "ui-contract",
-            "xtask",
-        ],
-    ]
+    // Parse each workspace Rust file once across env, source, UI, and test-sleep lints.
+    vec![vec![
+        "check-ci",
+        "src",
+        "tests",
+        "windows-ui",
+        "ui-contract",
+        "xtask",
+    ]]
     .into_iter()
     .map(|args| args.into_iter().map(str::to_owned).collect())
     .collect()
@@ -407,11 +403,16 @@ mod tests {
         );
         let lint_commands = super::ci_soda_lints_commands();
         assert_eq!(
-            lint_commands[0],
-            ["check-env", "src", "tests", "windows-ui", "xtask"]
+            lint_commands,
+            vec![vec![
+                "check-ci",
+                "src",
+                "tests",
+                "windows-ui",
+                "ui-contract",
+                "xtask",
+            ]]
         );
-        assert_eq!(lint_commands[1], ["check", "src"]);
-        assert_eq!(lint_commands[2], ["check", "windows-ui/src"]);
     }
 
     #[test]
@@ -604,7 +605,7 @@ mod tests {
     fn ci_runs_the_test_sleep_source_lint() {
         let commands = super::ci_soda_lints_commands();
         let expected = [
-            "check-tests",
+            "check-ci",
             "src",
             "tests",
             "windows-ui",
@@ -613,7 +614,7 @@ mod tests {
         ];
         let actual = commands
             .iter()
-            .find(|command| command.iter().any(|arg| arg == "check-tests"));
+            .find(|command| command.iter().any(|arg| arg == "check-ci"));
         assert_eq!(
             actual.map(|command| command.iter().map(String::as_str).collect::<Vec<_>>()),
             Some(expected.to_vec())

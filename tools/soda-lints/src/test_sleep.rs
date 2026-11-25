@@ -740,12 +740,23 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CollectMode {
+    Tests,
+    Policy,
+    Ci,
+}
+
 pub(super) fn collect_findings(paths: &[String]) -> Result<Vec<super::Finding>, String> {
-    collect_findings_with_rules(paths, false)
+    collect_findings_with_mode(paths, CollectMode::Tests)
 }
 
 pub(super) fn collect_policy_findings(paths: &[String]) -> Result<Vec<super::Finding>, String> {
-    collect_findings_with_rules(paths, true)
+    collect_findings_with_mode(paths, CollectMode::Policy)
+}
+
+pub(super) fn collect_ci_findings(paths: &[String]) -> Result<Vec<super::Finding>, String> {
+    collect_findings_with_mode(paths, CollectMode::Ci)
 }
 
 struct ModuleGraphNode {
@@ -807,10 +818,11 @@ fn collect_external_module_edges_for_file(path: &Path, syntax: &syn::File) -> Ve
     edges
 }
 
-fn collect_findings_with_rules(
+fn collect_findings_with_mode(
     paths: &[String],
-    all_rules: bool,
+    mode: CollectMode,
 ) -> Result<Vec<super::Finding>, String> {
+    let all_rules = mode == CollectMode::Policy;
     let mut sources = Vec::new();
     for path in paths {
         collect_sources(Path::new(path), &mut sources, all_rules)?;
@@ -949,7 +961,12 @@ fn collect_findings_with_rules(
                     let inherited_test = test_files.contains(&parsed.canonical);
                     let mut diagnostics =
                         lint_with_rules(&parsed.path, &parsed.syntax, inherited_test, all_rules);
-                    if all_rules {
+                    if mode == CollectMode::Ci {
+                        diagnostics.extend(super::filter_ci_lint_diagnostics(
+                            &normalized,
+                            super::lint_syntax_at_path(&parsed.path, &parsed.syntax),
+                        ));
+                    } else if all_rules {
                         diagnostics.extend(crate::rust_style::lint(
                             &parsed.path,
                             &parsed.text,
