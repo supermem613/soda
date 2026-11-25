@@ -1,66 +1,49 @@
-# Recovered contract evidence
+# Rust-owned contract fixtures
 
-`recovery-manifest.json` maps the historical evidence recovered from commit
-`c0fa360d4e3289e3736032a00f03f4203b23bfa4` to its Rust-owned location. Each entry
-records its original path, byte count, SHA-256, and recovery disposition.
+All fixtures in this directory are consumed directly by native Rust unit and
+integration tests. The former TypeScript oracle bundle and retired-oracle trees
+have been removed from this repository.
 
 | Location | Purpose | Active coverage |
 | --- | --- | --- |
-| `golden/` | All 73 historical stdout/stderr files, unchanged | Scenario execution still needs a Rust port |
-| `retired-oracle/cli_*_contract.rs` | Original five CLI contract tests | Replaced by the five top-level CLI contract tests |
-| `retired-oracle/support/` | Original TypeScript differential helper | Preserved for inspection, not compiled |
-| `retired-oracle/runtime_state_differential.rs` | Original four cross-runtime state scenarios | Replacement remains pending |
-| `retired-oracle/fixtures/` | Original runtime cases and obsolete bundle manifest | Historical evidence, not the current reference |
-| `cli-reference.json` | Approved current TypeScript CLI responses and bundle hashes | Consumed by the Rust-only CLI contract tests |
-
-The original TypeScript golden runner and scenario catalog are retained only in
-the recovery session artifacts. No TypeScript runner is restored to this repo.
-Preserving a file does not restore its behavioral coverage.
+| `golden/` | Historical stdout/stderr scenario expectations | Executed by `tests/cases/golden_corpus.rs` |
+| `cli-reference.json` | Frozen CLI contract responses | Consumed by `tests/support/cli_contract.rs` and the CLI contract tests |
+| `native-cli-overrides.json` | Reviewed native CLI wording overrides | Consumed by `tests/support/native_cli.rs` |
+| `runtime_state_interoperability.json` | Frozen `.sd/` status, opened, and logical-state snapshots | Consumed by `tests/cases/runtime_state.rs` |
+| `status_file_types.json` | Expected native and opened `sd status` file-type projections | Consumed by `src/status.rs` and `tests/cases/runtime_state.rs` |
+| `invalid_assign_failure.json` | Expected invalid `sd assign` failure envelope | Consumed by `tests/cases/runtime_state.rs` |
+| `phase22-corpus.json` | Deterministic parser, archive, and selector replay corpus | Consumed by `tests/cases/phase22_fuzz_replay.rs` |
+| `shared-core/` | Captured `sd diff` records for viewer and display tests | Consumed by `src/review_records.rs`, `tests/cases/review_display.rs`, and `windows-ui` |
 
 ## Frozen CLI reference
 
-Marcus Markiewicz approved replacing the obsolete reference with the current
-external TypeScript checkout on October 5, 2026. The capture records the Node
-version, CLI version, complete JavaScript bundle inventory, and every expected
-exit code, stdout, and stderr. Bundle hashes must remain unchanged throughout
-capture.
+`cli-reference.json` records expected exit codes, stdout, and stderr for the
+CLI arity, global, help, inventory, and schema contract tests.
 
-Both capture and Rust execution use a fresh deterministic Git repository,
-initialize Soda, set separate home paths, and configure repository-local author
-identity. Git CLI configuration paths are isolated through its standard process
-environment. Native libgit2 can still read platform-global Git configuration, so
-the Rust fixtures do not depend on those environment overrides to mask inherited
-identity. The tests execute only the Rust binary. They do not need Node, the
-external TypeScript checkout, or a reference bundle.
+Execution uses a fresh deterministic Git repository, initializes Soda, sets
+isolated home paths, and configures repository-local author identity. The tests
+execute only the native Rust `sd` binary and do not require Node or an external
+TypeScript checkout.
 
-Help is compared byte-for-byte. Other streams retain the original JSON
-comparison contract: exclude top-level `timingMs`, and exclude top-level
-`cliVersion` only for schema responses. Only the known fixture repository and
-home paths are replaced inside string values. Error text and envelope structure
-are not excluded.
+Help is compared byte-for-byte. Other streams retain the JSON comparison
+contract: exclude top-level `timingMs`, and exclude top-level `cliVersion` only
+for schema responses. Only the known fixture repository and home paths are
+replaced inside string values. Error text and envelope structure are not
+excluded.
 
 An intentional refresh is a reviewed change, not a test setup step:
 
 ```powershell
-cargo xtask capture-cli-reference <external-reference-executable> --write
-cargo test --test cli_arity_contract --test cli_global_contract --test cli_help_contract --test cli_inventory_contract --test cli_schema_contract
+cargo xtask capture-cli-reference <reference-executable> --write
+cargo test --test integration cli_arity_contract cli_global_contract cli_help_contract cli_inventory_contract cli_schema_contract
 ```
 
 The capture tool is Rust-native. It records executable and explicit argument-file
-hashes before and after capture. `--reference-arg <arg>` supports an explicitly
-selected external oracle launcher, and `--output <path>` captures separate review
-evidence. Never use the implementation under test as its own oracle.
+hashes before and after capture. `--output <path>` captures separate review
+evidence.
 
-`native-cli-overrides.json` records reviewed native-only wording changes without
-altering the historical reference. The Rust-native self-update migration changes
-only the update descriptions. Doctor accepts its documented optional `fix`
-input, so its help declares `[fix]` and unknown inputs return the handler's usage
-error instead of the incorrect zero-argument error. Other reference comparisons
-retain their reviewed expectations. Merge help includes the existing `ancestry`
-subcommand without rewriting the historical TypeScript reference.
-The existing merge ancestry command is now exposed in the native full schema
-and summary without changing the historical capture.
-
-Review changes to both the reference responses and its bundle inventory before
-accepting a refresh. Do not regenerate expectations to conceal a Rust failure.
-The historical golden corpus stays unchanged when the CLI reference is refreshed.
+`native-cli-overrides.json` records reviewed native wording changes without
+altering the frozen reference. Review changes to `cli-reference.json` carefully
+before accepting a refresh, and never regenerate expectations to conceal a
+regression. The golden corpus stays unchanged when the CLI reference is
+refreshed.

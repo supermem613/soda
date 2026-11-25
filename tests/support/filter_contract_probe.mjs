@@ -1,6 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 const MAX_DATA_LEN = 65516;
 const rawArgs = process.argv.slice(2);
@@ -259,46 +257,6 @@ function processFilter(mode) {
   });
 }
 
-async function reference(modulePath, root, pathname, blob, inputPath) {
-  const ownedRoot = fs.realpathSync(root);
-  const backendPath = path.join(path.dirname(modulePath), "chunk-5OFI3CXK.js");
-  const backend = await import(pathToFileURL(backendPath).href);
-  function guard(options) {
-    const candidate = fs.realpathSync(options?.cwd ?? process.cwd());
-    if (candidate !== ownedRoot) {
-      throw new Error("filter-contract Git call escaped owned fixture");
-    }
-  }
-  backend.setGitBackend({
-    run(argv, options) {
-      guard(options);
-      return backend.realGitRun(argv, options);
-    },
-    readHead(repoRoot) {
-      guard({ cwd: repoRoot });
-      return backend.readHeadShaRef(repoRoot);
-    },
-  });
-  const oracle = await import(pathToFileURL(modulePath).href);
-  const input = fs.readFileSync(inputPath);
-  const result = {};
-  for (const [name, run] of [
-    ["smudge", () => oracle.worktreeForm(root, pathname, { blobSha: blob })],
-    ["clean", () => oracle.blobForm(root, pathname, input)],
-  ]) {
-    try {
-      const bytes = Buffer.from(await run());
-      result[name] = { ok: true, hex: bytes.toString("hex") };
-    } catch (error) {
-      result[name] = {
-        ok: false,
-        error: String(error?.message ?? error),
-      };
-    }
-  }
-  process.stdout.write(JSON.stringify(result));
-}
-
 if (operation === "oneshot") {
   const [action, tag, direction, pathname] = args;
   oneShot(action, tag, direction, pathname);
@@ -307,8 +265,6 @@ if (operation === "oneshot") {
   oneShotFailure(tag, direction, pathname);
 } else if (operation === "process") {
   processFilter(args[0]);
-} else if (operation === "reference") {
-  await reference(...args);
 } else {
   throw new Error(`unknown filter-contract operation ${operation}`);
 }

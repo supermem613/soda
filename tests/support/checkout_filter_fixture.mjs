@@ -1,41 +1,7 @@
 import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-const [operation, ...args] = process.argv.slice(2);
-if (operation === "reference") {
-  const [modulePath, root, pathname, blob, workHex] = args;
-  const backend = await import(pathToFileURL(path.join(path.dirname(modulePath), "chunk-5OFI3CXK.js")).href);
-  const ownedRoot = fs.realpathSync(root);
-  function owned(options) {
-    if (fs.realpathSync(options?.cwd ?? process.cwd()) !== ownedRoot) {
-      throw new Error("reference Git call escaped owned fixture");
-    }
-  }
-  backend.setGitBackend({
-    run(argv, options) {
-      owned(options);
-      return backend.realGitRun(argv, options);
-    },
-    readHead(repoRoot) {
-      owned({ cwd: repoRoot });
-      return backend.readHeadShaRef(repoRoot);
-    },
-  });
-  const oracle = await import(pathToFileURL(modulePath).href);
-  const result = {};
-  for (const [name, run] of [
-    ["smudge", () => oracle.worktreeForm(root, pathname, { blobSha: blob })],
-    ["clean", () => oracle.blobForm(root, pathname, Buffer.from(workHex, "hex"))],
-  ]) {
-    try {
-      result[name] = { ok: true, hex: Buffer.from(run()).toString("hex") };
-    } catch (error) {
-      result[name] = { ok: false, error: String(error.message) };
-    }
-  }
-  process.stdout.write(JSON.stringify(result));
-} else if (operation === "fail") {
+const [operation] = process.argv.slice(2);
+if (operation === "fail") {
   process.stderr.write("owned required filter failed");
   process.exitCode = 23;
 } else if (operation === "clean" || operation === "smudge") {

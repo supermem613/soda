@@ -280,18 +280,13 @@ to make the adoption profile pass.
 
 ## Anti-slop provenance and license boundary
 
-The TypeScript anti-slop implementation in the main repository is vendored from
+The historical TypeScript anti-slop rules originated from
 `https://github.com/dmmulroy/anti-slop` at commit
-`6d538555cb151d4121ed51a27db81890eacf8ae9` under the MIT license. That source
-and its license remain unchanged while the TypeScript product is still the
-behavioral oracle.
-
-The Rust conversion must be a clean-room, Rust-native reimplementation of the
-observed rule contracts. Do not copy, line-translate, or mechanically port the
-vendored implementation. Before removing the vendor attribution or license,
-perform a provenance audit that proves no vendor-derived code remains in the
-Rust lint tooling or fixtures. A compatible license basis is required for any
-code that is not independently rewritten.
+`6d538555cb151d4121ed51a27db81890eacf8ae9` under the MIT license. The
+TypeScript product and oracle have been retired from this repository; `tools/soda-lints`
+is a clean-room, Rust-native implementation of the repository lint contracts. Do
+not copy or mechanically translate upstream code into the Rust lint tooling or
+fixtures without a compatible license basis.
 
 ## Deferred semantic rules
 

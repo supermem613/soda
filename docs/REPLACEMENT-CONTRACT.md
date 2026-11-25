@@ -31,9 +31,9 @@ before mutation with an explicit diagnostic.
   it does not launch a browser or HTTP viewer. Its authenticated loopback
   control service only handles native review actions. These exceptions do not
   permit arbitrary commands, Git CLI fallback, or additional helper processes.
-- TypeScript and the Git CLI are test, differential, and migration-oracle
-  inputs only. There is no production TypeScript fallback and no production Git
-  CLI fallback.
+- The Git CLI and checked-in contract fixtures are test-only reference inputs.
+  There is no TypeScript oracle in this repository, no production TypeScript
+  fallback, and no production Git CLI fallback.
 - All repository and durable-state mutations are preflighted, serialized where
   required, and committed through the existing atomic-write, journal, lock, and
   recovery contracts. A failed preflight leaves the filesystem, repository,
@@ -201,26 +201,19 @@ shell availability, and package-manager shims. Platform-specific failures are
 explicit and preserve the CLI error and exit contracts. Non-Windows builds or
 distribution channels are not a v1 acceptance claim unless separately gated.
 
-## Differential oracle and acceptance gates
+## Contract fixtures and acceptance gates
 
-The current TypeScript behavior, Git CLI behavior where it is the existing
-oracle, and checked-in fixtures are differential evidence only. Measured
-spawn counts are baseline evidence, not permission for Rust product process
-growth. Rust acceptance requires the same observable contract with no
-child-process dependency outside the approved host boundaries.
+Checked-in contract fixtures and Git CLI test controls provide native Rust
+verification evidence. Measured spawn counts are baseline evidence, not
+permission for Rust product process growth. Rust acceptance requires the same
+observable contract with no child-process dependency outside the approved host
+boundaries.
 
-The frozen TypeScript baseline control is test-only calibration, invoked with
-`cargo test --locked --test behavior_parity_baseline -- --ignored --nocapture`.
-It runs Node against the sealed `0.50.4` bundle. Native git2 seeds owned
-disposable repositories. The reference may run Git only inside those fixtures;
-retained bundle notices remain part of the fixture.
-The owned profile explicitly disables grits, and the `tdiff` route is excluded.
-Missing or changed oracle payloads fail closed. This baseline is not a parity
-claim or a production runtime dependency.
-The non-ignored `baseline_frozen_oracle_is_available_and_sealed` test enforces
-the pinned manifest, payload hashes and inventory in the existing workspace
-test lane used by `cargo xtask ci`. Live calibration remains an explicit run;
-its default ignored result is not acceptance evidence.
+The former frozen TypeScript `0.50.4` oracle bundle and `behavior_parity_*`
+comparison tests have been retired from this repository. Their behavioral
+coverage now lives directly in pure-Rust unit, contract, golden, and
+integration tests under `src/` and `tests/cases/` inside the workspace test
+lane used by `cargo xtask ci`.
 
 ### Current campaign residuals
 

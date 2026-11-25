@@ -286,11 +286,11 @@ These are enforced by tests (§10); a drift is caught, not discovered later.
 Output is contract; it is tested as contract.
 
 - **Frozen CLI reference.** `tests/fixtures/cli-reference.json` preserves
-  external reference responses. Native arity, global, help, inventory, and schema
-  tests compare them through `tests/support/cli_contract.rs`. Reviewed
+  frozen CLI contract responses. Native arity, global, help, inventory, and
+  schema tests compare them through `tests/support/cli_contract.rs`. Reviewed
   native wording changes live in a separate overrides fixture. Refresh only
-  through a reviewed `cargo xtask capture-cli-reference` invocation against an
-  external oracle. See the fixture README.
+  through a reviewed `cargo xtask capture-cli-reference` invocation. See the
+  fixture README.
 - **Envelope and shape parity.** Native contract tests check declared keys,
   output containers, and real arrays.
 - **Universal fields.** Native envelope tests check `schemaVersion` and
@@ -304,14 +304,13 @@ same commit. Known in-repo consumers:
 | Consumer | Reads | On a shape change |
 | --- | --- | --- |
 | `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
-| `src/vscodeCore/index.ts` + `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the soda-owned core, regenerate the extension adapter, and rerun the VS Code core/build guards |
+| `extensions/vscode/src/generated/sodaCore.ts` | `sd diff` (flat), `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the extension contract helper and rerun the VS Code tests and typecheck |
 | `windows-ui` native viewer | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
-The VS Code extension's contract parsing lives in `src/vscodeCore/index.ts`.
-`extensions/vscode/src/generated/sodaCore.ts` is generated from that source by
-`scripts/sync-vscode-core.mjs`; do not edit it directly. The VS Code binding in
-`extensions/vscode/src/extension.ts` owns only VS Code UI wiring and imports the
-generated adapter.
+The VS Code extension owns its JSON contract helper in
+`extensions/vscode/src/generated/sodaCore.ts`. The VS Code binding in
+`extensions/vscode/src/extension.ts` owns VS Code UI wiring and imports that
+helper.
 
 The extension can be validated without launching VS Code. Its JavaScript tools
 are isolated from core CI:

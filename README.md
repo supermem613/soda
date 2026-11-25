@@ -601,8 +601,7 @@ cargo xtask ci
 
 `cargo xtask ci` checks all workspace formatting, Clippy, tests, command
 catalogs, and the native semantic-lint baseline. Core build and test tools need
-Rust and Git, not Node or npm. Generated browser behavior tests use the
-Rust-written Boa engine as a development-only dependency.
+Rust and Git, not Node or npm.
 Golden and repository-dependent CLI-contract fixture setup use the native
 initialization service. Help cases use isolated directories without Git or Soda
 initialization. Each command under test still runs through the executable.

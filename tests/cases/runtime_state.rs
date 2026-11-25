@@ -345,22 +345,13 @@ fn normalized_runtime_state(mut value: Value, repo: &StateRepo) -> Value {
     value
 }
 
-// Original runtime_state_differential.rs obligations:
-// typescript-writes-rust-reads: TS writer, then both CLIs read equal status/opened
-//   plus equal logical snapshot (head, gitStatus, trackedWorktreeFiles, workspace).
-// rust-writes-typescript-reads: same with a Rust writer.
-// typescript-starts-rust-continues / rust-starts-typescript-continues: writer then
-//   the other CLI continues with a second changelist; both CLIs still agree.
-// invalid_commands_fail_before_durable_state_mutation: TS and Rust invalid assign
-//   fail without durable mutation, and failure envelopes match.
-// Current positive Rust-only coverage:
-// captured_runtime_state_handoffs_match_typescript_reference covers all four
-//   captured cross-runtime handoffs with Rust-only replay and logical snapshots.
-// invalid_assign_fails_before_durable_state_mutation checks the captured failure
-//   envelope and proves invalid assign does not mutate Git or durable state.
+// Captured runtime-state handoff contract:
+// - single-writer status/opened/logical_state snapshots
+// - continuation with a second changelist preserving both owners
+// - invalid assign failing before mutating Git or durable .sd state
 
 #[test]
-fn captured_runtime_state_handoffs_match_typescript_reference() {
+fn captured_runtime_state_handoffs_match_frozen_reference() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../fixtures/runtime_state_interoperability.json"
     ))
