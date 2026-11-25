@@ -1,5 +1,4 @@
-use crate::behavior_parity;
-use behavior_parity::DisposableFixture;
+use crate::disposable_fixture::{self, DisposableFixture};
 use git2::{
     AutotagOption, Config, ConfigLevel, FetchOptions, FetchPrune, Oid, PushOptions,
     RemoteCallbacks, Repository, Signature, Time,
@@ -415,8 +414,8 @@ fn measure(mapping: Mapping, push: bool, explicit: bool, refusal: Refusal) -> Va
             "targetBefore": target_before, "targetAfter": target_after, "fetchHead": fetched,
             "rawFetchHead": raw_fetch_head,
             "fetchSpecs": fetch_specs, "pushSpecs": push_specs, "callbacks": *observed.borrow(),
-            "configBefore": behavior_parity::sha256(&configuration_before),
-            "configAfter": behavior_parity::sha256(&configuration_after),
+            "configBefore": disposable_fixture::sha256(&configuration_before),
+            "configAfter": disposable_fixture::sha256(&configuration_after),
             "remoteName": remote.name().expect("remote name"),
         })
     };

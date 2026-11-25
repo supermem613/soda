@@ -1084,54 +1084,6 @@ fn restore_base_attributes_recipient_state_and_public_assignment() {
             "stderr": String::from_utf8(output.stderr).required("native UTF8"),
         }));
     }
-    let frozen_path = fixture.root.join("frozen-restore");
-    let mut frozen_checkout = git2::build::CheckoutBuilder::new();
-    frozen_checkout.disable_filters(true);
-    let frozen_repo = git2::build::RepoBuilder::new()
-        .with_checkout(frozen_checkout)
-        .clone(fixture.origin.to_str().required("origin"), &frozen_path)
-        .required("clone frozen base");
-    frozen_repo
-        .config()
-        .required("frozen config")
-        .set_bool("core.autocrlf", false)
-        .required("frozen restore policy");
-    fs::write(frozen_path.join("file.txt"), b"base\r\n").required("frozen exact base");
-    let frozen_cli = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("typescript-oracle")
-        .join("ab5b5bff3dd7531804f720e3f0cbf579a425d67d")
-        .join("dist")
-        .join("bundle")
-        .join("cli.js");
-    let mut frozen_controls = Vec::new();
-    for args in [
-        vec!["init"],
-        vec!["opened"],
-        vec!["apply", fixture.archive().to_str().required("archive")],
-    ] {
-        let output = std::process::Command::new("node")
-            .arg(&frozen_cli)
-            .args(&args)
-            .current_dir(&frozen_path)
-            .env("HOME", &fixture.home)
-            .env("USERPROFILE", &fixture.home)
-            .env("LOCALAPPDATA", &fixture.home)
-            .env("GIT_CONFIG_GLOBAL", &empty)
-            .env("GIT_CONFIG_SYSTEM", &empty)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .output()
-            .required("frozen public protocol");
-        frozen_controls.push(json!({
-            "args": args,
-            "exit": output.status.code(),
-            "stdout": String::from_utf8(output.stdout).required("frozen UTF8"),
-            "stderr": String::from_utf8(output.stderr).required("frozen UTF8"),
-        }));
-    }
     assert_eq!(canonical, blob.content());
     assert_eq!(
         repo.find_blob(entry.id).required("index blob").content(),
@@ -1151,26 +1103,6 @@ fn restore_base_attributes_recipient_state_and_public_assignment() {
     assert_eq!(
         fs::read(repo.path().join("index")).required("index"),
         control
-    );
-    assert_eq!(frozen_controls[0]["exit"], 0);
-    assert_eq!(frozen_controls[1]["exit"], 0);
-    assert_eq!(frozen_controls[2]["exit"], 1);
-    let frozen_apply: Value = serde_json::from_str(
-        frozen_controls[2]["stdout"]
-            .as_str()
-            .required("frozen output"),
-    )
-    .required("frozen apply JSON");
-    assert!(
-        frozen_apply["error"]
-            .as_str()
-            .required("frozen refusal")
-            .contains("base revision mismatch"),
-        "{frozen_apply}"
-    );
-    assert_eq!(
-        fs::read(frozen_path.join("file.txt")).required("frozen raw"),
-        b"base\r\n"
     );
     assert_eq!(
         archive

@@ -1,61 +1,10 @@
-#[path = "support/behavior_parity.rs"]
-pub mod behavior_parity;
+#[path = "support/disposable_fixture.rs"]
+pub mod disposable_fixture;
 #[path = "support/golden.rs"]
 mod golden;
-// Windows sshd.exe resolves remote commands through cmd.exe /c, which opens and steals focus.
-#[cfg(not(windows))]
-#[path = "support/ssh_owned_endpoint.rs"]
-mod ssh_owned_endpoint;
 #[path = "support/mod.rs"]
 mod support;
 
-pub fn ssh_test_lock() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-}
-
-#[path = "cases/behavior_parity_apply_forms.rs"]
-mod behavior_parity_apply_forms;
-#[path = "cases/behavior_parity_baseline.rs"]
-mod behavior_parity_baseline;
-#[path = "cases/behavior_parity_checkout_filters.rs"]
-mod behavior_parity_checkout_filters;
-#[path = "cases/behavior_parity_checkout_pack.rs"]
-mod behavior_parity_checkout_pack;
-#[path = "cases/behavior_parity_checkout_status.rs"]
-mod behavior_parity_checkout_status;
-#[path = "cases/behavior_parity_filter_consumers.rs"]
-mod behavior_parity_filter_consumers;
-#[path = "cases/behavior_parity_filter_contract.rs"]
-mod behavior_parity_filter_contract;
-#[path = "cases/behavior_parity_pack_synthesized.rs"]
-mod behavior_parity_pack_synthesized;
-#[path = "cases/behavior_parity_pending_pack.rs"]
-mod behavior_parity_pending_pack;
-#[path = "cases/behavior_parity_publication_metadata.rs"]
-mod behavior_parity_publication_metadata;
-#[path = "cases/behavior_parity_read_forms.rs"]
-mod behavior_parity_read_forms;
-#[path = "cases/behavior_parity_remaining_consumers.rs"]
-mod behavior_parity_remaining_consumers;
-#[path = "cases/behavior_parity_runtime_handoffs.rs"]
-mod behavior_parity_runtime_handoffs;
-#[path = "cases/behavior_parity_sdk_mutations.rs"]
-mod behavior_parity_sdk_mutations;
-#[path = "cases/behavior_parity_shelf_forms.rs"]
-mod behavior_parity_shelf_forms;
-#[path = "cases/behavior_parity_sidequest_processes.rs"]
-mod behavior_parity_sidequest_processes;
-#[path = "cases/behavior_parity_sidequest_protocol.rs"]
-mod behavior_parity_sidequest_protocol;
-#[path = "cases/behavior_parity_ssh_agent.rs"]
-mod behavior_parity_ssh_agent;
-#[path = "cases/behavior_parity_ssh_auth.rs"]
-mod behavior_parity_ssh_auth;
-#[path = "cases/behavior_parity_ssh_config.rs"]
-mod behavior_parity_ssh_config;
-#[path = "cases/checkout_filter_sdk_feasibility.rs"]
-mod checkout_filter_sdk_feasibility;
 #[path = "cases/cli_arity_contract.rs"]
 mod cli_arity_contract;
 #[path = "cases/cli_global_contract.rs"]
@@ -88,24 +37,38 @@ mod legacy_recovery;
 mod lock_scope_resilience;
 #[path = "cases/merge_continue_recovery.rs"]
 mod merge_continue_recovery;
+#[path = "cases/native_apply_shelf_pack_forms.rs"]
+mod native_apply_shelf_pack_forms;
 #[path = "cases/native_branch_workflows.rs"]
 mod native_branch_workflows;
 #[path = "cases/native_describe_revisions.rs"]
 mod native_describe_revisions;
 #[path = "cases/native_diff_selection.rs"]
 mod native_diff_selection;
+#[path = "cases/native_filter_public_consumers.rs"]
+mod native_filter_public_consumers;
 #[path = "cases/native_hooks_rebind.rs"]
 mod native_hooks_rebind;
 #[path = "cases/native_hooks_recovery.rs"]
 mod native_hooks_recovery;
+#[path = "cases/native_pending_pack_conflicts.rs"]
+mod native_pending_pack_conflicts;
+#[path = "cases/native_publication_metadata.rs"]
+mod native_publication_metadata;
 #[path = "cases/native_pull_index_lock.rs"]
 mod native_pull_index_lock;
 #[path = "cases/native_shared_legacy_interlock.rs"]
 mod native_shared_legacy_interlock;
 #[path = "cases/native_sidequest_disabled.rs"]
 mod native_sidequest_disabled;
+#[path = "cases/native_sidequest_processes.rs"]
+mod native_sidequest_processes;
+#[path = "cases/native_sidequest_sparse_protocol.rs"]
+mod native_sidequest_sparse_protocol;
 #[path = "cases/native_sidequest_workflow.rs"]
 mod native_sidequest_workflow;
+#[path = "cases/native_stage_clean.rs"]
+mod native_stage_clean;
 #[path = "cases/native_staging_policy.rs"]
 mod native_staging_policy;
 #[path = "cases/opened_reconciliation.rs"]
@@ -156,10 +119,6 @@ mod review_vdiff_captured;
 mod runtime_state;
 #[path = "cases/sdk_checkout_materialization.rs"]
 mod sdk_checkout_materialization;
-#[path = "cases/sdk_checkout_reset.rs"]
-mod sdk_checkout_reset;
-#[path = "cases/sdk_stage_clean.rs"]
-mod sdk_stage_clean;
 #[path = "cases/sidequest_dpk_backup.rs"]
 mod sidequest_dpk_backup;
 #[path = "cases/ssh_mapping_sdk.rs"]

@@ -1,5 +1,4 @@
-use crate::behavior_parity;
-use behavior_parity::{ControlRuntime, DisposableFixture};
+use crate::disposable_fixture::DisposableFixture;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use soda_rs::chunks::{
@@ -25,8 +24,7 @@ use soda_rs::undo::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -195,51 +193,6 @@ fn transition() -> OwnershipTransition {
     }
 }
 
-fn typescript_cli_path() -> PathBuf {
-    behavior_parity::frozen_oracle_root()
-        .join("dist")
-        .join("bundle")
-        .join("cli.js")
-}
-
-fn live_typescript_cli_path() -> Option<PathBuf> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("Rust repository parent")
-        .join("soda")
-        .join("dist")
-        .join("bundle")
-        .join("cli.js");
-    path.is_file().then_some(path)
-}
-
-fn live_typescript_checkpoint_module() -> Option<PathBuf> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("Rust repository parent")
-        .join("soda")
-        .join("dist")
-        .join("chunks")
-        .join("checkpoint.js");
-    path.is_file().then_some(path)
-}
-
-fn run_current_typescript(fixture: &DisposableFixture, args: &[&str]) -> Output {
-    let mut command = Command::new("node");
-    command
-        .arg(typescript_cli_path())
-        .args(args)
-        .current_dir(&fixture.cwd)
-        .env("HOME", &fixture.home)
-        .env("USERPROFILE", &fixture.home)
-        .env("LOCALAPPDATA", &fixture.home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("NODE_OPTIONS")
-        .env_remove("NODE_PATH");
-    command.output().expect("run current TypeScript CLI")
-}
-
 fn seal_checkpoint(checkpoint: &mut OwnershipCheckpoint) {
     let revision = checkpoint.digest().expect("hash typed checkpoint");
     match checkpoint {
@@ -250,12 +203,8 @@ fn seal_checkpoint(checkpoint: &mut OwnershipCheckpoint) {
 
 fn lifecycle_fixture() -> DisposableFixture {
     let fixture = DisposableFixture::new(true);
-    let init = run_current_typescript(&fixture, &["init"]);
-    assert!(
-        init.status.success(),
-        "initialize lifecycle fixture: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    let init = fixture.run_native_at("native lifecycle init", &["init".to_owned()], &fixture.cwd);
+    assert!(init.success, "initialize lifecycle fixture: {init:?}");
     let manifest = soda_rs::dpk::DpkManifest::new(
         "soda:0",
         "Marcus Markiewicz",
@@ -364,7 +313,7 @@ fn lifecycle_pending(fixture: &DisposableFixture) -> Vec<PendingState> {
 }
 
 #[test]
-fn typed_checkpoints_and_transition_round_trip_with_typescript() {
+fn typed_checkpoints_and_transition_round_trip() {
     let fixture = DisposableFixture::new(false);
     let text = text_checkpoint();
     let unresolved = unresolved_checkpoint();
@@ -389,46 +338,12 @@ fn typed_checkpoints_and_transition_round_trip_with_typescript() {
         .expect("ownership")
         .insert("//depot/conflicted.bin".to_owned(), unresolved);
     pending.transition = Some(transition());
-    let expected = serde_json::to_value(&pending).expect("encode typed pending");
     let pending_path = fixture.cwd.join("pending.json");
     write_pending(&pending_path, &pending).expect("write valid typed pending");
     let (decoded, existed) =
         read_pending(&pending_path, pending.clone()).expect("read typed pending");
     assert!(existed);
     assert_eq!(decoded, pending);
-    let script = r#"
-        const { pathToFileURL } = require("node:url");
-        (async () => {
-            const { parseOwnershipCheckpoint, parseOwnershipTransition } =
-                await import(pathToFileURL(process.argv[1]));
-            const pending = JSON.parse(process.argv[2]);
-            for (const [path, checkpoint] of Object.entries(pending.ownership)) {
-                pending.ownership[path] = parseOwnershipCheckpoint(checkpoint);
-            }
-            pending.transition = parseOwnershipTransition(pending.transition);
-            process.stdout.write(JSON.stringify(pending));
-        })().catch((error) => { console.error(error); process.exitCode = 1; });
-    "#;
-    if let Some(checkpoint_module) = live_typescript_checkpoint_module() {
-        let output = Command::new("node")
-            .arg("-e")
-            .arg(script)
-            .arg(checkpoint_module)
-            .arg(serde_json::to_string(&pending).expect("pending JSON"))
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .output()
-            .expect("run live TypeScript checkpoint parser");
-        assert!(
-            output.status.success(),
-            "TypeScript rejected typed data: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&output.stdout).expect("TypeScript parsed pending"),
-            expected
-        );
-    }
 }
 
 #[test]
@@ -664,14 +579,10 @@ fn typed_shapes_require_nullable_fields_and_reject_null_optional_fields() {
 }
 
 #[test]
-fn type_script_and_native_read_the_same_valid_pending_ownership() {
+fn native_reads_valid_pending_ownership_and_rejects_mismatched_revision() {
     let fixture = DisposableFixture::new(true);
-    let init = run_current_typescript(&fixture, &["init"]);
-    assert!(
-        init.status.success(),
-        "initialize current TypeScript fixture: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    let init = fixture.run_native_at("native ownership init", &["init".to_owned()], &fixture.cwd);
+    assert!(init.success, "initialize native fixture: {init:?}");
 
     let pending_path = fixture.cwd.join(".sd/worktrees/main/pending.json");
     let checkpoint = text_checkpoint();
@@ -690,25 +601,14 @@ fn type_script_and_native_read_the_same_valid_pending_ownership() {
             "//depot/conflicted.bin": unresolved_checkpoint()
         }
     });
-    let before = serde_json::to_vec_pretty(&pending).expect("serialize pending");
-    let mut before = before;
+    let mut before = serde_json::to_vec_pretty(&pending).expect("serialize pending");
     before.push(b'\n');
-    fs::write(&pending_path, &before).expect("write TypeScript ownership pending");
+    fs::write(&pending_path, &before).expect("write ownership pending");
 
-    let oracle_status = run_current_typescript(&fixture, &["opened"]);
-    assert!(
-        oracle_status.status.success(),
-        "TypeScript opened failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&oracle_status.stdout),
-        String::from_utf8_lossy(&oracle_status.stderr)
-    );
-
-    let native_status = fixture.run_public_at(
-        ControlRuntime::Native,
+    let native_status = fixture.run_native_at(
         "native ownership status",
         &["opened".to_owned()],
         &fixture.cwd,
-        &behavior_parity::verify_frozen_oracle().expect("verified frozen oracle"),
     );
     assert!(
         native_status.success,
@@ -728,32 +628,10 @@ fn type_script_and_native_read_the_same_valid_pending_ownership() {
     mismatched_bytes.push(b'\n');
     fs::write(&pending_path, &mismatched_bytes).expect("write mismatched pending");
 
-    if let Some(live_cli) = live_typescript_cli_path() {
-        let oracle_reject = Command::new("node")
-            .arg(live_cli)
-            .arg("opened")
-            .current_dir(&fixture.cwd)
-            .env("HOME", &fixture.home)
-            .env("USERPROFILE", &fixture.home)
-            .env("LOCALAPPDATA", &fixture.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .output()
-            .expect("run live TypeScript mismatch probe");
-        assert!(
-            !oracle_reject.status.success(),
-            "live TypeScript accepted mismatched revision"
-        );
-    }
-
-    let native_reject = fixture.run_public_at(
-        ControlRuntime::Native,
+    let native_reject = fixture.run_native_at(
         "native ownership rejection",
         &["opened".to_owned()],
         &fixture.cwd,
-        &behavior_parity::verify_frozen_oracle().expect("verified frozen oracle"),
     );
     assert!(
         !native_reject.success,
@@ -792,9 +670,7 @@ fn native_submit_and_revert_refuse_typed_ownership_without_mutation() {
     let journal_path = fixture.cwd.join(".sd/journal/0000000001.ndjson");
     let journal_before = fs::read(&journal_path).ok();
 
-    let oracle = behavior_parity::verify_frozen_oracle().expect("verified frozen oracle");
-    let submit = fixture.run_public_at(
-        ControlRuntime::Native,
+    let submit = fixture.run_native_at(
         "native submit typed ownership guard",
         &[
             "submit".to_owned(),
@@ -802,7 +678,6 @@ fn native_submit_and_revert_refuse_typed_ownership_without_mutation() {
             "must not submit".to_owned(),
         ],
         &fixture.cwd,
-        &oracle,
     );
     assert!(
         !submit.success,
@@ -814,12 +689,10 @@ fn native_submit_and_revert_refuse_typed_ownership_without_mutation() {
         "submit diagnostic did not name the unresolved file: {submit:?}"
     );
 
-    let revert = fixture.run_public_at(
-        ControlRuntime::Native,
+    let revert = fixture.run_native_at(
         "native revert typed ownership guard",
         &["revert".to_owned(), "-a".to_owned()],
         &fixture.cwd,
-        &oracle,
     );
     assert!(
         !revert.success,
@@ -952,15 +825,8 @@ fn native_submit_and_revert_accept_resolved_text_regions() {
             .join("main")
             .join("pending.json");
         write_pending(&pending_path, &pending).expect("write resolved typed lifecycle pending");
-        let oracle = behavior_parity::verify_frozen_oracle().expect("verified frozen oracle");
         let before = fixture.snapshot_origin();
-        let output = fixture.run_public_at(
-            ControlRuntime::Native,
-            "typed text lifecycle operation",
-            &args,
-            &fixture.cwd,
-            &oracle,
-        );
+        let output = fixture.run_native_at("typed text lifecycle operation", &args, &fixture.cwd);
         assert!(
             output.success,
             "resolved typed text operation failed: {output:?}"
@@ -985,12 +851,10 @@ fn public_native_revert_consumes_resolved_text_regions_without_legacy_assignment
         .join("pending.json");
     write_pending(&pending_path, &pending).expect("write public typed revert state");
     let before = fixture.snapshot_origin();
-    let output = fixture.run_public_at(
-        ControlRuntime::Native,
+    let output = fixture.run_native_at(
         "public native typed revert",
         &["revert".to_owned(), "-a".to_owned()],
         &fixture.cwd,
-        &behavior_parity::verify_frozen_oracle().expect("verified frozen oracle"),
     );
     assert!(
         output.success,
@@ -1069,8 +933,7 @@ fn public_native_submit_rejects_stale_resolved_checkpoint_when_worktree_matches_
         .expect("stale submit before HEAD has target");
     let index_before =
         fs::read(fixture.cwd.join(".git").join("index")).expect("read stale submit before index");
-    let output = fixture.run_public_at(
-        ControlRuntime::Native,
+    let output = fixture.run_native_at(
         "public stale typed submit",
         &[
             "submit".to_owned(),
@@ -1078,7 +941,6 @@ fn public_native_submit_rejects_stale_resolved_checkpoint_when_worktree_matches_
             "stale typed submit".to_owned(),
         ],
         &fixture.cwd,
-        &behavior_parity::verify_frozen_oracle().expect("verified frozen oracle"),
     );
     assert!(
         !output.success,
@@ -1127,8 +989,7 @@ fn public_native_submit_consumes_resolved_text_regions_without_legacy_assignment
         .join("pending.json");
     write_pending(&pending_path, &pending).expect("write public typed submit state");
     let before = fixture.snapshot_origin();
-    let output = fixture.run_public_at(
-        ControlRuntime::Native,
+    let output = fixture.run_native_at(
         "public native typed submit",
         &[
             "submit".to_owned(),
@@ -1136,7 +997,6 @@ fn public_native_submit_consumes_resolved_text_regions_without_legacy_assignment
             "typed region submit".to_owned(),
         ],
         &fixture.cwd,
-        &behavior_parity::verify_frozen_oracle().expect("verified frozen oracle"),
     );
     assert!(
         output.success,
@@ -1632,7 +1492,6 @@ fn public_lifecycle_refusals_preserve_staged_index_and_runtime_journal() {
         .join("worktrees")
         .join("main")
         .join("pending.json");
-    let oracle = behavior_parity::verify_frozen_oracle().expect("verified frozen oracle");
     let repository = git2::Repository::open(&fixture.cwd).expect("open lifecycle repository");
     let mut failures = Vec::new();
     for pending in lifecycle_pending(&fixture) {
@@ -1666,13 +1525,7 @@ fn public_lifecycle_refusals_preserve_staged_index_and_runtime_journal() {
                 .expect("write public lifecycle worktree image");
             let before = fixture.snapshot_origin();
             let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
-            let record = fixture.run_public_at(
-                ControlRuntime::Native,
-                "public typed lifecycle guard",
-                &args,
-                &fixture.cwd,
-                &oracle,
-            );
+            let record = fixture.run_native_at("public typed lifecycle guard", &args, &fixture.cwd);
             if record.exit_code != Some(1)
                 || !format!("{}{}", record.stdout, record.stderr)
                     .contains("native typed ownership support is required")

@@ -1,5 +1,4 @@
-use crate::behavior_parity;
-use behavior_parity::OwnedDir;
+use crate::disposable_fixture::OwnedDir;
 use git2::{build::CheckoutBuilder, Index, IndexEntry, IndexTime, Oid, Repository, Signature};
 use soda_rs::git_engine::{GitRepository, GitRepositoryError};
 use std::{fs, path::Path};

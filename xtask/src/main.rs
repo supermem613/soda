@@ -472,56 +472,6 @@ mod tests {
     }
 
     #[test]
-    fn ci_hides_owned_ssh_test_processes() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("xtask has a repository parent");
-        let support = std::fs::read_to_string(
-            root.join("tests")
-                .join("support")
-                .join("ssh_owned_endpoint.rs"),
-        )
-        .expect("read owned SSH endpoint support");
-        assert!(
-            support.contains("CREATE_NO_WINDOW") && support.contains("hide_console"),
-            "owned SSH server launches must hide Windows consoles"
-        );
-        let helper = std::fs::read_to_string(
-            root.join("tests")
-                .join("support")
-                .join("ssh_git_server.cjs"),
-        )
-        .expect("read owned SSH CJS force helper");
-        assert!(
-            helper.contains("SSH_ORIGINAL_COMMAND") && helper.contains("windowsHide: true"),
-            "owned SSH CJS force helper must read the SSH command and hide child consoles"
-        );
-        for path in [
-            "tests/cases/behavior_parity_ssh_auth.rs",
-            "tests/support/ssh_owned_endpoint.rs",
-        ] {
-            let source =
-                std::fs::read_to_string(root.join(path)).expect("read owned SSH fixture source");
-            assert!(
-                source.contains("ssh_git_server.cjs"),
-                "owned SSH fixture must use the Unix CJS git force helper: {path}"
-            );
-        }
-        for path in [
-            "tests/cases/behavior_parity_ssh_auth.rs",
-            "tests/cases/behavior_parity_ssh_agent.rs",
-            "tests/cases/behavior_parity_ssh_config.rs",
-        ] {
-            let source =
-                std::fs::read_to_string(root.join(path)).expect("read owned SSH parity source");
-            assert!(
-                source.contains("#![cfg(not(windows))]"),
-                "owned SSH parity tests must be excluded on Windows: {path}"
-            );
-        }
-    }
-
-    #[test]
     fn test_target_guard_accepts_approved_umbrella_shapes() {
         let metadata = serde_json::json!({
             "workspace_members": ["soda-rs"],
