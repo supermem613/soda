@@ -21,8 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetMenu,
     GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, GetWindowLongW,
     GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK, CB_SETCURSEL,
-    ES_READONLY, GWL_STYLE, HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_GETTEXT,
-    WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL, WM_SETTEXT,
+    ES_READONLY, GWL_STYLE, HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND,
+    WM_COPYDATA, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL,
+    WM_SETTEXT,
 };
 
 #[repr(C)]

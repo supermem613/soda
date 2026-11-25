@@ -2451,7 +2451,12 @@ mod tests {
         let manifest_paths: Vec<String> = manifest
             .iter()
             .filter(|record| record.get("kind") == Some(&json!("file")))
-            .filter_map(|record| record.get("path").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|record| {
+                record
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .collect();
         assert_eq!(
             manifest_paths,
@@ -2468,7 +2473,8 @@ mod tests {
             .into_iter()
             .find(|record| record.get("kind") == Some(&json!("file")))
             .ok_or_else(|| std::io::Error::other("added file record was missing"))?;
-        let added_view = crate::review_display::project_captured_file(&Value::Object(added_record))?;
+        let added_view =
+            crate::review_display::project_captured_file(&Value::Object(added_record))?;
         assert_eq!(added_view.notice, None);
         assert_eq!(added_view.old.text(), "");
         assert_eq!(added_view.new.text(), "brand new\n");

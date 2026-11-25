@@ -328,7 +328,10 @@ fn thread_controls_mutate_offline_store_and_project_a_visible_panel() {
         panel.threads()[0].anchor,
         Some(json!({"file": "src/lib.rs", "line": 1}))
     );
-    assert_eq!(panel.threads()[0].messages[0].role, ReviewMessageRole::Human);
+    assert_eq!(
+        panel.threads()[0].messages[0].role,
+        ReviewMessageRole::Human
+    );
 
     assert_eq!(
         apply_thread_command(
@@ -743,4 +746,3 @@ fn records(files: &[(&str, &str)]) -> Vec<Value> {
         })
         .collect()
 }
-

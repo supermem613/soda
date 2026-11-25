@@ -1932,7 +1932,14 @@ fn range_comments_support_deleted_old_lines_and_human_completion_controls_enforc
         .expect("tree");
     let signature = Signature::now("Review Test", "review@example.invalid").expect("sig");
     repository
-        .commit(Some("HEAD"), &signature, &signature, "multiline base", &tree, &[])
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "multiline base",
+            &tree,
+            &[],
+        )
         .expect("commit");
     workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z").expect("init soda");
     fs::write(root.join("tracked.txt"), new_text).expect("write multiline edit");
@@ -2151,7 +2158,10 @@ fn staged_conflict_apply_writes_resolution_and_rejects_stale_or_incomplete_draft
         "resolved\nincoming\n"
     );
     let remaining = soda_rs::conflicts::read_carried_conflicts(&conflict_path).expect("conflicts");
-    assert!(remaining.is_empty(), "conflict should be cleared after Apply");
+    assert!(
+        remaining.is_empty(),
+        "conflict should be cleared after Apply"
+    );
 }
 
 #[test]
@@ -2194,7 +2204,9 @@ fn staged_manual_edit_preserves_utf8_bom_lf_and_rejects_conflict_markers() {
         &context,
         NativeFileAction::ApplyStagedResolution {
             guard: staged.guard.clone(),
-            resolved_bytes: Some(b"\xEF\xBB\xBF<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n".to_vec()),
+            resolved_bytes: Some(
+                b"\xEF\xBB\xBF<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n".to_vec(),
+            ),
             resolved_chunks: vec![chunk_id.clone()],
             provenance: "staged-manual-edit".to_owned(),
         },
@@ -2286,7 +2298,8 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         let repo = Repository::init(&root).expect("init git repo");
         let mut cfg = repo.config().expect("git config");
         cfg.set_str("user.name", "Marcus Markiewicz").expect("name");
-        cfg.set_str("user.email", "marcusm@example.com").expect("email");
+        cfg.set_str("user.email", "marcusm@example.com")
+            .expect("email");
         cfg.set_bool("core.autocrlf", false).expect("autocrlf");
         drop(cfg);
         fs::write(root.join("shared.txt"), "base\n").expect("write base");
@@ -2340,9 +2353,10 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
     );
 
     // Continue while conflicts remain must be refused.
-    let blocked_continue = session.apply_merge_transaction_action(NativeFileAction::ContinueMerge {
-        transaction_id: tx.id.clone(),
-    });
+    let blocked_continue =
+        session.apply_merge_transaction_action(NativeFileAction::ContinueMerge {
+            transaction_id: tx.id.clone(),
+        });
     assert!(
         matches!(&blocked_continue, NativeActionResult::Refused(msg) if msg.contains("unresolved conflict")),
         "expected conflict-blocked refusal, got {blocked_continue:?}"
@@ -2352,7 +2366,10 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
     let context = session
         .inspect_file_actions()
         .expect("inspect conflict actions");
-    assert_eq!(context.merge_transaction.as_ref().map(|t| t.id.as_str()), Some(tx.id.as_str()));
+    assert_eq!(
+        context.merge_transaction.as_ref().map(|t| t.id.as_str()),
+        Some(tx.id.as_str())
+    );
     let staged = context.staged_conflict.clone().expect("staged conflict");
     let chunk_id = staged.guard.expected_unresolved_chunks[0].clone();
     let applied = session.apply_file_action(
@@ -2364,7 +2381,10 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
             provenance: "staged-both-ours-first".to_owned(),
         },
     );
-    assert!(matches!(&applied, NativeActionResult::Applied(_)), "{applied:?}");
+    assert!(
+        matches!(&applied, NativeActionResult::Applied(_)),
+        "{applied:?}"
+    );
 
     let ready_tx = session
         .merge_transaction()
@@ -2379,7 +2399,10 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         matches!(&continued, NativeActionResult::Applied(msg) if msg.contains("Continued merge")),
         "expected Applied continue, got {continued:?}"
     );
-    assert!(session.merge_transaction().is_none(), "transaction cleared after continue");
+    assert!(
+        session.merge_transaction().is_none(),
+        "transaction cleared after continue"
+    );
     assert_eq!(
         fs::read_to_string(repo_root.join("shared.txt")).expect("continued file"),
         "ours\ntheirs\n"
@@ -2420,11 +2443,12 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         matches!(&aborted, NativeActionResult::Applied(msg) if msg.contains("Aborted merge")),
         "expected Applied abort, got {aborted:?}"
     );
-    assert!(session2.merge_transaction().is_none(), "transaction cleared after abort");
+    assert!(
+        session2.merge_transaction().is_none(),
+        "transaction cleared after abort"
+    );
     assert_eq!(
         fs::read_to_string(repo_root2.join("shared.txt")).expect("restored file"),
         "ours\n"
     );
 }
-
-

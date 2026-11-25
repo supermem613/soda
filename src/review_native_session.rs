@@ -8,7 +8,7 @@ use soda_ui_contract::{
     NativeActionContext, NativeActionResult, NativeFileAction, NativeMergeChunk, NativeMergeSide,
 };
 
-use crate::review_export::{OfflineCommentStore, ReviewTask, ReviewTaskStatus};
+use crate::review_export::{OfflineCommentStore, ReviewAnchor, ReviewTask, ReviewTaskStatus};
 use crate::review_live_watch::{ReviewLiveSession, ReviewLiveSnapshot};
 use crate::review_providers::{
     create_vdiff_providers, ReviewProviderOptions, ReviewProviders, VdiffSource,
@@ -362,7 +362,7 @@ impl NativeReviewSession {
             Post {
                 body: String,
                 task_id: Option<String>,
-                anchor: Option<Value>,
+                anchor: Option<ReviewAnchor>,
             },
             Resolve {
                 task_id: String,
@@ -407,14 +407,16 @@ impl NativeReviewSession {
                         "soda: note line is not in the displayed new source.",
                     ));
                 }
-                let mut anchor = json!({ "file": file });
-                if let Some(line) = line {
-                    anchor["line"] = json!(line);
-                }
                 Some(PendingReviewMutation::Post {
                     body,
                     task_id: None,
-                    anchor: Some(anchor),
+                    anchor: Some(ReviewAnchor {
+                        file: file.clone(),
+                        side: None,
+                        line,
+                        start_line: None,
+                        end_line: None,
+                    }),
                 })
             }
             NativeContextAction::PostRangeNote { body, range } => {
@@ -448,17 +450,16 @@ impl NativeReviewSession {
                     NativeNoteSide::Old => "old",
                     NativeNoteSide::New => "new",
                 };
-                let anchor = json!({
-                    "file": file,
-                    "side": side_str,
-                    "line": range.start_line,
-                    "startLine": range.start_line,
-                    "endLine": range.end_line,
-                });
                 Some(PendingReviewMutation::Post {
                     body,
                     task_id: None,
-                    anchor: Some(anchor),
+                    anchor: Some(ReviewAnchor {
+                        file: file.clone(),
+                        side: Some(side_str.to_owned()),
+                        line: Some(range.start_line),
+                        start_line: Some(range.start_line),
+                        end_line: Some(range.end_line),
+                    }),
                 })
             }
             NativeContextAction::Reply { thread, body } => {
@@ -650,10 +651,7 @@ impl NativeReviewSession {
             .flatten()
             .unwrap_or_else(|| Value::Object(record.clone()));
         let shown = crate::review_display::project_text_file(&record_value).ok()?;
-        let side = anchor
-            .get("side")
-            .and_then(Value::as_str)
-            .unwrap_or("new");
+        let side = anchor.get("side").and_then(Value::as_str).unwrap_or("new");
         let source_text = if side == "old" {
             shown.old.text()
         } else {
@@ -662,7 +660,10 @@ impl NativeReviewSession {
         let lines: Vec<&str> = source_text.lines().collect();
         let line = anchor.get("line").and_then(Value::as_u64);
         let start_line = anchor.get("startLine").and_then(Value::as_u64).or(line)?;
-        let end_line = anchor.get("endLine").and_then(Value::as_u64).unwrap_or(start_line);
+        let end_line = anchor
+            .get("endLine")
+            .and_then(Value::as_u64)
+            .unwrap_or(start_line);
         if start_line == 0 || end_line < start_line || (end_line as usize) > lines.len() {
             return Some(crate::review_export::ReviewExportSnippet {
                 text: format!("Anchor lines {start_line}..={end_line} are out of range for current {side} side."),
@@ -864,15 +865,16 @@ impl NativeReviewSession {
         let active_tx =
             crate::merge::inspect_active_transaction(&options.workspace_dir, &options.wt_name)
                 .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
-        let merge_transaction = active_tx.as_ref().map(|tx| {
-            soda_ui_contract::NativeMergeTransaction {
-                id: tx.id.clone(),
-                origin: tx.origin.clone(),
-                target_ref: tx.target_ref.clone(),
-                remaining_conflicts: conflicts.len(),
-                can_continue: conflicts.is_empty(),
-            }
-        });
+        let merge_transaction =
+            active_tx
+                .as_ref()
+                .map(|tx| soda_ui_contract::NativeMergeTransaction {
+                    id: tx.id.clone(),
+                    origin: tx.origin.clone(),
+                    target_ref: tx.target_ref.clone(),
+                    remaining_conflicts: conflicts.len(),
+                    can_continue: conflicts.is_empty(),
+                });
         let revision_bytes = serde_json::to_vec(&(&records, &manifest, &conflicts, &active_tx))
             .map_err(|error| NativeReviewSessionError::new(error.to_string()))?;
         let revision = Sha256::digest(&revision_bytes)
@@ -2256,8 +2258,8 @@ mod inline_and_chunk_tests {
 
     #[test]
     fn project_inline_thread_summary_counts_open_notes_and_orders_current_file() {
-        let make_task = |id: &str, file: &str, side: &str, start: u64, end: u64, status| {
-            ReviewTask {
+        let make_task =
+            |id: &str, file: &str, side: &str, start: u64, end: u64, status| ReviewTask {
                 task_id: id.to_owned(),
                 thread_id: id.to_owned(),
                 status,
@@ -2280,8 +2282,7 @@ mod inline_and_chunk_tests {
                 actor: Some("human".to_owned()),
                 last_message: Some(format!("body-{id}")),
                 last_role: Some(ReviewMessageRole::Human),
-            }
-        };
+            };
         let tasks = vec![
             make_task("t2", "src/a.rs", "new", 10, 12, ReviewTaskStatus::Active),
             make_task("t1", "src/a.rs", "old", 3, 3, ReviewTaskStatus::Active),
@@ -2306,5 +2307,3 @@ mod inline_and_chunk_tests {
         assert_eq!(threads[2].end_line, 12);
     }
 }
-
-

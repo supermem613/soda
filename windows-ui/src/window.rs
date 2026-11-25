@@ -2129,10 +2129,7 @@ mod shell {
         pub theme: Theme,
     }
 
-    pub(super) unsafe fn toolbar_draw(
-        draw: &NMCUSTOMDRAW,
-        state: ToolbarDrawState<'_>,
-    ) -> isize {
+    pub(super) unsafe fn toolbar_draw(draw: &NMCUSTOMDRAW, state: ToolbarDrawState<'_>) -> isize {
         let ToolbarDrawState {
             all,
             split,
@@ -2452,9 +2449,8 @@ mod shell {
                     };
                     draw_copy_icon(draw.hdc, &glyph, icon_color, background, scale);
                     SetTextColor(draw.hdc, icon_color);
-                    let font = HFONT(
-                        SendMessageW(draw.hdr.hwndFrom, WM_GETFONT, None, None).0 as *mut _,
-                    );
+                    let font =
+                        HFONT(SendMessageW(draw.hdr.hwndFrom, WM_GETFONT, None, None).0 as *mut _);
                     let previous = SelectObject(draw.hdc, font.into());
                     let mut count_rect = RECT {
                         left: glyph.right - (2.0 * scale).round() as i32,
@@ -3983,12 +3979,12 @@ fn parse_review_range_input(
         Some((start, end)) => (start.trim(), end.trim()),
         None => (trimmed, trimmed),
     };
-    let start_line: u64 = start_str
-        .parse()
-        .map_err(|_| "Enter a positive line number or start-end range (e.g. 12 or 12-18).".to_owned())?;
-    let end_line: u64 = end_str
-        .parse()
-        .map_err(|_| "Enter a positive line number or start-end range (e.g. 12 or 12-18).".to_owned())?;
+    let start_line: u64 = start_str.parse().map_err(|_| {
+        "Enter a positive line number or start-end range (e.g. 12 or 12-18).".to_owned()
+    })?;
+    let end_line: u64 = end_str.parse().map_err(|_| {
+        "Enter a positive line number or start-end range (e.g. 12 or 12-18).".to_owned()
+    })?;
     if start_line == 0 || end_line < start_line {
         return Err("Line range must use 1-based start <= end.".to_owned());
     }
@@ -5669,8 +5665,10 @@ impl State {
                     space_layout.GetMetrics(&mut space_metrics)?;
                     let visual_rows = self.visual_rows_for(file_index, file);
                     let inline_threads = self.review.inline_threads.borrow().clone();
-                    let anchored_threads =
-                        crate::inline_comments::anchor_inline_threads(&visual_rows, &inline_threads);
+                    let anchored_threads = crate::inline_comments::anchor_inline_threads(
+                        &visual_rows,
+                        &inline_threads,
+                    );
                     let inline_composer = self.review.composer.borrow().clone();
                     let composer_row_slot = inline_composer.as_ref().map(|comp| {
                         let (side, line) = match &comp.mode {
@@ -5680,15 +5678,12 @@ impl State {
                             } => (*side, *anchor_line),
                         };
                         line.and_then(|ln| {
-                            crate::inline_comments::find_visual_row_for_line(
-                                &visual_rows,
-                                side,
-                                ln,
-                            )
+                            crate::inline_comments::find_visual_row_for_line(&visual_rows, side, ln)
                         })
                         .unwrap_or_else(|| visual_rows.len().saturating_sub(1))
                     });
-                    let has_inline_cards = !anchored_threads.is_empty() || inline_composer.is_some();
+                    let has_inline_cards =
+                        !anchored_threads.is_empty() || inline_composer.is_some();
                     let (card_header_fmt, card_body_fmt, card_btn_fmt) = if has_inline_cards {
                         let header_f = self.write.CreateTextFormat(
                             w!("Segoe UI"),
@@ -6182,7 +6177,8 @@ impl State {
                                     let btn_top = ed_bottom + 10.0;
                                     let btn_h = 26.0;
                                     let card_bottom = btn_top + btn_h + 14.0;
-                                    inline_edit_rect_doc = Some((ed_left, ed_top, ed_right, ed_bottom));
+                                    inline_edit_rect_doc =
+                                        Some((ed_left, ed_top, ed_right, ed_bottom));
 
                                     let mut buttons = Vec::new();
                                     let submit_w = 138.0f32;
@@ -6724,23 +6720,24 @@ impl State {
                             } else {
                                 (stage_button_width - pane_gap).max(0)
                             };
-                            MoveWindow(*button, bx, top + height + pane_gap, bw, stage_row_height, true)?;
+                            MoveWindow(
+                                *button,
+                                bx,
+                                top + height + pane_gap,
+                                bw,
+                                stage_row_height,
+                                true,
+                            )?;
                         }
                         let panes_top = top + height + pane_gap + stage_row_height + pane_gap;
-                        let panes_budget = (preview_height - stage_row_height - pane_gap * 2).max(0);
+                        let panes_budget =
+                            (preview_height - stage_row_height - pane_gap * 2).max(0);
                         let three_pane_height = (panes_budget * 3) / 5;
                         let selected_height = (panes_budget - three_pane_height - pane_gap).max(0);
                         let columns =
                             crate::conflict_preview::three_pane_columns(rect.right, pane_gap);
                         for (pane, (col_x, col_w)) in self.merge_panes.iter().zip(columns) {
-                            MoveWindow(
-                                *pane,
-                                col_x,
-                                panes_top,
-                                col_w,
-                                three_pane_height,
-                                true,
-                            )?;
+                            MoveWindow(*pane, col_x, panes_top, col_w, three_pane_height, true)?;
                         }
                         MoveWindow(
                             self.merge_preview,
@@ -7499,10 +7496,20 @@ impl State {
             if self.live.is_some() && self.has_action_owner() {
                 AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())
                     .map_err(|e| context_error("append separator", e))?;
-                AppendMenuW(menu, MF_STRING | MF_ENABLED, BLAME_OLD_COMMAND, w!("Blame old"))
-                    .map_err(|e| context_error("append Blame old", e))?;
-                AppendMenuW(menu, MF_STRING | MF_ENABLED, BLAME_NEW_COMMAND, w!("Blame new"))
-                    .map_err(|e| context_error("append Blame new", e))?;
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_ENABLED,
+                    BLAME_OLD_COMMAND,
+                    w!("Blame old"),
+                )
+                .map_err(|e| context_error("append Blame old", e))?;
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_ENABLED,
+                    BLAME_NEW_COMMAND,
+                    w!("Blame new"),
+                )
+                .map_err(|e| context_error("append Blame new", e))?;
             }
             windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(0));
             signal_owned_modal_entered();
@@ -7551,7 +7558,7 @@ impl State {
 
     fn tree_context_menu(&self, position: LPARAM) -> windows::core::Result<()> {
         use windows::Win32::UI::Controls::{
-            TVHITTESTINFO, TVGN_CARET, TVM_GETNEXTITEM, TVM_HITTEST, TVM_SELECTITEM,
+            TVGN_CARET, TVHITTESTINFO, TVM_GETNEXTITEM, TVM_HITTEST, TVM_SELECTITEM,
         };
         let cleanup = self
             .control_font
@@ -7691,8 +7698,18 @@ impl State {
                 }
                 if self.live.is_some() && self.has_action_owner() {
                     AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
-                    AppendMenuW(menu, MF_STRING | MF_ENABLED, BLAME_OLD_COMMAND, w!("Blame old"))?;
-                    AppendMenuW(menu, MF_STRING | MF_ENABLED, BLAME_NEW_COMMAND, w!("Blame new"))?;
+                    AppendMenuW(
+                        menu,
+                        MF_STRING | MF_ENABLED,
+                        BLAME_OLD_COMMAND,
+                        w!("Blame old"),
+                    )?;
+                    AppendMenuW(
+                        menu,
+                        MF_STRING | MF_ENABLED,
+                        BLAME_NEW_COMMAND,
+                        w!("Blame new"),
+                    )?;
                 }
             } else {
                 AppendMenuW(
@@ -8051,7 +8068,9 @@ impl State {
             }
             CLOSE_REVIEW_COMMAND => "Close the review panel without changing its notes.",
             REVIEW_THREAD_CONTROL => "Choose the review thread to read or reply to.",
-            REVIEW_SIDE_CONTROL => "Choose whether a line range targets new or old (deleted) lines.",
+            REVIEW_SIDE_CONTROL => {
+                "Choose whether a line range targets new or old (deleted) lines."
+            }
             REVIEW_RANGE_CONTROL => "Optional line or start-end range (for example 12 or 12-18).",
             REVIEW_INPUT_CONTROL => "Enter the review note or reply text.",
             REVIEW_TEXT_CONTROL => "Read the messages in the selected review thread.",
@@ -9091,7 +9110,7 @@ mod source_label_tests {
         assert_eq!(format_source_entry_label(&legacy), "abcdef12 Legacy entry");
 
         let (bindings, labels, selected) = source_combo_entries(
-            &[full.clone()],
+            std::slice::from_ref(&full),
             &SourceIdentity::History {
                 oid: full.id.clone(),
             },
@@ -9108,7 +9127,9 @@ mod source_label_tests {
     #[test]
     fn tree_rows_reflect_content_keyed_reviewed_state_and_clear_on_change() {
         use crate::reviewed::{ReviewedDiffOptions, ReviewedTracker};
-        use soda_ui_contract::{DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset};
+        use soda_ui_contract::{
+            DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset,
+        };
 
         let make = |path: &str, old: &str, new: &str| TextFile {
             path: path.to_owned(),
@@ -9152,8 +9173,12 @@ mod source_label_tests {
 
         let flags = tracker.file_flags(&src, &files_v1, &ids, opts);
         let rows = super::shell::tree_rows(&files_v1, &ids, &flags, "");
-        assert!(rows.iter().any(|r| r.file == Some(0) && r.label == "a.rs" && r.reviewed));
-        assert!(rows.iter().any(|r| r.file == Some(1) && r.label == "b.rs" && !r.reviewed));
+        assert!(rows
+            .iter()
+            .any(|r| r.file == Some(0) && r.label == "a.rs" && r.reviewed));
+        assert!(rows
+            .iter()
+            .any(|r| r.file == Some(1) && r.label == "b.rs" && !r.reviewed));
 
         // Content edit invalidates the left-pane badge immediately.
         let files_v2 = vec![
@@ -9162,7 +9187,9 @@ mod source_label_tests {
         ];
         let flags_v2 = tracker.file_flags(&src, &files_v2, &ids, opts);
         let rows_v2 = super::shell::tree_rows(&files_v2, &ids, &flags_v2, "");
-        assert!(rows_v2.iter().any(|r| r.file == Some(0) && r.label == "a.rs" && !r.reviewed));
+        assert!(rows_v2
+            .iter()
+            .any(|r| r.file == Some(0) && r.label == "a.rs" && !r.reviewed));
 
         // Diff option change also clears the badge without mutating saved keys.
         let flags_ws = tracker.file_flags(
@@ -9175,7 +9202,9 @@ mod source_label_tests {
             },
         );
         let rows_ws = super::shell::tree_rows(&files_v1, &ids, &flags_ws, "");
-        assert!(rows_ws.iter().any(|r| r.file == Some(0) && r.label == "a.rs" && !r.reviewed));
+        assert!(rows_ws
+            .iter()
+            .any(|r| r.file == Some(0) && r.label == "a.rs" && !r.reviewed));
 
         // Verify shell command IDs never collide across toolbar, search, and menu controls.
         let mut seen = std::collections::HashSet::new();
@@ -10199,13 +10228,13 @@ impl State {
         anchor_line: Option<u64>,
     ) -> windows::core::Result<()> {
         let anchor_label = match anchor_line {
-            Some(line) => crate::inline_comments::format_range_label(
-                soda_ui_contract::NativeNoteRange {
+            Some(line) => {
+                crate::inline_comments::format_range_label(soda_ui_contract::NativeNoteRange {
                     side,
                     start_line: line,
                     end_line: line,
-                },
-            ),
+                })
+            }
             None => "File comment".to_owned(),
         };
         let header = format!("Reply to thread ({anchor_label})");
@@ -10266,8 +10295,10 @@ impl State {
                                 && run.start + run.text.text().len() > sel.start
                             {
                                 sel_side = side;
-                                min_line = Some(min_line.map_or(line_number, |m| m.min(line_number)));
-                                max_line = Some(max_line.map_or(line_number, |m| m.max(line_number)));
+                                min_line =
+                                    Some(min_line.map_or(line_number, |m| m.min(line_number)));
+                                max_line =
+                                    Some(max_line.map_or(line_number, |m| m.max(line_number)));
                             }
                         }
                     }
@@ -10670,26 +10701,21 @@ impl State {
                         if should_open {
                             self.action_open_owner.replace(None);
                             self.show_file_action()?;
-                        } else if self
-                            .conflict_draft
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|draft| {
-                                draft.is_dirty()
-                                    && draft.is_stale(
-                                        self.action_context
-                                            .borrow()
-                                            .as_ref()
-                                            .map(|(_, ctx)| ctx.revision.as_str())
-                                            .unwrap_or(""),
-                                        self.action_context
-                                            .borrow()
-                                            .as_ref()
-                                            .and_then(|(_, ctx)| ctx.staged_conflict.as_ref())
-                                            .map(|s| &s.guard),
-                                    )
-                            })
-                        {
+                        } else if self.conflict_draft.borrow().as_ref().is_some_and(|draft| {
+                            draft.is_dirty()
+                                && draft.is_stale(
+                                    self.action_context
+                                        .borrow()
+                                        .as_ref()
+                                        .map(|(_, ctx)| ctx.revision.as_str())
+                                        .unwrap_or(""),
+                                    self.action_context
+                                        .borrow()
+                                        .as_ref()
+                                        .and_then(|(_, ctx)| ctx.staged_conflict.as_ref())
+                                        .map(|s| &s.guard),
+                                )
+                        }) {
                             unsafe {
                                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
                                     self.action_apply,
@@ -10771,10 +10797,7 @@ impl State {
             .encode_utf16()
             .chain([0])
             .collect();
-            let title: Vec<u16> = "sd vdiff - Abort merge"
-                .encode_utf16()
-                .chain([0])
-                .collect();
+            let title: Vec<u16> = "sd vdiff - Abort merge".encode_utf16().chain([0]).collect();
             // SAFETY: MessageBoxW targets the owned frame on this STA.
             let choice = unsafe {
                 MessageBoxW(
@@ -10966,16 +10989,15 @@ impl State {
                     let _ = ShowWindow(pane, SW_SHOW);
                 }
                 let _ = ShowWindow(self.merge_preview, SW_SHOW);
-                self.conflict_draft.replace(
-                    context.staged_conflict.as_deref().cloned().map(|staged| {
+                self.conflict_draft
+                    .replace(context.staged_conflict.as_deref().cloned().map(|staged| {
                         crate::conflict_draft::ConflictDraft::new(
                             context.file.clone(),
                             context.changelist.clone(),
                             context.revision.clone(),
                             staged,
                         )
-                    }),
-                );
+                    }));
                 self.sync_stage_button_state();
                 self.publish_three_pane_preview(&context, None, None)?;
             }
@@ -11071,8 +11093,7 @@ impl State {
         unsafe {
             let _ = SetWindowTextW(self.merge_stage_buttons[5], edit_label);
             for (button, enabled) in self.merge_stage_buttons.into_iter().zip(states) {
-                let _ =
-                    windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(button, enabled);
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(button, enabled);
             }
         }
     }
@@ -11231,9 +11252,7 @@ impl State {
 
     fn close_action_input(&self) -> windows::core::Result<bool> {
         if self.action_in_flight.get() {
-            self.set_action_status(
-                "The action is pending. Cancel cannot undo a queued mutation.",
-            )?;
+            self.set_action_status("The action is pending. Cancel cannot undo a queued mutation.")?;
             return Ok(false);
         }
         if !self.confirm_discard_dirty_conflict_draft("Discard staged conflict draft") {
@@ -11665,7 +11684,10 @@ impl State {
                 .borrow()
                 .iter()
                 .find(|h| {
-                    dip_x >= h.left && dip_x <= h.right && document_y >= h.top && document_y <= h.bottom
+                    dip_x >= h.left
+                        && dip_x <= h.right
+                        && document_y >= h.top
+                        && document_y <= h.bottom
                 })
                 .map(|h| h.action.clone());
             if let Some(action) = hit_inline {
@@ -11796,8 +11818,7 @@ impl State {
                     {
                         if dip_x >= column_x && dip_x < column_x + column_width {
                             let btn_left = column_x + 2.0;
-                            let btn_top =
-                                row.top + ((row.bottom - row.top) - 18.0).max(0.0) * 0.5;
+                            let btn_top = row.top + ((row.bottom - row.top) - 18.0).max(0.0) * 0.5;
                             return Some(HoveredGutterLine {
                                 row_index,
                                 side,
@@ -12704,7 +12725,8 @@ unsafe extern "system" fn procedure(
                         let font = windows::Win32::Graphics::Gdi::HFONT(
                             SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _,
                         );
-                        let hot = (item.itemState.0 & 0x0040) != 0 || (item.itemState.0 & 0x0001) != 0;
+                        let hot =
+                            (item.itemState.0 & 0x0040) != 0 || (item.itemState.0 & 0x0001) != 0;
                         let open = state
                             .source_picker_popup
                             .borrow()
@@ -13085,9 +13107,7 @@ unsafe extern "system" fn procedure(
                     WM_MOUSEMOVE | WM_LBUTTONUP if hwnd == state.pane => {
                         state.pointer(message, wparam, lparam)
                     }
-                    m if m == windows::Win32::UI::Controls::WM_MOUSELEAVE
-                        && hwnd == state.pane =>
-                    {
+                    m if m == windows::Win32::UI::Controls::WM_MOUSELEAVE && hwnd == state.pane => {
                         if state.review.hovered_gutter.replace(None).is_some() {
                             let _ = InvalidateRect(Some(state.pane), None, false);
                         }
@@ -13387,8 +13407,9 @@ unsafe extern "system" fn procedure(
                         .open_blame_drawer(soda_ui_contract::NativeContextAction::Blame {
                             old: false,
                         }),
-                    WM_COMMAND if wparam.0 & 0xffff == COPY_ALL_NOTES_COMMAND => state
-                        .send_review(soda_ui_contract::NativeContextAction::CopyAllNotes),
+                    WM_COMMAND if wparam.0 & 0xffff == COPY_ALL_NOTES_COMMAND => {
+                        state.send_review(soda_ui_contract::NativeContextAction::CopyAllNotes)
+                    }
                     WM_COMMAND if wparam.0 & 0xffff == CLOSE_REVIEW_COMMAND => {
                         state.close_blame_drawer()
                     }
@@ -14126,7 +14147,7 @@ fn run_inner(
             GWLP_WNDPROC,
             inline_edit_subclass_proc as *const () as isize,
         );
-        SetWindowLongPtrW(inline_edit, GWLP_USERDATA, frame.0.0 as isize);
+        SetWindowLongPtrW(inline_edit, GWLP_USERDATA, frame.0 .0 as isize);
         let (review_reply, review_results) = mpsc::channel();
         let review = ReviewPanel {
             blame_open: Cell::new(false),

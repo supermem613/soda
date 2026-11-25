@@ -12,10 +12,7 @@ pub(crate) struct ChunkRevertSpan {
 
 /// Returns the 0-based half-open old/new line spans of the contiguous changed
 /// chunk containing `row_index`, or `None` if `row_index` is a context row.
-pub(crate) fn find_chunk_span_at_row(
-    file: &TextFile,
-    row_index: usize,
-) -> Option<ChunkRevertSpan> {
+pub(crate) fn find_chunk_span_at_row(file: &TextFile, row_index: usize) -> Option<ChunkRevertSpan> {
     let row = file.rows.get(row_index)?;
     if row.kind == RowKind::Context {
         return None;

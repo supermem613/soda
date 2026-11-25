@@ -79,9 +79,9 @@ pub fn build_three_pane_preview(
                 side.content.as_deref().unwrap_or(ABSENT_TEXT)
             )
         }
-        None => format!(
-            "{heading}\r\nChoose a reference and, for chunk resolution, a canonical chunk."
-        ),
+        None => {
+            format!("{heading}\r\nChoose a reference and, for chunk resolution, a canonical chunk.")
+        }
     };
 
     Ok(ThreePanePreview {

@@ -14,13 +14,13 @@ use serde_json::{json, Value};
 
 use crate::review_app::ReviewApp;
 use crate::review_captured::resolve_offline_review_source;
+use crate::review_export::{OfflineCommentStore, ReviewAnchor, ReviewTask, ReviewTaskStatus};
 use crate::review_file_navigation::{
     build_review_file_index, build_review_path_tree, create_review_file_identifier,
     filter_review_file_index, filter_review_path_tree, flatten_review_path_tree,
     format_review_file_completeness, step_review_file_selection, FlattenReviewPathTreeOptions,
     ReviewCompletenessStyle, ReviewFileIndex, ReviewFileIndexEntry, ReviewPathTreeFlatRow,
 };
-use crate::review_export::{OfflineCommentStore, ReviewTask, ReviewTaskStatus};
 use crate::review_live_watch::{
     watch_review_path, ReviewLiveMode, ReviewLiveSession, ReviewLiveSnapshot, ReviewLiveState,
     ReviewWatchHandle, ReviewWatchReceiveError, REVIEW_WATCH_DEBOUNCE,
@@ -398,19 +398,30 @@ impl ReviewThreadPanel {
     }
 
     fn sync_selection(&mut self) {
-        if self
-            .selected_task_id
-            .as_deref()
-            .is_none_or(|selected| !self.comments.tasks().iter().any(|task| task.task_id == selected))
-        {
-            self.selected_task_id = self.comments.tasks().first().map(|task| task.task_id.clone());
+        if self.selected_task_id.as_deref().is_none_or(|selected| {
+            !self
+                .comments
+                .tasks()
+                .iter()
+                .any(|task| task.task_id == selected)
+        }) {
+            self.selected_task_id = self
+                .comments
+                .tasks()
+                .first()
+                .map(|task| task.task_id.clone());
         }
     }
 
     fn selected_thread(&self) -> Option<&ReviewTask> {
         self.selected_task_id
             .as_deref()
-            .and_then(|selected| self.comments.tasks().iter().find(|task| task.task_id == selected))
+            .and_then(|selected| {
+                self.comments
+                    .tasks()
+                    .iter()
+                    .find(|task| task.task_id == selected)
+            })
             .or_else(|| self.comments.tasks().first())
     }
 }
@@ -452,7 +463,13 @@ pub fn apply_thread_command(
                 .create_thread(
                     &body,
                     "human",
-                    Some(json!({"file": file, "line": panel.selected_line})),
+                    Some(ReviewAnchor {
+                        file: file.to_owned(),
+                        side: None,
+                        line: Some(panel.selected_line),
+                        start_line: None,
+                        end_line: None,
+                    }),
                 )
                 .map_err(|error| format!("soda: could not create review note: {error}"))?;
             panel.selected_task_id = Some(task.task_id.clone());

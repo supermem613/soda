@@ -508,9 +508,8 @@ mod tests {
     #[test]
     fn unchanged_history_refresh_preserves_generation_and_inventory() {
         let fixture = live_repo();
-        let mut session =
-            NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
-                .required("open live history session");
+        let mut session = NativeReviewSession::open_live(&fixture.0, &["...".to_owned()])
+            .required("open live history session");
         let _ = session
             .refresh_history_catalogue()
             .required("load history catalogue");
@@ -524,7 +523,9 @@ mod tests {
             .select_history_source(&oid)
             .required("select advertised history commit");
         let before = session.snapshot();
-        let after = session.refresh().required("refresh unchanged history commit");
+        let after = session
+            .refresh()
+            .required("refresh unchanged history commit");
         assert_eq!(
             after.generation, before.generation,
             "unchanged history refresh must not bump generation"
@@ -884,8 +885,8 @@ mod tests {
             )
             .required("open deleted file");
 
-        let mut session = NativeReviewSession::open_live(&fixture.0, &[])
-            .required("open native review session");
+        let mut session =
+            NativeReviewSession::open_live(&fixture.0, &[]).required("open native review session");
         let initial = native_source_adopt(&mut session).required("build initial adopt");
 
         let added = initial

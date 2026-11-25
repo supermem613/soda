@@ -5,11 +5,11 @@ use soda_ui_contract::NativeSourceEntry;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontIndirectW, DeleteObject, DrawTextW, EndPaint, FillRect,
-    GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromWindow, RoundRect,
-    SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor, DC_BRUSH,
-    DC_PEN, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateFontIndirectW, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+    GetStockObject, InvalidateRect, MonitorFromWindow, RoundRect, SelectObject, SetBkColor,
+    SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor, DC_BRUSH, DC_PEN, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -24,9 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, CREATESTRUCTW, CS_DROPSHADOW, CW_USEDEFAULT, EN_CHANGE,
     ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SW_HIDE,
     SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_USER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_SETFONT, WM_USER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 pub(crate) const PICKER_SELECT_MESSAGE: u32 = WM_USER + 21;
@@ -273,7 +272,12 @@ pub(crate) unsafe fn draw_trigger_button(
             bottom: rect.bottom,
         };
         let mut chev: Vec<u16> = "▾".encode_utf16().collect();
-        DrawTextW(hdc, &mut chev, &mut chev_rect, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        DrawTextW(
+            hdc,
+            &mut chev,
+            &mut chev_rect,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT,
+        );
 
         let mut text_left = rect.left + pad_x;
         let text_right = (chev_rect.left - (4.0 * scale).round() as i32).max(text_left);
@@ -466,7 +470,8 @@ impl PopupState {
             } else if item_top + item_h > scroll + viewport {
                 scroll = item_top + item_h - viewport;
             }
-            self.scroll_y.set(scroll.clamp(0, self.max_scroll(client.bottom)));
+            self.scroll_y
+                .set(scroll.clamp(0, self.max_scroll(client.bottom)));
         }
         // SAFETY: Valid owned popup HWND.
         unsafe {
@@ -650,8 +655,9 @@ impl SourcePickerPopup {
             let width = ((anchor_rect.right - anchor_rect.left)
                 .max((400.0 * scale).round() as i32))
             .min((monitor.rcWork.right - monitor.rcWork.left - 16).max(260));
-            let desired_height =
-                state.search_area_height() + state.total_list_height() + (8.0 * scale).round() as i32;
+            let desired_height = state.search_area_height()
+                + state.total_list_height()
+                + (8.0 * scale).round() as i32;
             let max_height = ((440.0 * scale).round() as i32)
                 .min((monitor.rcWork.bottom - anchor_rect.bottom - 12).max(220));
             let height = desired_height.clamp((110.0 * scale).round() as i32, max_height);
@@ -919,18 +925,18 @@ unsafe extern "system" fn popup_wnd_proc(
     }
 }
 
-unsafe fn paint_popup(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    client: &RECT,
-    state: &PopupState,
-) {
+unsafe fn paint_popup(hdc: windows::Win32::Graphics::Gdi::HDC, client: &RECT, state: &PopupState) {
     let palette = picker_palette(state.dark.get());
     let scale = state.scale();
     // SAFETY: Valid PAINTSTRUCT HDC inside WM_PAINT.
     unsafe {
         let fill_rect = |rect: &RECT, color: COLORREF| {
             SetDCBrushColor(hdc, color);
-            let _ = FillRect(hdc, rect, windows::Win32::Graphics::Gdi::HBRUSH(GetStockObject(DC_BRUSH).0));
+            let _ = FillRect(
+                hdc,
+                rect,
+                windows::Win32::Graphics::Gdi::HBRUSH(GetStockObject(DC_BRUSH).0),
+            );
         };
 
         fill_rect(client, palette.background);
@@ -1003,8 +1009,15 @@ unsafe fn paint_popup(
                 right: client.right - inset_x,
                 bottom: search_bottom + (36.0 * scale).round() as i32,
             };
-            let mut msg: Vec<u16> = "No matching changelists or commits".encode_utf16().collect();
-            DrawTextW(hdc, &mut msg, &mut empty_rect, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX);
+            let mut msg: Vec<u16> = "No matching changelists or commits"
+                .encode_utf16()
+                .collect();
+            DrawTextW(
+                hdc,
+                &mut msg,
+                &mut empty_rect,
+                DT_SINGLELINE | DT_LEFT | DT_NOPREFIX,
+            );
             SelectObject(hdc, prev);
         } else {
             for (idx, item) in items.iter().enumerate() {
@@ -1052,10 +1065,7 @@ unsafe fn paint_popup(
                                 let pb2 = SelectObject(hdc, GetStockObject(DC_BRUSH));
                                 let pp2 = SelectObject(hdc, GetStockObject(DC_PEN));
                                 SetDCBrushColor(hdc, fill);
-                                SetDCPenColor(
-                                    hdc,
-                                    if *selected { palette.accent } else { fill },
-                                );
+                                SetDCPenColor(hdc, if *selected { palette.accent } else { fill });
                                 let _ = RoundRect(
                                     hdc,
                                     pill.left,
@@ -1129,7 +1139,10 @@ unsafe fn paint_popup(
         let _ = windows::Win32::Graphics::Gdi::RestoreDC(hdc, saved);
 
         // Outer crisp border.
-        let pb3 = SelectObject(hdc, GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH));
+        let pb3 = SelectObject(
+            hdc,
+            GetStockObject(windows::Win32::Graphics::Gdi::NULL_BRUSH),
+        );
         let pp3 = SelectObject(hdc, GetStockObject(DC_PEN));
         SetDCPenColor(hdc, palette.border);
         let _ = windows::Win32::Graphics::Gdi::Rectangle(

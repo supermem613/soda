@@ -209,11 +209,9 @@ impl ConflictDraft {
 
     pub fn can_manual_edit(&self) -> Result<(), String> {
         if !self.staged.editable_utf8 {
-            return Err(self
-                .staged
-                .non_utf8_reason
-                .clone()
-                .unwrap_or_else(|| "Binary or non-UTF-8 conflict cannot be manually edited.".to_owned()));
+            return Err(self.staged.non_utf8_reason.clone().unwrap_or_else(|| {
+                "Binary or non-UTF-8 conflict cannot be manually edited.".to_owned()
+            }));
         }
         if self.staged.line_ending == "MIXED" {
             return Err(
@@ -229,9 +227,7 @@ impl ConflictDraft {
         let seed_bytes = if let Some(manual) = &self.manual_override {
             manual.clone()
         } else if self.is_complete() {
-            self.resolve_bytes_and_provenance()?
-                .0
-                .unwrap_or_default()
+            self.resolve_bytes_and_provenance()?.0.unwrap_or_default()
         } else if let Some(ours) = &self.staged.whole_file_ours {
             ours.clone()
         } else if let Some(theirs) = &self.staged.whole_file_theirs {
@@ -325,13 +321,15 @@ impl ConflictDraft {
         ))
     }
 
-    pub fn stage_chunk(&mut self, chunk_id: &str, pick: NativeStagedPick) -> Result<String, String> {
+    pub fn stage_chunk(
+        &mut self,
+        chunk_id: &str,
+        pick: NativeStagedPick,
+    ) -> Result<String, String> {
         if !self.staged.editable_utf8 {
-            return Err(self
-                .staged
-                .non_utf8_reason
-                .clone()
-                .unwrap_or_else(|| "Per-chunk staging requires UTF-8 text conflict sources.".to_owned()));
+            return Err(self.staged.non_utf8_reason.clone().unwrap_or_else(|| {
+                "Per-chunk staging requires UTF-8 text conflict sources.".to_owned()
+            }));
         }
         if !self
             .staged
@@ -456,11 +454,9 @@ impl ConflictDraft {
             ));
         }
         if !self.staged.editable_utf8 {
-            return Err(self
-                .staged
-                .non_utf8_reason
-                .clone()
-                .unwrap_or_else(|| "Conflict content cannot be assembled as UTF-8 text.".to_owned()));
+            return Err(self.staged.non_utf8_reason.clone().unwrap_or_else(|| {
+                "Conflict content cannot be assembled as UTF-8 text.".to_owned()
+            }));
         }
 
         let mut out = String::new();
@@ -827,7 +823,8 @@ mod tests {
         ));
 
         let mut marker_staged = sample_staged();
-        marker_staged.whole_file_ours = Some(b"<<<<<<< ours\nbad\n=======\n>>>>>>> theirs\n".to_vec());
+        marker_staged.whole_file_ours =
+            Some(b"<<<<<<< ours\nbad\n=======\n>>>>>>> theirs\n".to_vec());
         let marker_guard = marker_staged.guard.clone();
         let mut marker_draft = ConflictDraft::new(
             "src/lib.rs".to_owned(),

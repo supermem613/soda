@@ -110,8 +110,9 @@ impl ReviewApp {
             );
         }
         if let Some(parent) = full_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("soda: failed creating parent directory for {rel}: {error}"))?;
+            std::fs::create_dir_all(parent).map_err(|error| {
+                format!("soda: failed creating parent directory for {rel}: {error}")
+            })?;
         }
         std::fs::write(&full_path, patched.as_bytes())
             .map_err(|error| format!("soda: failed writing chunk revert to {rel}: {error}"))?;

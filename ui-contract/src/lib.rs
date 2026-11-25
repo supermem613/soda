@@ -36,14 +36,34 @@ pub struct NativeNoteRange {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeContextAction {
-    Blame { old: bool },
+    Blame {
+        old: bool,
+    },
     Notes,
-    PostNote { body: String, line: Option<u64> },
-    PostRangeNote { body: String, range: NativeNoteRange },
-    Reply { thread: String, body: String },
-    ResolveThread { thread: String, message: Option<String> },
-    AbandonThread { thread: String, reason: Option<String> },
-    ReleaseThread { thread: String, reason: Option<String> },
+    PostNote {
+        body: String,
+        line: Option<u64>,
+    },
+    PostRangeNote {
+        body: String,
+        range: NativeNoteRange,
+    },
+    Reply {
+        thread: String,
+        body: String,
+    },
+    ResolveThread {
+        thread: String,
+        message: Option<String>,
+    },
+    AbandonThread {
+        thread: String,
+        reason: Option<String>,
+    },
+    ReleaseThread {
+        thread: String,
+        reason: Option<String>,
+    },
     CopyAllNotes,
 }
 
@@ -167,8 +187,13 @@ pub struct NativeMergeTransaction {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeFileAction {
     Inspect,
-    Assign { changelist: String },
-    Chunk { changelist: String, line: u64 },
+    Assign {
+        changelist: String,
+    },
+    Chunk {
+        changelist: String,
+        line: u64,
+    },
     Revert,
     RevertChunk {
         old_start: usize,
@@ -178,16 +203,25 @@ pub enum NativeFileAction {
     },
     RevertChangelist,
     SubmitChangelist,
-    ResolveFile { reference: String },
-    ResolveChunk { reference: String, chunk: String },
+    ResolveFile {
+        reference: String,
+    },
+    ResolveChunk {
+        reference: String,
+        chunk: String,
+    },
     ApplyStagedResolution {
         guard: NativeStagedConflictGuard,
         resolved_bytes: Option<Vec<u8>>,
         resolved_chunks: Vec<String>,
         provenance: String,
     },
-    ContinueMerge { transaction_id: String },
-    AbortMerge { transaction_id: String },
+    ContinueMerge {
+        transaction_id: String,
+    },
+    AbortMerge {
+        transaction_id: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

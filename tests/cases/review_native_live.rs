@@ -2088,10 +2088,7 @@ fn public_live_history_keeps_committed_a_when_queued_b_fails() {
                 "queued B failure must keep committed A; tree={tree}; label={label}; text={text}"
             );
         }
-        if label.contains(&first[..8])
-            && text == HISTORY_ONE_PANE
-            && tree == populated_tree_rows
-        {
+        if label.contains(&first[..8]) && text == HISTORY_ONE_PANE && tree == populated_tree_rows {
             break;
         }
         assert!(
@@ -3031,4 +3028,3 @@ fn public_native_blame_correlates_old_and_new_text_with_the_selected_source() {
     );
     assert!(new.contains("Uncommitted") && new.contains("new"), "{new}");
 }
-

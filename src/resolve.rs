@@ -276,24 +276,21 @@ pub fn inspect_staged_conflict(
                     ours: chunk_ours,
                     theirs: chunk_theirs,
                 } => {
-                    let base_text = chunk_base
-                        .map(String::from_utf8)
-                        .transpose()
-                        .map_err(|_| {
+                    let base_text =
+                        chunk_base.map(String::from_utf8).transpose().map_err(|_| {
                             ResolveError::Failed("unexpected non-UTF-8 base chunk".to_owned())
                         })?;
-                    let ours_text = chunk_ours
-                        .map(String::from_utf8)
-                        .transpose()
-                        .map_err(|_| {
+                    let ours_text =
+                        chunk_ours.map(String::from_utf8).transpose().map_err(|_| {
                             ResolveError::Failed("unexpected non-UTF-8 ours chunk".to_owned())
                         })?;
-                    let theirs_text = chunk_theirs
-                        .map(String::from_utf8)
-                        .transpose()
-                        .map_err(|_| {
-                            ResolveError::Failed("unexpected non-UTF-8 theirs chunk".to_owned())
-                        })?;
+                    let theirs_text =
+                        chunk_theirs
+                            .map(String::from_utf8)
+                            .transpose()
+                            .map_err(|_| {
+                                ResolveError::Failed("unexpected non-UTF-8 theirs chunk".to_owned())
+                            })?;
                     let decided = record
                         .decisions
                         .as_ref()
@@ -2640,7 +2637,15 @@ mod chunk_tests {
         assert!(source_path.is_dir());
     }
 
-    fn staged_apply_fixture(name: &str) -> (PathBuf, TempRoot, GitRepository, WorkspacePaths, CarriedConflict) {
+    fn staged_apply_fixture(
+        name: &str,
+    ) -> (
+        PathBuf,
+        TempRoot,
+        GitRepository,
+        WorkspacePaths,
+        CarriedConflict,
+    ) {
         use std::collections::BTreeMap;
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2696,8 +2701,11 @@ mod chunk_tests {
         };
         conflicts::write_conflict_store(&conflict_path, vec![conflict.clone()])
             .test_value("write staged apply conflict fixture");
-        fs::write(root.join("tracked.txt"), b"<<<<<<< ours\nAAA\n=======\nBBB\n>>>>>>> theirs\n")
-            .test_value("write initial conflicted worktree");
+        fs::write(
+            root.join("tracked.txt"),
+            b"<<<<<<< ours\nAAA\n=======\nBBB\n>>>>>>> theirs\n",
+        )
+        .test_value("write initial conflicted worktree");
         (root, cleanup, repository, paths, conflict)
     }
 
@@ -2730,7 +2738,10 @@ mod chunk_tests {
         .test_value("guarded staged apply should succeed");
         assert_eq!(receipt[0]["status"], "resolved");
         assert_eq!(receipt[0]["accepted"], "staged-resolve");
-        assert_eq!(fs::read(root.join("tracked.txt")).test_value("read resolved worktree"), resolved);
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("read resolved worktree"),
+            resolved
+        );
         let (store, _) = conflicts::read_conflict_store(&paths.conflicts_path("main"))
             .test_value("read cleared conflict store");
         assert!(store.conflicts.is_empty());
@@ -2755,8 +2766,8 @@ mod chunk_tests {
     fn staged_apply_rejects_external_worktree_edit_under_lock() {
         let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("ext-edit");
         let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
-        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
-            .test_value("capture guard");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
         // External editor modifies worktree after draft capture.
         fs::write(root.join("tracked.txt"), b"external manual edit\n")
             .test_value("write external edit");
@@ -2791,8 +2802,8 @@ mod chunk_tests {
     fn staged_apply_rejects_concurrent_decision_and_finalization() {
         let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("concurrent");
         let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
-        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
-            .test_value("capture guard");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
         let first_chunk = guard.expected_unresolved_chunks[0].clone();
 
         // Concurrent CLI chunk decision modifies decisions while keeping file present.
@@ -2841,7 +2852,10 @@ mod chunk_tests {
         )
         .expect_err("concurrently finalized conflict must reject Apply");
         assert!(gone_err.to_string().contains("finalized"));
-        assert_eq!(fs::read(root.join("tracked.txt")).test_value("worktree unchanged"), original);
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("worktree unchanged"),
+            original
+        );
         assert!(!paths.resolution_cache_path().exists());
     }
 
@@ -2849,8 +2863,8 @@ mod chunk_tests {
     fn staged_apply_rejects_incomplete_chunks_and_markers() {
         let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("incomplete");
         let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
-        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
-            .test_value("capture guard");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
 
         let incomplete = StagedResolutionInput {
             file: "tracked.txt".to_owned(),
@@ -2887,7 +2901,10 @@ mod chunk_tests {
         )
         .expect_err("conflict markers must reject Apply");
         assert!(marker_err.to_string().contains("conflict markers"));
-        assert_eq!(fs::read(root.join("tracked.txt")).test_value("worktree unchanged"), original);
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("worktree unchanged"),
+            original
+        );
         assert!(!paths.resolution_cache_path().exists());
     }
 
@@ -2897,8 +2914,8 @@ mod chunk_tests {
         let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
         let original_store_bytes =
             fs::read(paths.conflicts_path("main")).test_value("read original conflict store");
-        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
-            .test_value("capture guard");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
 
         // Block resolution-cache.json with a directory so Step C fails after worktree + store writes.
         let cache_path = paths.resolution_cache_path();
@@ -2936,8 +2953,8 @@ mod chunk_tests {
     fn staged_apply_rolls_back_worktree_on_conflict_store_write_failure() {
         let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("store-rollback");
         let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
-        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
-            .test_value("capture guard");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
         let input = StagedResolutionInput {
             file: "tracked.txt".to_owned(),
             guard: guard.clone(),
@@ -2953,7 +2970,11 @@ mod chunk_tests {
             &root,
             "tracked.txt",
             &input,
-            |_path, _store| Err(ResolveError::Failed("injected store write failure".to_owned())),
+            |_path, _store| {
+                Err(ResolveError::Failed(
+                    "injected store write failure".to_owned(),
+                ))
+            },
         )
         .expect_err("store write failure must fail Apply and roll back worktree");
         assert!(error.to_string().contains("injected store write failure"));
@@ -2974,8 +2995,8 @@ mod chunk_tests {
     fn staged_apply_supports_delete_resolution_and_keeps_sibling_conflicts() {
         let (root, _cleanup, repository, paths, conflict) = staged_apply_fixture("delete-res");
         let original = fs::read(root.join("tracked.txt")).test_value("read worktree");
-        let guard = capture_staged_conflict_guard(&conflict, Some(&original))
-            .test_value("capture guard");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
         let conflict_path = paths.conflicts_path("main");
         let mut second = conflict.clone();
         second.path = "other.txt".to_owned();

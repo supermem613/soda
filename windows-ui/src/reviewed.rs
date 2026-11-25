@@ -166,7 +166,10 @@ mod tests {
         )));
         // Different changelist invalidates reviewed state.
         assert!(!tracker.is_reviewed(&ReviewedTracker::key_for(
-            &working, "feature-cl", &f, base_opts
+            &working,
+            "feature-cl",
+            &f,
+            base_opts
         )));
         // Each diff option change invalidates reviewed state.
         assert!(!tracker.is_reviewed(&ReviewedTracker::key_for(

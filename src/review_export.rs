@@ -28,6 +28,35 @@ pub struct ReviewThreadMessage {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewAnchor {
+    pub file: String,
+    pub side: Option<String>,
+    pub line: Option<u64>,
+    pub start_line: Option<u64>,
+    pub end_line: Option<u64>,
+}
+
+impl ReviewAnchor {
+    fn into_value(self) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("file".to_owned(), Value::String(self.file));
+        if let Some(side) = self.side {
+            map.insert("side".to_owned(), Value::String(side));
+        }
+        if let Some(line) = self.line {
+            map.insert("line".to_owned(), Value::from(line));
+        }
+        if let Some(start_line) = self.start_line {
+            map.insert("startLine".to_owned(), Value::from(start_line));
+        }
+        if let Some(end_line) = self.end_line {
+            map.insert("endLine".to_owned(), Value::from(end_line));
+        }
+        Value::Object(map)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReviewTask {
     pub task_id: String,
     pub thread_id: String,
@@ -73,7 +102,7 @@ impl OfflineCommentStore {
         &mut self,
         body: &str,
         actor: &str,
-        anchor: Option<Value>,
+        anchor: Option<ReviewAnchor>,
     ) -> Result<ReviewTask, String> {
         let body = body.trim();
         if body.is_empty() {
@@ -103,7 +132,7 @@ impl OfflineCommentStore {
             body: body.to_owned(),
             created_at: ts.clone(),
             updated_at: ts,
-            anchor,
+            anchor: anchor.map(ReviewAnchor::into_value),
             actor: Some(actor_name),
             last_message: Some(body.to_owned()),
             last_role: Some(ReviewMessageRole::Human),
@@ -264,14 +293,8 @@ fn parse_anchor(anchor: Option<&Value>) -> ParsedAnchor {
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let line = object.get("line").and_then(Value::as_u64);
-    let start_line = object
-        .get("startLine")
-        .and_then(Value::as_u64)
-        .or(line);
-    let end_line = object
-        .get("endLine")
-        .and_then(Value::as_u64)
-        .or(start_line);
+    let start_line = object.get("startLine").and_then(Value::as_u64).or(line);
+    let end_line = object.get("endLine").and_then(Value::as_u64).or(start_line);
     ParsedAnchor {
         file,
         side,
@@ -320,13 +343,13 @@ fn safe_backtick_fence(content: &str) -> String {
 }
 
 fn sanitize_header_value(value: &str) -> String {
-    value
-        .replace(['\r', '\n'], " ")
-        .trim()
-        .to_owned()
+    value.replace(['\r', '\n'], " ").trim().to_owned()
 }
 
-fn compare_tasks(left: &(&ReviewTask, ParsedAnchor), right: &(&ReviewTask, ParsedAnchor)) -> Ordering {
+fn compare_tasks(
+    left: &(&ReviewTask, ParsedAnchor),
+    right: &(&ReviewTask, ParsedAnchor),
+) -> Ordering {
     let left_file = left.1.file.as_deref().unwrap_or("");
     let right_file = right.1.file.as_deref().unwrap_or("");
     left_file
@@ -577,21 +600,30 @@ mod tests {
     #[test]
     fn offline_store_creates_replies_resolves_and_exports() {
         let mut store = OfflineCommentStore::new();
-        let created = store
-            .create_thread(
-                "Please guard null input",
-                "human",
-                Some(json!({"file": "src/a.rs", "startLine": 4, "endLine": 6, "side": "new"})),
-            )
-            .expect("create comment");
+        let created = match store.create_thread(
+            "Please guard null input",
+            "human",
+            Some(ReviewAnchor {
+                file: "src/a.rs".to_owned(),
+                side: Some("new".to_owned()),
+                line: None,
+                start_line: Some(4),
+                end_line: Some(6),
+            }),
+        ) {
+            Ok(task) => task,
+            Err(error) => panic!("create comment failed: {error}"),
+        };
         assert_eq!(store.open_count(), 1);
-        store
-            .reply(&created.task_id, "Especially empty strings", "human")
-            .expect("reply");
+        if let Err(error) = store.reply(&created.task_id, "Especially empty strings", "human") {
+            panic!("reply failed: {error}");
+        }
         assert_eq!(store.tasks()[0].messages.len(), 2);
-        store
-            .set_status(&created.task_id, ReviewTaskStatus::Resolved, None, "human")
-            .expect("resolve");
+        if let Err(error) =
+            store.set_status(&created.task_id, ReviewTaskStatus::Resolved, None, "human")
+        {
+            panic!("resolve failed: {error}");
+        }
         assert_eq!(store.open_count(), 0);
 
         let context = ReviewExportContext {
