@@ -59,10 +59,8 @@ whoami = "=2.1.3"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-boa_engine = { version = "0.20", default-features = false }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tiny_http = "0.12"
 
 [target.'cfg(windows)'.dependencies]
 soda-windows-ui = { path = "windows-ui" }
