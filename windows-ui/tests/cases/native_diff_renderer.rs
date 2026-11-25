@@ -454,9 +454,10 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         ..Default::default()
                     };
                     GetScrollInfo(pane, SB_VERT, &mut before).unwrap();
-                    let mut point = windows::Win32::Foundation::POINT { x, y };
-                    if ClientToScreen(pane, &mut point).as_bool() {
-                        let _ = SetCursorPos(point.x, point.y);
+                    let client_point = windows::Win32::Foundation::POINT { x, y };
+                    let mut screen_point = client_point;
+                    if ClientToScreen(pane, &mut screen_point).as_bool() {
+                        let _ = SetCursorPos(screen_point.x, screen_point.y);
                     }
                     // Prove the click targets the overview even if the cursor moves before input.
                     let mut displaced = windows::Win32::Foundation::POINT {
@@ -478,13 +479,13 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     };
                     // SendInput keeps this move and click together, including on secondary monitors.
                     let approved_points = [
-                        point,
+                        client_point,
                         windows::Win32::Foundation::POINT {
-                            x: point.x,
+                            x: client_point.x,
                             y: pane_rect.bottom / 2,
                         },
                         windows::Win32::Foundation::POINT {
-                            x: point.x,
+                            x: client_point.x,
                             y: pane_rect.bottom * 3 / 4,
                         },
                     ];
@@ -540,7 +541,9 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         }
                         let _ = SetFocus(Some(pane));
                         let packed = LPARAM(
-                            ((point.x as u16 as u32) | ((point.y as u16 as u32) << 16)) as isize,
+                            ((client_point.x as u16 as u32)
+                                | ((client_point.y as u16 as u32) << 16))
+                                as isize,
                         );
                         SendMessageW(pane, WM_LBUTTONDOWN, Some(WPARAM(0)), Some(packed));
                         SendMessageW(pane, WM_LBUTTONUP, Some(WPARAM(0)), Some(packed));
@@ -548,9 +551,10 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         if after.nPos > before.nPos {
                             break;
                         }
-                        if Instant::now() >= deadline {
-                            break;
-                        }
+                        assert!(
+                            Instant::now() < deadline,
+                            "overview input must scroll the diff pane for {label}"
+                        );
                         std::thread::yield_now();
                     }
                     repaint(viewer.frame).unwrap();
