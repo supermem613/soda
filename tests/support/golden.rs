@@ -1,12 +1,13 @@
 use crate::support::native_cli;
+use git2::build::CheckoutBuilder;
 use git2::{Commit, Repository, RepositoryInitOptions, Signature, Time};
 use serde_json::Value;
 use std::cell::Cell;
 use std::fs;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 pub struct RunResult {
     pub status: i32,
@@ -26,7 +27,18 @@ struct GoldenRepo {
 }
 
 impl GoldenRepo {
-    fn new(seed: &[(&str, &str, &str)], auto_init: bool) -> Self {
+    fn empty() -> Self {
+        let (root, cwd, home) = Self::create_dirs();
+        Self {
+            root,
+            cwd,
+            home,
+            auto_init: false,
+            cl_seq: Cell::new(0),
+        }
+    }
+
+    fn create_dirs() -> (PathBuf, PathBuf, PathBuf) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "soda-golden-{}-{}",
@@ -38,6 +50,11 @@ impl GoldenRepo {
         fs::create_dir_all(&cwd).expect("create golden repository");
         fs::create_dir_all(&home).expect("create golden home");
         fs::write(home.join("empty.gitconfig"), "").expect("write isolated Git config");
+        (root, cwd, home)
+    }
+
+    fn new(seed: &[(&str, &str, &str)], auto_init: bool) -> Self {
+        let (root, cwd, home) = Self::create_dirs();
 
         let repository =
             Repository::init_opts(&cwd, RepositoryInitOptions::new().initial_head("main"))
@@ -182,28 +199,52 @@ impl GoldenRepo {
     }
 
     fn with_origin(&self) {
-        let remote = self.abs("remote.git");
-        let init = Command::new("git")
-            .args(["init", "--bare", "-b", "main", &remote])
-            .current_dir(&self.cwd)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("GIT_CONFIG_GLOBAL", self.home.join("empty.gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", self.home.join("empty.gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .expect("create golden bare remote");
-        assert_eq!(
-            init.status.code(),
-            Some(0),
-            "bare init failed: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        let add = self.run_git(&["remote", "add", "origin", &remote]);
-        assert_eq!(add.status, 0, "git remote add failed: {}", add.stderr);
-        let push = self.run_git(&["push", "-q", "origin", "main"]);
-        assert_eq!(push.status, 0, "git push origin failed: {}", push.stderr);
+        let remote_path = self.cwd.join("remote.git");
+        Repository::init_opts(
+            &remote_path,
+            RepositoryInitOptions::new().bare(true).initial_head("main"),
+        )
+        .expect("create golden bare remote");
+        let remote_url = remote_path.to_string_lossy().into_owned();
+        let repository = Repository::open(&self.cwd).expect("open golden repository");
+        let mut remote = repository
+            .remote("origin", &remote_url)
+            .expect("add golden origin remote");
+        remote
+            .push(&["refs/heads/main:refs/heads/main"], None)
+            .expect("push golden main branch to origin");
+        let head_id = repository
+            .head()
+            .expect("golden HEAD")
+            .target()
+            .expect("golden HEAD target");
+        repository
+            .reference(
+                "refs/remotes/origin/main",
+                head_id,
+                true,
+                "golden origin push",
+            )
+            .expect("update golden remote-tracking ref");
+    }
+
+    fn checkout_head_path(&self, rel: &str) {
+        let repository = Repository::open(&self.cwd).expect("open golden repository");
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().path(rel);
+        repository
+            .checkout_head(Some(&mut checkout))
+            .expect("checkout golden head path");
+    }
+
+    fn rev_parse(&self, spec: &str) -> String {
+        let repository = Repository::open(&self.cwd).expect("open golden repository");
+        let id = repository
+            .revparse_single(spec)
+            .unwrap_or_else(|err| panic!("rev-parse {spec}: {err}"))
+            .id()
+            .to_string();
+        id
     }
 
     fn ensure_auto_init(&self, command: Option<&str>) {
@@ -304,12 +345,14 @@ fn corpus_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn current_user() -> String {
-    whoami::username().unwrap_or_else(|_| "unknown-user".to_owned())
+fn current_user() -> &'static str {
+    static USER: OnceLock<String> = OnceLock::new();
+    USER.get_or_init(|| whoami::username().unwrap_or_else(|_| "unknown-user".to_owned()))
 }
 
-fn current_host() -> String {
-    whoami::hostname().unwrap_or_else(|_| "unknown-host".to_owned())
+fn current_host() -> &'static str {
+    static HOST: OnceLock<String> = OnceLock::new();
+    HOST.get_or_init(|| whoami::hostname().unwrap_or_else(|_| "unknown-host".to_owned()))
 }
 
 fn replace_all(haystack: &str, needle: &str, replacement: &str) -> String {
@@ -1126,67 +1169,67 @@ fn execute_named(name: &str) {
             assert_scenario(name, &repo, &result);
         }
         "help-bare" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help"]);
             assert_scenario(name, &repo, &result);
         }
         "help-pack" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "pack"]);
             assert_scenario(name, &repo, &result);
         }
         "help-apply" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "apply"]);
             assert_scenario(name, &repo, &result);
         }
         "help-history" => {
-            let repo = GoldenRepo::new(&[("a.txt", "a\n", "first")], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "history"]);
             assert_scenario(name, &repo, &result);
         }
         "help-journal" => {
-            let repo = GoldenRepo::new(&[("a.txt", "a\n", "first")], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "journal"]);
             assert_scenario(name, &repo, &result);
         }
         "help-undo" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "undo"]);
             assert_scenario(name, &repo, &result);
         }
         "help-redo" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "redo"]);
             assert_scenario(name, &repo, &result);
         }
         "help-assign" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "assign"]);
             assert_scenario(name, &repo, &result);
         }
         "help-label" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "label"]);
             assert_scenario(name, &repo, &result);
         }
         "help-labels" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "labels"]);
             assert_scenario(name, &repo, &result);
         }
         "help-opened" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "opened"]);
             assert_scenario(name, &repo, &result);
         }
         "help-change" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "change"]);
             assert_scenario(name, &repo, &result);
         }
         "help-submit" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "submit"]);
             assert_scenario(name, &repo, &result);
         }
@@ -1338,7 +1381,7 @@ fn execute_named(name: &str) {
             assert_eq!(saved.status, 0, "shelf save failed: {}", saved.stdout);
             let shelf_id = json_data0_string(&saved.stdout, "id");
             let _ = repo.run_sd(&["revert", "a.txt"]);
-            assert_eq!(repo.run_git(&["checkout", "--", "a.txt"]).status, 0);
+            repo.checkout_head_path("a.txt");
             let result = repo.run_sd(&["shelf", "restore", &shelf_id]);
             assert_scenario(name, &repo, &result);
         }
@@ -1382,7 +1425,7 @@ fn execute_named(name: &str) {
             let dpk = repo.abs("pack.dpk");
             assert_eq!(repo.run_sd(&["pack", "default", "-o", &dpk]).status, 0);
             assert_eq!(repo.run_sd(&["revert", "a.txt"]).status, 0);
-            assert_eq!(repo.run_git(&["checkout", "--", "a.txt"]).status, 0);
+            repo.checkout_head_path("a.txt");
             let result = repo.run_sd(&["apply", &dpk]);
             assert_scenario(name, &repo, &result);
         }
@@ -1409,17 +1452,10 @@ fn execute_named(name: &str) {
             make_conflict(&repo);
             let result = repo.run_sd(&["conflicts"]);
             assert_scenario(name, &repo, &result);
-            let head = repo.run_git(&["rev-parse", "HEAD"]);
-            let stream_head = repo.run_git(&["rev-parse", "refs/sd/streams/feature-x"]);
-            assert_eq!(head.status, 0, "read rebased HEAD: {}", head.stderr);
+            let head = repo.rev_parse("HEAD");
+            let stream_head = repo.rev_parse("refs/sd/streams/feature-x");
             assert_eq!(
-                stream_head.status, 0,
-                "read rebased stream head: {}",
-                stream_head.stderr
-            );
-            assert_eq!(
-                head.stdout.trim(),
-                stream_head.stdout.trim(),
+                head, stream_head,
                 "rebased HEAD must match the named stream reference"
             );
             let conflict = fs::read_to_string(repo.cwd.join("conf.txt"))
@@ -1487,12 +1523,12 @@ fn execute_named(name: &str) {
             );
         }
         "schema-summary" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["schema", "-s"]);
             assert_scenario(name, &repo, &result);
         }
         "schema-doctor" => {
-            let repo = GoldenRepo::new(&[], true);
+            let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["schema", "doctor"]);
             assert_scenario(name, &repo, &result);
         }
@@ -1602,7 +1638,7 @@ pub const CATALOG: &[&str] = &[
     "sync-preview",
 ];
 
-const MATCHING_CATALOG: &[&str] = &[
+pub const MATCHING_CATALOG: &[&str] = &[
     "opened-empty",
     "opened-one-edit",
     "status-clean",
@@ -1801,32 +1837,12 @@ pub fn assert_opened_rename_destination() {
     assert_eq!(file["type"], "text");
 }
 
-pub fn assert_matching_catalog() {
+pub fn assert_matching_scenario(name: &str) {
     assert!(
-        !MATCHING_CATALOG.is_empty(),
-        "no matching golden scenarios registered"
+        MATCHING_CATALOG.contains(&name),
+        "golden scenario {name} is not registered in MATCHING_CATALOG"
     );
-    let mut failures = Vec::new();
-    for name in MATCHING_CATALOG {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| execute_named(name))) {
-            let message = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "non-string panic".to_owned());
-            failures.push(format!("{name}: {message}"));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} matching golden catalog failures\n{}",
-        failures.len(),
-        failures.join("\n----\n")
-    );
+    execute_named(name);
 }
 
 pub fn assert_catalog_inventory() {
