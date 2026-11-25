@@ -428,25 +428,38 @@ fn measure(mapping: Mapping, push: bool, explicit: bool, refusal: Refusal) -> Va
     evidence
 }
 
-#[test]
-fn mapping_sdk_preserves_named_transport_obligations() {
-    for push in [false, true] {
-        for explicit in [false, true] {
-            for mapping in [
-                Mapping::Named,
-                Mapping::Anonymous,
-                Mapping::AnonymousForwarded,
-                Mapping::Snapshot,
-            ] {
-                measure(mapping, push, explicit, Refusal::None);
+macro_rules! mapping_sdk_obligation_tests {
+    ($(($name:ident, $mapping:expr, $push:expr, $explicit:expr, $refusal:expr)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                measure($mapping, $push, $explicit, $refusal);
             }
-        }
-    }
-    for mapping in [Mapping::Named, Mapping::Snapshot] {
-        for refusal in [Refusal::Lease, Refusal::Update] {
-            measure(mapping, true, false, refusal);
-        }
-    }
+        )+
+    };
+}
+
+mapping_sdk_obligation_tests! {
+    (mapping_sdk_fetch_implicit_named, Mapping::Named, false, false, Refusal::None),
+    (mapping_sdk_fetch_implicit_anonymous, Mapping::Anonymous, false, false, Refusal::None),
+    (mapping_sdk_fetch_implicit_anonymous_forwarded, Mapping::AnonymousForwarded, false, false, Refusal::None),
+    (mapping_sdk_fetch_implicit_snapshot, Mapping::Snapshot, false, false, Refusal::None),
+    (mapping_sdk_fetch_explicit_named, Mapping::Named, false, true, Refusal::None),
+    (mapping_sdk_fetch_explicit_anonymous, Mapping::Anonymous, false, true, Refusal::None),
+    (mapping_sdk_fetch_explicit_anonymous_forwarded, Mapping::AnonymousForwarded, false, true, Refusal::None),
+    (mapping_sdk_fetch_explicit_snapshot, Mapping::Snapshot, false, true, Refusal::None),
+    (mapping_sdk_push_implicit_named, Mapping::Named, true, false, Refusal::None),
+    (mapping_sdk_push_implicit_anonymous, Mapping::Anonymous, true, false, Refusal::None),
+    (mapping_sdk_push_implicit_anonymous_forwarded, Mapping::AnonymousForwarded, true, false, Refusal::None),
+    (mapping_sdk_push_implicit_snapshot, Mapping::Snapshot, true, false, Refusal::None),
+    (mapping_sdk_push_explicit_named, Mapping::Named, true, true, Refusal::None),
+    (mapping_sdk_push_explicit_anonymous, Mapping::Anonymous, true, true, Refusal::None),
+    (mapping_sdk_push_explicit_anonymous_forwarded, Mapping::AnonymousForwarded, true, true, Refusal::None),
+    (mapping_sdk_push_explicit_snapshot, Mapping::Snapshot, true, true, Refusal::None),
+    (mapping_sdk_refusal_lease_named, Mapping::Named, true, false, Refusal::Lease),
+    (mapping_sdk_refusal_update_named, Mapping::Named, true, false, Refusal::Update),
+    (mapping_sdk_refusal_lease_snapshot, Mapping::Snapshot, true, false, Refusal::Lease),
+    (mapping_sdk_refusal_update_snapshot, Mapping::Snapshot, true, false, Refusal::Update),
 }
 
 #[test]

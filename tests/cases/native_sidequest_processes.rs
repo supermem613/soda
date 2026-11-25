@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 const SIDEQUEST_NAME: &str = "proc";
@@ -93,52 +94,80 @@ struct FixtureTools {
     path_value: String,
 }
 
-fn resolve_node() -> PathBuf {
-    let output = Command::new("node")
-        .args(["-p", "process.execPath"])
-        .output()
-        .expect("resolve Node executable");
-    assert!(output.status.success(), "Node executable is required");
-    let raw = String::from_utf8(output.stdout).expect("UTF-8 node path");
-    let candidate = PathBuf::from(raw.trim());
-    let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
-    #[cfg(windows)]
-    let canonical = {
-        let text = canonical.to_str().expect("UTF-8 node path");
-        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-            PathBuf::from(format!(r"\\{unc}"))
-        } else if let Some(local) = text.strip_prefix(r"\\?\") {
-            PathBuf::from(local)
-        } else {
-            canonical
-        }
-    };
-    canonical
+fn resolve_node() -> &'static Path {
+    static NODE: OnceLock<PathBuf> = OnceLock::new();
+    NODE.get_or_init(|| {
+        let output = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .expect("resolve Node executable");
+        assert!(output.status.success(), "Node executable is required");
+        let raw = String::from_utf8(output.stdout).expect("UTF-8 node path");
+        let candidate = PathBuf::from(raw.trim());
+        let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+        #[cfg(windows)]
+        let canonical = {
+            let text = canonical.to_str().expect("UTF-8 node path");
+            if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+                PathBuf::from(format!(r"\\{unc}"))
+            } else if let Some(local) = text.strip_prefix(r"\\?\") {
+                PathBuf::from(local)
+            } else {
+                canonical
+            }
+        };
+        canonical
+    })
+    .as_path()
 }
 
 fn resolve_git_directory() -> PathBuf {
-    #[cfg(windows)]
-    let output = Command::new("where.exe")
-        .arg("git.exe")
-        .output()
-        .expect("resolve git.exe");
-    #[cfg(not(windows))]
-    let output = Command::new("which")
-        .arg("git")
-        .output()
-        .expect("resolve git");
-    assert!(output.status.success(), "Git executable is required");
-    let executable = String::from_utf8(output.stdout)
-        .expect("UTF-8 git path")
-        .lines()
-        .next()
-        .expect("git path line")
-        .trim()
-        .to_owned();
-    PathBuf::from(executable)
-        .parent()
-        .expect("git parent dir")
-        .to_path_buf()
+    static GIT_DIR: OnceLock<PathBuf> = OnceLock::new();
+    GIT_DIR
+        .get_or_init(|| {
+            #[cfg(windows)]
+            let output = Command::new("where.exe")
+                .arg("git.exe")
+                .output()
+                .expect("resolve git.exe");
+            #[cfg(not(windows))]
+            let output = Command::new("which")
+                .arg("git")
+                .output()
+                .expect("resolve git");
+            assert!(output.status.success(), "Git executable is required");
+            let executable = String::from_utf8(output.stdout)
+                .expect("UTF-8 git path")
+                .lines()
+                .next()
+                .expect("git path line")
+                .trim()
+                .to_owned();
+            PathBuf::from(executable)
+                .parent()
+                .expect("git parent dir")
+                .to_path_buf()
+        })
+        .clone()
+}
+
+#[cfg(windows)]
+fn resolve_cmd_directory() -> PathBuf {
+    static CMD_DIR: OnceLock<PathBuf> = OnceLock::new();
+    CMD_DIR
+        .get_or_init(|| {
+            let cmd = Command::new("where.exe")
+                .arg("cmd.exe")
+                .output()
+                .expect("resolve cmd.exe");
+            assert!(cmd.status.success(), "cmd.exe is required");
+            let cmd_path = String::from_utf8(cmd.stdout).expect("UTF-8 cmd path");
+            PathBuf::from(cmd_path.lines().next().expect("cmd.exe path").trim())
+                .parent()
+                .expect("cmd.exe parent dir")
+                .to_path_buf()
+        })
+        .clone()
 }
 
 #[cfg(not(windows))]
@@ -205,17 +234,7 @@ impl FixtureTools {
         let mut entries = vec![bin, git_dir];
         #[cfg(windows)]
         {
-            let cmd = Command::new("where.exe")
-                .arg("cmd.exe")
-                .output()
-                .expect("resolve cmd.exe");
-            assert!(cmd.status.success(), "cmd.exe is required");
-            let cmd_path = String::from_utf8(cmd.stdout).expect("UTF-8 cmd path");
-            let cmd_dir = PathBuf::from(cmd_path.lines().next().expect("cmd.exe path").trim())
-                .parent()
-                .expect("cmd.exe parent dir")
-                .to_path_buf();
-            entries.push(cmd_dir);
+            entries.push(resolve_cmd_directory());
         }
         #[cfg(not(windows))]
         {
@@ -504,9 +523,12 @@ fn same_canonical_path(actual: &str, expected: &Path) -> bool {
     actual_norm == expected_norm
 }
 
-#[test]
-fn sidequest_bootstrap_process_contracts_enforce_setup_modes() {
-    for spec in bootstrap_specs() {
+fn run_bootstrap_spec(name: &str) {
+    let spec = bootstrap_specs()
+        .into_iter()
+        .find(|spec| spec.name == name)
+        .unwrap_or_else(|| panic!("unknown bootstrap spec: {name}"));
+    {
         let mut fixture = DisposableFixture::new(true);
         let project_files = bootstrap_files(spec.name);
         seed_project_files(&fixture, &project_files);
@@ -581,9 +603,34 @@ fn sidequest_bootstrap_process_contracts_enforce_setup_modes() {
     }
 }
 
-#[test]
-fn sidequest_finish_check_process_contracts_enforce_gate_and_bypass() {
-    for spec in finish_specs() {
+macro_rules! sidequest_bootstrap_tests {
+    ($(($fn_name:ident, $spec:literal)),+ $(,)?) => {
+        const REGISTERED_BOOTSTRAP_SPECS: &[&str] = &[$($spec),+];
+
+        $(
+            #[test]
+            fn $fn_name() {
+                run_bootstrap_spec($spec);
+            }
+        )+
+    };
+}
+
+sidequest_bootstrap_tests! {
+    (sidequest_bootstrap_package_json_auto, "bootstrap-package-json-auto"),
+    (sidequest_bootstrap_lockfile_install, "bootstrap-lockfile-install"),
+    (sidequest_bootstrap_explicit_off, "bootstrap-explicit-off"),
+    (sidequest_bootstrap_install_no_project, "bootstrap-install-no-project"),
+    (sidequest_bootstrap_install_nonzero, "bootstrap-install-nonzero"),
+    (sidequest_bootstrap_rush_manual, "bootstrap-rush-manual"),
+}
+
+fn run_finish_spec(name: &str) {
+    let spec = finish_specs()
+        .into_iter()
+        .find(|spec| spec.name == name)
+        .unwrap_or_else(|| panic!("unknown finish spec: {name}"));
+    {
         let mut fixture = DisposableFixture::new(true);
         if spec.kind == FinishKind::Automatic {
             seed_project_files(
@@ -705,4 +752,33 @@ fn sidequest_finish_check_process_contracts_enforce_gate_and_bypass() {
         }
         fixture.cleanup().expect("cleanup finish fixture");
     }
+}
+
+macro_rules! sidequest_finish_tests {
+    ($(($fn_name:ident, $spec:literal)),+ $(,)?) => {
+        const REGISTERED_FINISH_SPECS: &[&str] = &[$($spec),+];
+
+        $(
+            #[test]
+            fn $fn_name() {
+                run_finish_spec($spec);
+            }
+        )+
+    };
+}
+
+sidequest_finish_tests! {
+    (sidequest_finish_explicit_success, "finish-explicit-success"),
+    (sidequest_finish_explicit_nonzero, "finish-explicit-nonzero"),
+    (sidequest_finish_auto_test_script, "finish-auto-test-script"),
+    (sidequest_finish_force_bypass, "finish-force-bypass"),
+    (sidequest_finish_preview, "finish-preview"),
+}
+
+#[test]
+fn sidequest_process_specs_remain_registered() {
+    let bootstrap_names: Vec<&str> = bootstrap_specs().into_iter().map(|s| s.name).collect();
+    let finish_names: Vec<&str> = finish_specs().into_iter().map(|s| s.name).collect();
+    assert_eq!(REGISTERED_BOOTSTRAP_SPECS, bootstrap_names.as_slice());
+    assert_eq!(REGISTERED_FINISH_SPECS, finish_names.as_slice());
 }

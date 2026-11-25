@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 
 const OLD: &[u8] = b"old \xc3\xa9\n";
 const NEW: &[u8] = b"new \xc3\xa9\n";
@@ -19,18 +20,23 @@ fn quoted(path: &Path) -> String {
 }
 
 fn filter_command() -> Result<(String, std::path::PathBuf), Box<dyn Error>> {
+    static NODE_EXEC: OnceLock<String> = OnceLock::new();
     let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("support")
         .join("checkout_filter_fixture.mjs");
+    if let Some(node) = NODE_EXEC.get() {
+        return Ok((node.clone(), helper));
+    }
     let node_output = Command::new("node")
         .args(["-p", "process.execPath"])
         .output()?;
     if !node_output.status.success() {
         return Err("cannot resolve filter Node executable".into());
     }
-    let node = String::from_utf8(node_output.stdout)?;
-    Ok((node.trim().to_owned(), helper))
+    let node = String::from_utf8(node_output.stdout)?.trim().to_owned();
+    let cached = NODE_EXEC.get_or_init(|| node);
+    Ok((cached.clone(), helper))
 }
 
 fn run_native(fixture: &DisposableFixture, label: &'static str, args: &[&str]) -> CommandRecord {
@@ -423,22 +429,9 @@ fn setup_filter_repo(
     Ok((old_work, new_work, filter))
 }
 
-#[test]
-fn read_and_path_forms_materialize_revert_and_enforce_required_clean() -> Result<(), Box<dyn Error>>
-{
+fn run_read_and_path_form_case(case: &str) -> Result<(), Box<dyn Error>> {
     let (node, helper) = filter_command()?;
-    for case in [
-        "oneshot-materialize",
-        "process-materialize",
-        "encoding-materialize",
-        "oneshot-revert",
-        "process-revert",
-        "encoding-revert",
-        "oneshot-path-ref",
-        "process-path-ref",
-        "encoding-path-ref",
-        "required-clean",
-    ] {
+    {
         let mut fixture = DisposableFixture::new(true);
         let encoded = case.starts_with("encoding");
         let process = case.starts_with("process");
@@ -528,6 +521,30 @@ fn read_and_path_forms_materialize_revert_and_enforce_required_clean() -> Result
         fixture.cleanup()?;
     }
     Ok(())
+}
+
+macro_rules! read_and_path_form_tests {
+    ($(($name:ident, $case:literal)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<(), Box<dyn Error>> {
+                run_read_and_path_form_case($case)
+            }
+        )+
+    };
+}
+
+read_and_path_form_tests! {
+    (read_and_path_form_oneshot_materialize, "oneshot-materialize"),
+    (read_and_path_form_process_materialize, "process-materialize"),
+    (read_and_path_form_encoding_materialize, "encoding-materialize"),
+    (read_and_path_form_oneshot_revert, "oneshot-revert"),
+    (read_and_path_form_process_revert, "process-revert"),
+    (read_and_path_form_encoding_revert, "encoding-revert"),
+    (read_and_path_form_oneshot_path_ref, "oneshot-path-ref"),
+    (read_and_path_form_process_path_ref, "process-path-ref"),
+    (read_and_path_form_encoding_path_ref, "encoding-path-ref"),
+    (read_and_path_form_required_clean, "required-clean"),
 }
 
 fn run_remaining_consumer_case(case: &str) -> Result<(), Box<dyn Error>> {
@@ -704,15 +721,13 @@ remaining_consumer_tests! {
     (remaining_consumer_oneshot_required_clean, "oneshot-required-clean"),
 }
 
-#[test]
-fn filter_consumers_status_submit_and_revert_preserve_canonical_and_worktree_forms(
+fn run_filter_consumer_lifecycle_case(
+    label: &str,
+    encoded: bool,
+    process: bool,
 ) -> Result<(), Box<dyn Error>> {
     let (node, helper) = filter_command()?;
-    for (label, encoded, process) in [
-        ("required-oneshot", false, false),
-        ("required-process-v2", false, true),
-        ("utf16le-crlf", true, false),
-    ] {
+    {
         // Status on clean filtered/encoded checkout.
         {
             let mut fixture = DisposableFixture::new(true);
@@ -774,4 +789,19 @@ fn filter_consumers_status_submit_and_revert_preserve_canonical_and_worktree_for
         }
     }
     Ok(())
+}
+
+#[test]
+fn filter_consumers_status_submit_and_revert_required_oneshot() -> Result<(), Box<dyn Error>> {
+    run_filter_consumer_lifecycle_case("required-oneshot", false, false)
+}
+
+#[test]
+fn filter_consumers_status_submit_and_revert_required_process_v2() -> Result<(), Box<dyn Error>> {
+    run_filter_consumer_lifecycle_case("required-process-v2", false, true)
+}
+
+#[test]
+fn filter_consumers_status_submit_and_revert_utf16le_crlf() -> Result<(), Box<dyn Error>> {
+    run_filter_consumer_lifecycle_case("utf16le-crlf", true, false)
 }

@@ -8,6 +8,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 
 const ATTRIBUTES_CRLF: &str = "*.txt text eol=crlf\n*.bin text eol=crlf\n";
 const OLD_CRLF: &[u8] = b"old\n";
@@ -313,22 +314,40 @@ fn run_apply_safety_case(case: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[test]
-fn apply_enforces_byte_and_safety_contracts() -> Result<(), Box<dyn Error>> {
-    for case in [
-        "dirty",
-        "dirty-force",
-        "delete-dirty",
-        "delete-dirty-force",
-        "staged",
-        "staged-force",
-        "mismatch",
-        "mismatch-force",
-        "conversion-failure",
-    ] {
-        run_apply_safety_case(case)?;
+macro_rules! apply_safety_tests {
+    ($(($name:ident, $case:literal)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<(), Box<dyn Error>> {
+                run_apply_safety_case($case)
+            }
+        )+
+    };
+}
+
+apply_safety_tests! {
+    (apply_safety_dirty, "dirty"),
+    (apply_safety_dirty_force, "dirty-force"),
+    (apply_safety_delete_dirty, "delete-dirty"),
+    (apply_safety_delete_dirty_force, "delete-dirty-force"),
+    (apply_safety_staged, "staged"),
+    (apply_safety_staged_force, "staged-force"),
+    (apply_safety_mismatch, "mismatch"),
+    (apply_safety_mismatch_force, "mismatch-force"),
+    (apply_safety_conversion_failure, "conversion-failure"),
+}
+
+fn cached_node_executable() -> Result<&'static str, Box<dyn Error>> {
+    static NODE_EXEC: OnceLock<String> = OnceLock::new();
+    if let Some(node) = NODE_EXEC.get() {
+        return Ok(node.as_str());
     }
-    Ok(())
+    let node_output = Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()?;
+    assert!(node_output.status.success(), "resolve Node executable");
+    let node = String::from_utf8(node_output.stdout)?.trim().to_owned();
+    Ok(NODE_EXEC.get_or_init(|| node).as_str())
 }
 
 fn run_shelf_form_case(case: &str) -> Result<(), Box<dyn Error>> {
@@ -345,16 +364,16 @@ fn run_shelf_form_case(case: &str) -> Result<(), Box<dyn Error>> {
     } else {
         b"*.txt filter=owned\n"
     };
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join("checkout_filter_fixture.mjs");
-    let node_output = Command::new("node")
-        .args(["-p", "process.execPath"])
-        .output()?;
-    assert!(node_output.status.success(), "resolve Node executable");
-    let node = String::from_utf8(node_output.stdout)?;
-    let filter_command = format!("{} {}", quoted(Path::new(node.trim())), quoted(&helper));
+    let filter_command = if encoded {
+        String::new()
+    } else {
+        let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("support")
+            .join("checkout_filter_fixture.mjs");
+        let node = cached_node_executable()?;
+        format!("{} {}", quoted(Path::new(node)), quoted(&helper))
+    };
     {
         let repository = Repository::open(&fixture.cwd)?;
         let mut config = repository.config()?;
@@ -546,18 +565,8 @@ fn archive_summary(path: &Path) -> Value {
         .collect::<Vec<_>>())
 }
 
-#[test]
-fn checkout_pack_preserves_byte_domains() -> Result<(), Box<dyn Error>> {
-    for case in [
-        "pending-add-text",
-        "pending-edit-text",
-        "pending-edit-binary",
-        "historical-text",
-        "apply-text",
-        "shelf-add-text",
-        "shelf-edit-text",
-        "shelf-edit-binary",
-    ] {
+fn run_checkout_pack_byte_domain_case(case: &str) -> Result<(), Box<dyn Error>> {
+    {
         let mut fixture = DisposableFixture::new(true);
         let binary = case.ends_with("binary");
         let path = if binary { "tracked.bin" } else { "tracked.txt" };
@@ -679,6 +688,28 @@ fn checkout_pack_preserves_byte_domains() -> Result<(), Box<dyn Error>> {
         fixture.cleanup()?;
     }
     Ok(())
+}
+
+macro_rules! checkout_pack_byte_domain_tests {
+    ($(($name:ident, $case:literal)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<(), Box<dyn Error>> {
+                run_checkout_pack_byte_domain_case($case)
+            }
+        )+
+    };
+}
+
+checkout_pack_byte_domain_tests! {
+    (checkout_pack_byte_domain_pending_add_text, "pending-add-text"),
+    (checkout_pack_byte_domain_pending_edit_text, "pending-edit-text"),
+    (checkout_pack_byte_domain_pending_edit_binary, "pending-edit-binary"),
+    (checkout_pack_byte_domain_historical_text, "historical-text"),
+    (checkout_pack_byte_domain_apply_text, "apply-text"),
+    (checkout_pack_byte_domain_shelf_add_text, "shelf-add-text"),
+    (checkout_pack_byte_domain_shelf_edit_text, "shelf-edit-text"),
+    (checkout_pack_byte_domain_shelf_edit_binary, "shelf-edit-binary"),
 }
 
 #[test]

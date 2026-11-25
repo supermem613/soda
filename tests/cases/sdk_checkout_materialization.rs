@@ -1167,82 +1167,108 @@ fn sdk_sparse_reset_matches_git_patterns_and_target_entries() {
     );
 }
 
-#[test]
-fn sdk_sparse_reset_pattern_forms_match_git() {
-    let forms: &[Option<&[u8]>] = &[
-        Some(b"/src/**\n!/src/private/**\n/src/private/keep.txt\n"),
-        Some(b"*.txt\n!/docs/\n"),
-        Some(b"/src/*\n!/src/\n"),
-        Some(b"!/src/\n/src/*\n"),
-        Some(b"/*\n!/*/\n/src/\n!/src/*/\n/src/private/\n"),
-        Some(b"\\!literal.txt\n\\#literal.txt\n# comment\n"),
-        Some(b"\xef\xbb\xbf/src/keep.txt   \r\n/space name.txt\r\n"),
-        Some(b"/src/**/keep.[t]xt\n"),
-        Some(b"/src/???p.txt\n"),
-        Some(b"/SRC/KEEP.TXT\n"),
-        Some(b"foo\\ \n"),
-        Some(b""),
-        None,
-    ];
-    for (form, patterns) in forms.iter().enumerate() {
-        for ignore_case in [false, true] {
-            let mut outcomes = Vec::new();
-            for native in [true, false] {
-                let fixture = Fixture::new(
-                    &[
-                        ("root.txt", b"old root\n"),
-                        ("src/keep.txt", b"old selected\n"),
-                    ],
-                    &[
-                        ("root.txt", b"new root\n"),
-                        ("src/keep.txt", b"new selected\n"),
-                        ("src/private/keep.txt", b"nested included\n"),
-                        ("src/private/drop.bin", b"nested excluded\n"),
-                        ("docs/keep.txt", b"other directory\n"),
-                        ("!literal.txt", b"exclamation\n"),
-                        ("#literal.txt", b"hash\n"),
-                        ("space name.txt", b"space\n"),
-                        ("foo", b"unescaped space control\n"),
-                    ],
-                );
-                fs::write(fixture.root().join("empty.gitconfig"), b"").unwrap();
-                fs::write(fixture.root().join("protected.txt"), b"untracked\n").unwrap();
-                let mut config = fixture.repository.config().unwrap();
-                config.set_bool("core.sparseCheckout", true).unwrap();
-                config.set_bool("core.sparseCheckoutCone", false).unwrap();
-                config.set_bool("core.ignoreCase", ignore_case).unwrap();
-                if let Some(patterns) = patterns {
-                    fs::write(
-                        fixture
-                            .repository
-                            .path()
-                            .join("info")
-                            .join("sparse-checkout"),
-                        patterns,
-                    )
-                    .unwrap();
-                }
-                if native {
-                    sparse_git(&fixture, &["reset", "--hard", &fixture.target.to_string()]);
-                } else {
-                    GitRepository::discover(fixture.root())
-                        .unwrap()
-                        .reset_hard(fixture.target)
-                        .unwrap();
-                }
-                let index = index_identity(&Repository::open(fixture.root()).unwrap());
-                let mut files = std::collections::BTreeMap::new();
-                sparse_reset_snapshot(fixture.root(), fixture.root(), &mut files);
-                outcomes.push((index, files));
-                drop(config);
-                fixture.cleanup();
-            }
-            assert_eq!(
-                outcomes[1], outcomes[0],
-                "form={form}, ignore_case={ignore_case}, patterns={patterns:?}"
+const SPARSE_RESET_PATTERN_FORMS: &[Option<&[u8]>] = &[
+    Some(b"/src/**\n!/src/private/**\n/src/private/keep.txt\n"),
+    Some(b"*.txt\n!/docs/\n"),
+    Some(b"/src/*\n!/src/\n"),
+    Some(b"!/src/\n/src/*\n"),
+    Some(b"/*\n!/*/\n/src/\n!/src/*/\n/src/private/\n"),
+    Some(b"\\!literal.txt\n\\#literal.txt\n# comment\n"),
+    Some(b"\xef\xbb\xbf/src/keep.txt   \r\n/space name.txt\r\n"),
+    Some(b"/src/**/keep.[t]xt\n"),
+    Some(b"/src/???p.txt\n"),
+    Some(b"/SRC/KEEP.TXT\n"),
+    Some(b"foo\\ \n"),
+    Some(b""),
+    None,
+];
+
+fn run_sparse_reset_pattern_form_case(form: usize) {
+    let patterns = SPARSE_RESET_PATTERN_FORMS[form];
+    for ignore_case in [false, true] {
+        let mut outcomes = Vec::new();
+        for native in [true, false] {
+            let fixture = Fixture::new(
+                &[
+                    ("root.txt", b"old root\n"),
+                    ("src/keep.txt", b"old selected\n"),
+                ],
+                &[
+                    ("root.txt", b"new root\n"),
+                    ("src/keep.txt", b"new selected\n"),
+                    ("src/private/keep.txt", b"nested included\n"),
+                    ("src/private/drop.bin", b"nested excluded\n"),
+                    ("docs/keep.txt", b"other directory\n"),
+                    ("!literal.txt", b"exclamation\n"),
+                    ("#literal.txt", b"hash\n"),
+                    ("space name.txt", b"space\n"),
+                    ("foo", b"unescaped space control\n"),
+                ],
             );
+            fs::write(fixture.root().join("empty.gitconfig"), b"").unwrap();
+            fs::write(fixture.root().join("protected.txt"), b"untracked\n").unwrap();
+            let mut config = fixture.repository.config().unwrap();
+            config.set_bool("core.sparseCheckout", true).unwrap();
+            config.set_bool("core.sparseCheckoutCone", false).unwrap();
+            config.set_bool("core.ignoreCase", ignore_case).unwrap();
+            if let Some(patterns) = patterns {
+                fs::write(
+                    fixture
+                        .repository
+                        .path()
+                        .join("info")
+                        .join("sparse-checkout"),
+                    patterns,
+                )
+                .unwrap();
+            }
+            if native {
+                sparse_git(&fixture, &["reset", "--hard", &fixture.target.to_string()]);
+            } else {
+                GitRepository::discover(fixture.root())
+                    .unwrap()
+                    .reset_hard(fixture.target)
+                    .unwrap();
+            }
+            let index = index_identity(&Repository::open(fixture.root()).unwrap());
+            let mut files = std::collections::BTreeMap::new();
+            sparse_reset_snapshot(fixture.root(), fixture.root(), &mut files);
+            outcomes.push((index, files));
+            drop(config);
+            fixture.cleanup();
         }
+        assert_eq!(
+            outcomes[1], outcomes[0],
+            "form={form}, ignore_case={ignore_case}, patterns={patterns:?}"
+        );
     }
+}
+
+macro_rules! sparse_reset_pattern_form_tests {
+    ($(($name:ident, $index:literal)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                run_sparse_reset_pattern_form_case($index);
+            }
+        )+
+    };
+}
+
+sparse_reset_pattern_form_tests! {
+    (sdk_sparse_reset_pattern_forms_match_git_00_nested_reinclusion, 0),
+    (sdk_sparse_reset_pattern_forms_match_git_01_glob_negate_dir, 1),
+    (sdk_sparse_reset_pattern_forms_match_git_02_include_then_negate, 2),
+    (sdk_sparse_reset_pattern_forms_match_git_03_negate_then_include, 3),
+    (sdk_sparse_reset_pattern_forms_match_git_04_cone_like_levels, 4),
+    (sdk_sparse_reset_pattern_forms_match_git_05_escaped_bang_hash_comment, 5),
+    (sdk_sparse_reset_pattern_forms_match_git_06_bom_trailing_space_crlf, 6),
+    (sdk_sparse_reset_pattern_forms_match_git_07_double_star_char_class, 7),
+    (sdk_sparse_reset_pattern_forms_match_git_08_question_wildcard, 8),
+    (sdk_sparse_reset_pattern_forms_match_git_09_uppercase_path, 9),
+    (sdk_sparse_reset_pattern_forms_match_git_10_escaped_trailing_space, 10),
+    (sdk_sparse_reset_pattern_forms_match_git_11_empty_file, 11),
+    (sdk_sparse_reset_pattern_forms_match_git_12_missing_file, 12),
 }
 
 #[test]
