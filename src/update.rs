@@ -235,10 +235,12 @@ fn sync_command() -> Result<(OsString, Vec<OsString>), UpdateError> {
 fn build_command() -> (OsString, Vec<OsString>) {
     (
         OsString::from("cargo"),
-        ["build", "--release", "--package", "soda-rs", "--bin", "sd"]
-            .into_iter()
-            .map(OsString::from)
-            .collect(),
+        [
+            "install", "--path", ".", "--locked", "--bin", "sd", "--force",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect(),
     )
 }
 
@@ -253,15 +255,16 @@ fn run_in_soda_root<R: UpdateRunner>(
         .map_err(|detail| UpdateError::Failed(format!("sd sync failed: {detail}")))?;
 
     let build = command_invocation(UpdateStage::Build, soda_root)?;
-    crate::progress::phase("Building Soda");
+    crate::progress::phase("Building and installing Soda");
     runner
         .run(&build)
-        .map_err(|detail| UpdateError::Failed(format!("cargo build failed: {detail}")))?;
+        .map_err(|detail| UpdateError::Failed(format!("cargo install failed: {detail}")))?;
 
     Ok(json!({
         "repoRoot": soda_root.display().to_string(),
         "synced": true,
         "built": true,
+        "installed": true,
     }))
 }
 
@@ -485,7 +488,7 @@ mod tests {
             vec![UpdateStage::Sync, UpdateStage::Build]
         );
         assert!(runner.calls.iter().all(|call| call.cwd == root));
-        assert_eq!(phases, ["Syncing Soda", "Building Soda"]);
+        assert_eq!(phases, ["Syncing Soda", "Building and installing Soda"]);
     }
 
     #[test]
@@ -510,6 +513,7 @@ mod tests {
         assert_eq!(result["repoRoot"], expected.display().to_string());
         assert_eq!(result["synced"], true);
         assert_eq!(result["built"], true);
+        assert_eq!(result["installed"], true);
         assert!(runner.calls.iter().all(|call| call.cwd == expected));
     }
 
@@ -655,10 +659,11 @@ mod tests {
 
         assert_eq!(result["synced"], true);
         assert_eq!(result["built"], true);
+        assert_eq!(result["installed"], true);
         assert_eq!(runner.calls[1].program, OsString::from("cargo"));
         assert_eq!(
             runner.calls[1].args,
-            ["build", "--release", "--package", "soda-rs", "--bin", "sd"]
+            ["install", "--path", ".", "--locked", "--bin", "sd", "--force"]
                 .into_iter()
                 .map(OsString::from)
                 .collect::<Vec<_>>()
@@ -715,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn build_invocation_runs_the_native_cargo_build() {
+    fn build_invocation_builds_and_installs_the_native_binary() {
         let root = Path::new("/repos/soda");
         let invocation =
             command_invocation(UpdateStage::Build, root).required("create build invocation");
@@ -723,7 +728,7 @@ mod tests {
         assert_eq!(invocation.program, OsString::from("cargo"));
         assert_eq!(
             invocation.args,
-            ["build", "--release", "--package", "soda-rs", "--bin", "sd"]
+            ["install", "--path", ".", "--locked", "--bin", "sd", "--force"]
                 .into_iter()
                 .map(OsString::from)
                 .collect::<Vec<_>>()
@@ -752,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn build_failure_is_returned_after_sync_succeeds() {
+    fn install_failure_is_returned_after_sync_succeeds() {
         let root = Path::new(r"C:\repos\soda");
         let mut runner = RecordingRunner {
             outcomes: VecDeque::from([Ok(()), Err("exit code 7".to_owned())]),
@@ -772,7 +777,7 @@ mod tests {
         assert_eq!(
             result,
             Err(super::UpdateError::Failed(
-                "cargo build failed: exit code 7".to_owned()
+                "cargo install failed: exit code 7".to_owned()
             ))
         );
     }
