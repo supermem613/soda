@@ -4,6 +4,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -751,6 +753,44 @@ fn collect_rust_sources(path: &Path, sources: &mut Vec<PathBuf>) -> Result<(), S
     Ok(())
 }
 
+pub(crate) fn lint_worker_count(source_count: usize) -> usize {
+    if source_count <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(source_count)
+}
+
+pub(crate) fn work_order_largest_first(sources: &[PathBuf]) -> Vec<usize> {
+    let mut order: Vec<(usize, u64)> = sources
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (index, fs::metadata(path).map_or(0, |meta| meta.len())))
+        .collect();
+    // Schedule the largest files first so outliers such as window.rs start at t=0
+    // instead of serializing the tail of parallel linting.
+    order.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    order.into_iter().map(|(index, _)| index).collect()
+}
+
+fn collect_findings_for_file(path: &Path) -> Result<Vec<Finding>, String> {
+    let display = path.display().to_string();
+    let source =
+        fs::read_to_string(path).map_err(|error| format!("{display}: read error: {error}"))?;
+    let diagnostics =
+        lint_source_at_path(path, &source).map_err(|error| format!("{display}: {error}"))?;
+    let normalized = normalized_path(path);
+    Ok(diagnostics
+        .into_iter()
+        .map(|diagnostic| Finding {
+            path: normalized.clone(),
+            diagnostic,
+        })
+        .collect())
+}
+
 fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
     let mut sources = Vec::new();
     for raw_path in paths {
@@ -761,20 +801,62 @@ fn collect_findings(paths: &[String]) -> Result<Vec<Finding>, String> {
         return Err("no Rust source files found".to_owned());
     }
 
-    let mut findings = Vec::new();
-    for path in sources {
-        let display = path.display().to_string();
-        let source =
-            fs::read_to_string(&path).map_err(|error| format!("{display}: read error: {error}"))?;
-        let diagnostics =
-            lint_source_at_path(&path, &source).map_err(|error| format!("{display}: {error}"))?;
-        let normalized = normalized_path(&path);
-        for diagnostic in diagnostics {
-            findings.push(Finding {
-                path: normalized.clone(),
-                diagnostic,
+    let workers = lint_worker_count(sources.len());
+    if workers <= 1 {
+        let mut findings = Vec::new();
+        for path in &sources {
+            findings.extend(collect_findings_for_file(path)?);
+        }
+        return Ok(findings);
+    }
+
+    let work_order = work_order_largest_first(&sources);
+    let next_job = AtomicUsize::new(0);
+    let per_file = Mutex::new(Vec::<(usize, Vec<Finding>)>::with_capacity(sources.len()));
+    let errors = Mutex::new(Vec::<(usize, String)>::new());
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let job = next_job.fetch_add(1, Ordering::Relaxed);
+                let Some(&source_index) = work_order.get(job) else {
+                    break;
+                };
+                match collect_findings_for_file(&sources[source_index]) {
+                    Ok(file_findings) => {
+                        if !file_findings.is_empty() {
+                            per_file
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push((source_index, file_findings));
+                        }
+                    }
+                    Err(error) => {
+                        errors
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push((source_index, error));
+                    }
+                }
             });
         }
+    });
+
+    let mut errors = errors
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !errors.is_empty() {
+        errors.sort_by_key(|(index, _)| *index);
+        return Err(errors.remove(0).1);
+    }
+
+    let mut per_file = per_file
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    per_file.sort_by_key(|(index, _)| *index);
+    let mut findings = Vec::new();
+    for (_, file_findings) in per_file {
+        findings.extend(file_findings);
     }
     Ok(findings)
 }
@@ -1634,6 +1716,40 @@ mod tests {
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-selected-tree-accent-bar"));
+    }
+
+    #[test]
+    fn parallel_collection_preserves_sorted_source_order() {
+        let root =
+            std::env::temp_dir().join(format!("soda-lints-parallel-order-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("remove stale parallel fixture");
+        }
+        fs::create_dir_all(&root).expect("create parallel fixture");
+        let padding = "fn filler() {}\n".repeat(400);
+        fs::write(root.join("a_small.rs"), "fn a() { println!(\"a\"); }\n")
+            .expect("write small fixture");
+        fs::write(
+            root.join("b_large.rs"),
+            format!("{padding}fn b() {{ println!(\"b\"); }}\n"),
+        )
+        .expect("write large fixture");
+        fs::write(root.join("c_mid.rs"), "fn c() { println!(\"c\"); }\n")
+            .expect("write mid fixture");
+
+        let findings = super::collect_findings(&[root.display().to_string()])
+            .expect("parallel collection succeeds");
+        let names: Vec<&str> = findings
+            .iter()
+            .map(|finding| {
+                Path::new(&finding.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .expect("finding filename")
+            })
+            .collect();
+        assert_eq!(names, vec!["a_small.rs", "b_large.rs", "c_mid.rs"]);
+        fs::remove_dir_all(root).expect("remove parallel fixture");
     }
 
     #[test]

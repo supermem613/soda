@@ -1,7 +1,9 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex, OnceLock};
 
 use syn::parse::Parser;
 use syn::spanned::Spanned;
@@ -746,6 +748,65 @@ pub(super) fn collect_policy_findings(paths: &[String]) -> Result<Vec<super::Fin
     collect_findings_with_rules(paths, true)
 }
 
+struct ModuleGraphNode {
+    canonical: PathBuf,
+    is_test: bool,
+    edges: Vec<(PathBuf, bool)>,
+}
+
+struct ParsedSourceFile {
+    source_index: usize,
+    path: PathBuf,
+    canonical: PathBuf,
+    syntax: syn::File,
+    text: String,
+}
+
+fn compute_test_files(graph: &[ModuleGraphNode]) -> HashSet<PathBuf> {
+    let mut test_files: HashSet<PathBuf> = graph
+        .iter()
+        .filter(|node| node.is_test)
+        .map(|node| node.canonical.clone())
+        .collect();
+    for node in graph {
+        for (child, unconditional_test) in &node.edges {
+            if *unconditional_test {
+                test_files.insert(child.clone());
+            }
+        }
+    }
+    loop {
+        let before = test_files.len();
+        for node in graph {
+            if test_files.contains(&node.canonical) {
+                for (child, _) in &node.edges {
+                    test_files.insert(child.clone());
+                }
+            }
+        }
+        if test_files.len() == before {
+            break;
+        }
+    }
+    test_files
+}
+
+fn collect_external_module_edges_for_file(path: &Path, syntax: &syn::File) -> Vec<(PathBuf, bool)> {
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let root_file = matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("lib.rs" | "main.rs" | "mod.rs")
+    ) || parent.file_name().is_some_and(|name| name == "tests");
+    let directory = if root_file {
+        parent.to_path_buf()
+    } else {
+        parent.join(path.file_stem().unwrap_or_default())
+    };
+    let mut edges = Vec::new();
+    collect_external_module_edges(&syntax.items, false, &directory, parent, &mut edges);
+    edges
+}
+
 fn collect_findings_with_rules(
     paths: &[String],
     all_rules: bool,
@@ -759,75 +820,176 @@ fn collect_findings_with_rules(
     if sources.is_empty() {
         return Err("no Rust source files found".to_owned());
     }
-    let mut parsed = Vec::new();
+
+    let workers = super::lint_worker_count(sources.len());
+    let work_order = super::work_order_largest_first(&sources);
+    let next_job = AtomicUsize::new(0);
+    let graph = Mutex::new(Vec::<ModuleGraphNode>::with_capacity(sources.len()));
+    let per_file = Mutex::new(Vec::<(usize, Vec<super::Finding>)>::new());
+    let errors = Mutex::new(Vec::<(usize, String)>::new());
+    let resolved_test_files = OnceLock::<HashSet<PathBuf>>::new();
+    let barrier = Barrier::new(workers);
+
+    // Keep syn::File (!Send because of proc_macro2::Span) thread-local across both phases:
+    // phase 1 parses and records sendable module-graph edges, then the barrier leader
+    // computes inherited test membership before phase 2 lints the already-parsed ASTs.
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut local_parsed = Vec::<ParsedSourceFile>::new();
+                loop {
+                    let job = next_job.fetch_add(1, Ordering::Relaxed);
+                    let Some(&source_index) = work_order.get(job) else {
+                        break;
+                    };
+                    let path = &sources[source_index];
+                    let text = match std::fs::read_to_string(path) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            errors
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push((
+                                    source_index,
+                                    format!("{}: read error: {error}", path.display()),
+                                ));
+                            continue;
+                        }
+                    };
+                    if all_rules && path.file_name().is_some_and(|name| name == "nextest.toml") {
+                        let normalized = super::normalized_path(path);
+                        match test_policy::config(&text) {
+                            Ok(diagnostics) => {
+                                if !diagnostics.is_empty() {
+                                    let file_findings = diagnostics
+                                        .into_iter()
+                                        .map(|diagnostic| super::Finding {
+                                            path: normalized.clone(),
+                                            diagnostic,
+                                        })
+                                        .collect();
+                                    per_file
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                        .push((source_index, file_findings));
+                                }
+                            }
+                            Err(error) => {
+                                errors
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .push((source_index, format!("{}: {error}", path.display())));
+                            }
+                        }
+                        continue;
+                    }
+                    let syntax = match syn::parse_file(&text) {
+                        Ok(syntax) => syntax,
+                        Err(error) => {
+                            errors
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push((
+                                    source_index,
+                                    format!("{}: parse error: {error}", path.display()),
+                                ));
+                            continue;
+                        }
+                    };
+                    let canonical = match std::fs::canonicalize(path) {
+                        Ok(canonical) => canonical,
+                        Err(error) => {
+                            errors
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push((source_index, format!("{}: {error}", path.display())));
+                            continue;
+                        }
+                    };
+                    let is_test = path.components().any(|part| part.as_os_str() == "tests")
+                        || test_attributes(&syntax.attrs);
+                    let edges = collect_external_module_edges_for_file(path, &syntax);
+                    graph
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(ModuleGraphNode {
+                            canonical: canonical.clone(),
+                            is_test,
+                            edges,
+                        });
+                    local_parsed.push(ParsedSourceFile {
+                        source_index,
+                        path: path.clone(),
+                        canonical,
+                        syntax,
+                        text,
+                    });
+                }
+
+                // Every worker must reach both barriers so parse/read errors never deadlock.
+                if barrier.wait().is_leader() {
+                    let has_errors = !errors
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .is_empty();
+                    if !has_errors {
+                        let nodes = graph
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let _ = resolved_test_files.set(compute_test_files(&nodes));
+                    }
+                }
+                barrier.wait();
+
+                let Some(test_files) = resolved_test_files.get() else {
+                    return;
+                };
+                for parsed in local_parsed {
+                    let normalized = super::normalized_path(&parsed.path);
+                    let inherited_test = test_files.contains(&parsed.canonical);
+                    let mut diagnostics =
+                        lint_with_rules(&parsed.path, &parsed.syntax, inherited_test, all_rules);
+                    if all_rules {
+                        diagnostics.extend(crate::rust_style::lint(
+                            &parsed.path,
+                            &parsed.text,
+                            &parsed.syntax,
+                            inherited_test,
+                        ));
+                    }
+                    if !diagnostics.is_empty() {
+                        let file_findings = diagnostics
+                            .into_iter()
+                            .map(|diagnostic| super::Finding {
+                                path: normalized.clone(),
+                                diagnostic,
+                            })
+                            .collect();
+                        per_file
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push((parsed.source_index, file_findings));
+                    }
+                }
+            });
+        }
+    });
+
+    let mut errors = errors
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !errors.is_empty() {
+        errors.sort_by_key(|(index, _)| *index);
+        return Err(errors.remove(0).1);
+    }
+
+    let mut per_file = per_file
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    per_file.sort_by_key(|(index, _)| *index);
     let mut findings = Vec::new();
-    for path in sources {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("{}: read error: {error}", path.display()))?;
-        if all_rules && path.file_name().is_some_and(|name| name == "nextest.toml") {
-            let normalized = super::normalized_path(&path);
-            let diagnostics = test_policy::config(&text)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            findings.extend(diagnostics.into_iter().map(|diagnostic| super::Finding {
-                path: normalized.clone(),
-                diagnostic,
-            }));
-            continue;
-        }
-        let syntax = syn::parse_file(&text)
-            .map_err(|error| format!("{}: parse error: {error}", path.display()))?;
-        let canonical =
-            std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let is_test = path.components().any(|part| part.as_os_str() == "tests")
-            || test_attributes(&syntax.attrs);
-        parsed.push((path, canonical, syntax, is_test, text));
-    }
-    let mut test_files: HashSet<_> = parsed
-        .iter()
-        .filter(|(_, _, _, test, _)| *test)
-        .map(|(_, canonical, _, _, _)| canonical.clone())
-        .collect();
-    loop {
-        let before = test_files.len();
-        for (path, canonical, syntax, _, _) in &parsed {
-            let parent = path.parent().unwrap_or_else(|| Path::new(""));
-            let root_file = matches!(
-                path.file_name().and_then(|name| name.to_str()),
-                Some("lib.rs" | "main.rs" | "mod.rs")
-            ) || parent.file_name().is_some_and(|name| name == "tests");
-            let directory = if root_file {
-                parent.to_path_buf()
-            } else {
-                parent.join(path.file_stem().unwrap_or_default())
-            };
-            external_test_modules(
-                &syntax.items,
-                test_files.contains(canonical),
-                &directory,
-                parent,
-                &mut test_files,
-            );
-        }
-        if test_files.len() == before {
-            break;
-        }
-    }
-    for (path, canonical, syntax, _, text) in parsed {
-        let normalized = super::normalized_path(&path);
-        let inherited_test = test_files.contains(&canonical);
-        let mut diagnostics = lint_with_rules(&path, &syntax, inherited_test, all_rules);
-        if all_rules {
-            diagnostics.extend(crate::rust_style::lint(
-                &path,
-                &text,
-                &syntax,
-                inherited_test,
-            ));
-        }
-        findings.extend(diagnostics.into_iter().map(|diagnostic| super::Finding {
-            path: normalized.clone(),
-            diagnostic,
-        }));
+    for (_, file_findings) in per_file {
+        findings.extend(file_findings);
     }
     if all_rules {
         findings.sort_by(|left, right| {
@@ -882,12 +1044,12 @@ fn collect_sources(
     Ok(())
 }
 
-fn external_test_modules(
+fn collect_external_module_edges(
     items: &[syn::Item],
     in_test: bool,
     directory: &Path,
     attribute_directory: &Path,
-    files: &mut HashSet<std::path::PathBuf>,
+    edges: &mut Vec<(PathBuf, bool)>,
 ) {
     for item in items {
         let syn::Item::Mod(module) = item else {
@@ -896,8 +1058,8 @@ fn external_test_modules(
         let in_test = in_test || test_attributes(&module.attrs);
         let nested = directory.join(module.ident.to_string());
         if let Some((_, items)) = &module.content {
-            external_test_modules(items, in_test, &nested, &nested, files);
-        } else if in_test {
+            collect_external_module_edges(items, in_test, &nested, &nested, edges);
+        } else {
             let override_path = module.attrs.iter().find_map(|attribute| {
                 if !attribute.path().is_ident("path") {
                     return None;
@@ -929,7 +1091,7 @@ fn external_test_modules(
                     }
                 }
                 if let Ok(canonical) = std::fs::canonicalize(normalized) {
-                    files.insert(canonical);
+                    edges.push((canonical, in_test));
                 }
             }
         }
