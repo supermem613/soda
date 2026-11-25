@@ -272,7 +272,7 @@
       "path": [
         "update"
       ],
-      "summary": "Self-update this Soda checkout with sd sync and cargo build.",
+      "summary": "Self-update this Soda checkout with sd sync and cargo install.",
       "effect": "write",
       "input": {
         "positionals": [],
@@ -285,17 +285,19 @@
       "examples": [
         "update"
       ],
-      "description": "Self-update: sync and rebuild the Rust sd binary",
+      "description": "Self-update: sync, build, and install the Rust sd binary",
       "arguments": [],
       "labeledExamples": [
         {
           "label": "Self-update",
           "command": "update",
-          "explanation": "Refresh the local checkout and rebuild soda."
+          "explanation": "Refresh the local checkout, build soda, and replace the installed sd binary."
         }
       ],
       "criticalCases": [
-        "The update uses the current checkout and requires network access to the configured remote."
+        "The update uses the current checkout and requires network access to the configured remote.",
+        "Runs cargo install --path . --locked --bin sd --force. Installation uses Cargo's configured install root.",
+        "Success reports repoRoot, synced: true, built: true, and installed: true. Build or installation failure returns an error."
       ],
       "pitfalls": [
         "The update will not preserve uncommitted local changes that would be overwritten by the refresh."

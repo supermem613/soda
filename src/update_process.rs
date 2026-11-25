@@ -29,6 +29,10 @@ fn process_failure_detail(stdout: &[u8], stderr: &[u8]) -> String {
 
 impl UpdateRunner for SystemUpdateRunner {
     fn run(&mut self, invocation: &CommandInvocation) -> Result<(), String> {
+        #[cfg(windows)]
+        if invocation.stage == crate::update::UpdateStage::Build {
+            prepare_windows_install()?;
+        }
         let output = Command::new(&invocation.program)
             .args(&invocation.args)
             .current_dir(&invocation.cwd)
@@ -51,9 +55,147 @@ impl UpdateRunner for SystemUpdateRunner {
     }
 }
 
+#[cfg(windows)]
+fn prepare_windows_install() -> Result<(), String> {
+    use std::{fs, io};
+
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("could not locate the running executable: {error}"))?;
+    let snapshot = executable.with_file_name(format!(".sd-update-{}.exe", uuid::Uuid::new_v4()));
+    fs::copy(&executable, &snapshot)
+        .map_err(|error| format!("could not preserve the running executable: {error}"))?;
+
+    // Cargo cannot replace a mapped Windows executable. Keep identical bytes at its path
+    // while self-replace moves the running image aside and cleans it up after exit.
+    if let Err(error) = self_replace::self_replace(&snapshot) {
+        let restore = (|| -> io::Result<()> {
+            let mut source = fs::File::open(&snapshot)?;
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&executable)
+            {
+                Ok(mut destination) => {
+                    io::copy(&mut source, &mut destination)?;
+                    destination.sync_all()
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error),
+            }
+        })();
+        if let Err(restore_error) = restore {
+            return Err(format!(
+                "could not prepare the running executable: {error}; could not restore it: \
+                 {restore_error}; preserved backup: {}",
+                snapshot.display()
+            ));
+        }
+        fs::remove_file(&snapshot).map_err(|cleanup_error| {
+            format!("could not prepare the running executable: {error}; backup cleanup failed: {cleanup_error}")
+        })?;
+        return Err(format!("could not prepare the running executable: {error}"));
+    }
+    fs::remove_file(&snapshot).map_err(|error| {
+        format!(
+            "could not remove executable snapshot {}: {error}",
+            snapshot.display()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::process_failure_detail;
+
+    #[cfg(windows)]
+    #[test]
+    fn install_replaces_the_running_windows_executable() {
+        windows_install_fixture(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_install_keeps_the_windows_executable_runnable() {
+        windows_install_fixture(true);
+    }
+
+    #[cfg(windows)]
+    fn windows_install_fixture(fail_install: bool) {
+        use super::SystemUpdateRunner;
+        use crate::test_support::Required;
+        use crate::update::{CommandInvocation, UpdateRunner, UpdateStage};
+        use std::{fs, process::Command};
+
+        let current = std::env::current_exe().required("locate test executable");
+        let test_name = if fail_install {
+            "update_process::tests::failed_install_keeps_the_windows_executable_runnable"
+        } else {
+            "update_process::tests::install_replaces_the_running_windows_executable"
+        };
+        let installed_name = "update-installed.exe";
+        let writer_name = "update-writer.exe";
+        let replacement = b"installed replacement bytes";
+        match current.file_name().and_then(|name| name.to_str()) {
+            Some("update-writer.exe") => {
+                if fail_install {
+                    std::process::exit(7);
+                }
+                let staged = current.with_file_name("staged-update.exe");
+                fs::write(&staged, replacement).required("stage replacement executable");
+                fs::rename(staged, current.with_file_name(installed_name))
+                    .required("replace running installed executable");
+            }
+            Some("update-installed.exe") => {
+                let result = SystemUpdateRunner.run(&CommandInvocation {
+                    stage: UpdateStage::Build,
+                    program: current.with_file_name(writer_name).into_os_string(),
+                    args: ["--exact", test_name].map(Into::into).to_vec(),
+                    cwd: current
+                        .parent()
+                        .required("locate fixture root")
+                        .to_path_buf(),
+                });
+                if fail_install {
+                    assert_eq!(result, Err("exited with code 7: running 1 test".to_owned()));
+                    let output = Command::new(&current)
+                        .arg("--list")
+                        .output()
+                        .required("run preserved executable after installation failure");
+                    assert!(output.status.success());
+                    assert!(String::from_utf8_lossy(&output.stdout).contains(test_name));
+                } else {
+                    result.required("install replacement while the original is running");
+                }
+            }
+            _ => {
+                let root = std::env::temp_dir()
+                    .join(format!("soda-update-install-{}", uuid::Uuid::new_v4()));
+                fs::create_dir(&root).required("create install fixture");
+                let installed = root.join(installed_name);
+                fs::copy(&current, &installed).required("copy installed executable fixture");
+                fs::copy(&current, root.join(writer_name)).required("copy installer fixture");
+                let output = Command::new(&installed)
+                    .args(["--exact", test_name])
+                    .current_dir(&root)
+                    .output()
+                    .required("run installed executable fixture");
+                let actual = fs::read(&installed).required("read installed replacement");
+                let expected = if fail_install {
+                    fs::read(&current).required("read original executable")
+                } else {
+                    replacement.to_vec()
+                };
+                fs::remove_dir_all(&root).required("remove install fixture");
+                assert_eq!(
+                    (output.status.code(), actual == expected),
+                    (Some(0), true),
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
 
     #[test]
     fn child_cli_failure_message_is_preserved() {
