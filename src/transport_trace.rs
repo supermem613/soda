@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Map, Value};
+use serde::Serialize;
 
 use crate::config::{ConfigKey, ConfigResolver};
 
@@ -16,6 +16,100 @@ use crate::config::{ConfigKey, ConfigResolver};
 pub(crate) const TRACE_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 static NEXT_TRACE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TraceRecord<'a> {
+    ts_ms: u64,
+    elapsed_ms: u64,
+    pid: u32,
+    op_id: &'a str,
+    #[serde(flatten)]
+    payload: TraceEvent<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum TraceEvent<'a> {
+    #[serde(rename_all = "camelCase")]
+    OperationStart {
+        operation: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        remote: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<&'a str>,
+        refspecs: &'a [&'a str],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        autotag: Option<&'a str>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OperationEnd {
+        operation: &'a str,
+        status: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CredentialsCallback {
+        url: String,
+        username_present: bool,
+        allowed_types: u32,
+        outcome: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error_code: Option<&'a str>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CertificateCheck { host: &'a str, outcome: &'a str },
+    #[serde(rename_all = "camelCase")]
+    WinhttpRetry {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        reason: &'a str,
+        follow_redirects: &'a str,
+    },
+    #[serde(rename_all = "camelCase")]
+    Sideband { bytes: usize, message: String },
+    #[serde(rename_all = "camelCase")]
+    TransferProgress {
+        total_objects: usize,
+        indexed_objects: usize,
+        received_objects: usize,
+        local_objects: usize,
+        total_deltas: usize,
+        indexed_deltas: usize,
+        received_bytes: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    PushTransferProgress {
+        current: usize,
+        total: usize,
+        bytes: usize,
+    },
+    #[serde(rename_all = "camelCase")]
+    PushUpdateReference {
+        reference: &'a str,
+        status: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Connect { direction: &'a str, status: &'a str },
+    #[serde(rename_all = "camelCase")]
+    RefsAdvertised {
+        total_refs: usize,
+        head_refs: usize,
+        tag_refs: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        default_branch: Option<&'a str>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CheckoutProgress {
+        completed_steps: usize,
+        total_steps: usize,
+    },
+}
 
 #[derive(Debug)]
 pub(crate) struct TransportTrace {
@@ -49,10 +143,10 @@ impl TransportTrace {
         match Self::open_path(trace_path.clone()) {
             Ok(trace) => Some(trace),
             Err(error) => {
-                eprintln!(
-                    "soda: warning: could not open remote transport trace {}: {error}",
+                crate::progress::detail(format!(
+                    "Warning: could not open remote transport trace {}: {error}",
                     trace_path.display()
-                );
+                ));
                 None
             }
         }
@@ -74,18 +168,15 @@ impl TransportTrace {
         }))
     }
 
-    pub(crate) fn record(&self, event: &str, mut fields: Map<String, Value>) {
-        let mut record = Map::new();
-        record.insert("tsMs".to_owned(), json!(unix_timestamp_ms()));
-        record.insert(
-            "elapsedMs".to_owned(),
-            json!(self.started.elapsed().as_millis() as u64),
-        );
-        record.insert("pid".to_owned(), json!(std::process::id()));
-        record.insert("opId".to_owned(), json!(&self.operation_id));
-        record.insert("event".to_owned(), json!(event));
-        record.append(&mut fields);
-        let Ok(line) = serde_json::to_string(&Value::Object(record)) else {
+    fn record(&self, payload: TraceEvent<'_>) {
+        let record = TraceRecord {
+            ts_ms: unix_timestamp_ms(),
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
+            pid: std::process::id(),
+            op_id: &self.operation_id,
+            payload,
+        };
+        let Ok(line) = serde_json::to_string(&record) else {
             return;
         };
         if let Ok(mut file) = self.writer.lock() {
@@ -106,37 +197,26 @@ impl TransportTrace {
         refspecs: &[&str],
         autotag: Option<&str>,
     ) {
-        let mut fields = Map::new();
-        fields.insert("operation".to_owned(), json!(operation));
-        if let Some(url) = url {
-            fields.insert("url".to_owned(), json!(redact_url(url)));
-        }
-        if let Some(remote) = remote {
-            fields.insert("remote".to_owned(), json!(remote));
-        }
-        if let Some(branch) = branch {
-            fields.insert("branch".to_owned(), json!(branch));
-        }
-        fields.insert("refspecs".to_owned(), json!(refspecs));
-        if let Some(autotag) = autotag {
-            fields.insert("autotag".to_owned(), json!(autotag));
-        }
-        self.record("operation_start", fields);
+        self.record(TraceEvent::OperationStart {
+            operation,
+            url: url.map(redact_url),
+            remote,
+            branch,
+            refspecs,
+            autotag,
+        });
     }
 
     pub(crate) fn operation_end(&self, operation: &str, error: Option<&str>) {
-        let mut fields = Map::new();
-        fields.insert("operation".to_owned(), json!(operation));
-        match error {
-            Some(message) => {
-                fields.insert("status".to_owned(), json!("error"));
-                fields.insert("error".to_owned(), json!(redact_text(message)));
-            }
-            None => {
-                fields.insert("status".to_owned(), json!("ok"));
-            }
-        }
-        self.record("operation_end", fields);
+        let (status, redacted_error) = match error {
+            Some(message) => ("error", Some(redact_text(message))),
+            None => ("ok", None),
+        };
+        self.record(TraceEvent::OperationEnd {
+            operation,
+            status,
+            error: redacted_error,
+        });
     }
 
     pub(crate) fn credentials_callback(
@@ -147,87 +227,68 @@ impl TransportTrace {
         outcome: &str,
         error_code: Option<&str>,
     ) {
-        let mut fields = Map::new();
-        fields.insert("url".to_owned(), json!(redact_url(url)));
-        fields.insert("usernamePresent".to_owned(), json!(username_present));
-        fields.insert("allowedTypes".to_owned(), json!(allowed_types));
-        fields.insert("outcome".to_owned(), json!(outcome));
-        if let Some(code) = error_code {
-            fields.insert("errorCode".to_owned(), json!(code));
-        }
-        self.record("credentials_callback", fields);
+        self.record(TraceEvent::CredentialsCallback {
+            url: redact_url(url),
+            username_present,
+            allowed_types,
+            outcome,
+            error_code,
+        });
     }
 
     pub(crate) fn certificate_check(&self, host: &str, outcome: &str) {
-        let mut fields = Map::new();
-        fields.insert("host".to_owned(), json!(host));
-        fields.insert("outcome".to_owned(), json!(outcome));
-        self.record("certificate_check", fields);
+        self.record(TraceEvent::CertificateCheck { host, outcome });
     }
 
     pub(crate) fn winhttp_retry(&self, url: Option<&str>) {
-        let mut fields = Map::new();
-        if let Some(url) = url {
-            fields.insert("url".to_owned(), json!(redact_url(url)));
-        }
-        fields.insert(
-            "reason".to_owned(),
-            json!("winhttp_compatibility_basic_auth"),
-        );
-        fields.insert("followRedirects".to_owned(), json!("none"));
-        self.record("winhttp_retry", fields);
+        self.record(TraceEvent::WinhttpRetry {
+            url: url.map(redact_url),
+            reason: "winhttp_compatibility_basic_auth",
+            follow_redirects: "none",
+        });
     }
 
     pub(crate) fn sideband(&self, bytes: usize, message: &str) {
-        let mut fields = Map::new();
-        fields.insert("bytes".to_owned(), json!(bytes));
-        fields.insert("message".to_owned(), json!(redact_text(message)));
-        self.record("sideband", fields);
+        self.record(TraceEvent::Sideband {
+            bytes,
+            message: redact_text(message),
+        });
     }
 
     pub(crate) fn transfer_progress(&self, stats: &git2::Progress<'_>) {
-        let mut fields = Map::new();
-        fields.insert("totalObjects".to_owned(), json!(stats.total_objects()));
-        fields.insert("indexedObjects".to_owned(), json!(stats.indexed_objects()));
-        fields.insert(
-            "receivedObjects".to_owned(),
-            json!(stats.received_objects()),
-        );
-        fields.insert("localObjects".to_owned(), json!(stats.local_objects()));
-        fields.insert("totalDeltas".to_owned(), json!(stats.total_deltas()));
-        fields.insert("indexedDeltas".to_owned(), json!(stats.indexed_deltas()));
-        fields.insert("receivedBytes".to_owned(), json!(stats.received_bytes()));
-        self.record("transfer_progress", fields);
+        self.record(TraceEvent::TransferProgress {
+            total_objects: stats.total_objects(),
+            indexed_objects: stats.indexed_objects(),
+            received_objects: stats.received_objects(),
+            local_objects: stats.local_objects(),
+            total_deltas: stats.total_deltas(),
+            indexed_deltas: stats.indexed_deltas(),
+            received_bytes: stats.received_bytes(),
+        });
     }
 
     pub(crate) fn push_transfer_progress(&self, current: usize, total: usize, bytes: usize) {
-        let mut fields = Map::new();
-        fields.insert("current".to_owned(), json!(current));
-        fields.insert("total".to_owned(), json!(total));
-        fields.insert("bytes".to_owned(), json!(bytes));
-        self.record("push_transfer_progress", fields);
+        self.record(TraceEvent::PushTransferProgress {
+            current,
+            total,
+            bytes,
+        });
     }
 
     pub(crate) fn push_update_reference(&self, reference: &str, status: Option<&str>) {
-        let mut fields = Map::new();
-        fields.insert("reference".to_owned(), json!(reference));
-        match status {
-            Some(detail) => {
-                fields.insert("status".to_owned(), json!("rejected"));
-                fields.insert("detail".to_owned(), json!(redact_text(detail)));
-            }
-            None => {
-                fields.insert("status".to_owned(), json!("ok"));
-            }
-        }
-        self.record("push_update_reference", fields);
+        let (status, detail) = match status {
+            Some(detail) => ("rejected", Some(redact_text(detail))),
+            None => ("ok", None),
+        };
+        self.record(TraceEvent::PushUpdateReference {
+            reference,
+            status,
+            detail,
+        });
     }
 
     pub(crate) fn connect(&self, direction: &str, status: &str) {
-        let mut fields = Map::new();
-        fields.insert("direction".to_owned(), json!(direction));
-        fields.insert("status".to_owned(), json!(status));
-        self.record("connect", fields);
+        self.record(TraceEvent::Connect { direction, status });
     }
 
     pub(crate) fn refs_advertised(
@@ -237,21 +298,19 @@ impl TransportTrace {
         tag_refs: usize,
         default_branch: Option<&str>,
     ) {
-        let mut fields = Map::new();
-        fields.insert("totalRefs".to_owned(), json!(total_refs));
-        fields.insert("headRefs".to_owned(), json!(head_refs));
-        fields.insert("tagRefs".to_owned(), json!(tag_refs));
-        if let Some(branch) = default_branch {
-            fields.insert("defaultBranch".to_owned(), json!(branch));
-        }
-        self.record("refs_advertised", fields);
+        self.record(TraceEvent::RefsAdvertised {
+            total_refs,
+            head_refs,
+            tag_refs,
+            default_branch,
+        });
     }
 
     pub(crate) fn checkout_progress(&self, completed_steps: usize, total_steps: usize) {
-        let mut fields = Map::new();
-        fields.insert("completedSteps".to_owned(), json!(completed_steps));
-        fields.insert("totalSteps".to_owned(), json!(total_steps));
-        self.record("checkout_progress", fields);
+        self.record(TraceEvent::CheckoutProgress {
+            completed_steps,
+            total_steps,
+        });
     }
 }
 
