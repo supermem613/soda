@@ -5799,14 +5799,11 @@ impl GitRepository {
         let commit = linked_repository
             .find_commit(target)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut checkout = CheckoutBuilder::new();
-        checkout.force().update_index(false);
-        linked_repository
-            .checkout_tree(commit.as_object(), Some(&mut checkout))
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         let tree = commit
             .tree()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        // Populate and persist the target index before checkout so libgit2's attribute
+        // session reads target `.gitattributes` entries from the index while filtering files.
         let mut index = linked_repository
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -5816,6 +5813,11 @@ impl GitRepository {
         index
             .write()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut checkout = CheckoutBuilder::new();
+        checkout.force().update_index(false);
+        linked_repository
+            .checkout_tree(commit.as_object(), Some(&mut checkout))
+            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         linked_repository
             .set_head_detached(target)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
