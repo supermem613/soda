@@ -428,7 +428,11 @@ fn cleanup_after_failure(
 
 fn cleanup_created_destination(destination: &Path, was_present: bool) -> io::Result<()> {
     if !was_present && destination.is_dir() {
-        fs::remove_dir_all(destination)?;
+        #[cfg(windows)]
+        let removable = fs::canonicalize(destination).unwrap_or_else(|_| destination.to_path_buf());
+        #[cfg(not(windows))]
+        let removable = destination.to_path_buf();
+        fs::remove_dir_all(removable)?;
     }
     Ok(())
 }
@@ -893,5 +897,183 @@ pub(crate) mod tests {
         assert_eq!(failed.exit_code, INVALID_INPUT_EXIT_CODE);
         assert_eq!(output_value(&failed)["command"], "connect");
         assert_eq!(output_value(&failed)["ok"], false);
+    }
+
+    #[test]
+    fn clone_checks_out_files_beyond_windows_max_path() {
+        struct TempDirGuard {
+            root: PathBuf,
+        }
+
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let removable = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+                let _ = fs::remove_dir_all(removable);
+            }
+        }
+
+        let unique = checked_test_result(
+            SystemTime::now().duration_since(UNIX_EPOCH),
+            "test clock is before Unix epoch",
+        )
+        .as_nanos();
+        let sandbox = TempDirGuard {
+            root: std::env::temp_dir().join(format!("sd-clone-long-paths-{unique}")),
+        };
+        checked_test_result(fs::create_dir_all(&sandbox.root), "create sandbox root");
+
+        let source_path = sandbox.root.join("MIPDSProto-source");
+        let source = checked_test_result(
+            Repository::init(&source_path),
+            "initialize long-path source fixture repository",
+        );
+        // Modeled on the reported MIPDSProto checkout failure under tools/industry/src/classifier/...
+        let segments = [
+            "tools",
+            "industry",
+            "src",
+            "classifier",
+            "segment-a-0123456789abcdef",
+            "segment-b-0123456789abcdef",
+            "segment-c-0123456789abcdef",
+            "segment-d-0123456789abcdef",
+            "segment-e-0123456789abcdef",
+            "segment-f-0123456789abcdef",
+            "segment-g-0123456789abcdef",
+            "segment-h-0123456789abcdef",
+        ];
+        let file_name = "classifier_model_definition.txt";
+        let expected_contents = b"classifier fixture";
+        let blob_id = checked_test_result(source.blob(expected_contents), "create long-path blob");
+        let mut current_tree = {
+            let mut builder =
+                checked_test_result(source.treebuilder(None), "create leaf tree builder");
+            checked_test_result(
+                builder.insert(file_name, blob_id, 0o100644),
+                "insert long-path file into leaf tree",
+            );
+            checked_test_result(builder.write(), "write leaf tree")
+        };
+        for segment in segments.iter().rev() {
+            let mut builder =
+                checked_test_result(source.treebuilder(None), "create parent tree builder");
+            checked_test_result(
+                builder.insert(*segment, current_tree, 0o040000),
+                "insert subtree into parent tree",
+            );
+            current_tree = checked_test_result(builder.write(), "write parent tree");
+        }
+        let tree = checked_test_result(source.find_tree(current_tree), "find root fixture tree");
+        let signature = checked_test_result(
+            Signature::now("Soda Test", "soda-test@example.invalid"),
+            "create long-path fixture signature",
+        );
+        checked_test_result(
+            source.commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "add file beyond windows max_path",
+                &tree,
+                &[],
+            ),
+            "commit long-path fixture tree",
+        );
+        checked_test_result(
+            source.set_head("refs/heads/main"),
+            "point source HEAD to main",
+        );
+
+        let destination = sandbox.root.join("MIPDSProto");
+        let mut relative_path = PathBuf::new();
+        for segment in segments {
+            relative_path.push(segment);
+        }
+        relative_path.push(file_name);
+        let target_full_path = destination.join(&relative_path);
+        assert!(
+            target_full_path.to_string_lossy().len() > 260,
+            "fixture path must exceed Windows MAX_PATH (260 chars): {}",
+            target_full_path.display()
+        );
+
+        let cloned = render_at(
+            &sandbox.root,
+            [
+                "clone",
+                checked_test_option(source_path.to_str(), "render source fixture path"),
+                checked_test_option(destination.to_str(), "render clone destination path"),
+            ],
+        );
+        assert_eq!(cloned.exit_code, SUCCESS_EXIT_CODE, "{}", cloned.stdout);
+        assert!(destination.join(".sd").is_dir());
+
+        let canonical_destination = checked_test_result(
+            fs::canonicalize(&destination),
+            "canonicalize cloned destination",
+        );
+        let checked_out_file = canonical_destination.join(&relative_path);
+        assert_eq!(
+            checked_test_result(
+                fs::read(&checked_out_file),
+                "read checked-out long-path file"
+            ),
+            expected_contents
+        );
+
+        let status = render_at(&destination, ["status"]);
+        assert_eq!(status.exit_code, SUCCESS_EXIT_CODE, "{}", status.stdout);
+
+        #[cfg(windows)]
+        {
+            let cloned_repository = checked_test_result(
+                Repository::open(&destination),
+                "open cloned repository to verify local core.longpaths",
+            );
+            let local_config = checked_test_result(
+                cloned_repository
+                    .config()
+                    .and_then(|config| config.open_level(git2::ConfigLevel::Local)),
+                "open cloned local git config",
+            );
+            assert!(checked_test_result(
+                local_config.get_bool("core.longpaths"),
+                "read persisted core.longpaths from cloned local config",
+            ));
+        }
+    }
+
+    #[test]
+    fn cleanup_created_destination_removes_paths_beyond_windows_max_path() {
+        let unique = checked_test_result(
+            SystemTime::now().duration_since(UNIX_EPOCH),
+            "test clock is before Unix epoch",
+        )
+        .as_nanos();
+        let destination = std::env::temp_dir().join(format!("sd-clone-cleanup-{unique}"));
+        checked_test_result(fs::create_dir_all(&destination), "create cleanup root");
+        let canonical =
+            checked_test_result(fs::canonicalize(&destination), "canonicalize cleanup root");
+        let mut deep_dir = canonical;
+        for index in 0..9 {
+            deep_dir.push(format!("segment-{index}-0123456789abcdef0123456789"));
+        }
+        let deep_file = deep_dir.join("deep_file.txt");
+        assert!(
+            deep_file.to_string_lossy().len() > 260,
+            "cleanup fixture path must exceed 260 chars: {}",
+            deep_file.display()
+        );
+        checked_test_result(
+            fs::create_dir_all(&deep_dir),
+            "create deep cleanup directory",
+        );
+        checked_test_result(fs::write(&deep_file, b"cleanup"), "write deep cleanup file");
+
+        checked_test_result(
+            cleanup_created_destination(&destination, false),
+            "remove created destination with long paths",
+        );
+        assert!(!destination.exists());
     }
 }

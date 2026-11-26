@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use git2::{ObjectType, Oid, Repository};
+use git2::{ObjectType, Oid};
 
 use crate::chunks::drop_assignments;
 use crate::git_engine::{
@@ -214,7 +214,7 @@ fn worktree_diff_paths_scoped(
             message: "repository has no configured worktree".to_owned(),
         })
     })?;
-    let raw = Repository::open(worktree).map_err(|error| {
+    let raw = crate::git_engine::open_native_repository(worktree).map_err(|error| {
         GitRepositoryError::Status(GitErrorDetails {
             code: format!("{:?}", error.code()),
             message: error.message().to_owned(),

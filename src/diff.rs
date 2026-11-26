@@ -161,7 +161,7 @@ fn render_worktree_diff(
     let entries = discovered
         .diff_commit_to_worktree(head)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let repository = Repository::open(&repo_root)
+    let repository = crate::git_engine::open_native_repository(&repo_root)
         .map_err(|error| DiffError::Failed(format!("could not open repository: {error}")))?;
     let tree = repository
         .find_commit(head)
@@ -634,7 +634,7 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
         })
         .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
 
-    let repository = Repository::open(repo_root)
+    let repository = crate::git_engine::open_native_repository(repo_root)
         .map_err(|error| DiffError::Failed(format!("could not open repository: {error}")))?;
     let tree = repository
         .find_commit(head_oid)

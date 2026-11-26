@@ -595,7 +595,7 @@ fn add_root(roots: &mut BTreeMap<PathBuf, Root>, path: &Path, name: &str) -> Res
             path.display()
         )
     })?;
-    let repository = Repository::open(&repo_root).map_err(|error| {
+    let repository = crate::git_engine::open_native_repository(&repo_root).map_err(|error| {
         format!(
             "cannot open affected worktree {}: {error}",
             repo_root.display()
@@ -849,7 +849,8 @@ fn capture_state(
             },
         )
         .map_err(|error| error.to_string())?;
-        let repository = Repository::open(&root.repo_root).map_err(|error| error.to_string())?;
+        let repository = crate::git_engine::open_native_repository(&root.repo_root)
+            .map_err(|error| error.to_string())?;
         let (head, reference) = match repository.head() {
             Ok(head) => (
                 head.target().map(|oid| oid.to_string()),
@@ -1275,7 +1276,7 @@ fn verify_repaired(
     baseline: &Path,
     current_root: &Path,
 ) -> Result<(), String> {
-    let selected = Repository::open(current_root)
+    let selected = crate::git_engine::open_native_repository(current_root)
         .and_then(|repository| repository.config())
         .and_then(|config| config.get_string("core.hooksPath"))
         .map_err(|error| format!("cannot verify selected managed hooks: {error}"))?;
@@ -1289,7 +1290,7 @@ fn verify_repaired(
         return Err("selected hooks do not name a repaired managed dispatcher".to_owned());
     }
     for root in roots {
-        let configured = Repository::open(&root.repo_root)
+        let configured = crate::git_engine::open_native_repository(&root.repo_root)
             .and_then(|repository| repository.config())
             .and_then(|config| config.get_string("core.hooksPath"))
             .map_err(|error| {

@@ -1743,7 +1743,7 @@ fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
         })
         .filter_map(|entry| {
             let path = Path::new(&entry.path);
-            let valid = git2::Repository::open(path).is_ok_and(|repository| {
+            let valid = crate::git_engine::open_native_repository(path).is_ok_and(|repository| {
                 repository.is_worktree()
                     && interlock::paths_equal(repository.commondir(), &origin.info().common_git_dir)
             });
@@ -2172,7 +2172,8 @@ fn repair_orphan(
     if pending_has_work(&pending) {
         return Err("pending sidequest work requires recovery".to_owned());
     }
-    let repository = git2::Repository::open(root).map_err(|error| error.to_string())?;
+    let repository =
+        crate::git_engine::open_native_repository(root).map_err(|error| error.to_string())?;
     let mut registered = false;
     for name in &repository.worktrees().map_err(|error| error.to_string())? {
         let name = name
@@ -2192,7 +2193,8 @@ fn repair_orphan(
                 return Err("the sidequest Git worktree is locked".to_owned());
             }
             let admin = repository.commondir().join("worktrees").join(name);
-            let child = git2::Repository::open(admin).map_err(|error| error.to_string())?;
+            let child = crate::git_engine::open_native_repository(admin)
+                .map_err(|error| error.to_string())?;
             let head = child.head().map_err(|error| error.to_string())?;
             let tip = head.peel_to_commit().map_err(|error| error.to_string())?;
             if head.is_branch()
@@ -2330,7 +2332,7 @@ fn protect_selected_sidequest_hooks(
         );
     }
     for root in roots {
-        let child = match git2::Repository::open(&root) {
+        let child = match crate::git_engine::open_native_repository(&root) {
             Ok(child) => child,
             Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
             Err(error) => return Err(error.to_string()),
@@ -3567,7 +3569,8 @@ fn ignored_opened_check(repo_root: &Path, fix: bool) -> Check {
 }
 
 fn is_ignored_path(repo_root: &Path, relative: &str) -> Result<bool, String> {
-    let repository = git2::Repository::discover(repo_root).map_err(|error| error.to_string())?;
+    let repository = crate::git_engine::discover_native_repository(repo_root)
+        .map_err(|error| error.to_string())?;
     let index = repository.index().map_err(|error| error.to_string())?;
     if index.get_path(Path::new(relative), 0).is_some() {
         return Ok(false);

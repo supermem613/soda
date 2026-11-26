@@ -981,7 +981,7 @@ fn resolve_pack_path(
     requested_path: &str,
 ) -> Result<String, DpkOpsError> {
     let identity = normalize_workspace_path(requested_path);
-    let repository = git2::Repository::discover(&context.repo_root)
+    let repository = crate::git_engine::discover_native_repository(&context.repo_root)
         .map_err(|error| DpkOpsError::Failed(error.to_string()))?;
 
     let head_tree = match repository.head() {

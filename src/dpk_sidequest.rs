@@ -384,7 +384,7 @@ fn safe_path(root: &Path, path: &str) -> Result<()> {
 
 fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -> Result<Capture> {
     let engine = GitRepository::discover(&context.repo_root).map_err(failed)?;
-    let repo = Repository::open(&context.repo_root).map_err(failed)?;
+    let repo = crate::git_engine::open_native_repository(&context.repo_root).map_err(failed)?;
     if repo.state() != git2::RepositoryState::Clean {
         return Err(invalid("sidequest has an unfinished Git operation"));
     }
