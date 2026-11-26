@@ -182,6 +182,7 @@ fn status_uses_the_bound_stream_remote_for_divergence() -> TestResult {
     let fixture = Fixture::new()?;
     let client = fixture.client()?;
     fixture.cli(&client, &["stream", "bind", "origin/feature/topic"])?;
+    fixture.cli(&client, &["pull", "-e"])?;
 
     let status = fixture.cli(&client, &["status"])?;
     let summary = &status["data"]["summary"];

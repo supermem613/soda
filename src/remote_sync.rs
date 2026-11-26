@@ -3503,6 +3503,7 @@ mod tests {
         authenticated_requests: usize,
         upload_advertisement: usize,
         upload_pack: usize,
+        upload_pack_wants: Vec<String>,
         receive_advertisement: usize,
         receive_pack: usize,
         tls_requests: usize,
@@ -3794,11 +3795,17 @@ mod tests {
                 "application/x-git-upload-pack-advertisement",
                 advertisement(&repository, "git-upload-pack"),
             ),
-            ("POST", "/remote.git/git-upload-pack", "") => (
-                200,
-                "application/x-git-upload-pack-result",
-                upload_pack(&repository, &body),
-            ),
+            ("POST", "/remote.git/git-upload-pack", "") => {
+                let (wants, pack_response) = upload_pack(&repository, &body);
+                counts
+                    .lock()
+                    .map_err(|error| {
+                        std::io::Error::other(format!("lock HTTPS upload wants: {error}"))
+                    })?
+                    .upload_pack_wants
+                    .extend(wants);
+                (200, "application/x-git-upload-pack-result", pack_response)
+            }
             ("GET", "/remote.git/info/refs", "service=git-receive-pack") => (
                 200,
                 "application/x-git-receive-pack-advertisement",
@@ -3920,33 +3927,103 @@ mod tests {
         ));
         if service == "git-upload-pack" {
             response.extend_from_slice(&pkt_line(format!("{target} refs/heads/main\n").as_bytes()));
+            let mut extra_refs = Vec::new();
+            for reference in repository
+                .references()
+                .classified("list HTTPS advertised references")
+            {
+                let reference = reference.classified("read HTTPS advertised reference");
+                let Ok(name) = reference.name() else {
+                    continue;
+                };
+                if name == "refs/heads/main" {
+                    continue;
+                }
+                if let Some(oid) = reference.target() {
+                    extra_refs.push((name.to_owned(), oid));
+                }
+            }
+            extra_refs.sort_by(|left, right| left.0.cmp(&right.0));
+            for (name, oid) in extra_refs {
+                response.extend_from_slice(&pkt_line(format!("{oid} {name}\n").as_bytes()));
+            }
         }
         response.extend_from_slice(b"0000");
         response
     }
 
-    fn upload_pack(repository: &Repository, request: &[u8]) -> Vec<u8> {
+    fn parse_upload_pack_wants(request: &[u8]) -> Vec<String> {
+        let mut wants = Vec::new();
+        let mut cursor = request;
+        while cursor.len() >= 4 {
+            let Ok(length_text) = std::str::from_utf8(&cursor[..4]) else {
+                break;
+            };
+            let Ok(length) = usize::from_str_radix(length_text, 16) else {
+                break;
+            };
+            if length == 0 {
+                cursor = &cursor[4..];
+                continue;
+            }
+            if length < 4 || length > cursor.len() {
+                break;
+            }
+            let payload = &cursor[4..length];
+            if let Ok(line) = std::str::from_utf8(payload) {
+                if let Some(rest) = line.strip_prefix("want ") {
+                    if let Some(oid) = rest.split_whitespace().next() {
+                        wants.push(oid.to_owned());
+                    }
+                }
+            }
+            cursor = &cursor[length..];
+        }
+        wants
+    }
+
+    fn upload_pack(repository: &Repository, request: &[u8]) -> (Vec<String>, Vec<u8>) {
         assert!(request.windows(5).any(|window| window == b"want "));
-        let target = repository
-            .find_reference("refs/heads/main")
-            .classified("read HTTPS upload target")
-            .target()
-            .classified("HTTPS upload target");
-        let commit = repository
-            .find_commit(target)
-            .classified("read HTTPS upload commit");
+        let wants = parse_upload_pack_wants(request);
         let mut builder = repository
             .packbuilder()
             .classified("create HTTPS upload pack builder");
-        builder
-            .insert_commit(commit.id())
-            .classified("insert HTTPS upload commit");
+        if wants.is_empty() {
+            let target = repository
+                .find_reference("refs/heads/main")
+                .classified("read HTTPS upload target")
+                .target()
+                .classified("HTTPS upload target");
+            let commit = repository
+                .find_commit(target)
+                .classified("read HTTPS upload commit");
+            builder
+                .insert_commit(commit.id())
+                .classified("insert HTTPS upload commit");
+        } else {
+            let mut inserted = std::collections::BTreeSet::new();
+            for want in &wants {
+                let oid = Oid::from_str(want).classified("parse HTTPS upload want oid");
+                if inserted.insert(oid) {
+                    if repository.find_commit(oid).is_ok() {
+                        builder
+                            .insert_commit(oid)
+                            .classified("insert HTTPS upload wanted commit");
+                    } else {
+                        builder
+                            .insert_object(oid, None)
+                            .classified("insert HTTPS upload wanted object");
+                    }
+                }
+            }
+        }
         let mut pack = git2::Buf::new();
         builder
             .write_buf(&mut pack)
             .classified("write HTTPS upload pack");
         let pack: &[u8] = pack.as_ref();
         let mut response = pkt_line(b"NAK\n");
+        response.extend_from_slice(&pkt_line(b"\x02Found objects to send.\n"));
         for chunk in pack.chunks(65_515) {
             let mut sideband = Vec::with_capacity(chunk.len() + 1);
             sideband.push(1);
@@ -3954,7 +4031,7 @@ mod tests {
             response.extend_from_slice(&pkt_line(&sideband));
         }
         response.extend_from_slice(b"0000");
-        response
+        (wants, response)
     }
 
     fn receive_pack(repository: &Repository, request: &[u8]) -> Vec<u8> {
@@ -4109,6 +4186,120 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn native_https_clone_fetches_only_target_branch_and_reports_live_progress(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let seed_path = temporary.path().join("seed");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed = init_repository(&seed_path);
+        seed.remote("origin", bare_path.to_str().ok_or("clone remote path")?)?;
+        let main_commit = commit_file(&seed, "README.md", "main\n", "main");
+        push_branch(&seed, "main");
+        bare.set_head("refs/heads/main")?;
+
+        // Populate unrelated remote branches and tags to mirror large remotes (e.g. odsp-web
+        // with 71,762 refs/heads/* and 292,131 refs/tags/*).
+        let signature = Signature::now("Soda Fixture", "fixture@example.invalid")?;
+        let main_tree = bare.find_commit(main_commit)?.tree()?;
+        for index in 1..=3 {
+            let blob = bare.blob(format!("branch-{index}\n").as_bytes())?;
+            let mut tree_builder = bare.treebuilder(Some(&main_tree))?;
+            tree_builder.insert("branch.txt", blob, 0o100644)?;
+            let tree = bare.find_tree(tree_builder.write()?)?;
+            let parent = bare.find_commit(main_commit)?;
+            let commit_id = bare.commit(
+                Some(&format!("refs/heads/feature/other-{index}")),
+                &signature,
+                &signature,
+                &format!("other branch {index}"),
+                &tree,
+                &[&parent],
+            )?;
+            bare.reference(
+                &format!("refs/tags/v{index}.0"),
+                commit_id,
+                true,
+                "fixture tag",
+            )?;
+        }
+
+        let server = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let destination = temporary.path().join("clone-default");
+        let (result, progress_events) = crate::progress::capture_details("clone", || {
+            crate::git_engine::GitRepository::clone_repository_authenticated(
+                &server.url,
+                &destination,
+                None,
+            )
+        });
+        let counts = server.stop_with_counts()?;
+        let cloned = result.map_err(|error| format!("multi-branch clone failed: {error}"))?;
+        assert_eq!(
+            cloned.resolve_reference("refs/heads/main")?.target,
+            Some(main_commit)
+        );
+        assert_eq!(
+            counts.upload_pack_wants,
+            vec![main_commit.to_string()],
+            "default clone must negotiate only the target branch OID, not every advertised branch"
+        );
+        assert!(
+            progress_events
+                .iter()
+                .any(|line| line.contains("remote: Found objects to send.")),
+            "clone must emit remote sideband progress: {progress_events:?}"
+        );
+        assert!(
+            progress_events
+                .iter()
+                .any(|line| line.starts_with("Receiving objects ")),
+            "clone must emit object transfer progress: {progress_events:?}"
+        );
+        assert!(
+            progress_events
+                .iter()
+                .any(|line| line.starts_with("Checking out files ")),
+            "clone must emit checkout progress: {progress_events:?}"
+        );
+
+        let branch_server = HttpsGitServer::new(&bare_path)?;
+        let _branch_certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &branch_server.certificate_der,
+        );
+        let selected_destination = temporary.path().join("clone-branch");
+        let expected_branch_commit = bare
+            .find_reference("refs/heads/feature/other-2")?
+            .target()
+            .ok_or("other-2 commit")?;
+        let selected =
+            crate::git_engine::GitRepository::clone_repository_authenticated_on_branch_for_test(
+                &branch_server.url,
+                &selected_destination,
+                None,
+                Some("feature/other-2"),
+            )?;
+        let branch_counts = branch_server.stop_with_counts()?;
+        assert_eq!(
+            selected
+                .resolve_reference("refs/heads/feature/other-2")?
+                .target,
+            Some(expected_branch_commit)
+        );
+        assert_eq!(
+            branch_counts.upload_pack_wants,
+            vec![expected_branch_commit.to_string()],
+            "-b clone must negotiate only the requested branch OID"
+        );
         Ok(())
     }
 

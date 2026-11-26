@@ -4,6 +4,7 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 #[path = "ssh_transport.rs"]
 mod ssh_transport;
@@ -1050,6 +1051,16 @@ impl GitRepository {
         Self::clone_repository_authenticated_on_branch(url, destination, provider, None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn clone_repository_authenticated_on_branch_for_test<P: AsRef<Path>>(
+        url: &str,
+        destination: P,
+        provider: Option<GitCredentialProvider>,
+        branch: Option<&str>,
+    ) -> Result<Self, GitRepositoryError> {
+        Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
+    }
+
     fn clone_repository_authenticated_on_branch<P: AsRef<Path>>(
         url: &str,
         destination: P,
@@ -1062,42 +1073,43 @@ impl GitRepository {
                 message: "clone source must not be empty".to_owned(),
             }));
         }
-        let failure = Rc::new(RefCell::new(None));
-        let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
-        let fetch_options = || {
-            let mut options = FetchOptions::new();
-            options.remote_callbacks(authentication_callbacks(
-                provider.clone(),
-                Rc::clone(&failure),
-                None,
-            ));
-            options
-        };
-        let mut builder = git2::build::RepoBuilder::new();
-        builder.fetch_options(fetch_options());
-        if let Some(branch) = branch {
-            builder.branch(branch);
-        }
-        let result = builder.clone(url, destination.as_ref()).map(|_| ());
-        #[cfg(windows)]
-        if let Some(provider) = &provider {
-            if let Some(header) =
-                winhttp_compatibility_header(&result, Some(url), provider, &failure)?
-            {
-                let mut options = fetch_options();
-                options
-                    .custom_headers(&[header.as_str()])
-                    .follow_redirects(git2::RemoteRedirect::None);
-                // libgit2 removes the incomplete clone before returning a fetch error.
-                builder.fetch_options(options);
-                map_winhttp_compatibility_result(
-                    builder.clone(url, destination.as_ref()).map(|_| ()),
-                    failure,
-                )?;
-                return Self::discover(destination);
+        let destination = destination.as_ref();
+        let destination_existed = destination.exists();
+        if destination_existed {
+            if !destination.is_dir() {
+                return Err(GitRepositoryError::Remote(GitErrorDetails {
+                    code: "InvalidCloneDestination".to_owned(),
+                    message: format!(
+                        "clone destination '{}' exists and is not a directory",
+                        destination.display()
+                    ),
+                }));
+            }
+            let mut entries = std::fs::read_dir(destination).map_err(|error| {
+                GitRepositoryError::Remote(GitErrorDetails {
+                    code: "CloneDestinationRead".to_owned(),
+                    message: format!(
+                        "could not inspect clone destination '{}': {error}",
+                        destination.display()
+                    ),
+                })
+            })?;
+            if entries.next().is_some() {
+                return Err(GitRepositoryError::Remote(GitErrorDetails {
+                    code: "NonEmptyCloneDestination".to_owned(),
+                    message: format!(
+                        "clone destination '{}' exists and is not an empty directory",
+                        destination.display()
+                    ),
+                }));
             }
         }
-        map_authentication_result(result, failure)?;
+
+        let clone_result = clone_single_branch_into(url, destination, provider, branch);
+        if let Err(error) = clone_result {
+            cleanup_failed_clone(destination, destination_existed);
+            return Err(error);
+        }
         Self::discover(destination)
     }
 
@@ -7241,12 +7253,288 @@ fn test_https_certificate_pin_is_active() -> bool {
     TEST_HTTPS_CERTIFICATE_PIN.with(|pin| pin.borrow().is_some())
 }
 
+// Align transport/checkout detail cadence with the 80 ms terminal spinner interval
+// so large packs (e.g. 11.19M objects on odsp-web) do not flood the progress channel.
+const PROGRESS_DETAIL_INTERVAL: Duration = Duration::from_millis(100);
+
+fn format_byte_size(bytes: usize) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.0} KB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn attach_transport_progress_callbacks(callbacks: &mut RemoteCallbacks<'static>) {
+    callbacks.sideband_progress(|data| {
+        let text = String::from_utf8_lossy(data);
+        for segment in text.split(['\r', '\n']) {
+            let trimmed = segment.trim();
+            if !trimmed.is_empty() {
+                crate::progress::detail(format!("remote: {trimmed}"));
+            }
+        }
+        true
+    });
+
+    let mut last_emitted: Option<Instant> = None;
+    let mut last_stage: u8 = 0;
+    callbacks.transfer_progress(move |stats| {
+        let total_objects = stats.total_objects();
+        let received_objects = stats.received_objects();
+        let total_deltas = stats.total_deltas();
+        let indexed_deltas = stats.indexed_deltas();
+        let stage: u8 = if total_deltas > 0 && received_objects == total_objects {
+            2
+        } else {
+            1
+        };
+        let done = (stage == 1 && total_objects > 0 && received_objects == total_objects)
+            || (stage == 2 && total_deltas > 0 && indexed_deltas == total_deltas);
+        let now = Instant::now();
+        let should_emit = done
+            || stage != last_stage
+            || last_emitted
+                .map(|previous| now.duration_since(previous) >= PROGRESS_DETAIL_INTERVAL)
+                .unwrap_or(true);
+        if should_emit {
+            last_emitted = Some(now);
+            last_stage = stage;
+            let message = if stage == 2 {
+                format!("Resolving deltas {indexed_deltas}/{total_deltas}")
+            } else {
+                format!(
+                    "Receiving objects {received_objects}/{total_objects} ({})",
+                    format_byte_size(stats.received_bytes())
+                )
+            };
+            crate::progress::detail(message);
+        }
+        true
+    });
+}
+
+fn cleanup_failed_clone(destination: &Path, destination_existed: bool) {
+    if destination_existed {
+        if let Ok(entries) = std::fs::read_dir(destination) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(path);
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    } else {
+        let _ = std::fs::remove_dir_all(destination);
+    }
+}
+
+fn clone_single_branch_into(
+    url: &str,
+    destination: &Path,
+    provider: Option<GitCredentialProvider>,
+    branch: Option<&str>,
+) -> Result<(), GitRepositoryError> {
+    let repository = Repository::init(destination)
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    let mut remote = repository
+        .remote("origin", url)
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+
+    // Fetch only the requested branch (or remote HEAD) with autotags disabled so large
+    // remotes with tens of thousands of branches and tags do not stall upload-pack.
+    let explicit_refspec =
+        branch.map(|name| format!("+refs/heads/{name}:refs/remotes/origin/{name}"));
+    let refspecs: [&str; 1] = match &explicit_refspec {
+        Some(spec) => [spec.as_str()],
+        None => ["HEAD"],
+    };
+    let reflog_message = format!("clone: from {url}");
+    let failure = Rc::new(RefCell::new(None));
+    let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
+    let build_options = || {
+        let mut options = FetchOptions::new();
+        options
+            .download_tags(git2::AutotagOption::None)
+            .remote_callbacks(authentication_callbacks(
+                provider.clone(),
+                Rc::clone(&failure),
+                None,
+            ));
+        options
+    };
+
+    let mut options = build_options();
+    let result = remote.fetch(&refspecs, Some(&mut options), Some(&reflog_message));
+    #[cfg(windows)]
+    let handled_winhttp = if let Some(provider) = &provider {
+        if let Some(header) = winhttp_compatibility_header(&result, Some(url), provider, &failure)?
+        {
+            remote
+                .disconnect()
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            let mut retry_options = build_options();
+            retry_options
+                .custom_headers(&[header.as_str()])
+                .follow_redirects(git2::RemoteRedirect::None);
+            map_winhttp_compatibility_result(
+                remote.fetch(&refspecs, Some(&mut retry_options), Some(&reflog_message)),
+                Rc::clone(&failure),
+            )?;
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    #[cfg(not(windows))]
+    let handled_winhttp = false;
+    if !handled_winhttp {
+        map_authentication_result(result, failure)?;
+    }
+
+    let heads = remote
+        .list()
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    if heads.is_empty() {
+        if let Some(requested) = branch {
+            repository
+                .set_head(&format!("refs/heads/{requested}"))
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        }
+        return Ok(());
+    }
+
+    if let Some(requested) = branch {
+        let tracking_ref = format!("refs/remotes/origin/{requested}");
+        let target_oid = repository
+            .find_reference(&tracking_ref)
+            .map_err(|_| {
+                GitRepositoryError::Remote(GitErrorDetails {
+                    code: "RemoteBranchNotFound".to_owned(),
+                    message: format!("remote branch '{requested}' not found"),
+                })
+            })?
+            .target()
+            .ok_or_else(|| {
+                GitRepositoryError::Reference(GitErrorDetails {
+                    code: "UnresolvedRemoteBranch".to_owned(),
+                    message: format!("remote branch '{requested}' has no target commit"),
+                })
+            })?;
+        configure_cloned_branch(&repository, requested, target_oid, &reflog_message)?;
+    } else {
+        let head_oid = heads
+            .iter()
+            .find(|head| head.name() == "HEAD")
+            .map(|head| head.oid());
+        let default_branch = remote
+            .default_branch()
+            .ok()
+            .and_then(|name| name.as_str().ok().map(str::to_owned));
+        if let Some(short_branch) = default_branch
+            .as_deref()
+            .and_then(|full| full.strip_prefix("refs/heads/"))
+        {
+            let full_ref = format!("refs/heads/{short_branch}");
+            let target_oid = heads
+                .iter()
+                .find(|head| head.name() == full_ref)
+                .map(|head| head.oid())
+                .or(head_oid)
+                .ok_or_else(|| {
+                    GitRepositoryError::Remote(GitErrorDetails {
+                        code: "MissingRemoteHead".to_owned(),
+                        message: format!("remote default branch '{short_branch}' has no target"),
+                    })
+                })?;
+            let tracking_ref = format!("refs/remotes/origin/{short_branch}");
+            repository
+                .reference(&tracking_ref, target_oid, true, &reflog_message)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            repository
+                .reference_symbolic(
+                    "refs/remotes/origin/HEAD",
+                    &tracking_ref,
+                    true,
+                    &reflog_message,
+                )
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            configure_cloned_branch(&repository, short_branch, target_oid, &reflog_message)?;
+        } else if let Some(target_oid) = head_oid {
+            repository
+                .set_head_detached(target_oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        } else {
+            return Ok(());
+        }
+    }
+
+    let mut last_checkout_emitted: Option<Instant> = None;
+    let mut checkout = CheckoutBuilder::new();
+    checkout.force().progress(move |_, completed, total| {
+        if total == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let should_emit = completed == total
+            || last_checkout_emitted
+                .map(|previous| now.duration_since(previous) >= PROGRESS_DETAIL_INTERVAL)
+                .unwrap_or(true);
+        if should_emit {
+            last_checkout_emitted = Some(now);
+            crate::progress::detail(format!("Checking out files {completed}/{total}"));
+        }
+    });
+    repository
+        .checkout_head(Some(&mut checkout))
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    Ok(())
+}
+
+fn configure_cloned_branch(
+    repository: &Repository,
+    branch: &str,
+    target_oid: Oid,
+    reflog_message: &str,
+) -> Result<(), GitRepositoryError> {
+    let local_ref = format!("refs/heads/{branch}");
+    repository
+        .reference(&local_ref, target_oid, true, reflog_message)
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    let mut config = repository
+        .config()
+        .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+    config
+        .set_str(&format!("branch.{branch}.remote"), "origin")
+        .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+    config
+        .set_str(&format!("branch.{branch}.merge"), &local_ref)
+        .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+    repository
+        .set_head(&local_ref)
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    Ok(())
+}
+
 fn authentication_callbacks(
     provider: Option<Rc<RefCell<GitCredentialProvider>>>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
     trust: Option<ssh_transport::SshTrust>,
 ) -> RemoteCallbacks<'static> {
     let mut callbacks = RemoteCallbacks::new();
+    attach_transport_progress_callbacks(&mut callbacks);
     if let Some(provider) = provider {
         let failure = Rc::clone(&failure);
         callbacks.credentials(move |url, username, allowed_types| {
@@ -7439,12 +7727,6 @@ fn fetch_remote_with_provider(
     provider: Option<GitCredentialProvider>,
     trust: Option<ssh_transport::SshTrust>,
 ) -> Result<(), GitRepositoryError> {
-    if provider.is_none() && trust.is_none() {
-        return remote
-            .fetch(refspecs, None, None)
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)));
-    }
-
     let failure = Rc::new(RefCell::new(None));
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
     let callbacks = authentication_callbacks(provider.clone(), Rc::clone(&failure), trust);
