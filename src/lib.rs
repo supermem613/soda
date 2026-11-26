@@ -73,6 +73,7 @@ pub mod snapshot;
 pub mod status;
 pub mod stream;
 pub mod stream_ops;
+pub mod transport_trace;
 pub mod undo;
 pub mod unsubmit;
 mod update;

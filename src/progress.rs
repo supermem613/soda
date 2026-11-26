@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -9,9 +10,24 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(80);
 const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 #[derive(Clone)]
+enum EventKind {
+    Phase(&'static str),
+    Detail(String),
+}
+
+impl EventKind {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Phase(message) => message,
+            Self::Detail(message) => message.as_str(),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Event {
     command: String,
-    message: &'static str,
+    message: EventKind,
 }
 
 struct Sink {
@@ -41,6 +57,18 @@ impl Drop for SinkGuard {
 }
 
 pub(crate) fn phase(message: &'static str) {
+    emit(EventKind::Phase(message));
+}
+
+pub(crate) fn detail(message: impl Into<Cow<'static, str>>) {
+    let text = message.into().into_owned();
+    if text.is_empty() {
+        return;
+    }
+    emit(EventKind::Detail(text));
+}
+
+fn emit(message: EventKind) {
     SINK.with_borrow(|sink| {
         if let Some(sink) = sink {
             // The joined renderer reports any I/O failure to the CLI.
@@ -121,7 +149,12 @@ impl<W: Write> Renderer<W> {
         } else {
             format!("sd {}", event.command)
         };
-        let mut line = format!("{} {} {}", FRAMES[self.frame], command, event.message);
+        let mut line = format!(
+            "{} {} · {}",
+            FRAMES[self.frame],
+            command,
+            event.message.as_str()
+        );
         // Leave the final column free so redraws cannot wrap onto another row.
         let width = self.columns.saturating_sub(1);
         if line.chars().count() > width {
@@ -153,7 +186,34 @@ pub(crate) fn capture<T>(command: &'static str, run: impl FnOnce() -> T) -> (T, 
     drop(guard);
     (
         output,
-        receiver.into_iter().map(|event| event.message).collect(),
+        receiver
+            .into_iter()
+            .filter_map(|event| match event.message {
+                EventKind::Phase(message) => Some(message),
+                EventKind::Detail(_) => None,
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn capture_details<T>(
+    command: &'static str,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<String>) {
+    let (sender, receiver) = mpsc::channel();
+    let guard = SinkGuard::install(command, sender);
+    let output = run();
+    drop(guard);
+    (
+        output,
+        receiver
+            .into_iter()
+            .filter_map(|event| match event.message {
+                EventKind::Detail(message) => Some(message),
+                EventKind::Phase(_) => None,
+            })
+            .collect(),
     )
 }
 
@@ -198,8 +258,8 @@ mod tests {
         assert_eq!(
             (first.as_slice(), second.as_slice()),
             (
-                "\r\x1b[2K⠋ sd clone Cloning repository".as_bytes(),
-                "\r\x1b[2K⠙ sd clone Cloning repository".as_bytes()
+                "\r\x1b[2K⠋ sd clone · Cloning repository".as_bytes(),
+                "\r\x1b[2K⠙ sd clone · Cloning repository".as_bytes()
             )
         );
         Ok(())
@@ -211,14 +271,14 @@ mod tests {
         let mut renderer = Renderer::new(&mut bytes, 80);
         renderer.current = Some(Event {
             command: "clone".to_owned(),
-            message: "Cloning repository",
+            message: EventKind::Phase("Cloning repository"),
         });
         renderer.tick()?;
         renderer.tick()?;
         renderer.finish()?;
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
-            "\r\x1b[2K⠋ sd clone Cloning repository\r\x1b[2K⠙ sd clone Cloning repository\n"
+            "\r\x1b[2K⠋ sd clone · Cloning repository\r\x1b[2K⠙ sd clone · Cloning repository\n"
         );
         Ok(())
     }
@@ -229,13 +289,13 @@ mod tests {
         let mut renderer = Renderer::new(&mut bytes, 80);
         renderer.current = Some(Event {
             command: "sd".to_owned(),
-            message: "Comparing local and remote history",
+            message: EventKind::Phase("Comparing local and remote history"),
         });
         renderer.tick()?;
         renderer.finish()?;
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
-            "\r\x1b[2K⠋ sd Comparing local and remote history\n"
+            "\r\x1b[2K⠋ sd · Comparing local and remote history\n"
         );
         Ok(())
     }
@@ -250,8 +310,8 @@ mod tests {
         })?;
         let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, 42);
-        assert!(text.contains("sd sync Fetching remote changes"));
-        assert!(text.contains("sd sync Pushing local changes"));
+        assert!(text.contains("sd sync · Fetching remote changes"));
+        assert!(text.contains("sd sync · Pushing local changes"));
         assert!(text.ends_with('\n'));
         Ok(())
     }
@@ -265,7 +325,7 @@ mod tests {
         })?;
         let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, Err("hook refused"));
-        assert!(text.contains("sd push Running pre-push hooks"));
+        assert!(text.contains("sd push · Running pre-push hooks"));
         assert!(text.ends_with('\n'));
         Ok(())
     }
@@ -273,16 +333,48 @@ mod tests {
     #[test]
     fn progress_fits_the_terminal_without_splitting_unicode() -> io::Result<()> {
         let mut bytes = Vec::new();
-        let mut renderer = Renderer::new(&mut bytes, 14);
+        let mut renderer = Renderer::new(&mut bytes, 16);
         renderer.current = Some(Event {
             command: "clone".to_owned(),
-            message: "Cloning repository",
+            message: EventKind::Phase("Cloning repository"),
         });
         renderer.tick()?;
         renderer.finish()?;
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
-            "\r\x1b[2K⠋ sd clone C…\n"
+            "\r\x1b[2K⠋ sd clone · C…\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn progress_renders_dynamic_details_without_polluting_phase_capture() -> io::Result<()> {
+        let mut bytes = Vec::new();
+        with_writer("clone", &mut bytes, 80, || {
+            phase("Cloning repository");
+            detail("Receiving objects 42/100 (1.5 MB)");
+        })?;
+        let rendered = String::from_utf8(bytes).map_err(io::Error::other)?;
+        assert!(rendered.contains("sd clone · Receiving objects 42/100 (1.5 MB)"));
+
+        let (_, phases) = capture("clone", || {
+            phase("Cloning repository");
+            detail("remote: Found 10 objects to send.");
+            phase("Initializing workspace");
+        });
+        assert_eq!(phases, ["Cloning repository", "Initializing workspace"]);
+
+        let (_, details) = capture_details("clone", || {
+            phase("Cloning repository");
+            detail("remote: Found 10 objects to send.");
+            detail("Receiving objects 10/10 (4 KB)");
+        });
+        assert_eq!(
+            details,
+            [
+                "remote: Found 10 objects to send.",
+                "Receiving objects 10/10 (4 KB)",
+            ]
         );
         Ok(())
     }
