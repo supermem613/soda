@@ -4304,6 +4304,231 @@ mod tests {
     }
 
     #[test]
+    fn native_https_transport_trace_is_off_by_default_and_writes_no_files(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let temporary = TempRepository::new();
+        let home = temporary.path().join("home");
+        fs::create_dir_all(&home)?;
+        let bare_path = temporary.path().join("remote.git");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed_path = temporary.path().join("seed");
+        let seed = Repository::init(&seed_path)?;
+        commit_file(&seed, "README.md", "base\n", "seed");
+        seed.remote("origin", bare_path.to_string_lossy().as_ref())?
+            .push(&["refs/heads/master:refs/heads/main"], None)?;
+        bare.set_head("refs/heads/main")?;
+
+        let server = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let _home_guard = crate::config::TestHomeDirGuard::new(home.clone());
+
+        let resolved = crate::config::ConfigResolver::new(home.clone(), None, BTreeMap::new())
+            .resolve(crate::config::ConfigKey::RemoteTraceEnabled)?;
+        assert_eq!(
+            resolved.as_ref().map(|entry| entry.value.as_str()),
+            Some("false")
+        );
+
+        let clone_path = temporary.path().join("clone");
+        let cloned = crate::git_engine::GitRepository::clone_repository_authenticated(
+            &server.url,
+            &clone_path,
+            None,
+        )?;
+        cloned.fetch_remote_authenticated(
+            "origin",
+            &["+refs/heads/main:refs/remotes/origin/main"],
+            None,
+        )?;
+        let _counts = server.stop_with_counts()?;
+        assert!(
+            !home.join(".sd").join("traces").exists(),
+            "default config must not create transport trace files"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_https_transport_trace_records_redacted_ndjson_for_clone_fetch_and_push(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let temporary = TempRepository::new();
+        let home = temporary.path().join("home");
+        let trace_file = temporary.path().join("traces").join("transport.ndjson");
+        fs::create_dir_all(home.join(".sd"))?;
+        fs::write(
+            home.join(".sd").join("config.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "version": 1,
+                "remote": {
+                    "trace": {
+                        "enabled": "true",
+                        "path": trace_file.to_string_lossy()
+                    }
+                }
+            }))?,
+        )?;
+
+        let bare_path = temporary.path().join("remote.git");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed_path = temporary.path().join("seed");
+        let seed = Repository::init(&seed_path)?;
+        commit_file(&seed, "README.md", "base\n", "seed");
+        seed.remote("origin", bare_path.to_string_lossy().as_ref())?
+            .push(&["refs/heads/master:refs/heads/main"], None)?;
+        bare.set_head("refs/heads/main")?;
+
+        let server = HttpsGitServer::with_challenge(&bare_path, Some("Basic realm=\"soda\""))?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let _home_guard = crate::config::TestHomeDirGuard::new(home);
+
+        let url_with_secret = server.url.replacen("https://", "https://soda:fixture@", 1);
+        let expected_redacted_url = server.url.replacen("https://", "https://***@", 1);
+        let provider = || {
+            crate::git_engine::GitCredentialProvider::new(|_, _, _| {
+                Ok(crate::git_engine::GitCredential::UsernamePassword {
+                    username: "soda".to_owned(),
+                    password: "fixture".to_owned(),
+                })
+            })
+        };
+
+        let secret_clone_path = temporary.path().join("clone-with-secret-url");
+        let _secret_cloned = crate::git_engine::GitRepository::clone_repository_authenticated(
+            &url_with_secret,
+            &secret_clone_path,
+            Some(provider()),
+        )?;
+
+        let clone_path = temporary.path().join("clone");
+        let cloned = crate::git_engine::GitRepository::clone_repository_authenticated(
+            &server.url,
+            &clone_path,
+            Some(provider()),
+        )?;
+        cloned.fetch_remote_authenticated(
+            "origin",
+            &["+refs/heads/main:refs/remotes/origin/main"],
+            Some(provider()),
+        )?;
+        let raw_cloned = Repository::open(&clone_path)?;
+        commit_file(&raw_cloned, "README.md", "updated\n", "local change");
+        cloned.push_remote_authenticated(
+            "origin",
+            &["refs/heads/main:refs/heads/main"],
+            Some(provider()),
+        )?;
+        let _counts = server.stop_with_counts()?;
+
+        let raw_trace = fs::read_to_string(&trace_file)?;
+        let records: Vec<serde_json::Value> = raw_trace
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert!(
+            !records.is_empty(),
+            "enabled transport trace must write NDJSON records"
+        );
+        for record in &records {
+            assert!(record.get("tsMs").and_then(|v| v.as_u64()).is_some());
+            assert!(record.get("elapsedMs").and_then(|v| v.as_u64()).is_some());
+            assert!(record.get("pid").and_then(|v| v.as_u64()).is_some());
+            assert!(record.get("opId").and_then(|v| v.as_str()).is_some());
+            assert!(record.get("event").and_then(|v| v.as_str()).is_some());
+        }
+
+        for operation in ["clone", "fetch", "push"] {
+            assert!(
+                records.iter().any(|record| {
+                    record.get("event").and_then(|v| v.as_str()) == Some("operation_start")
+                        && record.get("operation").and_then(|v| v.as_str()) == Some(operation)
+                }),
+                "trace must contain operation_start for {operation}, got: {records:?}"
+            );
+            assert!(
+                records.iter().any(|record| {
+                    record.get("event").and_then(|v| v.as_str()) == Some("operation_end")
+                        && record.get("operation").and_then(|v| v.as_str()) == Some(operation)
+                        && record.get("status").and_then(|v| v.as_str()) == Some("ok")
+                }),
+                "trace must contain ok operation_end for {operation}, got: {records:?}"
+            );
+        }
+        assert!(records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("operation_start")
+                && record.get("operation").and_then(|v| v.as_str()) == Some("clone")
+                && record.get("url").and_then(|v| v.as_str())
+                    == Some(expected_redacted_url.as_str())
+        }));
+        assert!(records
+            .iter()
+            .any(|record| record.get("event").and_then(|v| v.as_str()) == Some("sideband")));
+        assert!(records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("transfer_progress")
+        }));
+        assert!(records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("refs_advertised")
+                && record
+                    .get("totalRefs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    >= 1
+                && record.get("headRefs").and_then(|v| v.as_u64()).unwrap_or(0) >= 1
+                && record.get("tagRefs").and_then(|v| v.as_u64()).is_some()
+        }));
+        assert!(records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("checkout_progress")
+        }));
+        assert!(records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("credentials_callback")
+                && record.get("outcome").and_then(|v| v.as_str()) == Some("provided")
+        }));
+        assert!(records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("push_update_reference")
+                && record.get("status").and_then(|v| v.as_str()) == Some("ok")
+        }));
+
+        // Verify production HTTPS certificate_check passthrough tracing (no test pin):
+        // an untrusted self-signed certificate is still rejected while recording
+        // certificate_check(outcome="passthrough") and operation_end(status="error").
+        drop(_certificate_pin);
+        let untrusted_server = HttpsGitServer::new(&bare_path)?;
+        let untrusted_result = crate::git_engine::GitRepository::clone_repository_authenticated(
+            &untrusted_server.url,
+            temporary.path().join("clone-untrusted"),
+            None,
+        );
+        let _untrusted_counts = untrusted_server.stop_with_counts()?;
+        assert!(
+            untrusted_result.is_err(),
+            "passthrough certificate_check tracing must preserve TLS rejection"
+        );
+        let updated_trace = fs::read_to_string(&trace_file)?;
+        let updated_records: Vec<serde_json::Value> = updated_trace
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert!(updated_records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("certificate_check")
+                && record.get("host").and_then(|v| v.as_str()) == Some(HTTPS_TEST_HOST)
+                && record.get("outcome").and_then(|v| v.as_str()) == Some("passthrough")
+        }));
+        assert!(updated_records.iter().any(|record| {
+            record.get("event").and_then(|v| v.as_str()) == Some("operation_end")
+                && record.get("operation").and_then(|v| v.as_str()) == Some("clone")
+                && record.get("status").and_then(|v| v.as_str()) == Some("error")
+        }));
+        Ok(())
+    }
+
+    #[test]
     #[cfg(windows)]
     fn native_https_clone_reports_compatibility_refusals(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

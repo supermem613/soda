@@ -38,10 +38,12 @@ pub enum ConfigKey {
     JournalUndoMinEntries,
     LifecycleHooksEnabled,
     DoctorIndexLockStaleHours,
+    RemoteTraceEnabled,
+    RemoteTracePath,
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
@@ -61,6 +63,8 @@ impl ConfigKey {
         Self::JournalUndoMinEntries,
         Self::LifecycleHooksEnabled,
         Self::DoctorIndexLockStaleHours,
+        Self::RemoteTraceEnabled,
+        Self::RemoteTracePath,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -84,6 +88,8 @@ impl ConfigKey {
             Self::JournalUndoMinEntries => "journal.undo.minEntries",
             Self::LifecycleHooksEnabled => "lifecycleHooks.enabled",
             Self::DoctorIndexLockStaleHours => "doctor.indexLockStaleHours",
+            Self::RemoteTraceEnabled => "remote.trace.enabled",
+            Self::RemoteTracePath => "remote.trace.path",
         }
     }
 
@@ -271,6 +277,8 @@ pub struct ConfigFile {
     pub lifecycle_hooks: Option<LifecycleHooksConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doctor: Option<DoctorConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteConfig>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -398,6 +406,34 @@ pub struct DoctorConfig {
     pub index_lock_stale_hours: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<RemoteTraceConfig>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteTraceConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl RemoteTraceConfig {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.path.is_none()
+    }
+}
+
+impl RemoteConfig {
+    fn is_empty(&self) -> bool {
+        self.trace.as_ref().is_none_or(RemoteTraceConfig::is_empty)
+    }
+}
+
 pub(crate) fn parse_index_lock_stale_age(value: &str) -> Result<std::time::Duration, &'static str> {
     value
         .parse::<u64>()
@@ -442,6 +478,10 @@ impl ConfigFile {
             ConfigKey::DoctorIndexLockStaleHours => {
                 self.doctor.as_ref()?.index_lock_stale_hours.as_deref()
             }
+            ConfigKey::RemoteTraceEnabled => {
+                self.remote.as_ref()?.trace.as_ref()?.enabled.as_deref()
+            }
+            ConfigKey::RemoteTracePath => self.remote.as_ref()?.trace.as_ref()?.path.as_deref(),
         }
     }
 }
@@ -515,7 +555,39 @@ pub fn set_explicit_home_dir(home: Option<PathBuf>) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestHomeDirGuard {
+    previous: Option<PathBuf>,
+}
+
+#[cfg(test)]
+impl TestHomeDirGuard {
+    pub(crate) fn new(home: PathBuf) -> Self {
+        let previous = TEST_HOME_DIR.with(|slot| slot.borrow_mut().replace(home));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestHomeDirGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        TEST_HOME_DIR.with(|slot| {
+            *slot.borrow_mut() = previous;
+        });
+    }
+}
+
 pub fn platform_home_dir() -> Result<PathBuf, ConfigError> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME_DIR.with(|slot| slot.borrow().clone()) {
+        return Ok(home);
+    }
     if let Some(home) = EXPLICIT_HOME_DIR
         .get_or_init(|| RwLock::new(None))
         .read()
@@ -1578,6 +1650,7 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::LifecycleHooksEnabled => Some("true"),
         // Operator recovery policy, not proof that the lock owner has stopped.
         ConfigKey::DoctorIndexLockStaleHours => Some("24"),
+        ConfigKey::RemoteTraceEnabled => Some("false"),
         ConfigKey::UserEmail
         | ConfigKey::SidequestRoot
         | ConfigKey::SidequestSparse
@@ -1587,7 +1660,8 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
         | ConfigKey::JournalOutputPreviewCapBytes
         | ConfigKey::JournalUndoMaxEntries
         | ConfigKey::JournalUndoMaxBytes
-        | ConfigKey::JournalUndoMinEntries => None,
+        | ConfigKey::JournalUndoMinEntries
+        | ConfigKey::RemoteTracePath => None,
     }
 }
 
@@ -1737,6 +1811,22 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                 .as_ref()
                 .and_then(|value| value.index_lock_stale_hours.as_deref()),
         ),
+        (
+            ConfigKey::RemoteTraceEnabled,
+            config
+                .remote
+                .as_ref()
+                .and_then(|value| value.trace.as_ref())
+                .and_then(|value| value.enabled.as_deref()),
+        ),
+        (
+            ConfigKey::RemoteTracePath,
+            config
+                .remote
+                .as_ref()
+                .and_then(|value| value.trace.as_ref())
+                .and_then(|value| value.path.as_deref()),
+        ),
     ];
     for (key, value) in fields {
         if let Some(value) = value {
@@ -1754,12 +1844,20 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                     message: "must not be empty.",
                 });
             }
+            if key == ConfigKey::RemoteTracePath && value.contains('\0') {
+                return Err(ConfigError::InvalidField {
+                    path: path.to_owned(),
+                    key: key.as_str(),
+                    message: "must not contain NUL bytes.",
+                });
+            }
             if matches!(
                 key,
                 ConfigKey::GritsEnabled
                     | ConfigKey::SidequestEnabled
                     | ConfigKey::PushBlocked
                     | ConfigKey::CommitBlocked
+                    | ConfigKey::RemoteTraceEnabled
             ) && value != "true"
                 && value != "false"
             {
@@ -2240,6 +2338,12 @@ fn validate_set(
     if value.trim().is_empty() {
         return Err(invalid(&format!("config key {key} cannot be empty."), ""));
     }
+    if key == ConfigKey::RemoteTracePath && value.contains('\0') {
+        return Err(invalid(
+            &format!("config key {key} must not contain NUL bytes."),
+            "",
+        ));
+    }
     if key == ConfigKey::GritsEnabled && scope != ConfigScopeArg::Profile {
         return Err(invalid(
             "config key grits.enabled is profile-only.",
@@ -2252,6 +2356,7 @@ fn validate_set(
             | ConfigKey::SidequestEnabled
             | ConfigKey::PushBlocked
             | ConfigKey::CommitBlocked
+            | ConfigKey::RemoteTraceEnabled
     ) && value != "true"
         && value != "false"
     {
@@ -2285,6 +2390,7 @@ fn list_scope(
             journal: None,
             lifecycle_hooks: None,
             doctor: None,
+            remote: None,
         });
     let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
     let commit = get_scope(resolver, scope, ConfigKey::CommitBlocked)?;
@@ -2620,6 +2726,22 @@ fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
                 .get_or_insert_with(DoctorConfig::default)
                 .index_lock_stale_hours = Some(value.to_owned())
         }
+        ConfigKey::RemoteTraceEnabled => {
+            config
+                .remote
+                .get_or_insert_with(RemoteConfig::default)
+                .trace
+                .get_or_insert_with(RemoteTraceConfig::default)
+                .enabled = Some(value.to_owned())
+        }
+        ConfigKey::RemoteTracePath => {
+            config
+                .remote
+                .get_or_insert_with(RemoteConfig::default)
+                .trace
+                .get_or_insert_with(RemoteTraceConfig::default)
+                .path = Some(value.to_owned())
+        }
     }
 }
 
@@ -2674,6 +2796,16 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
             .doctor
             .as_mut()
             .map(|value| value.index_lock_stale_hours = None),
+        ConfigKey::RemoteTraceEnabled => config
+            .remote
+            .as_mut()
+            .and_then(|value| value.trace.as_mut())
+            .map(|value| value.enabled = None),
+        ConfigKey::RemoteTracePath => config
+            .remote
+            .as_mut()
+            .and_then(|value| value.trace.as_mut())
+            .map(|value| value.path = None),
     };
     if config.user.as_ref().is_some_and(UserConfig::is_empty) {
         config.user = None;
@@ -2717,6 +2849,18 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
         .is_some_and(|value| value.index_lock_stale_hours.is_none())
     {
         config.doctor = None;
+    }
+    if let Some(remote) = config.remote.as_mut() {
+        if remote
+            .trace
+            .as_ref()
+            .is_some_and(RemoteTraceConfig::is_empty)
+        {
+            remote.trace = None;
+        }
+    }
+    if config.remote.as_ref().is_some_and(RemoteConfig::is_empty) {
+        config.remote = None;
     }
 }
 
@@ -3978,5 +4122,54 @@ pub(crate) mod tests {
         assert!(matches!(error, ConfigCommandError::Failed(_)));
         target_guard.release().required("release target lock");
         fs::remove_dir_all(root).required("remove config lock test dir");
+    }
+
+    #[test]
+    fn remote_trace_config_round_trips_and_validates_values() {
+        let root =
+            std::env::temp_dir().join(format!("soda-remote-trace-config-{}", uuid::Uuid::new_v4()));
+        let home_dir = root.join("home");
+        let workspace_root = root.join("workspace");
+        fs::create_dir_all(&home_dir).required("create home dir");
+        fs::create_dir_all(&workspace_root).required("create workspace dir");
+        let run = |args: &[&str]| {
+            run_with_paths(
+                ConfigPaths {
+                    home_dir: home_dir.clone(),
+                    workspace_root: Some(workspace_root.clone()),
+                    git_root: None,
+                    git_system_path: None,
+                    git_global_path: None,
+                },
+                &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+
+        let default_enabled = run(&["get", "remote.trace.enabled"]).required("default trace flag");
+        assert_eq!(default_enabled[0]["value"], "false");
+
+        let invalid_bool = run(&["set", "-p", "remote.trace.enabled", "yes"])
+            .required_err("reject non-boolean remote.trace.enabled");
+        assert!(matches!(invalid_bool, ConfigCommandError::Invalid { .. }));
+
+        let trace_path = root.join("custom").join("transport.ndjson");
+        let trace_path_str = trace_path.to_string_lossy().into_owned();
+        run(&["set", "-p", "remote.trace.enabled", "true"]).required("enable profile trace");
+        run(&["set", "-p", "remote.trace.path", &trace_path_str])
+            .required("set profile trace path");
+
+        let enabled = run(&["get", "remote.trace.enabled"]).required("read enabled trace");
+        assert_eq!(enabled[0]["value"], "true");
+        let resolved_path = run(&["get", "remote.trace.path"]).required("read trace path");
+        assert_eq!(resolved_path[0]["value"], trace_path_str);
+
+        run(&["unset", "-p", "remote.trace.enabled"]).required("unset trace enabled");
+        run(&["unset", "-p", "remote.trace.path"]).required("unset trace path");
+        let profile_json: Value = serde_json::from_str(
+            &fs::read_to_string(profile_config_path(&home_dir)).required("read cleaned profile"),
+        )
+        .required("parse cleaned profile");
+        assert!(profile_json["remote"].is_null());
+        fs::remove_dir_all(root).required("remove remote trace config test dir");
     }
 }

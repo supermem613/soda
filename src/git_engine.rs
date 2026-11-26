@@ -1105,12 +1105,24 @@ impl GitRepository {
             }
         }
 
-        let clone_result = clone_single_branch_into(url, destination, provider, branch);
+        let trace = crate::transport_trace::TransportTrace::resolve(None);
+        let clone_result =
+            clone_single_branch_into(url, destination, provider, branch, trace.clone());
         if let Err(error) = clone_result {
+            if let Some(trace) = &trace {
+                trace.operation_end("clone", Some(&error.to_string()));
+            }
             cleanup_failed_clone(destination, destination_existed);
             return Err(error);
         }
-        Self::discover(destination)
+        let discovered = Self::discover(destination);
+        if let Some(trace) = &trace {
+            match &discovered {
+                Ok(_) => trace.operation_end("clone", None),
+                Err(error) => trace.operation_end("clone", Some(&error.to_string())),
+            }
+        }
+        discovered
     }
 
     pub fn connect_origin(&self, url: &str) -> Result<(), GitRepositoryError> {
@@ -1879,7 +1891,16 @@ impl GitRepository {
         let mut remote = repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        fetch_remote_with_provider(&mut remote, refspecs, provider, ssh.map(|ssh| ssh.trust))?;
+        let trace =
+            crate::transport_trace::TransportTrace::resolve(self.info().worktree.as_deref());
+        fetch_remote_with_provider(
+            &mut remote,
+            remote_name,
+            refspecs,
+            provider,
+            ssh.map(|ssh| ssh.trust),
+            trace,
+        )?;
 
         let mut fetched_target = None;
         match self._repository.fetchhead_foreach(|_, _, oid, _| {
@@ -1945,12 +1966,16 @@ impl GitRepository {
         let mut remote = repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let trace =
+            crate::transport_trace::TransportTrace::resolve(self.info().worktree.as_deref());
         push_remote_with_provider(
             &mut remote,
+            remote_name,
             refspecs,
             provider,
             lease,
             ssh.map(|ssh| ssh.trust),
+            trace,
         )
     }
 
@@ -2038,22 +2063,56 @@ impl GitRepository {
         let mut remote = repository
             .find_remote(remote_name)
             .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        let trace =
+            crate::transport_trace::TransportTrace::resolve(self.info().worktree.as_deref());
+        let remote_url = remote.url().ok().map(str::to_owned);
+        if let Some(trace) = &trace {
+            trace.operation_start(
+                "prune",
+                remote_url.as_deref(),
+                Some(remote_name),
+                None,
+                &[],
+                None,
+            );
+        }
         let failure = Rc::new(RefCell::new(None));
         let callbacks = authentication_callbacks(
             provider.map(|provider| Rc::new(RefCell::new(provider))),
             Rc::clone(&failure),
             ssh.map(|ssh| ssh.trust),
+            trace.clone(),
         );
-        let mut connection = match remote.connect_auth(Direction::Fetch, Some(callbacks), None) {
-            Ok(connection) => connection,
-            Err(error) => return map_authentication_result(Err(error), failure),
-        };
-        map_authentication_result(connection.remote().prune(None), failure)?;
-        drop(connection);
-        remote
-            .disconnect()
-            .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-        Ok(())
+        let result = (|| -> Result<(), GitRepositoryError> {
+            let mut connection = match remote.connect_auth(Direction::Fetch, Some(callbacks), None)
+            {
+                Ok(connection) => {
+                    if let Some(trace) = &trace {
+                        trace.connect("fetch", "ok");
+                    }
+                    connection
+                }
+                Err(error) => {
+                    if let Some(trace) = &trace {
+                        trace.connect("fetch", "error");
+                    }
+                    return map_authentication_result(Err(error), failure);
+                }
+            };
+            map_authentication_result(connection.remote().prune(None), failure)?;
+            drop(connection);
+            remote
+                .disconnect()
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            Ok(())
+        })();
+        if let Some(trace) = &trace {
+            match &result {
+                Ok(()) => trace.operation_end("prune", None),
+                Err(error) => trace.operation_end("prune", Some(&error.to_string())),
+            }
+        }
+        result
     }
 
     pub fn list_tags(&self, pattern: Option<&str>) -> Result<Vec<String>, GitRepositoryError> {
@@ -7273,20 +7332,30 @@ fn format_byte_size(bytes: usize) -> String {
     }
 }
 
-fn attach_transport_progress_callbacks(callbacks: &mut RemoteCallbacks<'static>) {
-    callbacks.sideband_progress(|data| {
+fn attach_transport_progress_callbacks(
+    callbacks: &mut RemoteCallbacks<'static>,
+    trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
+) {
+    let sideband_trace = trace.clone();
+    callbacks.sideband_progress(move |data| {
         let text = String::from_utf8_lossy(data);
         for segment in text.split(['\r', '\n']) {
             let trimmed = segment.trim();
             if !trimmed.is_empty() {
                 crate::progress::detail(format!("remote: {trimmed}"));
+                if let Some(trace) = &sideband_trace {
+                    trace.sideband(data.len(), trimmed);
+                }
             }
         }
         true
     });
 
+    let transfer_trace = trace.clone();
     let mut last_emitted: Option<Instant> = None;
+    let mut last_traced: Option<Instant> = None;
     let mut last_stage: u8 = 0;
+    let mut last_traced_stage: u8 = 0;
     callbacks.transfer_progress(move |stats| {
         let total_objects = stats.total_objects();
         let received_objects = stats.received_objects();
@@ -7318,8 +7387,42 @@ fn attach_transport_progress_callbacks(callbacks: &mut RemoteCallbacks<'static>)
             };
             crate::progress::detail(message);
         }
+        if let Some(trace) = &transfer_trace {
+            let should_trace = done
+                || stage != last_traced_stage
+                || last_traced
+                    .map(|previous| {
+                        now.duration_since(previous)
+                            >= crate::transport_trace::TRACE_PROGRESS_INTERVAL
+                    })
+                    .unwrap_or(true);
+            if should_trace {
+                last_traced = Some(now);
+                last_traced_stage = stage;
+                trace.transfer_progress(&stats);
+            }
+        }
         true
     });
+
+    if let Some(push_trace) = trace {
+        let mut last_push_traced: Option<Instant> = None;
+        callbacks.push_transfer_progress(move |current, total, bytes| {
+            let now = Instant::now();
+            let done = total > 0 && current == total;
+            let should_trace = done
+                || last_push_traced
+                    .map(|previous| {
+                        now.duration_since(previous)
+                            >= crate::transport_trace::TRACE_PROGRESS_INTERVAL
+                    })
+                    .unwrap_or(true);
+            if should_trace {
+                last_push_traced = Some(now);
+                push_trace.push_transfer_progress(current, total, bytes);
+            }
+        });
+    }
 }
 
 fn cleanup_failed_clone(destination: &Path, destination_existed: bool) {
@@ -7344,6 +7447,7 @@ fn clone_single_branch_into(
     destination: &Path,
     provider: Option<GitCredentialProvider>,
     branch: Option<&str>,
+    trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
     let repository = Repository::init(destination)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
@@ -7359,6 +7463,16 @@ fn clone_single_branch_into(
         Some(spec) => [spec.as_str()],
         None => ["HEAD"],
     };
+    if let Some(trace) = &trace {
+        trace.operation_start(
+            "clone",
+            Some(url),
+            Some("origin"),
+            branch,
+            &refspecs,
+            Some("none"),
+        );
+    }
     let reflog_message = format!("clone: from {url}");
     let failure = Rc::new(RefCell::new(None));
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
@@ -7370,6 +7484,7 @@ fn clone_single_branch_into(
                 provider.clone(),
                 Rc::clone(&failure),
                 None,
+                trace.clone(),
             ));
         options
     };
@@ -7380,6 +7495,9 @@ fn clone_single_branch_into(
     let handled_winhttp = if let Some(provider) = &provider {
         if let Some(header) = winhttp_compatibility_header(&result, Some(url), provider, &failure)?
         {
+            if let Some(trace) = &trace {
+                trace.winhttp_retry(Some(url));
+            }
             remote
                 .disconnect()
                 .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
@@ -7407,6 +7525,21 @@ fn clone_single_branch_into(
     let heads = remote
         .list()
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    let default_branch = remote
+        .default_branch()
+        .ok()
+        .and_then(|name| name.as_str().ok().map(str::to_owned));
+    if let Some(trace) = &trace {
+        let head_refs = heads
+            .iter()
+            .filter(|head| head.name().starts_with("refs/heads/"))
+            .count();
+        let tag_refs = heads
+            .iter()
+            .filter(|head| head.name().starts_with("refs/tags/"))
+            .count();
+        trace.refs_advertised(heads.len(), head_refs, tag_refs, default_branch.as_deref());
+    }
     if heads.is_empty() {
         if let Some(requested) = branch {
             repository
@@ -7439,10 +7572,6 @@ fn clone_single_branch_into(
             .iter()
             .find(|head| head.name() == "HEAD")
             .map(|head| head.oid());
-        let default_branch = remote
-            .default_branch()
-            .ok()
-            .and_then(|name| name.as_str().ok().map(str::to_owned));
         if let Some(short_branch) = default_branch
             .as_deref()
             .and_then(|full| full.strip_prefix("refs/heads/"))
@@ -7481,7 +7610,9 @@ fn clone_single_branch_into(
         }
     }
 
+    let checkout_trace = trace.clone();
     let mut last_checkout_emitted: Option<Instant> = None;
+    let mut last_checkout_traced: Option<Instant> = None;
     let mut checkout = CheckoutBuilder::new();
     checkout.force().progress(move |_, completed, total| {
         if total == 0 {
@@ -7495,6 +7626,19 @@ fn clone_single_branch_into(
         if should_emit {
             last_checkout_emitted = Some(now);
             crate::progress::detail(format!("Checking out files {completed}/{total}"));
+        }
+        if let Some(trace) = &checkout_trace {
+            let should_trace = completed == total
+                || last_checkout_traced
+                    .map(|previous| {
+                        now.duration_since(previous)
+                            >= crate::transport_trace::TRACE_PROGRESS_INTERVAL
+                    })
+                    .unwrap_or(true);
+            if should_trace {
+                last_checkout_traced = Some(now);
+                trace.checkout_progress(completed, total);
+            }
         }
     });
     repository
@@ -7532,36 +7676,73 @@ fn authentication_callbacks(
     provider: Option<Rc<RefCell<GitCredentialProvider>>>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
     trust: Option<ssh_transport::SshTrust>,
+    trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> RemoteCallbacks<'static> {
     let mut callbacks = RemoteCallbacks::new();
-    attach_transport_progress_callbacks(&mut callbacks);
+    attach_transport_progress_callbacks(&mut callbacks, trace.clone());
     if let Some(provider) = provider {
         let failure = Rc::clone(&failure);
+        let cred_trace = trace.clone();
         callbacks.credentials(move |url, username, allowed_types| {
             let credential = provider
                 .borrow_mut()
                 .provide_details(url, username, allowed_types)
                 .and_then(|credential| credential.to_libgit_credential_details());
             match credential {
-                Ok(credential) => Ok(credential),
+                Ok(credential) => {
+                    if let Some(trace) = &cred_trace {
+                        trace.credentials_callback(
+                            url,
+                            username.is_some(),
+                            allowed_types.bits(),
+                            "provided",
+                            None,
+                        );
+                    }
+                    Ok(credential)
+                }
                 Err(details) => {
+                    if let Some(trace) = &cred_trace {
+                        trace.credentials_callback(
+                            url,
+                            username.is_some(),
+                            allowed_types.bits(),
+                            "error",
+                            Some(&details.code),
+                        );
+                    }
                     *failure.borrow_mut() = Some(details);
                     Err(git2::Error::from_str("remote authentication failed"))
                 }
             }
         });
     }
+    let mut certificate_handler_registered = false;
     if let Some(trust) = trust {
+        let cert_trace = trace.clone();
         callbacks.certificate_check(move |certificate, host| {
-            trust.check(certificate, host).map_err(|details| {
-                *failure.borrow_mut() = Some(details);
-                git2::Error::from_str("SSH host verification failed")
-            })
+            match trust.check(certificate, host) {
+                Ok(status) => {
+                    if let Some(trace) = &cert_trace {
+                        trace.certificate_check(host, "ok");
+                    }
+                    Ok(status)
+                }
+                Err(details) => {
+                    if let Some(trace) = &cert_trace {
+                        trace.certificate_check(host, "error");
+                    }
+                    *failure.borrow_mut() = Some(details);
+                    Err(git2::Error::from_str("SSH host verification failed"))
+                }
+            }
         });
+        certificate_handler_registered = true;
     }
     #[cfg(test)]
-    if test_https_certificate_pin_is_active() {
-        callbacks.certificate_check(|certificate, host| {
+    if !certificate_handler_registered && test_https_certificate_pin_is_active() {
+        let pin_trace = trace.clone();
+        callbacks.certificate_check(move |certificate, host| {
             let matches_pin = TEST_HTTPS_CERTIFICATE_PIN.with(|pin| {
                 pin.borrow().as_ref().is_some_and(|pin| {
                     pin.host == host
@@ -7571,11 +7752,28 @@ fn authentication_callbacks(
                 })
             });
             if matches_pin {
+                if let Some(trace) = &pin_trace {
+                    trace.certificate_check(host, "ok");
+                }
                 Ok(git2::CertificateCheckStatus::CertificateOk)
             } else {
+                if let Some(trace) = &pin_trace {
+                    trace.certificate_check(host, "error");
+                }
                 Err(git2::Error::from_str("test HTTPS certificate pin mismatch"))
             }
         });
+        certificate_handler_registered = true;
+    }
+    if !certificate_handler_registered {
+        if let Some(cert_trace) = trace {
+            // Return CertificatePassthrough so libgit2 preserves native OS/TLS
+            // certificate verification while still recording the handshake host.
+            callbacks.certificate_check(move |_, host| {
+                cert_trace.certificate_check(host, "passthrough");
+                Ok(git2::CertificateCheckStatus::CertificatePassthrough)
+            });
+        }
     }
     callbacks
 }
@@ -7723,57 +7921,125 @@ fn winhttp_compatibility_header(
 
 fn fetch_remote_with_provider(
     remote: &mut git2::Remote<'_>,
+    remote_name: &str,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
     trust: Option<ssh_transport::SshTrust>,
+    trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
+    let remote_url = remote.url().ok().map(str::to_owned);
+    if let Some(trace) = &trace {
+        trace.operation_start(
+            "fetch",
+            remote_url.as_deref(),
+            Some(remote_name),
+            None,
+            refspecs,
+            None,
+        );
+    }
     let failure = Rc::new(RefCell::new(None));
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
-    let callbacks = authentication_callbacks(provider.clone(), Rc::clone(&failure), trust);
+    let callbacks =
+        authentication_callbacks(provider.clone(), Rc::clone(&failure), trust, trace.clone());
     let mut options = FetchOptions::new();
     options.remote_callbacks(callbacks);
     let result = remote.fetch(refspecs, Some(&mut options), None);
-    #[cfg(windows)]
-    if let Some(provider) = &provider {
-        if let Some(header) = winhttp_compatibility_header(
-            &result,
-            remote
-                .url()
-                .map(Some)
-                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
-            provider,
-            &failure,
-        )? {
-            remote
-                .disconnect()
-                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-            options
-                .custom_headers(&[header.as_str()])
-                .follow_redirects(git2::RemoteRedirect::None);
-            return map_winhttp_compatibility_result(
-                remote.fetch(refspecs, Some(&mut options), None),
-                failure,
-            );
+    let final_result = (|| -> Result<(), GitRepositoryError> {
+        #[cfg(windows)]
+        if let Some(provider) = &provider {
+            if let Some(header) = winhttp_compatibility_header(
+                &result,
+                remote
+                    .url()
+                    .map(Some)
+                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
+                provider,
+                &failure,
+            )? {
+                if let Some(trace) = &trace {
+                    trace.winhttp_retry(remote_url.as_deref());
+                }
+                remote
+                    .disconnect()
+                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+                options
+                    .custom_headers(&[header.as_str()])
+                    .follow_redirects(git2::RemoteRedirect::None);
+                return map_winhttp_compatibility_result(
+                    remote.fetch(refspecs, Some(&mut options), None),
+                    failure,
+                );
+            }
+        }
+        map_authentication_result(result, failure)
+    })();
+    if let Some(trace) = &trace {
+        if final_result.is_ok() {
+            if let Ok(heads) = remote.list() {
+                let head_refs = heads
+                    .iter()
+                    .filter(|head| head.name().starts_with("refs/heads/"))
+                    .count();
+                let tag_refs = heads
+                    .iter()
+                    .filter(|head| head.name().starts_with("refs/tags/"))
+                    .count();
+                let default_branch = remote
+                    .default_branch()
+                    .ok()
+                    .and_then(|name| name.as_str().ok().map(str::to_owned));
+                trace.refs_advertised(heads.len(), head_refs, tag_refs, default_branch.as_deref());
+            }
+        }
+        match &final_result {
+            Ok(()) => trace.operation_end("fetch", None),
+            Err(error) => trace.operation_end("fetch", Some(&error.to_string())),
         }
     }
-    map_authentication_result(result, failure)
+    final_result
 }
 
 fn push_remote_with_provider(
     remote: &mut git2::Remote<'_>,
+    remote_name: &str,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
     lease: Option<(String, Oid)>,
     trust: Option<ssh_transport::SshTrust>,
+    trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
+    let remote_url = remote
+        .pushurl()
+        .ok()
+        .flatten()
+        .or_else(|| remote.url().ok())
+        .map(str::to_owned);
+    if let Some(trace) = &trace {
+        trace.operation_start(
+            "push",
+            remote_url.as_deref(),
+            Some(remote_name),
+            None,
+            refspecs,
+            None,
+        );
+    }
     let failure = Rc::new(RefCell::new(None));
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
-    let mut callbacks = authentication_callbacks(provider.clone(), Rc::clone(&failure), trust);
-    callbacks.push_update_reference(|reference, status| match status {
-        Some(status) => Err(git2::Error::from_str(&format!(
-            "push to '{reference}' rejected: {status}"
-        ))),
-        None => Ok(()),
+    let mut callbacks =
+        authentication_callbacks(provider.clone(), Rc::clone(&failure), trust, trace.clone());
+    let ref_trace = trace.clone();
+    callbacks.push_update_reference(move |reference, status| {
+        if let Some(trace) = &ref_trace {
+            trace.push_update_reference(reference, status);
+        }
+        match status {
+            Some(status) => Err(git2::Error::from_str(&format!(
+                "push to '{reference}' rejected: {status}"
+            ))),
+            None => Ok(()),
+        }
     });
     if let Some((target_ref, expected)) = lease {
         callbacks.push_negotiation(move |updates| {
@@ -7790,33 +8056,45 @@ fn push_remote_with_provider(
     let mut options = PushOptions::new();
     options.remote_callbacks(callbacks);
     let result = remote.push(refspecs, Some(&mut options));
-    #[cfg(windows)]
-    if let Some(provider) = &provider {
-        if let Some(header) = winhttp_compatibility_header(
-            &result,
-            remote
-                .pushurl()
-                .and_then(|push_url| match push_url {
-                    Some(url) => Ok(Some(url)),
-                    None => remote.url().map(Some),
-                })
-                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
-            provider,
-            &failure,
-        )? {
-            remote
-                .disconnect()
-                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-            options
-                .custom_headers(&[header.as_str()])
-                .follow_redirects(git2::RemoteRedirect::None);
-            return map_winhttp_compatibility_result(
-                remote.push(refspecs, Some(&mut options)),
-                failure,
-            );
+    let final_result = (|| -> Result<(), GitRepositoryError> {
+        #[cfg(windows)]
+        if let Some(provider) = &provider {
+            if let Some(header) = winhttp_compatibility_header(
+                &result,
+                remote
+                    .pushurl()
+                    .and_then(|push_url| match push_url {
+                        Some(url) => Ok(Some(url)),
+                        None => remote.url().map(Some),
+                    })
+                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
+                provider,
+                &failure,
+            )? {
+                if let Some(trace) = &trace {
+                    trace.winhttp_retry(remote_url.as_deref());
+                }
+                remote
+                    .disconnect()
+                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+                options
+                    .custom_headers(&[header.as_str()])
+                    .follow_redirects(git2::RemoteRedirect::None);
+                return map_winhttp_compatibility_result(
+                    remote.push(refspecs, Some(&mut options)),
+                    failure,
+                );
+            }
+        }
+        map_authentication_result(result, failure)
+    })();
+    if let Some(trace) = &trace {
+        match &final_result {
+            Ok(()) => trace.operation_end("push", None),
+            Err(error) => trace.operation_end("push", Some(&error.to_string())),
         }
     }
-    map_authentication_result(result, failure)
+    final_result
 }
 
 fn invalid_reference_target_error(target: Oid, detail: &str) -> GitRepositoryError {

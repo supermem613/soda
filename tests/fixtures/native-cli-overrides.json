@@ -95,7 +95,7 @@
     },
     {
       "before": "{\"key\":\"lifecycleHooks.enabled\",\"value\":\"true\"}]",
-      "after": "{\"key\":\"lifecycleHooks.enabled\",\"value\":\"true\"},{\"key\":\"doctor.indexLockStaleHours\",\"value\":\"24\"}]"
+      "after": "{\"key\":\"lifecycleHooks.enabled\",\"value\":\"true\"},{\"key\":\"doctor.indexLockStaleHours\",\"value\":\"24\"},{\"key\":\"remote.trace.enabled\",\"value\":\"false\"}]"
     },
     {
       "before": "\"files\":[{\"path\":\"a.txt\",\"rev\":\"head\",\"action\":\"edit\",\"type\":\"text\"}]",
