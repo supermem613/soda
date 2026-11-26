@@ -3588,6 +3588,14 @@ fn git_interlock_check(
         Ok(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
+    let relocated = if fix {
+        match interlock::relocate_git_interlock(repo_root) {
+            Ok(relocated) => relocated,
+            Err(error) => return error_check("git-interlock", error),
+        }
+    } else {
+        false
+    };
     let diagnosis = match crate::hook_recovery::diagnose(repo_root) {
         Ok(diagnosis) => diagnosis,
         Err(error) => return error_check("git-interlock", error),
@@ -3647,6 +3655,22 @@ fn git_interlock_check(
         );
     }
     if inspection.healthy {
+        if relocated {
+            return Check {
+                name: "git-interlock",
+                ok: true,
+                detail: "relocated managed git interlock hooks".to_owned(),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-interlock",
+                    Some("git-interlock"),
+                    "relocated managed git interlock hooks",
+                    "repaired",
+                    Some(&context.workspace.git_interlock_hooks_dir()),
+                    "repaired",
+                )],
+            };
+        }
         return Check::ok("git-interlock", "git interlock hooks are healthy");
     }
     if fix {
