@@ -123,6 +123,8 @@ mod sdk_checkout_materialization;
 mod sidequest_dpk_backup;
 #[path = "cases/ssh_mapping_sdk.rs"]
 mod ssh_mapping_sdk;
+#[path = "cases/stale_worktree_interlock.rs"]
+mod stale_worktree_interlock;
 #[path = "cases/submit_unborn.rs"]
 mod submit_unborn;
 #[path = "cases/windows_standalone_artifact.rs"]

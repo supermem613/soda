@@ -142,17 +142,6 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     } else {
         Check::ok("index-stat-cache", "deferred until the index is repaired")
     };
-    if !fix
-        && stat_cache
-            .records
-            .iter()
-            .any(|record| record["issueKind"] == "missing-stat-cache")
-    {
-        return Ok(DoctorResult {
-            failed: true,
-            data: Value::Array(stat_cache.records),
-        });
-    }
     let inspect_contents = git_index.ok && stat_cache.ok;
     let mut checks = vec![git_index, stat_cache];
     crate::progress::phase("Checking repository health");
@@ -172,6 +161,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     checks.push(sidequest_integrity_check(repo_root, fix));
     checks.push(sidequest_root_check(repo_root, fix));
     checks.push(worktree_ledger_check(repo_root, fix));
+    checks.push(git_worktrees_check(repo_root, fix));
     checks.push(perf_reports_check(repo_root, fix));
     checks.push(stale_opened_check(repo_root, fix));
     checks.push(sidecar_opened_check(repo_root, fix));
@@ -1769,6 +1759,120 @@ fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
         name: "sidequest-integrity",
         ok: records.is_empty(),
         detail: format!("{} local sidequest worktree issue(s)", records.len()),
+        hint: None,
+        records,
+    }
+}
+
+fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
+    let repository = match GitRepository::discover(repo_root) {
+        Ok(repository) => repository,
+        Err(_) => return Check::ok("git-worktrees", "not in a repo; skipped"),
+    };
+    let prunable = match repository.prunable_worktrees() {
+        Ok(prunable) => prunable,
+        Err(error) => return error_check("git-worktrees", error),
+    };
+    if prunable.is_empty() {
+        return Check::ok("git-worktrees", "no prunable git worktree registrations");
+    }
+
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
+        Err(error) => return error_check("git-worktrees", error),
+    };
+    let registry = match crate::sidequest_registry::read_profile_sidequests(&profile) {
+        Ok(registry) => registry,
+        Err(error) => return error_check("git-worktrees", error),
+    };
+    let identity = match workspace_init::read_repo_identity(repo_root) {
+        Ok(identity) => identity.map(|identity| identity.to_string()),
+        Err(error) => return error_check("git-worktrees", error),
+    };
+
+    let normalize_sidequest_path = |path: &Path| {
+        let normalized = interlock::normalize_path(path);
+        let text = normalized.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix("\\\\?\\") {
+            PathBuf::from(stripped)
+        } else {
+            normalized
+        }
+    };
+    let active_sidequest_paths: Vec<_> = registry
+        .sidequests
+        .values()
+        .filter(|entry| matches!(entry.state.as_str(), "active" | "finishing"))
+        .filter(|entry| sidequest_belongs_to_repo(entry, repo_root, identity.as_deref()))
+        .map(|entry| normalize_sidequest_path(Path::new(&entry.path)))
+        .collect();
+
+    let mut records = Vec::new();
+    for entry in prunable {
+        let worktree_path = normalize_sidequest_path(&entry.worktree_path);
+        if active_sidequest_paths
+            .iter()
+            .any(|sidequest_path| interlock::paths_equal(sidequest_path, &worktree_path))
+        {
+            continue;
+        }
+
+        let detail = format!(
+            "prunable git worktree {} at {}",
+            entry.name,
+            entry.worktree_path.display()
+        );
+        if !fix {
+            records.push(record(
+                "issue",
+                "git-worktrees",
+                false,
+                Some("prunable-git-worktree"),
+                &detail,
+                "run `sd doctor fix`",
+                Some(&entry.admin_dir),
+            ));
+        } else {
+            match repository.prune_worktree_by_name(&entry.name) {
+                Ok(true) => records.push(fixed_record(
+                    "git-worktrees",
+                    Some("prunable-git-worktree"),
+                    &detail,
+                    "pruned stale git worktree registration",
+                    Some(&entry.admin_dir),
+                    "removed",
+                )),
+                Ok(false) => {}
+                Err(error) => {
+                    let mut failed = record(
+                        "fix",
+                        "git-worktrees",
+                        false,
+                        Some("prunable-git-worktree"),
+                        &format!(
+                            "failed to prune git worktree {} at {}: {}",
+                            entry.name,
+                            entry.worktree_path.display(),
+                            error
+                        ),
+                        "manual action required",
+                        Some(&entry.admin_dir),
+                    );
+                    if let Some(object) = failed.as_object_mut() {
+                        object.insert("fixStatus".to_owned(), Value::String("failed".to_owned()));
+                    }
+                    records.push(failed);
+                }
+            }
+        }
+    }
+
+    Check {
+        name: "git-worktrees",
+        ok: records
+            .iter()
+            .all(|record| record["ok"] == Value::Bool(true)),
+        detail: format!("{} prunable git worktree registration(s)", records.len()),
         hint: None,
         records,
     }

@@ -178,6 +178,13 @@ pub struct GitWorktreeInfo {
     pub detached: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrunableGitWorktree {
+    pub name: String,
+    pub admin_dir: PathBuf,
+    pub worktree_path: PathBuf,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitReference {
     pub name: String,
@@ -5749,13 +5756,21 @@ impl GitRepository {
                         message: "worktree name is missing".to_owned(),
                     })
                 })?;
-            let worktree = self
-                ._repository
-                .find_worktree(name)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let worktree = match self._repository.find_worktree(name) {
+                Ok(worktree) => worktree,
+                Err(error) if error.code() == ErrorCode::NotFound => continue,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
             let path = worktree.path().to_path_buf();
-            let repository = open_native_repository(&path)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let repository = match open_native_repository(&path) {
+                Ok(repository) => repository,
+                Err(error) if error.code() == ErrorCode::NotFound => continue,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
             entries.push(read_worktree_info(&repository, path)?);
         }
 
@@ -5955,6 +5970,65 @@ impl GitRepository {
         drop(linked_repository);
         drop(worktree);
         Ok(())
+    }
+
+    pub fn prunable_worktrees(&self) -> Result<Vec<PrunableGitWorktree>, GitRepositoryError> {
+        let worktrees = self
+            ._repository
+            .worktrees()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = Vec::new();
+
+        for name in &worktrees {
+            let name = name
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                .ok_or_else(|| {
+                    GitRepositoryError::Reference(GitErrorDetails {
+                        code: "InvalidWorktreeName".to_owned(),
+                        message: "worktree name is missing".to_owned(),
+                    })
+                })?;
+            let worktree = match self._repository.find_worktree(name) {
+                Ok(worktree) => worktree,
+                Err(error) if error.code() == ErrorCode::NotFound => continue,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
+            if worktree
+                .is_prunable(None)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+            {
+                entries.push(PrunableGitWorktree {
+                    name: name.to_owned(),
+                    admin_dir: self._repository.commondir().join("worktrees").join(name),
+                    worktree_path: worktree.path().to_path_buf(),
+                });
+            }
+        }
+
+        entries.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(entries)
+    }
+
+    pub fn prune_worktree_by_name(&self, name: &str) -> Result<bool, GitRepositoryError> {
+        let worktree = match self._repository.find_worktree(name) {
+            Ok(worktree) => worktree,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        };
+        if !worktree
+            .is_prunable(None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+        {
+            return Ok(false);
+        }
+        worktree
+            .prune(None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(true)
     }
 
     pub fn worktree_prune(&self) -> Result<(), GitRepositoryError> {
@@ -13916,6 +13990,66 @@ mod tests {
         drop(repository);
         fs::remove_dir_all(&worktree_a).required("remove list-worktrees a worktree");
         fs::remove_dir_all(&worktree_z).required("remove list-worktrees z worktree");
+    }
+
+    #[test]
+    fn list_worktrees_skips_missing_linked_worktree_checkout() {
+        let (test_repository, repository) =
+            committed_test_repository("list-worktrees-missing-checkout");
+        commit_file(&repository, "tracked.txt", "tracked");
+        let target = repository
+            .head()
+            .required("read list-worktrees-missing-checkout target HEAD")
+            .target()
+            .required("list-worktrees-missing-checkout target HEAD has a target");
+        let discovered = GitRepository::discover(test_repository.path()).required("discover");
+        let repository_name = test_repository
+            .path()
+            .file_name()
+            .required("test repository has a directory name")
+            .to_string_lossy();
+        let worktree_live = test_repository
+            .path()
+            .with_file_name(format!("{}-worktree-live", repository_name));
+        let worktree_stale = test_repository
+            .path()
+            .with_file_name(format!("{}-worktree-stale", repository_name));
+
+        discovered
+            .worktree_add_detached(&worktree_live, target)
+            .required("create live detached linked worktree");
+        discovered
+            .worktree_add_detached(&worktree_stale, target)
+            .required("create stale detached linked worktree");
+
+        fs::remove_dir_all(&worktree_stale).required("delete stale linked worktree checkout");
+        let stale_worktree_name = worktree_stale
+            .file_name()
+            .required("stale linked worktree has a directory name")
+            .to_string_lossy();
+        let stale_admin_directory = test_repository
+            .path()
+            .join(".git")
+            .join("worktrees")
+            .join(stale_worktree_name.as_ref());
+        assert!(stale_admin_directory.exists());
+
+        let listed: Vec<GitWorktreeInfo> = discovered
+            .list_worktrees()
+            .required("list_worktrees must skip missing linked worktree");
+        assert_eq!(listed.len(), 2);
+        let main_path = repository
+            .workdir()
+            .required("list-worktrees-missing-checkout repository has a worktree")
+            .to_path_buf();
+        assert!(listed.iter().any(|entry| entry.path == main_path));
+        assert!(listed.iter().any(|entry| entry.path == worktree_live));
+        assert!(stale_admin_directory.exists());
+
+        fs::remove_dir_all(&worktree_live)
+            .required("remove live linked worktree after missing checkout test");
+        drop(discovered);
+        drop(repository);
     }
 
     #[test]
