@@ -13,7 +13,7 @@ have been removed from this repository.
 | `status_file_types.json` | Expected native and opened `sd status` file-type projections | Consumed by `src/status.rs` and `tests/cases/runtime_state.rs` |
 | `invalid_assign_failure.json` | Expected invalid `sd assign` failure envelope | Consumed by `tests/cases/runtime_state.rs` |
 | `phase22-corpus.json` | Deterministic parser, archive, and selector replay corpus | Consumed by `tests/cases/phase22_fuzz_replay.rs` |
-| `shared-core/` | Captured `sd diff` records for viewer and display tests | Consumed by `src/review_records.rs`, `tests/cases/review_display.rs`, and `windows-ui` |
+| `shared-core/` | Captured `sd diff` records for viewer and display tests | Consumed by `src/review_records.rs`, `tests/cases/review_display.rs`, and `windows` |
 
 ## Frozen CLI reference
 

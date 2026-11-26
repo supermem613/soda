@@ -15373,7 +15373,7 @@ mod tests {
         captured.path = "docs/NATIVE-VDIFF.md".into();
         let captured = status_closure_descriptor(&captured, 0);
         let mut unavailable = plain[0].clone();
-        unavailable.path = "windows-ui/assets/refresh-muted-light.ico".into();
+        unavailable.path = "windows/assets/refresh-muted-light.ico".into();
         let unavailable = status_closure_descriptor(&unavailable, 1);
         *state.files.borrow_mut() = vec![plain[0].clone(), captured, unavailable, plain[1].clone()];
         state.split.set(false);

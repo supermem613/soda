@@ -20,7 +20,7 @@ use soda_ui_contract::TextFile;
 #[cfg(windows)]
 use soda_ui_contract::ViewerAdopt;
 #[cfg(windows)]
-use soda_windows_ui::{
+use soda_windows::{
     SourceIdentity as WindowsSourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt,
 };
 
@@ -404,7 +404,7 @@ fn spawn_native_source_runtime_with_diagnostics(
                         let applied = mutation
                             && (result.is_ok()
                                 || result.as_ref().is_err_and(|error| error.mutation_applied()));
-                        let _ = reply.send(soda_windows_ui::NativeContextReply {
+                        let _ = reply.send(soda_windows::NativeContextReply {
                             owner,
                             result: result.map_err(|error| error.to_string()),
                             mutation,
@@ -450,7 +450,7 @@ fn spawn_native_source_runtime_with_diagnostics(
                                 }
                             }
                         }
-                        let _ = reply.send(soda_windows_ui::NativeActionReply {
+                        let _ = reply.send(soda_windows::NativeActionReply {
                             owner,
                             result,
                             inspection,
@@ -736,7 +736,7 @@ pub fn run_native_vdiff_worker(
             })
             .collect::<Vec<_>>();
         let diagnostic_ready_path = ready_path.to_path_buf();
-        let result = soda_windows_ui::run_captured(
+        let result = soda_windows::run_captured(
             files,
             identities,
             || write_native_ready(ready_path, None, 1, "captured"),
@@ -782,7 +782,7 @@ pub fn run_native_vdiff_worker(
         inventory_revision: initial_adopt.inventory_revision,
     };
     let diagnostic_ready_path = ready_path.to_path_buf();
-    let result = soda_windows_ui::run_live_sources_with_repository(
+    let result = soda_windows::run_live_sources_with_repository(
         files,
         generation,
         || {

@@ -166,7 +166,7 @@ fn readiness_failure_cleans_windows_classes_and_userdata_before_reuse() {
     for message in ["first readiness failure", "second readiness failure"] {
         let _desktop = test_resource::ActiveDesktop::reserve()
             .expect("direct readiness-test activation and destruction reservation");
-        let error = soda_windows_ui::run(Vec::new(), || Err(message.to_owned()), |_| Ok(()))
+        let error = soda_windows::run(Vec::new(), || Err(message.to_owned()), |_| Ok(()))
             .expect_err("readiness failure must reach caller");
         assert!(error.contains(message), "original startup error: {error}");
     }

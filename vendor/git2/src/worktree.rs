@@ -172,6 +172,16 @@ impl<'a> WorktreeAddOptions<'a> {
         self
     }
 
+    /// If enabled, registers the linked worktree without checking out files from HEAD.
+    pub fn checkout_none(&mut self, enabled: bool) -> &mut WorktreeAddOptions<'a> {
+        self.raw.checkout_options.checkout_strategy = if enabled {
+            raw::GIT_CHECKOUT_NONE as u32
+        } else {
+            raw::GIT_CHECKOUT_SAFE as u32
+        };
+        self
+    }
+
     /// reference to use for the new worktree HEAD
     pub fn reference(
         &mut self,

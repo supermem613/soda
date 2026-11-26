@@ -20,7 +20,7 @@ cargo test --workspace
 cargo fmt --manifest-path tools\soda-lints\Cargo.toml -- --check
 cargo clippy --manifest-path tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path tools\soda-lints\Cargo.toml
-cargo run --quiet --package soda-lints -- check-tests src tests windows-ui ui-contract xtask
+cargo run --quiet --package soda-lints -- check-tests src tests windows ui-contract xtask
 $sources = Get-ChildItem src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
 cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
 ```
@@ -84,7 +84,7 @@ cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
 - CI applies the semantic checker to every Rust source file under `src`,
   including test modules. The standalone checker source under `tools` is
   covered by its own fmt, Clippy, and test gates.
-- CI also runs `check-env` across `src`, `tests`, `windows-ui`,
+- CI also runs `check-env` across `src`, `tests`, `windows`,
   and `xtask` to block any direct environment-variable configuration,
   enumeration, mutation, or removal outside the linter's explicit test fixtures.
 - The semantic checker reports every finding against the current owned Rust
@@ -99,7 +99,7 @@ cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
 
 `no-direct-test-sleep` rejects recognized real-time sleep calls in test code.
 Run the dedicated profile with `cargo run --quiet --package soda-lints --
-check-tests src tests windows-ui ui-contract xtask`. The existing native lint
+check-tests src tests windows ui-contract xtask`. The existing native lint
 runner also invokes this profile. It reports source locations and exits 1 on
 findings, 2 on input/parse errors, and 0 on success.
 
@@ -129,11 +129,11 @@ does not prove the helper's runtime behavior.
 | Source | Reviewed symbol | Reason |
 | --- | --- | --- |
 | `src\hook_protocol.rs` | `tests::timeout_kills_hook_descendants` | Observe whether a killed descendant writes during the existing observation window. |
-| `windows-ui\tests\native_row_layout.rs` | `until`, `launch_capture` | Bounded native-layout condition and launcher process probes. |
-| `windows-ui\tests\native_usability_shell.rs` | `wait_for` | Bounded native-control state probes. |
-| `windows-ui\tests\native_diff_renderer.rs` | `capture_renderer_matrix_from_receipt_owned_executable` | Bounded native-window, control, and scroll-state probes. |
-| `windows-ui\tests\native_visual_shell.rs` | `native_shell_command_dispatch_obeys_loading_and_restores_source_actions` | Bounded native-source and command-state probes. |
-| `windows-ui\tests\native_visual_shell.rs` | `native_shell_refresh_and_source_controls_keep_filtered_identity` | Bounded native-source adoption probes. |
+| `windows\tests\native_row_layout.rs` | `until`, `launch_capture` | Bounded native-layout condition and launcher process probes. |
+| `windows\tests\native_usability_shell.rs` | `wait_for` | Bounded native-control state probes. |
+| `windows\tests\native_diff_renderer.rs` | `capture_renderer_matrix_from_receipt_owned_executable` | Bounded native-window, control, and scroll-state probes. |
+| `windows\tests\native_visual_shell.rs` | `native_shell_command_dispatch_obeys_loading_and_restores_source_actions` | Bounded native-source and command-state probes. |
+| `windows\tests\native_visual_shell.rs` | `native_shell_refresh_and_source_controls_keep_filtered_identity` | Bounded native-source adoption probes. |
 
 There are no file-wide suppressions, diagnostic baselines, or new timing limits.
 Changes to these boundaries require review of their wait/observation contract.
@@ -146,7 +146,7 @@ the existing lint runner. It does not add CI guards or a runtime test harness.
 For example:
 
 ```text
-cargo run --locked --offline --quiet --package soda-lints -- check-policy src tests windows-ui ui-contract xtask tools bench build.rs
+cargo run --locked --offline --quiet --package soda-lints -- check-policy src tests windows ui-contract xtask tools bench build.rs
 ```
 
 The command reports `path:line:column: rule: message`. Exit codes are 0 for no
@@ -234,7 +234,7 @@ Run the structural architecture profile directly when auditing crate and module
 boundaries:
 
 ```sh
-cargo run --quiet --package soda-lints -- check-structure src windows-ui/src ui-contract/src xtask/src tools/soda-lints/src
+cargo run --quiet --package soda-lints -- check-structure src windows/src ui-contract/src xtask/src tools/soda-lints/src
 ```
 
 This profile is a standalone adoption tool, like `check-policy`. It leaves the

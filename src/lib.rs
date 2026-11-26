@@ -83,6 +83,7 @@ pub mod workspace_ops;
 pub mod workspace_paths;
 pub mod workspace_repair;
 pub mod workspace_store;
+pub mod worktree_cow;
 
 #[cfg(test)]
 #[test]

@@ -441,6 +441,22 @@ legacy `MAX_PATH`, `sd sidequest start` automatically uses the short root
 placement request; if it is too long, start fails with the measured path length
 and a shorter-root hint.
 
+### Windows ReFS copy-on-write
+
+When the resolved sidequest path and an existing clean worktree share a Windows
+ReFS volume (such as a Dev Drive), `sd sidequest start` automatically materializes
+matching tracked regular files via ReFS block cloning
+(`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) instead of inflating them from Git objects.
+Files smaller than one ReFS cluster are copied directly to stay metadata-resident,
+and any dirty, filtered, symlink, submodule, or failed file falls back to normal
+Git checkout. To use ReFS CoW when your repo is on a Dev Drive, place the
+sidequest root on the same volume with `sidequest.root` or `-r`.
+
+`sd sidequest start` returns a `cow` object (`active`, `reason`, `clonedFiles`,
+`residentFiles`, `emptyFiles`, `fallbackFiles`, and optional `donorPath`), and
+persists it on the sidequest entry so `sd sidequest list` and
+`sd sidequest diagnose` report whether CoW was active.
+
 ---
 
 ## Running from anywhere ✅

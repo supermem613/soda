@@ -296,6 +296,18 @@
     {
       "before": "Self-update: sync and rebuild the Rust sd binary",
       "after": "Self-update: sync, build, and install the Rust sd binary"
+    },
+    {
+      "before": "list: [{ name, path, stream, originStream, state, mergedCommit, tip, originAhead, owner, lastActivity, repoRoot, scope, metadata }];",
+      "after": "list: [{ name, path, stream, originStream, state, mergedCommit, tip, originAhead, owner, lastActivity, repoRoot, scope, metadata, cow }];"
+    },
+    {
+      "before": "diagnose: [{ name, stream, state, path, worktreeExists, repoRoot, originRef, baseSha, streamTip, originTip, mergeBase, staleBase, originAhead, lastPullEventId, lastPullAt, recommendation }];",
+      "after": "diagnose: [{ name, stream, state, path, worktreeExists, repoRoot, originRef, baseSha, streamTip, originTip, mergeBase, staleBase, originAhead, lastPullEventId, lastPullAt, cow, recommendation }];"
+    },
+    {
+      "before": "start: [{ name, path, stream, originStream, base, status, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];",
+      "after": "start: [{ name, path, stream, originStream, base, status, cow: { active, reason, clonedFiles, residentFiles, emptyFiles, fallbackFiles, donorPath? }, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];"
     }
   ]
 }

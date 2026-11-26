@@ -304,6 +304,7 @@ fn sidequest_entry(
         created_at: "2026-10-07T00:00:00Z".to_owned(),
         merged_commit: None,
         setup: None,
+        cow: None,
         metadata: None,
     }
 }

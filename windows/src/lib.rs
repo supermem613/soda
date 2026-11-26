@@ -1,4 +1,6 @@
 //! Private Windows binding boundary. No platform handles cross its public API.
+pub mod cow;
+
 #[cfg(windows)]
 mod conflict_draft;
 mod conflict_preview;

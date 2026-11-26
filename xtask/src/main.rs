@@ -81,7 +81,7 @@ fn validate_test_targets(metadata: &serde_json::Value) -> std::result::Result<()
     let approved = [
         ("soda-rs", "integration"),
         ("soda-lints", "integration"),
-        ("soda-windows-ui", "integration"),
+        ("soda-windows", "integration"),
         ("git2", "integration"),
     ];
 
@@ -149,7 +149,7 @@ fn check_test_targets(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::
     let approved_roots = [
         (root.to_path_buf(), "soda-rs"),
         (root.join("tools").join("soda-lints"), "soda-lints"),
-        (root.join("windows-ui"), "soda-windows-ui"),
+        (root.join("windows"), "soda-windows"),
         (root.join("vendor").join("git2"), "git2"),
     ];
     for (package_root, package_name) in approved_roots {
@@ -175,7 +175,7 @@ fn check_test_targets(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::
         }
     }
 
-    let windows_tests = root.join("windows-ui").join("tests");
+    let windows_tests = root.join("windows").join("tests");
     for entry in std::fs::read_dir(windows_tests)? {
         let path = entry?.path();
         if path.is_file()
@@ -366,7 +366,7 @@ fn ci_soda_lints_commands() -> Vec<Vec<String>> {
         "check-ci",
         "src",
         "tests",
-        "windows-ui",
+        "windows",
         "ui-contract",
         "xtask",
     ]]
@@ -500,7 +500,7 @@ mod tests {
                 "check-ci",
                 "src",
                 "tests",
-                "windows-ui",
+                "windows",
                 "ui-contract",
                 "xtask",
             ]]
@@ -650,7 +650,7 @@ mod tests {
             "check-ci",
             "src",
             "tests",
-            "windows-ui",
+            "windows",
             "ui-contract",
             "xtask",
         ];

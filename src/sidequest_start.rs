@@ -8,6 +8,7 @@ use git2::Oid;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::config::{ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 use crate::path_policy::resolve_repo_worktree_path;
 use crate::sidequest_registry::{
@@ -95,10 +96,20 @@ pub fn run(
     }
     validate_sparse_paths(repo_root, &options.sparse_paths)?;
 
+    let configured_root = if options.root.as_deref().is_some_and(|root| !root.is_empty()) {
+        None
+    } else {
+        ConfigResolver::new(home_dir, Some(repo_root.to_path_buf()), BTreeMap::new())
+            .resolve(ConfigKey::SidequestRoot)
+            .map_err(|error| SidequestStartError::Invalid(error.to_string()))?
+            .map(|resolved| resolved.value)
+            .filter(|root| !root.is_empty())
+    };
     let chosen_root = options
         .root
         .as_deref()
         .filter(|root| !root.is_empty())
+        .or(configured_root.as_deref())
         .map(|root| resolve_repo_worktree_path(repo_root, Path::new(root)))
         .unwrap_or_else(|| sidequests_root(home_dir));
     match fs::metadata(&chosen_root) {
@@ -203,20 +214,31 @@ pub fn run(
             "stream {stream} returned an invalid tip {base_sha}: {error}"
         ))
     })?;
-    repository
-        .worktree_add_detached(&worktree_path, target)
-        .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
+    let sparse_path_refs: Vec<&str> = options.sparse_paths.iter().map(String::as_str).collect();
+    let sparse_arg = (!sparse_path_refs.is_empty()).then_some(sparse_path_refs.as_slice());
+    let cow_report = match repository.worktree_add_detached_cow(&worktree_path, target, sparse_arg)
+    {
+        Ok(report) => report,
+        Err(error) => {
+            let start_error = SidequestStartError::Repository(error.to_string());
+            let stream_cleanup = if created_stream_ref {
+                repository.delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
+            } else {
+                Ok(())
+            };
+            return match stream_cleanup {
+                Ok(()) => Err(start_error),
+                Err(stream_error) => Err(SidequestStartError::Repository(format!(
+                    "{start_error}; could not delete failed stream reference: {stream_error}"
+                ))),
+            };
+        }
+    };
 
     {
-        let preparation = if options.sparse_paths.is_empty() {
-            Ok(())
-        } else {
-            configure_sparse_worktree(&worktree_path, &options.sparse_paths)
-        }
-        .and_then(|()| {
+        let preparation =
             register_sidequest_worktree(repo_root, &worktree_path, &stream, &timestamp)
-                .map_err(|error| SidequestStartError::Stream(error.to_string()))
-        });
+                .map_err(|error| SidequestStartError::Stream(error.to_string()));
         if let Err(error) = preparation {
             let worktree_cleanup = repository.worktree_remove_force(&worktree_path);
             let stream_cleanup = if created_stream_ref {
@@ -261,6 +283,7 @@ pub fn run(
         created_at: timestamp,
         merged_commit: None,
         setup: None,
+        cow: Some(cow_report.clone()),
         metadata,
     };
     let result_stream = entry.stream.clone();
@@ -296,6 +319,7 @@ pub fn run(
         "owner": options.owner,
         "base": base_sha,
         "status": "started",
+        "cow": cow_report,
     });
     if let Value::Object(fields) = &mut response {
         fields.extend(setup.response_fields());
@@ -403,21 +427,6 @@ fn parse_args(args: &[String]) -> Result<StartOptions, SidequestStartError> {
         owner,
         root,
     })
-}
-
-fn configure_sparse_worktree(
-    worktree_path: &Path,
-    sparse_paths: &[String],
-) -> Result<(), SidequestStartError> {
-    let sparse_repository = GitRepository::discover(worktree_path)
-        .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
-    sparse_repository
-        .sparse_checkout_init_cone()
-        .map_err(|error| SidequestStartError::Repository(error.to_string()))?;
-    let paths: Vec<&str> = sparse_paths.iter().map(String::as_str).collect();
-    sparse_repository
-        .sparse_checkout_set_cone(&paths)
-        .map_err(|error| SidequestStartError::Repository(error.to_string()))
 }
 
 fn validate_sparse_paths(
@@ -802,6 +811,7 @@ mod tests {
                 "base",
                 "bootstrapReason",
                 "bootstrapStatus",
+                "cow",
                 "name",
                 "originStream",
                 "owner",
@@ -847,6 +857,7 @@ mod tests {
             created_at: "2026-09-27T00:00:00Z".to_owned(),
             merged_commit: None,
             setup: None,
+            cow: None,
             metadata: None,
         }
     }
@@ -1249,6 +1260,74 @@ mod tests {
         let registry = read_global_sidequests(&fixture.home)?;
         let entry = &registry.sidequests["owner"];
         assert_eq!(entry.owner.as_deref(), Some("alice"));
+        Ok(())
+    }
+
+    #[test]
+    fn start_uses_configured_sidequest_root_and_cli_flag_overrides_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("config-root")?;
+        let configured_root = fixture
+            .repo
+            .parent()
+            .ok_or("fixture repository has no parent")?
+            .join("configured-sidequests");
+        let override_root = fixture
+            .repo
+            .parent()
+            .ok_or("fixture repository has no parent")?
+            .join("override-sidequests");
+        let config_dir = fixture.home.join(".sd");
+        fs::create_dir_all(&config_dir)?;
+        fs::write(
+            config_dir.join("config.json"),
+            serde_json::to_string(&json!({
+                "version": 1,
+                "sidequest": {
+                    "root": configured_root.to_string_lossy()
+                }
+            }))?,
+        )?;
+
+        let from_config = run(&args("from-config"), &fixture.repo, &fixture.home)?;
+        assert_eq!(
+            PathBuf::from(from_config[0]["path"].as_str().ok_or("path string")?),
+            configured_root.join("from-config")
+        );
+
+        let mut override_args = args("from-flag");
+        override_args.extend([
+            "-r".to_owned(),
+            override_root.to_string_lossy().into_owned(),
+        ]);
+        let from_flag = run(&override_args, &fixture.repo, &fixture.home)?;
+        assert_eq!(
+            PathBuf::from(from_flag[0]["path"].as_str().ok_or("path string")?),
+            override_root.join("from-flag")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn start_reports_and_persists_cow_status() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new("cow-report")?;
+        let result = run(&args("cow-check"), &fixture.repo, &fixture.home)?;
+        let cow = result[0]["cow"]
+            .as_object()
+            .ok_or("start response cow field is not an object")?;
+        assert!(cow["active"].is_boolean());
+        assert!(cow["reason"].as_str().is_some_and(|r| !r.is_empty()));
+        assert!(cow["clonedFiles"].is_u64());
+        assert!(cow["residentFiles"].is_u64());
+        assert!(cow["emptyFiles"].is_u64());
+        assert!(cow["fallbackFiles"].is_u64());
+
+        let registry = read_global_sidequests(&fixture.home)?;
+        let stored_cow = registry.sidequests["cow-check"]
+            .cow
+            .as_ref()
+            .ok_or("stored cow report missing")?;
+        assert_eq!(serde_json::to_value(stored_cow)?, result[0]["cow"]);
         Ok(())
     }
 }

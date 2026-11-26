@@ -1,6 +1,6 @@
 [package]
 name = "soda-rs"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2021"
 license = "MIT"
 autotests = false
@@ -21,8 +21,8 @@ path = "tests/integration.rs"
 members = [
     "tools/soda-lints",
     "ui-contract",
-    "windows-ui",
-    "windows-ui/tests/support",
+    "windows",
+    "windows/tests/support",
     "xtask",
 ]
 default-members = ["."]
@@ -64,11 +64,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "=1.5.1"
-soda-windows-ui = { path = "windows-ui" }
+soda-windows = { path = "windows" }
 windows-spawn = "=0.1.0"
 
 [target.'cfg(windows)'.dev-dependencies]
-soda-native-test-support = { path = "windows-ui/tests/support" }
+soda-native-test-support = { path = "windows/tests/support" }
 
 [target."cfg(unix)".dependencies]
 rustix = { version = "=1.1.5", features = ["process"] }
