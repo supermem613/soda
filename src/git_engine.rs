@@ -7332,6 +7332,31 @@ fn format_byte_size(bytes: usize) -> String {
     }
 }
 
+fn format_progress_percent(completed: usize, total: usize) -> Option<u8> {
+    if total == 0 {
+        return None;
+    }
+    // Floor so progress never reports 100% until completed reaches total.
+    let clamped = completed.min(total) as u128;
+    Some(((clamped * 100) / (total as u128)) as u8)
+}
+
+fn format_progress_count(
+    label: &str,
+    completed: usize,
+    total: usize,
+    detail: Option<String>,
+) -> String {
+    match (format_progress_percent(completed, total), detail) {
+        (Some(percent), Some(extra)) => {
+            format!("{label} {completed}/{total} ({percent}%, {extra})")
+        }
+        (Some(percent), None) => format!("{label} {completed}/{total} ({percent}%)"),
+        (None, Some(extra)) => format!("{label} {completed}/{total} ({extra})"),
+        (None, None) => format!("{label} {completed}/{total}"),
+    }
+}
+
 fn attach_transport_progress_callbacks(
     callbacks: &mut RemoteCallbacks<'static>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
@@ -7378,11 +7403,13 @@ fn attach_transport_progress_callbacks(
             last_emitted = Some(now);
             last_stage = stage;
             let message = if stage == 2 {
-                format!("Resolving deltas {indexed_deltas}/{total_deltas}")
+                format_progress_count("Resolving deltas", indexed_deltas, total_deltas, None)
             } else {
-                format!(
-                    "Receiving objects {received_objects}/{total_objects} ({})",
-                    format_byte_size(stats.received_bytes())
+                format_progress_count(
+                    "Receiving objects",
+                    received_objects,
+                    total_objects,
+                    Some(format_byte_size(stats.received_bytes())),
                 )
             };
             crate::progress::detail(message);
@@ -7625,7 +7652,12 @@ fn clone_single_branch_into(
                 .unwrap_or(true);
         if should_emit {
             last_checkout_emitted = Some(now);
-            crate::progress::detail(format!("Checking out files {completed}/{total}"));
+            crate::progress::detail(format_progress_count(
+                "Checking out files",
+                completed,
+                total,
+                None,
+            ));
         }
         if let Some(trace) = &checkout_trace {
             let should_trace = completed == total
@@ -20271,5 +20303,42 @@ mod tests {
             && write.mode.is_none()));
         drop(partial);
         drop(repository);
+    }
+
+    #[test]
+    fn progress_count_formats_percentage_and_handles_edge_cases() {
+        assert_eq!(
+            super::format_progress_count("Receiving objects", 42, 100, Some("1.5 MB".to_owned())),
+            "Receiving objects 42/100 (42%, 1.5 MB)"
+        );
+        assert_eq!(
+            super::format_progress_count("Resolving deltas", 0, 100, None),
+            "Resolving deltas 0/100 (0%)"
+        );
+        assert_eq!(
+            super::format_progress_count("Checking out files", 999, 1000, None),
+            "Checking out files 999/1000 (99%)"
+        );
+        assert_eq!(
+            super::format_progress_count("Checking out files", 1000, 1000, None),
+            "Checking out files 1000/1000 (100%)"
+        );
+        assert_eq!(
+            super::format_progress_count("Receiving objects", 0, 0, Some("0 B".to_owned())),
+            "Receiving objects 0/0 (0 B)"
+        );
+        assert_eq!(
+            super::format_progress_count("Resolving deltas", 120, 100, None),
+            "Resolving deltas 120/100 (100%)"
+        );
+        assert_eq!(
+            super::format_progress_count(
+                "Receiving objects",
+                5_595_000,
+                11_190_000,
+                Some("153.5 MB".to_owned()),
+            ),
+            "Receiving objects 5595000/11190000 (50%, 153.5 MB)"
+        );
     }
 }

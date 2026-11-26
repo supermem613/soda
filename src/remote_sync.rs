@@ -4261,14 +4261,14 @@ mod tests {
         assert!(
             progress_events
                 .iter()
-                .any(|line| line.starts_with("Receiving objects ")),
-            "clone must emit object transfer progress: {progress_events:?}"
+                .any(|line| line.starts_with("Receiving objects ") && line.contains("(100%, ")),
+            "clone must emit object transfer progress with percentage and byte size: {progress_events:?}"
         );
         assert!(
             progress_events
                 .iter()
-                .any(|line| line.starts_with("Checking out files ")),
-            "clone must emit checkout progress: {progress_events:?}"
+                .any(|line| line.starts_with("Checking out files ") && line.ends_with(" (100%)")),
+            "clone must emit checkout progress with percentage: {progress_events:?}"
         );
 
         let branch_server = HttpsGitServer::new(&bare_path)?;
