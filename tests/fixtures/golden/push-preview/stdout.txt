@@ -1,1 +1,1 @@
-{"ok":true,"command":"push","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"preview","branch":"main","upstream":"origin/main","ahead":1,"behind":0}]}
+{"ok":true,"command":"push","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"preview","branch":"main","upstream":"origin/main","commit":"<SHA40>","remoteTip":"<SHA40>","ahead":1,"behind":0,"commits":[{"sha":"<SHA40>","subject":"local work"}],"filesChanged":1}]}

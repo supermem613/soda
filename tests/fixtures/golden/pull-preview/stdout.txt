@@ -1,1 +1,1 @@
-{"ok":true,"command":"pull","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"up-to-date","branch":"main","upstream":"origin/main"}]}
+{"ok":true,"command":"pull","schemaVersion":2,"timingMs":<MS>,"data":[{"status":"up-to-date","branch":"main","upstream":"origin/main","commit":"<SHA40>","remoteTip":"<SHA40>","ahead":0,"behind":0,"commits":[],"filesChanged":0}]}

@@ -112,6 +112,12 @@ struct LocalRebase<'a> {
     action: &'a str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PulledCommit {
+    sha: String,
+    subject: String,
+}
+
 #[derive(Debug)]
 struct Outcome {
     status: String,
@@ -119,6 +125,7 @@ struct Outcome {
     remote: String,
     branch: String,
     target_ref: String,
+    previous_tip: Oid,
     ours: Oid,
     theirs: Option<Oid>,
     ahead: usize,
@@ -126,7 +133,58 @@ struct Outcome {
     pulled: usize,
     pushed: usize,
     conflicts: usize,
+    commits: Vec<PulledCommit>,
+    files_changed: usize,
     action: Option<String>,
+}
+
+fn commits_value(commits: &[PulledCommit]) -> Value {
+    Value::Array(
+        commits
+            .iter()
+            .map(|commit| {
+                json!({
+                    "sha": commit.sha,
+                    "subject": commit.subject,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn incoming_commits(
+    repository: &GitRepository,
+    ours: Oid,
+    theirs: Oid,
+) -> Result<Vec<PulledCommit>, RemoteSyncError> {
+    let commits = repository
+        .list_commits_between(ours, theirs)
+        .map_err(git_error)?;
+    Ok(commits
+        .into_iter()
+        .map(|commit| PulledCommit {
+            sha: commit.oid.to_string(),
+            subject: commit.summary,
+        })
+        .collect())
+}
+
+fn incoming_files_changed(
+    repository: &GitRepository,
+    ours: Oid,
+    theirs: Oid,
+) -> Result<usize, RemoteSyncError> {
+    if ours == theirs || repository.is_ancestor(theirs, ours).map_err(git_error)? {
+        return Ok(0);
+    }
+    let base = match repository.merge_base(ours, theirs) {
+        Ok(base) => base,
+        Err(_) => ours,
+    };
+    Ok(repository
+        .diff_commits(base, theirs)
+        .map_err(git_error)?
+        .len())
 }
 
 impl Outcome {
@@ -136,7 +194,11 @@ impl Outcome {
                 "status": if self.theirs.is_some() { "fetched" } else { "up-to-date" },
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
+                "commit": self.ours.to_string(),
+                "ahead": self.ahead,
                 "behind": self.behind,
+                "commits": commits_value(&self.commits),
+                "filesChanged": self.files_changed,
                 "worktreeUpdated": false,
                 "published": false,
             });
@@ -147,40 +209,82 @@ impl Outcome {
         }
         if self.stream == DEFAULT_STREAM && self.status == "fast-forward" {
             // This path performs one CAS/checkout and does not construct a merge plan.
-            return json!([{
+            let mut value = json!({
                 "status": self.status,
                 "branch": self.branch,
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
+                "previousTip": self.previous_tip.to_string(),
                 "commit": self.ours.to_string(),
+                "ahead": self.ahead,
+                "behind": self.behind,
                 "worktree": true,
                 "attempts": 1,
                 "unioned": 0,
                 "combined": 0,
                 "pulled": self.pulled,
-            }]);
+                "commits": commits_value(&self.commits),
+                "filesChanged": self.files_changed,
+            });
+            if let Some(theirs) = self.theirs {
+                value["remoteTip"] = json!(theirs.to_string());
+            }
+            return Value::Array(vec![value]);
         }
         let mut value = self.value();
-        if matches!(self.status.as_str(), "fast-forward" | "merged" | "rebased") {
-            value[0]["pulled"] = json!(self.pulled);
-        }
+        value[0]["previousTip"] = json!(self.previous_tip.to_string());
+        value[0]["pulled"] = json!(self.pulled);
+        value[0]["commits"] = commits_value(&self.commits);
+        value[0]["filesChanged"] = json!(self.files_changed);
         value
     }
 
+    fn pull_preview_value(&self, status: &str) -> Value {
+        let mut value = json!({
+            "status": status,
+            "branch": self.branch,
+            "upstream": format!("{}/{}", self.remote, self.branch),
+            "commit": self.ours.to_string(),
+            "ahead": self.ahead,
+            "behind": self.behind,
+            "commits": commits_value(&self.commits),
+            "filesChanged": self.files_changed,
+        });
+        if let Some(theirs) = self.theirs {
+            value["remoteTip"] = json!(theirs.to_string());
+        }
+        Value::Array(vec![value])
+    }
+
     fn push_value(&self) -> Value {
-        let mut value = if self.stream != DEFAULT_STREAM && self.status == "published" {
-            json!([{
+        if self.stream != DEFAULT_STREAM && self.status == "published" {
+            let mut value = json!({
                 "status": self.status,
                 "stream": self.stream,
                 "branch": self.branch,
                 "remote": self.remote,
                 "upstream": format!("{}/{}", self.remote, self.branch),
                 "commit": self.ours.to_string(),
-            }])
-        } else {
-            self.value()
-        };
+                "remoteTip": self.ours.to_string(),
+                "ahead": self.ahead,
+                "behind": self.behind,
+                "pushed": self.pushed,
+                "commits": commits_value(&self.commits),
+                "filesChanged": self.files_changed,
+            });
+            if let Some(previous_remote) = self.theirs {
+                value["previousTip"] = json!(previous_remote.to_string());
+            }
+            return Value::Array(vec![value]);
+        }
+        let mut value = self.value();
+        if let Some(previous_remote) = self.theirs {
+            value[0]["previousTip"] = json!(previous_remote.to_string());
+        }
+        value[0]["remoteTip"] = json!(self.ours.to_string());
         value[0]["pushed"] = json!(self.pushed);
+        value[0]["commits"] = commits_value(&self.commits);
+        value[0]["filesChanged"] = json!(self.files_changed);
         value
     }
 
@@ -206,15 +310,19 @@ impl Outcome {
         Value::Array(vec![value])
     }
 
-    fn preview_value(&self, include_counts: bool, status: &str) -> Value {
+    fn push_preview_value(&self, status: &str) -> Value {
         let mut value = json!({
             "status": status,
             "branch": self.branch,
             "upstream": format!("{}/{}", self.remote, self.branch),
+            "commit": self.ours.to_string(),
+            "ahead": self.ahead,
+            "behind": self.behind,
+            "commits": commits_value(&self.commits),
+            "filesChanged": self.files_changed,
         });
-        if include_counts {
-            value["ahead"] = json!(self.ahead);
-            value["behind"] = json!(self.behind);
+        if let Some(theirs) = self.theirs {
+            value["remoteTip"] = json!(theirs.to_string());
         }
         Value::Array(vec![value])
     }
@@ -279,7 +387,7 @@ fn run_pull(
                 Some("missing") => "preview",
                 _ => outcome.status.as_str(),
             };
-            outcome.preview_value(false, status)
+            outcome.pull_preview_value(status)
         } else {
             outcome.pull_value(options.fetch_only)
         }
@@ -294,7 +402,7 @@ fn run_push(
 ) -> Result<Value, RemoteSyncError> {
     push_core(context, timestamp, &options, hook_journal).map(|outcome| {
         if options.preview {
-            let mut value = outcome.preview_value(true, &outcome.status);
+            let mut value = outcome.push_preview_value(&outcome.status);
             if options.force {
                 value[0]["action"] = json!(outcome.action);
             }
@@ -303,6 +411,13 @@ fn run_push(
             outcome.push_value()
         }
     })
+}
+
+struct ForcePullSummary<'a> {
+    ahead: usize,
+    behind: usize,
+    commits: &'a [PulledCommit],
+    files_changed: usize,
 }
 
 fn force_pull(
@@ -348,6 +463,20 @@ fn force_pull(
         .repository
         .check_ignored_checkout_collisions(theirs)
         .map_err(git_error)?;
+    let ahead = context
+        .repository
+        .rev_list_count(theirs, target.ours)
+        .map_err(git_error)?;
+    let behind = context
+        .repository
+        .rev_list_count(target.ours, theirs)
+        .map_err(git_error)?;
+    let commits = incoming_commits(&context.repository, target.ours, theirs)?;
+    let files_changed = context
+        .repository
+        .diff_commits(target.ours, theirs)
+        .map_err(git_error)?
+        .len();
     if options.preview {
         return Ok(json!([{
             "status": "preview",
@@ -356,15 +485,31 @@ fn force_pull(
             "remote": target.remote,
             "branch": target.branch,
             "tip": target.ours.to_string(),
+            "commit": target.ours.to_string(),
             "remoteTip": theirs.to_string(),
+            "ahead": ahead,
+            "behind": behind,
+            "commits": commits_value(&commits),
+            "filesChanged": files_changed,
         }]));
     }
     crate::locks::run_guarded(
         context.store.lock_path(),
         crate::locks::LockOptions::default(),
         || {
-            force_pull_locked(context, timestamp, &target, theirs)
-                .map_err(|error| error.to_string())
+            force_pull_locked(
+                context,
+                timestamp,
+                &target,
+                theirs,
+                ForcePullSummary {
+                    ahead,
+                    behind,
+                    commits: &commits,
+                    files_changed,
+                },
+            )
+            .map_err(|error| error.to_string())
         },
     )
     .map_err(|error| RemoteSyncError::Failed(error.to_string()))
@@ -375,6 +520,7 @@ fn force_pull_locked(
     timestamp: &str,
     target: &StreamTarget,
     theirs: Oid,
+    summary: ForcePullSummary<'_>,
 ) -> Result<Value, RemoteSyncError> {
     crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
         .map_err(RemoteSyncError::Failed)?;
@@ -434,7 +580,14 @@ fn force_pull_locked(
             "stream": target.stream,
             "remote": target.remote,
             "branch": target.branch,
+            "previousTip": target.ours.to_string(),
             "commit": theirs.to_string(),
+            "remoteTip": theirs.to_string(),
+            "ahead": summary.ahead,
+            "behind": summary.behind,
+            "pulled": summary.behind,
+            "commits": commits_value(summary.commits),
+            "filesChanged": summary.files_changed,
             "backup": backup,
             "recoveryHead": head_ref,
             "recoveryStash": stash_ref,
@@ -483,7 +636,7 @@ fn run_sync(
     };
     let pulled = pull_core(context, timestamp, &pull_options)?;
     if pulled.status == "conflicted" {
-        return Ok(pulled.value());
+        return Ok(pulled.pull_value(false));
     }
     let push_options = PushOptions {
         remote: options.remote,
@@ -495,26 +648,44 @@ fn run_sync(
     let pushed = push_core(context, timestamp, &push_options, hook_journal)?;
     let status = if options.preview { "preview" } else { "synced" };
     if options.preview {
-        return Ok(json!([{
+        let mut value = json!({
             "status": status,
             "branch": pushed.branch,
             "upstream": format!("{}/{}", pushed.remote, pushed.branch),
+            "commit": pushed.ours.to_string(),
             "behind": pulled.behind,
             "ahead": pushed.ahead,
-        }]));
+            "pullCommits": commits_value(&pulled.commits),
+            "pushCommits": commits_value(&pushed.commits),
+            "pullFilesChanged": pulled.files_changed,
+            "pushFilesChanged": pushed.files_changed,
+        });
+        if let Some(remote_tip) = pulled.theirs.or(pushed.theirs) {
+            value["remoteTip"] = json!(remote_tip.to_string());
+        }
+        return Ok(Value::Array(vec![value]));
     }
     Ok(json!([{
         "status": status,
         "stream": pushed.stream,
         "remote": pushed.remote,
         "branch": pushed.branch,
+        "previousTip": pulled.previous_tip.to_string(),
         "tip": pushed.ours.to_string(),
+        "commit": pushed.ours.to_string(),
+        "remoteTip": pushed.ours.to_string(),
         "pullStatus": pulled.status,
         "pushStatus": pushed.status,
         "pullAction": pulled.action,
         "pushAction": pushed.action,
+        "ahead": pushed.ahead,
+        "behind": pulled.behind,
         "pulled": pulled.pulled,
         "pushed": pushed.pushed,
+        "pullCommits": commits_value(&pulled.commits),
+        "pushCommits": commits_value(&pushed.commits),
+        "pullFilesChanged": pulled.files_changed,
+        "pushFilesChanged": pushed.files_changed,
     }]))
 }
 
@@ -556,6 +727,7 @@ fn pull_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: None,
             ahead: 0,
@@ -563,6 +735,8 @@ fn pull_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits: Vec::new(),
+            files_changed: 0,
             action: Some("no-remote".to_owned()),
         });
     }
@@ -586,6 +760,7 @@ fn pull_core(
             remote: remote_name.clone(),
             branch: branch_name.clone(),
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: None,
             ahead: 0,
@@ -593,6 +768,8 @@ fn pull_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits: Vec::new(),
+            files_changed: 0,
             action: Some("missing".to_owned()),
         };
         if options.fetch_only || options.preview {
@@ -614,12 +791,15 @@ fn pull_core(
         .map_err(git_error)?;
 
     if options.fetch_only {
+        let commits = incoming_commits(repository, target.ours, theirs)?;
+        let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
         return Ok(Outcome {
             status: "fetched".to_owned(),
             stream: target.stream,
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: Some(theirs),
             ahead,
@@ -627,6 +807,8 @@ fn pull_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits,
+            files_changed,
             action: Some("fetch".to_owned()),
         });
     }
@@ -648,12 +830,19 @@ fn pull_core(
     };
 
     if options.preview {
+        let commits = if behind > 0 {
+            incoming_commits(repository, target.ours, theirs)?
+        } else {
+            Vec::new()
+        };
+        let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
         return Ok(Outcome {
             status: "preview".to_owned(),
             stream: target.stream,
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: Some(theirs),
             ahead,
@@ -661,6 +850,8 @@ fn pull_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits,
+            files_changed,
             action: Some(status.to_owned()),
         });
     }
@@ -672,6 +863,7 @@ fn pull_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: Some(theirs),
             ahead,
@@ -679,6 +871,8 @@ fn pull_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits: Vec::new(),
+            files_changed: 0,
             action: None,
         },
         "ahead" => Outcome {
@@ -687,6 +881,7 @@ fn pull_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: Some(theirs),
             ahead,
@@ -694,9 +889,16 @@ fn pull_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits: Vec::new(),
+            files_changed: 0,
             action: None,
         },
         "fast-forward" => {
+            let commits = incoming_commits(repository, target.ours, theirs)?;
+            let files_changed = repository
+                .diff_commits(target.ours, theirs)
+                .map_err(git_error)?
+                .len();
             update_target(context, &target, theirs)?;
             Outcome {
                 status: "fast-forward".to_owned(),
@@ -704,6 +906,7 @@ fn pull_core(
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
+                previous_tip: target.ours,
                 ours: theirs,
                 theirs: Some(theirs),
                 ahead,
@@ -711,10 +914,12 @@ fn pull_core(
                 pulled: behind,
                 pushed: 0,
                 conflicts: 0,
+                commits,
+                files_changed,
                 action: None,
             }
         }
-        "diverged" => merge_remote(context, timestamp, &target, theirs, behind)?,
+        "diverged" => merge_remote(context, timestamp, &target, theirs, ahead, behind)?,
         _ => unreachable!(),
     };
 
@@ -764,6 +969,12 @@ fn pull_unbound_named_stream(
         let base = preview_default_tip(context, &default_ref, local_base, remote_tip)?;
         let head = context.repository.head_commit().map_err(git_error)?;
         let action = unbound_reconcile_action(context, base)?;
+        let commits = if matches!(action, "fast-forward" | "rebase") {
+            incoming_commits(&context.repository, head, base)?
+        } else {
+            Vec::new()
+        };
+        let files_changed = incoming_files_changed(&context.repository, head, base)?;
         return unbound_stream_outcome(
             context,
             binding,
@@ -771,11 +982,14 @@ fn pull_unbound_named_stream(
             branch,
             UnboundComparison {
                 base,
+                previous_tip: head,
                 head,
                 status: "preview",
                 action: Some(action),
                 pulled: 0,
                 conflicts: 0,
+                commits,
+                files_changed,
             },
         );
     }
@@ -824,11 +1038,14 @@ fn pull_unbound_named_stream(
                     branch,
                     UnboundComparison {
                         base,
+                        previous_tip: old_head,
                         head: old_head,
                         status: action,
                         action: None,
                         pulled: 0,
                         conflicts: 0,
+                        commits: Vec::new(),
+                        files_changed: 0,
                     },
                 );
             }
@@ -922,11 +1139,14 @@ fn unbound_reconcile_action(
 
 struct UnboundComparison<'a> {
     base: Oid,
+    previous_tip: Oid,
     head: Oid,
     status: &'a str,
     action: Option<&'a str>,
     pulled: usize,
     conflicts: usize,
+    commits: Vec<PulledCommit>,
+    files_changed: usize,
 }
 
 fn unbound_stream_outcome(
@@ -942,6 +1162,7 @@ fn unbound_stream_outcome(
         remote: remote.to_owned(),
         branch: branch.to_owned(),
         target_ref: format!("refs/sd/streams/{}", binding.name),
+        previous_tip: comparison.previous_tip,
         ours: comparison.head,
         theirs: Some(comparison.base),
         ahead: context
@@ -955,6 +1176,8 @@ fn unbound_stream_outcome(
         pulled: comparison.pulled,
         pushed: 0,
         conflicts: comparison.conflicts,
+        commits: comparison.commits,
+        files_changed: comparison.files_changed,
         action: comparison.action.map(str::to_owned),
     })
 }
@@ -1154,6 +1377,12 @@ fn rebase_unbound_stream(
         .repository
         .rev_list_count(old_head, base)
         .map_err(git_error)?;
+    let commits = incoming_commits(&context.repository, old_head, base)?;
+    let files_changed = context
+        .repository
+        .diff_commits(old_head, new_head)
+        .map_err(git_error)?
+        .len();
     unbound_stream_outcome(
         context,
         binding,
@@ -1161,11 +1390,14 @@ fn rebase_unbound_stream(
         branch,
         UnboundComparison {
             base,
+            previous_tip: old_head,
             head: new_head,
             status,
             action: Some(action),
             pulled,
             conflicts: conflict_count,
+            commits,
+            files_changed,
         },
     )
 }
@@ -1530,6 +1762,21 @@ fn push_core(
     let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
     let Some(remote_tip) = remote_tip else {
         let pushed = commit_count_from_root(context, target.ours)?;
+        let commits = context
+            .repository
+            .list_commits(Some(target.ours), pushed)
+            .map_err(git_error)?
+            .into_iter()
+            .map(|commit| PulledCommit {
+                sha: commit.oid.to_string(),
+                subject: commit.summary,
+            })
+            .collect();
+        let files_changed = context
+            .repository
+            .list_tree(target.ours)
+            .map_err(git_error)?
+            .len();
         if options.preview {
             return Ok(Outcome {
                 status: "preview".to_owned(),
@@ -1537,6 +1784,7 @@ fn push_core(
                 remote: target.remote,
                 branch: target.branch,
                 target_ref: target.target_ref,
+                previous_tip: target.ours,
                 ours: target.ours,
                 theirs: None,
                 ahead: pushed,
@@ -1544,6 +1792,8 @@ fn push_core(
                 pulled: 0,
                 pushed: 0,
                 conflicts: 0,
+                commits,
+                files_changed,
                 action: Some(
                     if options.force {
                         "force-with-lease"
@@ -1571,13 +1821,16 @@ fn push_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: None,
-            ahead: 0,
+            ahead: pushed,
             behind: 0,
             pulled: 0,
             pushed,
             conflicts: 0,
+            commits,
+            files_changed,
             action: Some("create".to_owned()),
         });
     };
@@ -1610,6 +1863,22 @@ fn push_core(
         "refuse"
     };
 
+    let push_commits = if ahead > 0 {
+        incoming_commits(repository, remote_tip, target.ours)?
+    } else {
+        Vec::new()
+    };
+    let push_files_changed = if action == "up-to-date" {
+        0
+    } else if action == "force-with-lease" {
+        repository
+            .diff_commits(remote_tip, target.ours)
+            .map_err(git_error)?
+            .len()
+    } else {
+        incoming_files_changed(repository, remote_tip, target.ours)?
+    };
+
     if options.preview {
         return Ok(Outcome {
             status: "preview".to_owned(),
@@ -1617,6 +1886,7 @@ fn push_core(
             remote: target.remote,
             branch: target.branch,
             target_ref: target.target_ref,
+            previous_tip: target.ours,
             ours: target.ours,
             theirs: Some(remote_tip),
             ahead,
@@ -1624,6 +1894,8 @@ fn push_core(
             pulled: 0,
             pushed: 0,
             conflicts: 0,
+            commits: push_commits,
+            files_changed: push_files_changed,
             action: Some(action.to_owned()),
         });
     }
@@ -1657,6 +1929,7 @@ fn push_core(
         remote: target.remote,
         branch: target.branch,
         target_ref: target.target_ref,
+        previous_tip: target.ours,
         ours: target.ours,
         theirs: Some(remote_tip),
         ahead,
@@ -1664,6 +1937,16 @@ fn push_core(
         pulled: 0,
         pushed: if action == "up-to-date" { 0 } else { ahead },
         conflicts: 0,
+        commits: if action == "up-to-date" {
+            Vec::new()
+        } else {
+            push_commits
+        },
+        files_changed: if action == "up-to-date" {
+            0
+        } else {
+            push_files_changed
+        },
         action: Some(action.to_owned()),
     })
 }
@@ -1886,11 +2169,12 @@ fn merge_remote(
     timestamp: &str,
     target: &StreamTarget,
     theirs: Oid,
-    pulled: usize,
+    ahead: usize,
+    behind: usize,
 ) -> Result<Outcome, RemoteSyncError> {
-    context
-        .repository
-        .with_index_transaction(|| merge_remote_locked(context, timestamp, target, theirs, pulled))
+    context.repository.with_index_transaction(|| {
+        merge_remote_locked(context, timestamp, target, theirs, ahead, behind)
+    })
 }
 
 fn merge_remote_locked(
@@ -1898,7 +2182,8 @@ fn merge_remote_locked(
     timestamp: &str,
     target: &StreamTarget,
     theirs: Oid,
-    pulled: usize,
+    ahead: usize,
+    behind: usize,
 ) -> Result<Outcome, RemoteSyncError> {
     crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
         .map_err(RemoteSyncError::Failed)?;
@@ -2042,19 +2327,28 @@ fn merge_remote_locked(
         fs_remove(&transaction_path)?;
         conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), Vec::new())
             .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        let commits = incoming_commits(&context.repository, target.ours, theirs)?;
+        let files_changed = context
+            .repository
+            .diff_commits(target.ours, commit)
+            .map_err(git_error)?
+            .len();
         return Ok(Outcome {
             status: "merged".to_owned(),
             stream: target.stream.clone(),
             remote: target.remote.clone(),
             branch: target.branch.clone(),
             target_ref: target.target_ref.clone(),
+            previous_tip: target.ours,
             ours: commit,
             theirs: Some(theirs),
-            ahead: 0,
-            behind: 0,
-            pulled,
+            ahead,
+            behind,
+            pulled: behind,
             pushed: 0,
             conflicts: 0,
+            commits,
+            files_changed,
             action: Some("merge".to_owned()),
         });
     }
@@ -2064,13 +2358,16 @@ fn merge_remote_locked(
         remote: target.remote.clone(),
         branch: target.branch.clone(),
         target_ref: target.target_ref.clone(),
+        previous_tip: target.ours,
         ours: target.ours,
         theirs: Some(theirs),
-        ahead: 0,
-        behind: 0,
+        ahead,
+        behind,
         pulled: 0,
         pushed: 0,
         conflicts: result.conflicts.len(),
+        commits: Vec::new(),
+        files_changed: 0,
         action: Some("merge".to_owned()),
     })
 }
@@ -2341,6 +2638,7 @@ mod tests {
             remote: "origin".to_owned(),
             branch: "topic".to_owned(),
             target_ref: "refs/heads/topic".to_owned(),
+            previous_tip: Oid::from_str("0000000000000000000000000000000000000001")?,
             ours: Oid::from_str("1111111111111111111111111111111111111111")?,
             theirs: Some(Oid::from_str("2222222222222222222222222222222222222222")?),
             ahead: 2,
@@ -2348,6 +2646,11 @@ mod tests {
             pulled: 3,
             pushed: 2,
             conflicts: 0,
+            commits: vec![super::PulledCommit {
+                sha: "2222222222222222222222222222222222222222".to_owned(),
+                subject: "remote change".to_owned(),
+            }],
+            files_changed: 4,
             action: None,
         })
     }
@@ -2360,8 +2663,12 @@ mod tests {
             "status": "fetched",
             "remote": "origin",
             "upstream": "origin/topic",
+            "commit": "1111111111111111111111111111111111111111",
             "fetched": "2222222222222222222222222222222222222222",
+            "ahead": 2,
             "behind": 3,
+            "commits": [{ "sha": "2222222222222222222222222222222222222222", "subject": "remote change" }],
+            "filesChanged": 4,
             "worktreeUpdated": false,
             "published": false,
         }]);
@@ -2369,11 +2676,17 @@ mod tests {
 
         outcome.status = "no-remote".to_owned();
         outcome.theirs = None;
+        outcome.ahead = 0;
         outcome.behind = 0;
+        outcome.commits.clear();
+        outcome.files_changed = 0;
         outcome.action = Some("missing".to_owned());
         expected[0]["status"] = serde_json::json!("up-to-date");
         expected[0]["fetched"] = Value::Null;
+        expected[0]["ahead"] = serde_json::json!(0);
         expected[0]["behind"] = serde_json::json!(0);
+        expected[0]["commits"] = serde_json::json!([]);
+        expected[0]["filesChanged"] = serde_json::json!(0);
         assert_eq!(outcome.pull_value(true), expected);
 
         outcome.action = Some("no-remote".to_owned());
@@ -2383,7 +2696,11 @@ mod tests {
                 "status": "up-to-date",
                 "remote": "origin",
                 "upstream": "origin/topic",
+                "commit": "1111111111111111111111111111111111111111",
+                "ahead": 0,
                 "behind": 0,
+                "commits": [],
+                "filesChanged": 0,
                 "worktreeUpdated": false,
                 "published": false,
             }])
@@ -2402,12 +2719,18 @@ mod tests {
                 "branch": "topic",
                 "remote": "origin",
                 "upstream": "origin/topic",
+                "previousTip": "0000000000000000000000000000000000000001",
                 "commit": "1111111111111111111111111111111111111111",
+                "remoteTip": "2222222222222222222222222222222222222222",
+                "ahead": 2,
+                "behind": 3,
                 "worktree": true,
                 "attempts": 1,
                 "unioned": 0,
                 "combined": 0,
                 "pulled": 3,
+                "commits": [{ "sha": "2222222222222222222222222222222222222222", "subject": "remote change" }],
+                "filesChanged": 4,
             }])
         );
         Ok(())
@@ -2424,13 +2747,33 @@ mod tests {
                 "branch": "topic",
                 "remote": "origin",
                 "upstream": "origin/topic",
+                "previousTip": "2222222222222222222222222222222222222222",
                 "commit": "1111111111111111111111111111111111111111",
+                "remoteTip": "1111111111111111111111111111111111111111",
+                "ahead": 2,
+                "behind": 3,
                 "pushed": 2,
+                "commits": [{ "sha": "2222222222222222222222222222222222222222", "subject": "remote change" }],
+                "filesChanged": 4,
             }])
         );
-        assert_eq!(outcome.pull_value(false), outcome.value());
+        let pulled = outcome.pull_value(false);
+        assert_eq!(
+            pulled[0]["previousTip"],
+            "0000000000000000000000000000000000000001"
+        );
+        assert_eq!(pulled[0]["pulled"], 3);
+        assert_eq!(pulled[0]["filesChanged"], 4);
         let default = public_shape_outcome("published", super::DEFAULT_STREAM)?;
         assert_eq!(default.push_value()[0]["pushed"], 2);
+        assert_eq!(
+            default.push_value()[0]["previousTip"],
+            "2222222222222222222222222222222222222222"
+        );
+        assert_eq!(
+            default.push_value()[0]["remoteTip"],
+            "1111111111111111111111111111111111111111"
+        );
         Ok(())
     }
 
@@ -4508,5 +4851,377 @@ mod tests {
             .classified("failing pre-push hook must block remote mutation");
         assert!(error.to_string().contains("pre-push"));
         assert!(bare.find_reference("refs/heads/main").is_err());
+    }
+
+    #[test]
+    fn pull_reports_tips_counts_commits_and_files_changed_across_modes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let bare = Repository::init_bare(&bare_path)?;
+        let client = init_repository(&client_path);
+        client.remote("origin", bare_path.to_str().ok_or("bare remote path")?)?;
+        let base = commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        bare.set_head("refs/heads/main")?;
+        crate::workspace_init::initialize(&client_path, "pull-rich-output")?;
+
+        let up_to_date = super::run("pull", &[], &client_path)?;
+        assert_eq!(up_to_date[0]["status"], "up-to-date");
+        assert_eq!(up_to_date[0]["previousTip"], base.to_string());
+        assert_eq!(up_to_date[0]["commit"], base.to_string());
+        assert_eq!(up_to_date[0]["remoteTip"], base.to_string());
+        assert_eq!(up_to_date[0]["pulled"], 0);
+        assert_eq!(up_to_date[0]["commits"], serde_json::json!([]));
+        assert_eq!(up_to_date[0]["filesChanged"], 0);
+
+        let up_to_date_preview = super::run("pull", &["-n".to_owned()], &client_path)?;
+        assert_eq!(up_to_date_preview[0]["status"], "up-to-date");
+        assert_eq!(up_to_date_preview[0]["commit"], base.to_string());
+        assert_eq!(up_to_date_preview[0]["remoteTip"], base.to_string());
+        assert_eq!(up_to_date_preview[0]["ahead"], 0);
+        assert_eq!(up_to_date_preview[0]["behind"], 0);
+        assert_eq!(up_to_date_preview[0]["commits"], serde_json::json!([]));
+        assert_eq!(up_to_date_preview[0]["filesChanged"], 0);
+
+        Repository::clone(bare_path.to_str().ok_or("bare clone path")?, &other_path)?;
+        let other = Repository::open(&other_path)?;
+        let remote1 = commit_file(&other, "a.txt", "a1\n", "first remote");
+        let remote2 = commit_file(&other, "b.txt", "b1\n", "second remote");
+        push_branch(&other, "main");
+        let expected_commits = serde_json::json!([
+            { "sha": remote2.to_string(), "subject": "second remote" },
+            { "sha": remote1.to_string(), "subject": "first remote" },
+        ]);
+
+        let preview = super::run("pull", &["-n".to_owned()], &client_path)?;
+        assert_eq!(preview[0]["status"], "preview");
+        assert_eq!(preview[0]["commit"], base.to_string());
+        assert_eq!(preview[0]["remoteTip"], remote2.to_string());
+        assert_eq!(preview[0]["ahead"], 0);
+        assert_eq!(preview[0]["behind"], 2);
+        assert_eq!(preview[0]["commits"], expected_commits);
+        assert_eq!(preview[0]["filesChanged"], 2);
+
+        let fetched = super::run("pull", &["-e".to_owned()], &client_path)?;
+        assert_eq!(fetched[0]["status"], "fetched");
+        assert_eq!(fetched[0]["commit"], base.to_string());
+        assert_eq!(fetched[0]["fetched"], remote2.to_string());
+        assert_eq!(fetched[0]["ahead"], 0);
+        assert_eq!(fetched[0]["behind"], 2);
+        assert_eq!(fetched[0]["commits"], expected_commits);
+        assert_eq!(fetched[0]["filesChanged"], 2);
+
+        let fast_forward = super::run("pull", &[], &client_path)?;
+        assert_eq!(fast_forward[0]["status"], "fast-forward");
+        assert_eq!(fast_forward[0]["previousTip"], base.to_string());
+        assert_eq!(fast_forward[0]["commit"], remote2.to_string());
+        assert_eq!(fast_forward[0]["remoteTip"], remote2.to_string());
+        assert_eq!(fast_forward[0]["ahead"], 0);
+        assert_eq!(fast_forward[0]["behind"], 2);
+        assert_eq!(fast_forward[0]["pulled"], 2);
+        assert_eq!(fast_forward[0]["commits"], expected_commits);
+        assert_eq!(fast_forward[0]["filesChanged"], 2);
+
+        let client = Repository::open(&client_path)?;
+        let local = commit_file(&client, "local.txt", "local\n", "local work");
+        let ahead = super::run("pull", &[], &client_path)?;
+        assert_eq!(ahead[0]["status"], "ahead");
+        assert_eq!(ahead[0]["previousTip"], local.to_string());
+        assert_eq!(ahead[0]["commit"], local.to_string());
+        assert_eq!(ahead[0]["remoteTip"], remote2.to_string());
+        assert_eq!(ahead[0]["ahead"], 1);
+        assert_eq!(ahead[0]["behind"], 0);
+        assert_eq!(ahead[0]["pulled"], 0);
+        assert_eq!(ahead[0]["commits"], serde_json::json!([]));
+        assert_eq!(ahead[0]["filesChanged"], 0);
+
+        let remote3 = commit_file(&other, "c.txt", "c1\n", "remote diverged");
+        push_branch(&other, "main");
+        let merged = super::run("pull", &[], &client_path)?;
+        let merged_tip = Repository::open(&client_path)?
+            .head()?
+            .target()
+            .ok_or("merged head")?;
+        assert_eq!(merged[0]["status"], "merged");
+        assert_eq!(merged[0]["previousTip"], local.to_string());
+        assert_eq!(merged[0]["commit"], merged_tip.to_string());
+        assert_eq!(merged[0]["remoteTip"], remote3.to_string());
+        assert_eq!(merged[0]["pulled"], 1);
+        assert_eq!(
+            merged[0]["commits"],
+            serde_json::json!([{ "sha": remote3.to_string(), "subject": "remote diverged" }])
+        );
+        assert_eq!(merged[0]["filesChanged"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn force_pull_reports_previous_tip_counts_commits_and_files_changed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let bare = Repository::init_bare(&bare_path)?;
+        let client = init_repository(&client_path);
+        client.remote("origin", bare_path.to_str().ok_or("bare remote path")?)?;
+        commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        bare.set_head("refs/heads/main")?;
+        crate::workspace_init::initialize(&client_path, "force-pull-rich-output")?;
+        crate::stream::run(&["bind".to_owned(), "origin/main".to_owned()], &client_path)?;
+
+        Repository::clone(bare_path.to_str().ok_or("bare clone path")?, &other_path)?;
+        let other = Repository::open(&other_path)?;
+        let r1 = commit_file(&other, "r1.txt", "r1\n", "remote one");
+        let r2 = commit_file(&other, "r2.txt", "r2\n", "remote two");
+        push_branch(&other, "main");
+        let local = commit_file(&client, "local.txt", "local\n", "local only");
+        let expected_commits = serde_json::json!([
+            { "sha": r2.to_string(), "subject": "remote two" },
+            { "sha": r1.to_string(), "subject": "remote one" },
+        ]);
+
+        let preview = super::run("pull", &["-f".to_owned(), "-n".to_owned()], &client_path)?;
+        assert_eq!(preview[0]["status"], "preview");
+        assert_eq!(preview[0]["tip"], local.to_string());
+        assert_eq!(preview[0]["commit"], local.to_string());
+        assert_eq!(preview[0]["remoteTip"], r2.to_string());
+        assert_eq!(preview[0]["ahead"], 1);
+        assert_eq!(preview[0]["behind"], 2);
+        assert_eq!(preview[0]["commits"], expected_commits);
+        assert_eq!(preview[0]["filesChanged"], 3);
+
+        let replaced = super::run("pull", &["-f".to_owned()], &client_path)?;
+        assert_eq!(replaced[0]["status"], "replaced");
+        assert_eq!(replaced[0]["previousTip"], local.to_string());
+        assert_eq!(replaced[0]["commit"], r2.to_string());
+        assert_eq!(replaced[0]["remoteTip"], r2.to_string());
+        assert_eq!(replaced[0]["ahead"], 1);
+        assert_eq!(replaced[0]["behind"], 2);
+        assert_eq!(replaced[0]["pulled"], 2);
+        assert_eq!(replaced[0]["commits"], expected_commits);
+        assert_eq!(replaced[0]["filesChanged"], 3);
+        Ok(())
+    }
+
+    #[test]
+    fn unbound_named_stream_pull_reports_previous_tip_commits_and_files_changed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let bare = Repository::init_bare(&bare_path)?;
+        let client = init_repository(&client_path);
+        client.remote("origin", bare_path.to_str().ok_or("bare remote path")?)?;
+        commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        bare.set_head("refs/heads/main")?;
+        crate::workspace_init::initialize(&client_path, "unbound-pull-rich-output")?;
+        crate::stream::run(&["create".to_owned(), "feature".to_owned()], &client_path)?;
+        fs::write(client_path.join("feature.txt"), "feature\n")?;
+        policy_cli(&client_path, &["submit", "-d", "feature work"])?;
+        let feature_tip = Repository::open(&client_path)?
+            .head()?
+            .target()
+            .ok_or("feature stream head")?;
+
+        Repository::clone(bare_path.to_str().ok_or("bare clone path")?, &other_path)?;
+        let other = Repository::open(&other_path)?;
+        let remote_main = commit_file(&other, "main2.txt", "main2\n", "remote main");
+        push_branch(&other, "main");
+
+        let preview = super::run("pull", &["-n".to_owned()], &client_path)?;
+        assert_eq!(preview[0]["status"], "preview");
+        assert_eq!(preview[0]["commit"], feature_tip.to_string());
+        assert_eq!(preview[0]["remoteTip"], remote_main.to_string());
+        assert_eq!(preview[0]["ahead"], 1);
+        assert_eq!(preview[0]["behind"], 1);
+        assert_eq!(
+            preview[0]["commits"],
+            serde_json::json!([{ "sha": remote_main.to_string(), "subject": "remote main" }])
+        );
+        assert_eq!(preview[0]["filesChanged"], 1);
+
+        let rebased = super::run("pull", &[], &client_path)?;
+        let new_tip = Repository::open(&client_path)?
+            .head()?
+            .target()
+            .ok_or("rebased head")?;
+        assert_eq!(rebased[0]["status"], "rebased");
+        assert_eq!(rebased[0]["previousTip"], feature_tip.to_string());
+        assert_eq!(rebased[0]["commit"], new_tip.to_string());
+        assert_eq!(rebased[0]["remoteTip"], remote_main.to_string());
+        assert_eq!(rebased[0]["pulled"], 1);
+        assert_eq!(
+            rebased[0]["commits"],
+            serde_json::json!([{ "sha": remote_main.to_string(), "subject": "remote main" }])
+        );
+        assert_eq!(rebased[0]["filesChanged"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn push_reports_tips_counts_commits_and_files_changed_across_modes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        Repository::init_bare(&bare_path)?;
+        let client = init_repository(&client_path);
+        client.remote("origin", bare_path.to_str().ok_or("bare remote path")?)?;
+        let base = commit_file(&client, "README.md", "base\n", "base");
+        crate::workspace_init::initialize(&client_path, "push-rich-output")?;
+
+        let initial_preview = super::run("push", &["-n".to_owned()], &client_path)?;
+        assert_eq!(initial_preview[0]["status"], "preview");
+        assert_eq!(initial_preview[0]["commit"], base.to_string());
+        assert!(initial_preview[0].get("remoteTip").is_none());
+        assert_eq!(initial_preview[0]["ahead"], 1);
+        assert_eq!(initial_preview[0]["behind"], 0);
+        assert_eq!(
+            initial_preview[0]["commits"],
+            serde_json::json!([{ "sha": base.to_string(), "subject": "base" }])
+        );
+        assert_eq!(initial_preview[0]["filesChanged"], 1);
+
+        let created = super::run("push", &[], &client_path)?;
+        assert_eq!(created[0]["status"], "published");
+        assert_eq!(created[0]["action"], "create");
+        assert!(created[0].get("previousTip").is_none());
+        assert_eq!(created[0]["commit"], base.to_string());
+        assert_eq!(created[0]["remoteTip"], base.to_string());
+        assert_eq!(created[0]["ahead"], 1);
+        assert_eq!(created[0]["behind"], 0);
+        assert_eq!(created[0]["pushed"], 1);
+        assert_eq!(
+            created[0]["commits"],
+            serde_json::json!([{ "sha": base.to_string(), "subject": "base" }])
+        );
+        assert_eq!(created[0]["filesChanged"], 1);
+
+        let local1 = commit_file(&client, "a.txt", "a\n", "local one");
+        let local2 = commit_file(&client, "b.txt", "b\n", "local two");
+        let expected_commits = serde_json::json!([
+            { "sha": local2.to_string(), "subject": "local two" },
+            { "sha": local1.to_string(), "subject": "local one" },
+        ]);
+
+        let preview = super::run("push", &["-n".to_owned()], &client_path)?;
+        assert_eq!(preview[0]["status"], "preview");
+        assert_eq!(preview[0]["commit"], local2.to_string());
+        assert_eq!(preview[0]["remoteTip"], base.to_string());
+        assert_eq!(preview[0]["ahead"], 2);
+        assert_eq!(preview[0]["behind"], 0);
+        assert_eq!(preview[0]["commits"], expected_commits);
+        assert_eq!(preview[0]["filesChanged"], 2);
+
+        let published = super::run("push", &[], &client_path)?;
+        assert_eq!(published[0]["status"], "published");
+        assert_eq!(published[0]["previousTip"], base.to_string());
+        assert_eq!(published[0]["commit"], local2.to_string());
+        assert_eq!(published[0]["remoteTip"], local2.to_string());
+        assert_eq!(published[0]["ahead"], 2);
+        assert_eq!(published[0]["behind"], 0);
+        assert_eq!(published[0]["pushed"], 2);
+        assert_eq!(published[0]["commits"], expected_commits);
+        assert_eq!(published[0]["filesChanged"], 2);
+
+        let up_to_date = super::run("push", &[], &client_path)?;
+        assert_eq!(up_to_date[0]["status"], "up-to-date");
+        assert_eq!(up_to_date[0]["previousTip"], local2.to_string());
+        assert_eq!(up_to_date[0]["commit"], local2.to_string());
+        assert_eq!(up_to_date[0]["remoteTip"], local2.to_string());
+        assert_eq!(up_to_date[0]["ahead"], 0);
+        assert_eq!(up_to_date[0]["behind"], 0);
+        assert_eq!(up_to_date[0]["pushed"], 0);
+        assert_eq!(up_to_date[0]["commits"], serde_json::json!([]));
+        assert_eq!(up_to_date[0]["filesChanged"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_reports_pull_and_push_tips_counts_commits_and_files_changed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let client_path = temporary.path().join("client");
+        let other_path = temporary.path().join("other");
+        let bare = Repository::init_bare(&bare_path)?;
+        let client = init_repository(&client_path);
+        client.remote("origin", bare_path.to_str().ok_or("bare remote path")?)?;
+        commit_file(&client, "README.md", "base\n", "base");
+        push_branch(&client, "main");
+        bare.set_head("refs/heads/main")?;
+        crate::workspace_init::initialize(&client_path, "sync-rich-output")?;
+        crate::stream::run(&["bind".to_owned(), "origin/main".to_owned()], &client_path)?;
+
+        Repository::clone(bare_path.to_str().ok_or("bare clone path")?, &other_path)?;
+        let other = Repository::open(&other_path)?;
+        let remote1 = commit_file(&other, "remote.txt", "r1\n", "remote one");
+        push_branch(&other, "main");
+
+        let client = Repository::open(&client_path)?;
+        let local1 = commit_file(&client, "local.txt", "l1\n", "local one");
+
+        let preview = super::run("sync", &["-n".to_owned()], &client_path)?;
+        assert_eq!(preview[0]["status"], "preview");
+        assert_eq!(preview[0]["commit"], local1.to_string());
+        assert_eq!(preview[0]["remoteTip"], remote1.to_string());
+        assert_eq!(preview[0]["behind"], 1);
+        assert_eq!(preview[0]["ahead"], 1);
+        assert_eq!(
+            preview[0]["pullCommits"],
+            serde_json::json!([{ "sha": remote1.to_string(), "subject": "remote one" }])
+        );
+        assert_eq!(
+            preview[0]["pushCommits"],
+            serde_json::json!([{ "sha": local1.to_string(), "subject": "local one" }])
+        );
+        assert_eq!(preview[0]["pullFilesChanged"], 1);
+        assert_eq!(preview[0]["pushFilesChanged"], 1);
+
+        let synced = super::run("sync", &[], &client_path)?;
+        let merged_tip = Repository::open(&client_path)?
+            .head()?
+            .target()
+            .ok_or("synced head")?;
+        assert_eq!(synced[0]["status"], "synced");
+        assert_eq!(synced[0]["previousTip"], local1.to_string());
+        assert_eq!(synced[0]["tip"], merged_tip.to_string());
+        assert_eq!(synced[0]["commit"], merged_tip.to_string());
+        assert_eq!(synced[0]["remoteTip"], merged_tip.to_string());
+        assert_eq!(synced[0]["pullStatus"], "merged");
+        assert_eq!(synced[0]["pushStatus"], "published");
+        assert_eq!(synced[0]["behind"], 1);
+        assert_eq!(synced[0]["pulled"], 1);
+        assert_eq!(synced[0]["ahead"], 2);
+        assert_eq!(synced[0]["pushed"], 2);
+        assert_eq!(
+            synced[0]["pullCommits"],
+            serde_json::json!([{ "sha": remote1.to_string(), "subject": "remote one" }])
+        );
+        assert_eq!(synced[0]["pullFilesChanged"], 1);
+        assert_eq!(synced[0]["pushCommits"].as_array().map(Vec::len), Some(2));
+        assert_eq!(synced[0]["pushFilesChanged"], 1);
+
+        let up_to_date = super::run("sync", &[], &client_path)?;
+        assert_eq!(up_to_date[0]["status"], "synced");
+        assert_eq!(up_to_date[0]["previousTip"], merged_tip.to_string());
+        assert_eq!(up_to_date[0]["commit"], merged_tip.to_string());
+        assert_eq!(up_to_date[0]["remoteTip"], merged_tip.to_string());
+        assert_eq!(up_to_date[0]["ahead"], 0);
+        assert_eq!(up_to_date[0]["behind"], 0);
+        assert_eq!(up_to_date[0]["pulled"], 0);
+        assert_eq!(up_to_date[0]["pushed"], 0);
+        assert_eq!(up_to_date[0]["pullCommits"], serde_json::json!([]));
+        assert_eq!(up_to_date[0]["pushCommits"], serde_json::json!([]));
+        assert_eq!(up_to_date[0]["pullFilesChanged"], 0);
+        assert_eq!(up_to_date[0]["pushFilesChanged"], 0);
+        Ok(())
     }
 }
