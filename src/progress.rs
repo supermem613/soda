@@ -150,7 +150,7 @@ impl<W: Write> Renderer<W> {
             format!("sd {}", event.command)
         };
         let mut line = format!(
-            "{} {} {}",
+            "{} {} · {}",
             FRAMES[self.frame],
             command,
             event.message.as_str()
@@ -258,8 +258,8 @@ mod tests {
         assert_eq!(
             (first.as_slice(), second.as_slice()),
             (
-                "\r\x1b[2K⠋ sd clone Cloning repository".as_bytes(),
-                "\r\x1b[2K⠙ sd clone Cloning repository".as_bytes()
+                "\r\x1b[2K⠋ sd clone · Cloning repository".as_bytes(),
+                "\r\x1b[2K⠙ sd clone · Cloning repository".as_bytes()
             )
         );
         Ok(())
@@ -278,7 +278,7 @@ mod tests {
         renderer.finish()?;
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
-            "\r\x1b[2K⠋ sd clone Cloning repository\r\x1b[2K⠙ sd clone Cloning repository\n"
+            "\r\x1b[2K⠋ sd clone · Cloning repository\r\x1b[2K⠙ sd clone · Cloning repository\n"
         );
         Ok(())
     }
@@ -295,7 +295,7 @@ mod tests {
         renderer.finish()?;
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
-            "\r\x1b[2K⠋ sd Comparing local and remote history\n"
+            "\r\x1b[2K⠋ sd · Comparing local and remote history\n"
         );
         Ok(())
     }
@@ -310,8 +310,8 @@ mod tests {
         })?;
         let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, 42);
-        assert!(text.contains("sd sync Fetching remote changes"));
-        assert!(text.contains("sd sync Pushing local changes"));
+        assert!(text.contains("sd sync · Fetching remote changes"));
+        assert!(text.contains("sd sync · Pushing local changes"));
         assert!(text.ends_with('\n'));
         Ok(())
     }
@@ -325,7 +325,7 @@ mod tests {
         })?;
         let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, Err("hook refused"));
-        assert!(text.contains("sd push Running pre-push hooks"));
+        assert!(text.contains("sd push · Running pre-push hooks"));
         assert!(text.ends_with('\n'));
         Ok(())
     }
@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn progress_fits_the_terminal_without_splitting_unicode() -> io::Result<()> {
         let mut bytes = Vec::new();
-        let mut renderer = Renderer::new(&mut bytes, 14);
+        let mut renderer = Renderer::new(&mut bytes, 16);
         renderer.current = Some(Event {
             command: "clone".to_owned(),
             message: EventKind::Phase("Cloning repository"),
@@ -342,7 +342,7 @@ mod tests {
         renderer.finish()?;
         assert_eq!(
             String::from_utf8(bytes).expect("UTF-8 progress"),
-            "\r\x1b[2K⠋ sd clone C…\n"
+            "\r\x1b[2K⠋ sd clone · C…\n"
         );
         Ok(())
     }
@@ -355,7 +355,7 @@ mod tests {
             detail("Receiving objects 42/100 (1.5 MB)");
         })?;
         let rendered = String::from_utf8(bytes).map_err(io::Error::other)?;
-        assert!(rendered.contains("sd clone Receiving objects 42/100 (1.5 MB)"));
+        assert!(rendered.contains("sd clone · Receiving objects 42/100 (1.5 MB)"));
 
         let (_, phases) = capture("clone", || {
             phase("Cloning repository");
