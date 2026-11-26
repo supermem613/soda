@@ -7452,9 +7452,23 @@ fn attach_transport_progress_callbacks(
     }
 }
 
+fn removable_directory_path(path: &Path) -> PathBuf {
+    // On Windows with LongPathsEnabled=0, canonicalize produces a \\?\ verbatim path so
+    // recursive removal succeeds even when checked-out files exceed MAX_PATH.
+    #[cfg(windows)]
+    {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 fn cleanup_failed_clone(destination: &Path, destination_existed: bool) {
+    let target = removable_directory_path(destination);
     if destination_existed {
-        if let Ok(entries) = std::fs::read_dir(destination) {
+        if let Ok(entries) = std::fs::read_dir(&target) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -7465,8 +7479,32 @@ fn cleanup_failed_clone(destination: &Path, destination_existed: bool) {
             }
         }
     } else {
-        let _ = std::fs::remove_dir_all(destination);
+        let _ = std::fs::remove_dir_all(&target);
     }
+}
+
+#[cfg(windows)]
+fn configure_windows_longpaths_for_clone(
+    repository: &Repository,
+) -> Result<(), GitRepositoryError> {
+    // libgit2 already prefixes Win32 paths with \\?\, but rejects paths over MAX_PATH unless
+    // core.longpaths is true. Persist it in the cloned repo config unless the user opted out.
+    let config = repository
+        .config()
+        .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+    match config.get_bool("core.longpaths") {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(error) if error.code() == ErrorCode::NotFound => {}
+        Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+    }
+    let mut local = config
+        .open_level(git2::ConfigLevel::Local)
+        .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+    local
+        .set_bool("core.longpaths", true)
+        .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+    Ok(())
 }
 
 fn clone_single_branch_into(
@@ -7478,6 +7516,8 @@ fn clone_single_branch_into(
 ) -> Result<(), GitRepositoryError> {
     let repository = Repository::init(destination)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    #[cfg(windows)]
+    configure_windows_longpaths_for_clone(&repository)?;
     let mut remote = repository
         .remote("origin", url)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
@@ -20340,5 +20380,41 @@ mod tests {
             ),
             "Receiving objects 5595000/11190000 (50%, 153.5 MB)"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_clone_longpaths_config_enables_by_default_and_honors_explicit_false() {
+        let default_repo = TestRepository::new("windows-longpaths-default");
+        let repo = Repository::init(default_repo.path()).required("init default longpaths repo");
+        super::configure_windows_longpaths_for_clone(&repo)
+            .required("enable core.longpaths on default clone");
+        let local = repo
+            .config()
+            .required("open default repo config")
+            .open_level(git2::ConfigLevel::Local)
+            .required("open default repo local config");
+        assert!(local
+            .get_bool("core.longpaths")
+            .required("read enabled core.longpaths"));
+
+        let opt_out_repo = TestRepository::new("windows-longpaths-opt-out");
+        let repo = Repository::init(opt_out_repo.path()).required("init opt-out longpaths repo");
+        repo.config()
+            .required("open opt-out repo config")
+            .open_level(git2::ConfigLevel::Local)
+            .required("open opt-out repo local config")
+            .set_bool("core.longpaths", false)
+            .required("set explicit core.longpaths=false");
+        super::configure_windows_longpaths_for_clone(&repo)
+            .required("honor explicit core.longpaths=false");
+        let local = repo
+            .config()
+            .required("reopen opt-out repo config")
+            .open_level(git2::ConfigLevel::Local)
+            .required("reopen opt-out repo local config");
+        assert!(!local
+            .get_bool("core.longpaths")
+            .required("read opt-out core.longpaths"));
     }
 }
