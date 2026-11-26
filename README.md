@@ -154,6 +154,22 @@ the following argumentless `sd push` may make the review empty, which is a norma
 result. If a bound `sd sync` conflicts, resolve it and run `sd continue`; that
 finalizes and publishes the bound review branch, so do not run `sd sync` again.
 
+### Copy-on-write sidequests on Windows ReFS
+
+When the repository and sidequest root live on the same Windows ReFS volume
+(such as a Windows Dev Drive), `sd sidequest start` automatically materializes
+the new worktree with ReFS block cloning (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`)
+from a matching clean donor worktree instead of rewriting every tracked blob
+from Git. Dirty, filtered, small resident, or failed files fall back
+per-path to normal Git checkout, and non-ReFS or cross-volume setups fall back
+transparently with no extra flags.
+
+Point `sidequest.root` (or `-r <dir>`) at a directory on the same ReFS volume,
+then check `cow.active` and `cow.reason` in the JSON output of
+`sd sidequest start`, `sd sidequest list`, `sd sidequest diagnose`, or
+`sd status`. See [`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md) for donor rules and
+`cow` report fields.
+
 ### Conflicts are first-class
 
 On a stream, `sd pull` **rebases** your work onto the advanced base and **never

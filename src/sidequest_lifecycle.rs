@@ -421,6 +421,7 @@ mod tests {
             created_at: "2026-09-27T00:00:00Z".to_owned(),
             merged_commit: None,
             setup: None,
+            cow: None,
             metadata: Some(BTreeMap::new()),
         }
     }

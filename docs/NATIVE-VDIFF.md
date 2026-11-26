@@ -172,7 +172,7 @@ worker or window. Source errors return as failures; they do not open an empty ca
 This initial shell does not establish workflow parity.
 
 The workspace contains a safe `soda-ui-contract` crate and a private
-`soda-windows-ui` binding crate. The core package retains its unsafe-code
+`soda-windows` binding crate. The core package retains its unsafe-code
 prohibition. The adapter is not a separate executable or runtime DLL.
 
 The safe contract owns exact source text and its explicit-length UTF-16
@@ -426,7 +426,7 @@ The menu bar measures mnemonic-aware text with the current DPI's native menu
 font. Popup items separately reserve check and shortcut columns. Toolbar,
 header and checked-menu icons use bundled alpha images, not text glyphs.
 The refresh and lock artwork is bundled with the native viewer. Other symbols
-use MIT-licensed Octicons. `windows-ui/assets/README.md` records provenance
+use MIT-licensed Octicons. `windows/assets/README.md` records provenance
 and the optional SVG-to-ICO conversion. Normal builds need no image converter.
 Copy, Select all, blame, review and supported mutation commands
 remain in those groups and use the existing source/selection ownership guards.
@@ -612,7 +612,7 @@ PerMonitorV2 manifest. Other targets do not receive MSVC linker arguments.
 Run the independent native runner self-test on an interactive Windows desktop:
 
 ```text
-cargo test -p soda-windows-ui --test native_prerequisites --locked
+cargo test -p soda-windows --test native_prerequisites --locked
 ```
 
 It creates owned native tree/toolbar controls, queries them from a separate
@@ -623,7 +623,7 @@ The test requires a usable interactive Windows session.
 After `cargo build --bin sd --locked`, run the public native launch test:
 
 ```text
-cargo test -p soda-windows-ui --test native_vdiff_shell --locked
+cargo test -p soda-windows --test native_vdiff_shell --locked
 ```
 
 It launches the committed capture outside a repository, inspects only the
@@ -632,7 +632,7 @@ This proves shell admission and owned close, not exact rendered text.
 
 `cargo xtask ci` includes both new crates in workspace formatting, Clippy and
 tests, and includes their source roots in the native semantic check. The
-adapter's FFI obligations are recorded in `windows-ui/FFI-SAFETY.md`.
+adapter's FFI obligations are recorded in `windows/FFI-SAFETY.md`.
 
 The approved layout preserves the real Windows tree, menus, dialogs and toolbar.
 The toolbar shows three connected mode selectors, change navigation and the

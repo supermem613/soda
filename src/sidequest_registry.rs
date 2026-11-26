@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::locks::{self, LockOptions};
 use crate::sidecar;
 use crate::workspace_init;
+use crate::worktree_cow::WorktreeCowReport;
 
 const REGISTRY_VERSION: u32 = 2;
 const LEGACY_VERSION: u32 = 1;
@@ -70,6 +71,8 @@ pub struct SidequestEntry {
     pub merged_commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cow: Option<WorktreeCowReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
 }
@@ -335,6 +338,7 @@ pub fn migrate_repo_sidequests(
                 created_at: entry.created_at,
                 merged_commit: entry.merged_commit,
                 setup: entry.setup,
+                cow: None,
                 metadata: entry.metadata,
             },
         );
@@ -510,6 +514,7 @@ mod tests {
             created_at: "2026-09-27T00:00:00Z".to_owned(),
             merged_commit: None,
             setup: None,
+            cow: None,
             metadata: None,
         }
     }

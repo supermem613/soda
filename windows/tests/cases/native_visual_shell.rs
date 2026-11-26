@@ -47,7 +47,7 @@ unsafe fn probe_pane_text(frame: HWND, kind: usize) -> String {
 
 #[test]
 fn history_source_combo_is_vertically_aligned_with_change_caption() {
-    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use soda_windows::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
 
@@ -60,7 +60,7 @@ fn history_source_combo_is_vertically_aligned_with_change_caption() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(identity.clone()),
         file_identities: vec![identity],
-        sources: vec![soda_windows_ui::NativeSourceEntry {
+        sources: vec![soda_windows::NativeSourceEntry {
             id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             label: "Recent change".to_owned(),
             author: Some("Marcus Markiewicz".to_owned()),
@@ -72,7 +72,7 @@ fn history_source_combo_is_vertically_aligned_with_change_caption() {
         inventory_revision: 1,
     };
 
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![fixture("src/alpha.rs")],
         1,
         || unsafe {
@@ -112,7 +112,7 @@ fn history_source_combo_is_vertically_aligned_with_change_caption() {
 #[test]
 fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
     use soda_ui_contract::ViewerAdopt;
-    use soda_windows_ui::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
+    use soda_windows::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -124,8 +124,8 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
     let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
     let identity = ("src/alpha.rs".to_owned(), "shell".to_owned());
     let sources = vec![
-        soda_windows_ui::NativeSourceEntry::new(first.clone(), "First"),
-        soda_windows_ui::NativeSourceEntry::new(second.clone(), "Second"),
+        soda_windows::NativeSourceEntry::new(first.clone(), "First"),
+        soda_windows::NativeSourceEntry::new(second.clone(), "Second"),
     ];
     let runtime = SourceRuntime {
         generation: 1,
@@ -140,7 +140,7 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
         inventory_revision: 1,
     };
     let mut observer = None;
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![fixture("src/alpha.rs")],
         1,
         || unsafe {
@@ -177,8 +177,8 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                 inventory_revision: 1,
             };
             pending.lock().unwrap().push_back(loading.clone());
-            let ui_thread = soda_windows_ui::current_ui_thread();
-            soda_windows_ui::wake_ui_thread(ui_thread)?;
+            let ui_thread = soda_windows::current_ui_thread();
+            soda_windows::wake_ui_thread(ui_thread)?;
             let handle = frame.0 as usize;
             observer = Some(std::thread::spawn(move || {
                 let frame = HWND(handle as *mut _);
@@ -234,7 +234,7 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                     let mut ready = loading;
                     ready.adopt.loading = false;
                     pending.lock().unwrap().push_back(ready.clone());
-                    soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                    soda_windows::wake_ui_thread(ui_thread).unwrap();
                     wait(true);
                     SendMessageW(frame, WM_COMMAND, Some(WPARAM(72)), None);
                     assert!(
@@ -253,7 +253,7 @@ fn native_shell_command_dispatch_obeys_loading_and_restores_source_actions() {
                     ready.binding_revision = 2;
                     ready.inventory_revision = 2;
                     pending.lock().unwrap().push_back(ready);
-                    soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                    soda_windows::wake_ui_thread(ui_thread).unwrap();
                     let deadline = Instant::now() + Duration::from_secs(10);
                     while !probe_pane_text(frame, 4).starts_with(&second[..8]) {
                         assert!(
@@ -339,7 +339,7 @@ unsafe fn find_child(frame: HWND, class: PCWSTR) -> HWND {
 fn reference_context_band_has_document_padding_and_the_reference_height() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -374,7 +374,7 @@ fn reference_source_scrollbar_uses_the_same_native_dark_theme_as_the_tree() {
     let files = (0..64)
         .map(|index| fixture(&format!("src/file_{index:03}.rs")))
         .collect();
-    soda_windows_ui::run(
+    soda_windows::run(
         files,
         || unsafe {
             let mut frame = HWND::default();
@@ -420,7 +420,7 @@ fn reference_source_scrollbar_uses_the_same_native_dark_theme_as_the_tree() {
 fn reference_column_title_starts_in_the_header_inset() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -479,7 +479,7 @@ fn reference_column_title_starts_in_the_header_inset() {
 
 #[test]
 fn reference_live_tree_has_the_verified_repository_root() {
-    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use soda_windows::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
@@ -497,7 +497,7 @@ fn reference_live_tree_has_the_verified_repository_root() {
         binding_revision: 1,
         inventory_revision: 1,
     };
-    soda_windows_ui::run_live_sources_with_repository(
+    soda_windows::run_live_sources_with_repository(
         vec![fixture("src/alpha.rs")],
         1,
         || unsafe {
@@ -571,7 +571,7 @@ fn reference_live_tree_has_the_verified_repository_root() {
 #[test]
 fn reference_menu_order_includes_a_real_help_menu() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -608,7 +608,7 @@ fn reference_menu_order_includes_a_real_help_menu() {
 fn reference_window_uses_the_blue_sd_application_badge() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -640,7 +640,7 @@ fn reference_window_uses_the_blue_sd_application_badge() {
 
 #[test]
 fn reference_source_picker_has_its_caption_and_tree_fills_to_status() {
-    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use soda_windows::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
@@ -652,7 +652,7 @@ fn reference_source_picker_has_its_caption_and_tree_fills_to_status() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(identity.clone()),
         file_identities: vec![identity],
-        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+        sources: vec![soda_windows::NativeSourceEntry::new(
             "a".repeat(40),
             "Previous change",
         )],
@@ -661,7 +661,7 @@ fn reference_source_picker_has_its_caption_and_tree_fills_to_status() {
         binding_revision: 1,
         inventory_revision: 1,
     };
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![fixture("src/alpha.rs")],
         1,
         || unsafe {
@@ -693,7 +693,7 @@ fn reference_source_picker_has_its_caption_and_tree_fills_to_status() {
 #[test]
 fn approved_layout_aligns_headers_above_compact_toolbar() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -733,7 +733,7 @@ fn approved_layout_aligns_headers_above_compact_toolbar() {
 #[test]
 fn approved_toolbar_matches_the_sketch_command_order() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -776,7 +776,7 @@ fn approved_toolbar_matches_the_sketch_command_order() {
 fn approved_toolbar_segments_have_connected_edges() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -817,7 +817,7 @@ fn approved_toolbar_segments_have_connected_edges() {
 fn approved_tree_rows_use_the_sidebar_surface_and_selection_text() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -934,7 +934,7 @@ fn reference_tree_reserves_a_clean_monospace_status_cell_for_long_names() {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture(
             "src/a_very_long_filename_that_must_be_ellipsized_before_the_change_status.rs",
         )],
@@ -1006,7 +1006,7 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1062,7 +1062,7 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
 
 #[test]
 fn reference_live_search_repaint_replaces_the_previous_control_background() {
-    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use soda_windows::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     use windows::Win32::Graphics::Gdi::*;
@@ -1075,7 +1075,7 @@ fn reference_live_search_repaint_replaces_the_previous_control_background() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(("src/alpha.rs".to_owned(), "default".to_owned())),
         file_identities: vec![("src/alpha.rs".to_owned(), "default".to_owned())],
-        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+        sources: vec![soda_windows::NativeSourceEntry::new(
             "a".repeat(40),
             "Previous change",
         )],
@@ -1084,7 +1084,7 @@ fn reference_live_search_repaint_replaces_the_previous_control_background() {
         binding_revision: 1,
         inventory_revision: 1,
     };
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![fixture("src/alpha.rs")],
         1,
         || unsafe {
@@ -1138,7 +1138,7 @@ fn reference_live_search_repaint_replaces_the_previous_control_background() {
 
 #[test]
 fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
-    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use soda_windows::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     use windows::Win32::Graphics::Gdi::*;
@@ -1151,7 +1151,7 @@ fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(("src/alpha.rs".to_owned(), "default".to_owned())),
         file_identities: vec![("src/alpha.rs".to_owned(), "default".to_owned())],
-        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+        sources: vec![soda_windows::NativeSourceEntry::new(
             "a".repeat(40),
             "Previous change",
         )],
@@ -1160,7 +1160,7 @@ fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
         binding_revision: 1,
         inventory_revision: 1,
     };
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![fixture("src/alpha.rs")],
         1,
         || unsafe {
@@ -1219,7 +1219,7 @@ fn reference_search_typing_preserves_the_field_frame() {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1351,7 +1351,7 @@ fn reference_search_constrains_native_edit_within_the_fixed_field() {
         fn PrintWindow(hwnd: HWND, dc: HDC, flags: u32) -> BOOL;
     }
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1539,7 +1539,7 @@ fn reference_search_constrains_native_edit_within_the_fixed_field() {
 #[test]
 fn reference_footer_exposes_real_file_source_and_change_line() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1566,7 +1566,7 @@ fn reference_menu_band_uses_the_sidebar_surface() {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1612,7 +1612,7 @@ fn first_menu_label_uses_the_reference_left_inset() {
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1724,7 +1724,7 @@ fn menu_bottom_rule_matches_the_theme_after_nonclient_repaint() {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -1787,7 +1787,7 @@ fn toolbar_view_buttons_render_named_icons_in_both_themes() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut observed = Vec::new();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         // SAFETY: All HWNDs, drawing resources and borrowed messages belong to this ready callback.
         || unsafe {
@@ -1930,7 +1930,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2034,7 +2034,7 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2078,7 +2078,7 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
 #[test]
 fn approved_tree_prepaint_preserves_native_default() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2158,7 +2158,7 @@ fn approved_tree_prepaint_preserves_native_default() {
 fn approved_tree_has_native_folder_and_file_icons() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2330,7 +2330,7 @@ fn approved_tree_has_native_folder_and_file_icons() {
 #[test]
 fn approved_single_source_has_a_visible_read_only_source_label() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2354,7 +2354,7 @@ fn approved_single_source_has_a_visible_read_only_source_label() {
 #[test]
 fn approved_change_position_names_the_measured_change() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2385,7 +2385,7 @@ fn approved_change_position_names_the_measured_change() {
 #[test]
 fn native_shell_has_grouped_dropdowns_and_searchable_hierarchy() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/nested/alpha.rs"), fixture("tests/beta.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2463,7 +2463,7 @@ fn native_shell_has_grouped_dropdowns_and_searchable_hierarchy() {
 #[test]
 fn native_shell_uses_compact_tree_rows_and_bounded_source_picker() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2495,7 +2495,7 @@ fn native_shell_uses_compact_tree_rows_and_bounded_source_picker() {
 #[test]
 fn native_shell_uses_dark_tree_surface() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2515,7 +2515,7 @@ fn native_shell_uses_dark_tree_surface() {
 #[test]
 fn native_shell_groups_duplicate_paths_by_their_real_changelist() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run_captured(
+    soda_windows::run_captured(
         vec![fixture("src/shared.rs"), fixture("src/shared.rs")],
         vec![
             ("src/shared.rs".into(), "first".into()),
@@ -2581,7 +2581,7 @@ fn native_shell_groups_duplicate_paths_by_their_real_changelist() {
 #[test]
 fn native_shell_theme_switch_changes_the_real_tree_palette() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2610,7 +2610,7 @@ fn native_shell_theme_switch_changes_the_real_tree_palette() {
 #[test]
 fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
     use soda_ui_contract::ViewerAdopt;
-    use soda_windows_ui::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
+    use soda_windows::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -2620,7 +2620,7 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
     let beta = ("tests/beta.rs".to_owned(), "navigation".to_owned());
     let alpha = ("src/alpha.rs".to_owned(), "shell".to_owned());
     let oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
-    let sources = vec![soda_windows_ui::NativeSourceEntry::new(
+    let sources = vec![soda_windows::NativeSourceEntry::new(
         oid.clone(),
         "Accepted history",
     )];
@@ -2637,7 +2637,7 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
         inventory_revision: 1,
     };
     let mut observer = None;
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![fixture("src/alpha.rs"), fixture("tests/beta.rs")], 1,
         || unsafe {
             let mut frame = HWND::default();
@@ -2662,8 +2662,8 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
                 binding_revision: 2, inventory_revision: 2,
             };
             pending.lock().unwrap().push_back(refresh.clone());
-            let ui_thread = soda_windows_ui::current_ui_thread();
-            soda_windows_ui::wake_ui_thread(ui_thread)?;
+            let ui_thread = soda_windows::current_ui_thread();
+            soda_windows::wake_ui_thread(ui_thread)?;
             let handle = frame.0 as usize;
             observer = Some(std::thread::spawn(move || {
                 let frame = HWND(handle as *mut _);
@@ -2692,7 +2692,7 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
                     history.binding_revision = 3;
                     history.inventory_revision = 3;
                     pending.lock().unwrap().push_back(history);
-                    soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                    soda_windows::wake_ui_thread(ui_thread).unwrap();
                     wait(&mut || {
                         // Source identity now occupies the source row below the Opened header.
                         let heading = GetDlgItem(Some(frame), 81).unwrap();
@@ -2718,7 +2718,7 @@ fn native_shell_refresh_and_source_controls_keep_filtered_identity() {
 #[test]
 fn native_shell_toolbar_items_use_the_full_compact_control_height() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2738,7 +2738,7 @@ fn native_shell_toolbar_items_use_the_full_compact_control_height() {
 #[test]
 fn native_shell_dpi_resize_keeps_the_owned_controls_alive() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2779,7 +2779,7 @@ fn native_shell_dpi_resize_keeps_the_owned_controls_alive() {
 #[test]
 fn native_shell_theme_switch_keeps_the_same_toolbar_geometry() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2822,7 +2822,7 @@ fn native_shell_theme_switch_keeps_the_same_toolbar_geometry() {
 fn native_shell_read_only_source_label_has_measured_room() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2864,7 +2864,7 @@ fn native_shell_read_only_source_label_has_measured_room() {
 #[test]
 fn native_shell_navigation_stays_reachable_on_resize() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs"), fixture("tests/beta.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2912,7 +2912,7 @@ fn native_shell_narrow_primary_and_overflow_controls_are_inside_the_client() {
         !previous.0.is_null(),
         "enter the viewer's physical DPI context"
     );
-    let result = soda_windows_ui::run(
+    let result = soda_windows::run(
         vec![fixture("src/alpha.rs"), fixture("tests/beta.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -2978,7 +2978,7 @@ fn native_shell_narrow_primary_and_overflow_controls_are_inside_the_client() {
 fn native_shell_root_file_header_renders_and_retains_its_name() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("alpha.rs")],
         || unsafe {
             let mut frame = HWND::default();
@@ -3005,7 +3005,7 @@ fn native_shell_root_file_header_renders_and_retains_its_name() {
 fn native_shell_clearing_search_restores_real_file_navigation() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("src/alpha.rs"), fixture("tests/beta.rs")],
         || unsafe {
             let mut frame = HWND::default();

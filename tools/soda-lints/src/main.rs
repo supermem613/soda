@@ -693,7 +693,7 @@ fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
         allow_unsafe_code: path
             .to_string_lossy()
             .replace('\\', "/")
-            .contains("windows-ui/src/"),
+            .contains("windows/src/"),
         allow_platform_environment: false,
         external_environment_keys: &[],
         ..LintVisitor::default()
@@ -705,7 +705,7 @@ fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
 fn filter_ci_lint_diagnostics(normalized: &str, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
     if normalized.starts_with("src/") {
         diagnostics
-    } else if normalized.starts_with("windows-ui/src/") {
+    } else if normalized.starts_with("windows/src/") {
         diagnostics
             .into_iter()
             .filter(|diagnostic| {
@@ -718,7 +718,7 @@ fn filter_ci_lint_diagnostics(normalized: &str, diagnostics: Vec<Diagnostic>) ->
             })
             .collect()
     } else if normalized.starts_with("tests/")
-        || normalized.starts_with("windows-ui/")
+        || normalized.starts_with("windows/")
         || normalized.starts_with("xtask/")
     {
         diagnostics
@@ -910,7 +910,7 @@ fn filter_findings_for_command(command: &str, findings: Vec<Finding>) -> Vec<Fin
         findings
             .into_iter()
             .filter(|finding| {
-                if finding.path.starts_with("windows-ui/src/") {
+                if finding.path.starts_with("windows/src/") {
                     matches!(
                         finding.diagnostic.rule,
                         "no-native-tree-default-suppression"
@@ -1611,7 +1611,7 @@ mod tests {
     #[test]
     fn native_tree_prepaint_may_not_skip_native_default() {
         let diagnostics = lint_source_at_path(
-            Path::new("windows-ui/src/window.rs"),
+            Path::new("windows/src/window.rs"),
             r#"
             fn tree_paint() {
                 if header.hwndFrom == state.tree {
@@ -1631,7 +1631,7 @@ mod tests {
     #[test]
     fn unrelated_toolbar_skipdefault_is_accepted() {
         let diagnostics = lint_source_at_path(
-            Path::new("windows-ui/src/window.rs"),
+            Path::new("windows/src/window.rs"),
             r#"
             fn toolbar_paint() {
                 if header.hwndFrom == state.toolbar {
@@ -1654,7 +1654,7 @@ mod tests {
     #[test]
     fn tree_else_branch_is_not_treated_as_tree_customdraw() {
         let diagnostics = lint_source_at_path(
-            Path::new("windows-ui/src/window.rs"),
+            Path::new("windows/src/window.rs"),
             r#"
             fn tree_else() {
                 if header.hwndFrom == state.tree {
@@ -1677,7 +1677,7 @@ mod tests {
     #[test]
     fn inequality_with_tree_is_not_treated_as_tree_customdraw() {
         let diagnostics = lint_source_at_path(
-            Path::new("windows-ui/src/window.rs"),
+            Path::new("windows/src/window.rs"),
             r#"
             fn not_tree_paint() {
                 if header.hwndFrom != state.tree {
@@ -1698,7 +1698,7 @@ mod tests {
     #[test]
     fn check_env_does_not_filter_ui_environment_diagnostics() {
         let diagnostics = lint_source_at_path(
-            Path::new("windows-ui/src/window.rs"),
+            Path::new("windows/src/window.rs"),
             r#"
             fn ui_config() {
                 let _ = std::env::var("SODA_TEST_CONFIG");
@@ -1714,7 +1714,7 @@ mod tests {
     #[test]
     fn command_filter_separates_check_env_from_ui_check() {
         let environment = Finding {
-            path: "windows-ui/src/window.rs".to_owned(),
+            path: "windows/src/window.rs".to_owned(),
             diagnostic: Diagnostic {
                 rule: "no-environment-config",
                 message: Cow::Borrowed("environment config"),
@@ -1723,7 +1723,7 @@ mod tests {
             },
         };
         let native = Finding {
-            path: "windows-ui/src/window.rs".to_owned(),
+            path: "windows/src/window.rs".to_owned(),
             diagnostic: Diagnostic {
                 rule: "no-native-tree-default-suppression",
                 message: Cow::Borrowed("tree default suppression"),
@@ -1746,7 +1746,7 @@ mod tests {
     #[test]
     fn native_file_postpaint_may_not_draw_a_selected_accent_bar() {
         let diagnostics = lint_source_at_path(
-            Path::new("windows-ui/src/window.rs"),
+            Path::new("windows/src/window.rs"),
             r#"
             fn draw_tree_file() {
                 let _ = palette.accent;
@@ -1840,7 +1840,7 @@ mod tests {
         );
 
         let ui_src_rules: Vec<&str> =
-            super::filter_ci_lint_diagnostics("windows-ui/src/window.rs", sample.clone())
+            super::filter_ci_lint_diagnostics("windows/src/window.rs", sample.clone())
                 .into_iter()
                 .map(|diag| diag.rule)
                 .collect();
@@ -1851,7 +1851,7 @@ mod tests {
 
         for path in [
             "tests/integration.rs",
-            "windows-ui/tests/integration.rs",
+            "windows/tests/integration.rs",
             "xtask/src/main.rs",
         ] {
             let rules: Vec<&str> = super::filter_ci_lint_diagnostics(path, sample.clone())

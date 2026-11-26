@@ -5830,6 +5830,79 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn worktree_add_detached_cow<P: AsRef<Path>>(
+        &self,
+        path: P,
+        target: Oid,
+        sparse_paths: Option<&[&str]>,
+    ) -> Result<crate::worktree_cow::WorktreeCowReport, GitRepositoryError> {
+        let path = path.as_ref();
+        let name = validate_worktree_path(path)?;
+        let validated_sparse = match sparse_paths {
+            Some(paths) => Some(validate_sparse_checkout_paths(paths)?),
+            None => None,
+        };
+        self.commit_start(target)?;
+
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(existing_worktree_path_error(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(worktree_path_io_error(path, error));
+            }
+        }
+
+        let mut options = git2::WorktreeAddOptions::new();
+        options.checkout_none(true);
+        let worktree = self
+            ._repository
+            .worktree(name, path, Some(&options))
+            .map_err(|error| {
+                if error.code() == ErrorCode::Exists {
+                    existing_worktree_path_error(path)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+
+        let materialize_result =
+            (|| -> Result<crate::worktree_cow::WorktreeCowReport, GitRepositoryError> {
+                let linked_repository = Repository::open(path)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                let linked_git = GitRepository::discover(path)?;
+                crate::worktree_cow::materialize_worktree_with_backend(
+                    &self._repository,
+                    &linked_repository,
+                    path,
+                    target,
+                    validated_sparse.as_deref(),
+                    |oid, rel_path| {
+                        linked_git
+                            .read_blob_index_worktree_form(oid, rel_path)
+                            .map_err(|error| error.to_string())
+                    },
+                    &crate::worktree_cow::NativeCowBackend,
+                )
+                .map_err(|error| match error {
+                    crate::worktree_cow::WorktreeCowError::Git(git_error) => {
+                        GitRepositoryError::Head(error_details(git_error))
+                    }
+                    crate::worktree_cow::WorktreeCowError::Io(message) => {
+                        GitRepositoryError::Index(GitErrorDetails {
+                            code: "WorktreeCowIo".to_owned(),
+                            message,
+                        })
+                    }
+                })
+            })();
+
+        drop(worktree);
+        if materialize_result.is_err() {
+            let _ = self.worktree_remove_force(path);
+        }
+        materialize_result
+    }
+
     pub fn worktree_add_no_checkout<P: AsRef<Path>>(
         &self,
         path: P,

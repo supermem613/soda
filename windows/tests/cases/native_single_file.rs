@@ -51,7 +51,7 @@ fn view_menu_exposes_the_retained_display_controls() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut observed = None;
     let mut checked = Vec::new();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![
             fixture("first.rs", "first\n"),
             fixture("second.rs", "second\n"),
@@ -131,7 +131,7 @@ fn view_menu_exposes_the_retained_display_controls() {
 fn refresh_is_first_in_the_native_toolbar() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut observed = None;
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture("first.rs", "first\n")],
         // SAFETY: The callback reads only the current process's owned frame and toolbar.
         || unsafe {
@@ -243,7 +243,7 @@ unsafe fn read_control_tooltip(
 
 #[test]
 fn native_controls_tooltips_explain_every_button_and_selector() {
-    use soda_windows_ui::{SourceIdentity, SourceRuntime};
+    use soda_windows::{SourceIdentity, SourceRuntime};
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
 
@@ -347,7 +347,7 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
         pending: Arc::new(Mutex::new(VecDeque::new())),
         active_file_identity: Some(identity.clone()),
         file_identities: vec![identity],
-        sources: vec![soda_windows_ui::NativeSourceEntry::new(
+        sources: vec![soda_windows::NativeSourceEntry::new(
             oid.clone(),
             "Revision",
         )],
@@ -363,7 +363,7 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
         .map(|(_, text)| text.to_string())
         .chain(["Switch to dark theme (Ctrl+Shift+L).".to_owned()])
         .collect();
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
                     vec![fixture("first.rs", "first\n")],
                     1,
                     // SAFETY: All native requests stay on this fixture's STA and owned controls.

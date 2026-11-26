@@ -123,12 +123,12 @@ fn testing_network_mutation_does_not_keep_stale_local_ownership() {
 #[test]
 fn style_comprehensive_profile_preserves_ui_source_findings() {
     let fixture = Fixture::new("fn product() {}");
-    let root = fixture.0.join("windows-ui").join("src");
+    let root = fixture.0.join("windows").join("src");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("lib.rs"), "// narration\nfn product() {}\n").unwrap();
     fixture.assert_findings_in(
-        &["windows-ui"],
-        &[("windows-ui/src/lib.rs", 1, 1, "no-prose-comments")],
+        &["windows"],
+        &[("windows/src/lib.rs", 1, 1, "no-prose-comments")],
     );
 }
 

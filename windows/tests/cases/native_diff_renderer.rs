@@ -154,7 +154,7 @@ unsafe fn capture_to(
 #[test]
 fn changed_rows_have_reference_fill_across_the_source_column() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![source_file()],
         || unsafe {
             let mut frame = HWND::default();

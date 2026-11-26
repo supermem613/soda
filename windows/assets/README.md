@@ -27,7 +27,7 @@ Palette variants match the existing dark/light foreground and muted colors.
 The existing active Refresh button retains its red background and light image.
 
 To regenerate after an intentional SVG or palette change, run
-`python windows-ui\assets\generate-icons.py` from the repository root.
+`python windows\assets\generate-icons.py` from the repository root.
 This optional development conversion uses PyMuPDF (verified with the existing
 1.27.2.3 installation). It is not part of the product build or runtime.
 The image sizes follow the reference 14-DIP lock and 15-DIP toolbar dimensions

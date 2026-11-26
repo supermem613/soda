@@ -10,7 +10,7 @@ mod tests {
     use crate::workspace_paths::WorkspacePaths;
     use crate::workspace_store::WorkspaceStore;
     use git2::{Repository, Signature};
-    use soda_windows_ui::SourceLiveCommand;
+    use soda_windows::SourceLiveCommand;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::{
@@ -227,7 +227,7 @@ mod tests {
 
     fn start_viewer(
         session: NativeReviewSession,
-        initial: soda_windows_ui::SourceViewerAdopt,
+        initial: soda_windows::SourceViewerAdopt,
         diagnostics: mpsc::Sender<String>,
         ready: mpsc::Sender<()>,
         done: mpsc::Sender<Result<(), String>>,
@@ -242,7 +242,7 @@ mod tests {
             .front()
             .cloned()
             .required("initial native source adopt");
-        let runtime = soda_windows_ui::SourceRuntime {
+        let runtime = soda_windows::SourceRuntime {
             generation,
             commands: commands.clone(),
             pending,
@@ -257,7 +257,7 @@ mod tests {
         let viewer = thread::Builder::new()
             .name("soda-native-refresh-chain-ui".to_owned())
             .spawn(move || {
-                let result = soda_windows_ui::run_live_sources_supervised(
+                let result = soda_windows::run_live_sources_supervised(
                     files,
                     generation,
                     move || ready.send(()).map_err(|error| error.to_string()),
@@ -269,7 +269,7 @@ mod tests {
                     runtime,
                     &worker,
                 );
-                let _ = commands.send(soda_windows_ui::SourceLiveCommand::Shutdown);
+                let _ = commands.send(soda_windows::SourceLiveCommand::Shutdown);
                 let worker_result = worker
                     .join()
                     .map_err(|_| "native source runtime panicked".to_owned())
@@ -560,7 +560,7 @@ mod tests {
         }
 
         commands
-            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .send(soda_windows::SourceLiveCommand::Shutdown)
             .required("stop source runtime");
         worker
             .join()
@@ -598,7 +598,7 @@ mod tests {
         }
 
         commands
-            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .send(soda_windows::SourceLiveCommand::Shutdown)
             .required("stop source runtime");
         worker
             .join()
@@ -661,7 +661,7 @@ mod tests {
         let (commands, worker) =
             spawn_native_source_runtime(session, pending.clone()).required("start source runtime");
         commands
-            .send(soda_windows_ui::SourceLiveCommand::Refresh)
+            .send(soda_windows::SourceLiveCommand::Refresh)
             .required("request toolbar refresh");
         let next_adopt = || {
             let deadline = Instant::now() + NATIVE_TEST_TIMEOUT;
@@ -693,7 +693,7 @@ mod tests {
         let mut contents = Vec::new();
         for (index, identity) in identities.into_iter().enumerate() {
             commands
-                .send(soda_windows_ui::SourceLiveCommand::Select {
+                .send(soda_windows::SourceLiveCommand::Select {
                     index,
                     generation: refreshed.adopt.generation,
                     source_identity: refreshed.source_identity.clone(),
@@ -707,7 +707,7 @@ mod tests {
             contents.push((file.path.clone(), file.new.text().to_owned()));
         }
         commands
-            .send(soda_windows_ui::SourceLiveCommand::Shutdown)
+            .send(soda_windows::SourceLiveCommand::Shutdown)
             .required("stop source runtime");
         worker
             .join()

@@ -4,7 +4,7 @@ use crate::test_resource;
 use soda_ui_contract::{
     DisplayRow, RowKind, SourceLine, TextFile, TextSnapshot, Utf8Offset, ViewerAdopt,
 };
-use soda_windows_ui::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
+use soda_windows::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
 use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -191,14 +191,14 @@ fn visible_file_selection_retains_tree_items_viewport_and_collapsed_folders() {
     };
     let (observed, observations) = mpsc::channel::<String>();
     let mut observer = None;
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         files.clone(),
         1,
         || unsafe {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize)).unwrap();
             let frame = frame.0 as usize;
-            let ui_thread = soda_windows_ui::current_ui_thread();
+            let ui_thread = soda_windows::current_ui_thread();
             observer = Some(std::thread::spawn(move || {
                 let frame = HWND(frame as *mut _);
                 let result = std::panic::catch_unwind(|| {
@@ -309,7 +309,7 @@ fn visible_file_selection_retains_tree_items_viewport_and_collapsed_folders() {
                         binding_revision: 1,
                         inventory_revision: 1,
                     });
-                    soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                    soda_windows::wake_ui_thread(ui_thread).unwrap();
                     loop {
                         let line = observations.recv_timeout(Duration::from_secs(10)).unwrap();
                         if line.contains("stage=replace-presentation")
@@ -398,7 +398,7 @@ fn normal_source_open_publishes_ready_status_instead_of_action_placeholder() {
         inventory_revision: 1,
     };
     let mut status = String::new();
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![file],
         1,
         || unsafe {
@@ -427,7 +427,7 @@ fn captured_visible_selection_keeps_the_exact_sidebar_viewport() {
         .iter()
         .map(|file| (file.path.clone(), "default".into()))
         .collect();
-    soda_windows_ui::run_captured(
+    soda_windows::run_captured(
         files,
         identities,
         || unsafe {
@@ -530,7 +530,7 @@ fn owner_drawn_menu_mnemonics_return_the_enabled_item() {
     let mut bar_result = 0;
     let mut popup_result = 0;
     let mut popup_command = 0;
-    soda_windows_ui::run_captured(
+    soda_windows::run_captured(
         vec![fixture(0)],
         vec![("src/file_000.rs".into(), "default".into())],
         || unsafe {
@@ -578,7 +578,7 @@ fn owner_drawn_menu_mnemonics_return_the_enabled_item() {
 #[test]
 fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
     use soda_ui_contract::{NativeActionContext, NativeActionResult, NativeFileAction};
-    use soda_windows_ui::NativeActionReply;
+    use soda_windows::NativeActionReply;
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let _controls = NativeControlsContext::activate();
@@ -599,12 +599,12 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
         inventory_revision: 1,
     };
     let mut observer = None;
-    soda_windows_ui::run_live_sources(vec![file.clone()], 1, || unsafe {
+    soda_windows::run_live_sources(vec![file.clone()], 1, || unsafe {
         let mut frame = HWND::default();
         EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize)).unwrap();
         MoveWindow(frame, 0, 0, 720, 800, true).unwrap();
         let frame = frame.0 as usize;
-        let ui_thread = soda_windows_ui::current_ui_thread();
+        let ui_thread = soda_windows::current_ui_thread();
         observer = Some(std::thread::spawn(move || {
             let frame = HWND(frame as *mut _);
             let result = std::panic::catch_unwind(|| {
@@ -618,7 +618,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                     sources: Vec::new(), source_identity: SourceIdentity::WorkingSet,
                     bound_oid: None, pending_oid: None, binding_revision: 1, inventory_revision: 1,
                 });
-                soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                soda_windows::wake_ui_thread(ui_thread).unwrap();
                 let actions = GetSubMenu(GetMenu(frame), 4);
                 wait_for(|| GetMenuState(actions, 13, MF_BYCOMMAND) & MF_DISABLED.0 == MF_ENABLED.0);
                 SendMessageW(frame, WM_COMMAND, Some(WPARAM(13)), None);
@@ -639,7 +639,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                     changelist_files: vec![owner.file.clone()], merge_references: Vec::new(), merge_chunks: Vec::new(), staged_conflict: None, merge_transaction: None,
                 };
                 reply.send(NativeActionReply { owner: owner.clone(), result: NativeActionResult::Available(context.clone()), inspection: true }).unwrap();
-                soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                soda_windows::wake_ui_thread(ui_thread).unwrap();
                 let apply = GetDlgItem(Some(frame), 10).unwrap();
                 let cancel = GetDlgItem(Some(frame), 11).unwrap();
                 let status = GetDlgItem(Some(frame), 14).unwrap();
@@ -667,7 +667,7 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                 assert_eq!(action, NativeFileAction::Revert);
                 // The actor is a fixture. No repository mutation is performed.
                 reply.send(NativeActionReply { owner, result: NativeActionResult::Applied("Fixture action result.".into()), inspection: false }).unwrap();
-                soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                soda_windows::wake_ui_thread(ui_thread).unwrap();
                 wait_for(|| text(status).lines().next() == Some("src/file_000.rs [default]: Fixture action result."));
                 println!("action-proof: current owner, measured prompt, enabled Apply/Cancel, Revert request, fixture result");
             });
@@ -686,7 +686,7 @@ fn menu_bar_measurement_uses_visible_menu_font_text_without_popup_gutter() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut measured = 0;
     let mut expected = 0;
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture(0)],
         || unsafe {
             let mut frame = HWND::default();
@@ -750,7 +750,7 @@ fn theme_button_paints_the_bundled_sun_image_at_native_dpi() {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     let mut mismatch = 0;
-    soda_windows_ui::run(
+    soda_windows::run(
         vec![fixture(0)],
         || unsafe {
             let mut frame = HWND::default();
@@ -862,7 +862,7 @@ fn steady_status_is_a_measured_text_line_not_a_toolbar_height_form() {
     };
     let mut measured = 0;
     let mut expected = 0;
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![file],
         1,
         || unsafe {
@@ -917,14 +917,14 @@ fn source_status_tracks_loading_real_error_read_only_and_ready_adoptions() {
         inventory_revision: 1,
     };
     let mut observer = None;
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![file.clone()],
         1,
         || unsafe {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize)).unwrap();
             let frame = frame.0 as usize;
-            let ui_thread = soda_windows_ui::current_ui_thread();
+            let ui_thread = soda_windows::current_ui_thread();
             observer = Some(std::thread::spawn(move || {
                 let frame = HWND(frame as *mut _);
                 let result = std::panic::catch_unwind(|| {
@@ -972,7 +972,7 @@ fn source_status_tracks_loading_real_error_read_only_and_ready_adoptions() {
                             binding_revision: 1,
                             inventory_revision: 1,
                         });
-                        soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                        soda_windows::wake_ui_thread(ui_thread).unwrap();
                         wait_for(|| {
                             text(GetDlgItem(Some(frame), 14).unwrap()).lines().next()
                                 == Some(expected)
@@ -1013,7 +1013,7 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
     };
     let (observed, observations) = mpsc::channel::<String>();
     let mut observer = None;
-    soda_windows_ui::run_live_sources(
+    soda_windows::run_live_sources(
         vec![file, fixture(1)],
         1,
         || unsafe {
@@ -1026,7 +1026,7 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
             )
             .unwrap();
             let frame = frame.0 as usize;
-            let ui_thread = soda_windows_ui::current_ui_thread();
+            let ui_thread = soda_windows::current_ui_thread();
             observer = Some(std::thread::spawn(move || {
                 let frame = HWND(frame as *mut _);
                 let result = std::panic::catch_unwind(|| {
@@ -1082,7 +1082,7 @@ fn filtered_inventory_updates_counts_while_reusing_visible_items() {
                             binding_revision: 1,
                             inventory_revision: generation,
                         });
-                        soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                        soda_windows::wake_ui_thread(ui_thread).unwrap();
                         loop {
                             let line = observations.recv_timeout(Duration::from_secs(10)).unwrap();
                             if line.contains("stage=replace-presentation")
@@ -1144,12 +1144,12 @@ fn retained_body_loading_notice_keeps_one_native_status_row_and_accessible_text(
         inventory_revision: 1,
     };
     let mut observer = None;
-    soda_windows_ui::run_live_sources(vec![file.clone()], 1, || unsafe {
+    soda_windows::run_live_sources(vec![file.clone()], 1, || unsafe {
         let mut frame = HWND::default();
         EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize)).unwrap();
         MoveWindow(frame, 0, 0, 720, 800, true).unwrap();
         let frame = frame.0 as usize;
-        let ui_thread = soda_windows_ui::current_ui_thread();
+        let ui_thread = soda_windows::current_ui_thread();
         observer = Some(std::thread::spawn(move || {
             let frame = HWND(frame as *mut _);
             let result = std::panic::catch_unwind(|| {
@@ -1165,7 +1165,7 @@ fn retained_body_loading_notice_keeps_one_native_status_row_and_accessible_text(
                     sources: Vec::new(), source_identity: SourceIdentity::WorkingSet,
                     bound_oid: None, pending_oid: None, binding_revision: 1, inventory_revision: 1,
                 });
-                soda_windows_ui::wake_ui_thread(ui_thread).unwrap();
+                soda_windows::wake_ui_thread(ui_thread).unwrap();
                 let status = GetDlgItem(Some(frame), 14).unwrap();
                 wait_for(|| text(status).lines().next() == Some(notice));
                 let mut client = RECT::default();

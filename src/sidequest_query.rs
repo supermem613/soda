@@ -328,6 +328,7 @@ fn list_record(entry: &SidequestEntry, scope: &CallerScope) -> Value {
             "global"
         },
         "metadata": metadata_value(entry.metadata.as_ref().unwrap_or(&BTreeMap::new())),
+        "cow": entry.cow,
     })
 }
 
@@ -367,6 +368,7 @@ fn diagnose_record(entry: &SidequestEntry) -> Value {
         "lastPullEventId": Value::Null,
         "lastPullAt": Value::Null,
         "tipHistory": [],
+        "cow": entry.cow,
         "recommendation": "Git evidence is unavailable. Inspect the repository and recorded refs before finish.",
     });
     match diagnose_git_evidence(entry) {
@@ -586,6 +588,7 @@ mod tests {
             created_at: "2026-09-27T00:00:00Z".to_owned(),
             merged_commit: None,
             setup: None,
+            cow: None,
             metadata: None,
         }
     }
@@ -827,5 +830,39 @@ mod tests {
             let error = run(&args, None, &home).expect_err("unknown sidequest");
             assert!(error.to_string().contains("no such sidequest"));
         }
+    }
+
+    #[test]
+    fn list_and_diagnose_expose_persisted_cow_report() {
+        let home = temp_home("cow-query");
+        let mut entry = sample("refs-sq", "D:\\repo");
+        entry.cow = Some(crate::worktree_cow::WorktreeCowReport {
+            active: true,
+            reason: crate::worktree_cow::COW_REASON_REFS_BLOCK_CLONE.to_owned(),
+            cloned_files: 12,
+            resident_files: 3,
+            empty_files: 1,
+            fallback_files: 0,
+            donor_path: Some("D:\\repo".to_owned()),
+        });
+        mutate_global_sidequests(&home, |registry| {
+            registry.sidequests.insert("refs-sq".to_owned(), entry);
+        })
+        .required("write cow entry");
+
+        let listed = run(&["list".to_owned()], None, &home).required("list");
+        let list_cow = &listed.as_array().required("array")[0]["cow"];
+        assert_eq!(list_cow["active"], true);
+        assert_eq!(list_cow["reason"], "refs-block-clone");
+        assert_eq!(list_cow["clonedFiles"], 12);
+        assert_eq!(list_cow["residentFiles"], 3);
+        assert_eq!(list_cow["emptyFiles"], 1);
+        assert_eq!(list_cow["fallbackFiles"], 0);
+        assert_eq!(list_cow["donorPath"], "D:\\repo");
+
+        let diagnosed =
+            run(&["diagnose".to_owned(), "refs-sq".to_owned()], None, &home).required("diagnose");
+        let diag_cow = &diagnosed.as_array().required("array")[0]["cow"];
+        assert_eq!(diag_cow, list_cow);
     }
 }

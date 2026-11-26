@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "soda-rs"
-version = "1.7.1"
+version = "1.8.0"
 dependencies = [
  "crossterm",
  "dirs",
@@ -2137,7 +2137,7 @@ dependencies = [
  "signal-hook",
  "soda-native-test-support",
  "soda-ui-contract",
- "soda-windows-ui",
+ "soda-windows",
  "sys-locale",
  "sysinfo",
  "toml",
@@ -2154,7 +2154,7 @@ name = "soda-ui-contract"
 version = "0.1.0"
 
 [[package]]
-name = "soda-windows-ui"
+name = "soda-windows"
 version = "0.1.0"
 dependencies = [
  "serde_json",
@@ -2164,6 +2164,7 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-numerics",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -318,10 +318,10 @@ fn live_test_adopt(
 
 fn live_runtime(
     adopt: &soda_ui_contract::ViewerAdopt,
-    commands: mpsc::Sender<soda_windows_ui::LiveCommand>,
+    commands: mpsc::Sender<soda_windows::LiveCommand>,
     pending: Arc<Mutex<VecDeque<soda_ui_contract::ViewerAdopt>>>,
-) -> soda_windows_ui::LiveRuntime {
-    soda_windows_ui::LiveRuntime {
+) -> soda_windows::LiveRuntime {
+    soda_windows::LiveRuntime {
         generation: adopt.generation,
         commands,
         pending,
@@ -993,12 +993,12 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     thread::Builder::new()
         .name("soda-native-live-sta-test".to_owned())
         .spawn(move || {
-            let result = soda_windows_ui::run_live(
+            let result = soda_windows::run_live(
                 files,
                 generation,
                 move || {
                     ready_tx
-                        .send(soda_windows_ui::current_ui_thread())
+                        .send(soda_windows::current_ui_thread())
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
@@ -1041,7 +1041,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
         let mut queue = pending.lock().expect("pending adopt queue");
         queue.push_back(newer);
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for newer adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for newer adopt");
     let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_REFRESHED)
         .expect("native after newer adopt");
     assert!(
@@ -1052,7 +1052,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
         let mut queue = pending.lock().expect("pending adopt queue");
         queue.push_back(held_old);
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for held older adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for held older adopt");
     let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
     let mut last_text = refreshed;
     loop {
@@ -1123,12 +1123,12 @@ fn live_sta_fatal_adopt_error_ends_owned_window() {
     thread::Builder::new()
         .name("soda-native-live-fatal-adopt".to_owned())
         .spawn(move || {
-            let result = soda_windows_ui::run_live(
+            let result = soda_windows::run_live(
                 files,
                 generation,
                 move || {
                     ready_tx
-                        .send(soda_windows_ui::current_ui_thread())
+                        .send(soda_windows::current_ui_thread())
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
@@ -1177,7 +1177,7 @@ fn live_sta_fatal_adopt_error_ends_owned_window() {
         join.join().is_err(),
         "pending mutex poison thread must panic"
     );
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for poisoned adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for poisoned adopt");
     let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
     let ui_result = wait_in_process_sta(&done_rx, deadline);
     if ui_result.is_none() {
@@ -1229,12 +1229,12 @@ fn live_sta_source_notice_keeps_window_and_shows_error() {
     thread::Builder::new()
         .name("soda-native-live-source-notice".to_owned())
         .spawn(move || {
-            let result = soda_windows_ui::run_live(
+            let result = soda_windows::run_live(
                 files,
                 generation,
                 move || {
                     ready_tx
-                        .send(soda_windows_ui::current_ui_thread())
+                        .send(soda_windows::current_ui_thread())
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
@@ -1263,7 +1263,7 @@ fn live_sta_source_notice_keeps_window_and_shows_error() {
         let mut queue = pending.lock().expect("pending adopt queue");
         queue.push_back(notice_adopt);
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
     let noticed = soda_native_test_support::wait_document_contains(pid, LIVE_SOURCE_NOTICE)
         .expect("native after source-notice adopt");
     assert!(
@@ -1309,12 +1309,12 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
     thread::Builder::new()
         .name("soda-native-live-notice-refresh".to_owned())
         .spawn(move || {
-            let result = soda_windows_ui::run_live(
+            let result = soda_windows::run_live(
                 files,
                 generation,
                 move || {
                     ready_tx
-                        .send(soda_windows_ui::current_ui_thread())
+                        .send(soda_windows::current_ui_thread())
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
@@ -1343,7 +1343,7 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
         let mut queue = pending.lock().expect("pending adopt queue");
         queue.push_back(notice_adopt.clone());
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
     let noticed = soda_native_test_support::wait_document_contains(pid, LIVE_SOURCE_NOTICE)
         .expect("native after source-notice adopt");
     assert!(
@@ -1374,7 +1374,7 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
         let mut queue = pending.lock().expect("pending adopt queue");
         queue.push_back(loading.clone());
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for notice refresh loading");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for notice refresh loading");
     let loading_deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
     let (loading_document, loading_title, loading_visible, sta_during_loading) = loop {
         let document = soda_native_test_support::document_text_for_pid(pid).ok();
@@ -1487,11 +1487,11 @@ fn history_source_live_repo() -> (Fixture, String) {
 fn live_source_runtime(
     session: &soda_rs::review_native_session::NativeReviewSession,
     adopt: &soda_ui_contract::ViewerAdopt,
-    commands: mpsc::Sender<soda_windows_ui::SourceLiveCommand>,
-    pending: Arc<Mutex<VecDeque<soda_windows_ui::SourceViewerAdopt>>>,
-) -> soda_windows_ui::SourceRuntime {
+    commands: mpsc::Sender<soda_windows::SourceLiveCommand>,
+    pending: Arc<Mutex<VecDeque<soda_windows::SourceViewerAdopt>>>,
+) -> soda_windows::SourceRuntime {
     let snapshot = session.snapshot();
-    soda_windows_ui::SourceRuntime {
+    soda_windows::SourceRuntime {
         generation: adopt.generation,
         commands,
         pending,
@@ -1516,25 +1516,25 @@ fn live_source_runtime(
 
 fn live_test_source_identity(
     identity: &soda_rs::review_native_session::SourceIdentity,
-) -> soda_windows_ui::SourceIdentity {
+) -> soda_windows::SourceIdentity {
     match identity {
         soda_rs::review_native_session::SourceIdentity::WorkingSet => {
-            soda_windows_ui::SourceIdentity::WorkingSet
+            soda_windows::SourceIdentity::WorkingSet
         }
         soda_rs::review_native_session::SourceIdentity::History { oid } => {
-            soda_windows_ui::SourceIdentity::History { oid: oid.clone() }
+            soda_windows::SourceIdentity::History { oid: oid.clone() }
         }
         soda_rs::review_native_session::SourceIdentity::Unspecified => {
-            soda_windows_ui::SourceIdentity::Unspecified
+            soda_windows::SourceIdentity::Unspecified
         }
     }
 }
 
 fn live_source_adopt(
     session: &soda_rs::review_native_session::NativeReviewSession,
-) -> soda_windows_ui::SourceViewerAdopt {
+) -> soda_windows::SourceViewerAdopt {
     let snapshot = session.snapshot();
-    soda_windows_ui::SourceViewerAdopt {
+    soda_windows::SourceViewerAdopt {
         actions_enabled: session.supports_actions(),
         navigation_row: None,
         adopt: live_test_adopt(session),
@@ -1594,12 +1594,12 @@ fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
     thread::Builder::new()
         .name("soda-native-live-history-combo".to_owned())
         .spawn(move || {
-            let result = soda_windows_ui::run_live_sources(
+            let result = soda_windows::run_live_sources(
                 files,
                 generation,
                 move || {
                     ready_tx
-                        .send(soda_windows_ui::current_ui_thread())
+                        .send(soda_windows::current_ui_thread())
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
@@ -1628,7 +1628,7 @@ fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
         let mut queue = pending.lock().expect("pending source adopt queue");
         queue.push_back(live_source_adopt(&session));
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for deferred history catalogue");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for deferred history catalogue");
     let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
     let labels = loop {
         let labels = soda_native_test_support::history_combo_labels_for_pid(pid)
@@ -1672,7 +1672,7 @@ fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
         let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
         loop {
             match command_rx.try_recv() {
-                Ok(soda_windows_ui::SourceLiveCommand::RequestHistory { oid, .. }) => break oid,
+                Ok(soda_windows::SourceLiveCommand::RequestHistory { oid, .. }) => break oid,
                 Ok(other) => panic!("history ComboBox must submit RequestHistory, got {other:?}"),
                 Err(mpsc::TryRecvError::Empty) => {
                     assert!(
@@ -1698,7 +1698,7 @@ fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
         let mut queue = pending.lock().expect("pending source adopt queue");
         queue.push_back(live_source_adopt(&session));
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for history adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for history adopt");
     let bound = soda_native_test_support::wait_document_contains(pid, "history-one")
         .expect("native after history ComboBox bind");
     assert!(
@@ -1712,7 +1712,7 @@ fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
         let mut queue = pending.lock().expect("pending source adopt queue");
         queue.push_back(live_source_adopt(&session));
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for pinned refresh");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for pinned refresh");
     let refreshed = soda_native_test_support::wait_document_contains(pid, "history-one")
         .expect("native after pinned history refresh");
     assert!(
@@ -1746,12 +1746,12 @@ fn live_sta_history_keeps_committed_a_when_queued_b_fails() {
     thread::Builder::new()
         .name("soda-native-live-history-keep-a".to_owned())
         .spawn(move || {
-            let result = soda_windows_ui::run_live_sources(
+            let result = soda_windows::run_live_sources(
                 files,
                 generation,
                 move || {
                     ready_tx
-                        .send(soda_windows_ui::current_ui_thread())
+                        .send(soda_windows::current_ui_thread())
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
@@ -1772,7 +1772,7 @@ fn live_sta_history_keeps_committed_a_when_queued_b_fails() {
         let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
         loop {
             match command_rx.try_recv() {
-                Ok(soda_windows_ui::SourceLiveCommand::RequestHistory { oid, .. }) => break oid,
+                Ok(soda_windows::SourceLiveCommand::RequestHistory { oid, .. }) => break oid,
                 Ok(other) => panic!("history ComboBox must submit RequestHistory, got {other:?}"),
                 Err(mpsc::TryRecvError::Empty) => {
                     assert!(
@@ -1795,7 +1795,7 @@ fn live_sta_history_keeps_committed_a_when_queued_b_fails() {
         let mut queue = pending.lock().expect("pending source adopt queue");
         queue.push_back(live_source_adopt(&session));
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for A adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for A adopt");
     assert_eq!(wait_pane_text(pid, HISTORY_ONE_PANE), HISTORY_ONE_PANE);
     session
         .request_history_source("not-an-advertised-oid")
@@ -1808,7 +1808,7 @@ fn live_sta_history_keeps_committed_a_when_queued_b_fails() {
         let mut queue = pending.lock().expect("pending source adopt queue");
         queue.push_back(failed);
     }
-    soda_windows_ui::wake_ui_thread(ui_thread).expect("wake STA for failed B adopt");
+    soda_windows::wake_ui_thread(ui_thread).expect("wake STA for failed B adopt");
     assert_eq!(wait_pane_text(pid, HISTORY_ONE_PANE), HISTORY_ONE_PANE);
     let snapshot = session.snapshot();
     assert_eq!(snapshot.bound_history_oid.as_deref(), Some(first.as_str()));

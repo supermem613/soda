@@ -371,21 +371,21 @@ impl SleepVisitor<'_> {
                 "hook_protocol.rs",
                 "tests::timeout_kills_hook_descendants",
             ),
-            ("windows-ui/tests", "native_row_layout.rs", "until"),
-            ("windows-ui/tests", "native_row_layout.rs", "launch_capture"),
-            ("windows-ui/tests", "native_usability_shell.rs", "wait_for"),
+            ("windows/tests", "native_row_layout.rs", "until"),
+            ("windows/tests", "native_row_layout.rs", "launch_capture"),
+            ("windows/tests", "native_usability_shell.rs", "wait_for"),
             (
-                "windows-ui/tests",
+                "windows/tests",
                 "native_diff_renderer.rs",
                 "capture_renderer_matrix_from_receipt_owned_executable",
             ),
             (
-                "windows-ui/tests",
+                "windows/tests",
                 "native_visual_shell.rs",
                 "native_shell_command_dispatch_obeys_loading_and_restores_source_actions",
             ),
             (
-                "windows-ui/tests",
+                "windows/tests",
                 "native_visual_shell.rs",
                 "native_shell_refresh_and_source_controls_keep_filtered_identity",
             ),
@@ -1357,7 +1357,7 @@ fn run() {
                 }
             "#;
         assert_eq!(
-            rules("windows-ui/tests/native_row_layout.rs", source),
+            rules("windows/tests/native_row_layout.rs", source),
             ["no-direct-test-sleep"; 2]
         );
     }

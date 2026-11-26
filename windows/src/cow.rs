@@ -1,0 +1,649 @@
+//! Windows ReFS block cloning primitives for copy-on-write sidequest worktrees.
+//!
+//! Block cloning (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) shares clusters between
+//! regular files on the same ReFS volume (including Windows Dev Drive). Files
+//! shorter than one cluster are copied directly so ReFS keeps them resident in
+//! volume metadata instead of allocating private clusters on both files.
+
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+/// Windows requires each `FSCTL_DUPLICATE_EXTENTS_TO_FILE` request to stay below 4 GiB.
+pub const MAX_CLONE_BYTES: u64 = (4 << 30) - (1 << 20);
+
+/// Volume capabilities and identity used to decide whether two paths share a ReFS volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeInfo {
+    pub volume_serial: u32,
+    pub supports_block_cloning: bool,
+}
+
+/// Git-compatible file timestamps and byte size read from an open file handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStat {
+    pub ctime_seconds: i32,
+    pub ctime_nanoseconds: u32,
+    pub mtime_seconds: i32,
+    pub mtime_nanoseconds: u32,
+    pub file_size: u64,
+}
+
+/// Result of materializing one regular file through the ReFS CoW primitive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloneOutcome {
+    BlockCloned { bytes: u64, cluster_size: u32 },
+    CopiedResident { bytes: u64 },
+    Empty,
+}
+
+/// Converts a Windows `FILETIME` (100 ns ticks since 1601-01-01) into Git's Unix
+/// timestamp representation.
+pub const fn unix_time_from_filetime(filetime: u64) -> (i32, u32) {
+    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+    let ticks = filetime.saturating_sub(UNIX_EPOCH_AS_FILETIME);
+    let seconds = (ticks / 10_000_000) as u32 as i32;
+    let nanoseconds = ((ticks % 10_000_000) * 100) as u32;
+    (seconds, nanoseconds)
+}
+
+/// Plans cluster-aligned `(offset, byte_count)` duplicate-extents chunks for a
+/// file of `length` bytes on a volume with `cluster_size`-byte clusters.
+pub fn plan_duplicate_chunks(length: u64, cluster_size: u32) -> io::Result<Vec<(u64, u64)>> {
+    let cluster = u64::from(cluster_size);
+    if cluster == 0 || !cluster.is_power_of_two() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid ReFS cluster size {cluster}"),
+        ));
+    }
+    let rounded = length
+        .checked_add(cluster - 1)
+        .map(|value| (value / cluster) * cluster)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "file length overflow"))?;
+    let step = (MAX_CLONE_BYTES / cluster) * cluster;
+    if step == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("ReFS cluster size {cluster} exceeds maximum clone chunk size"),
+        ));
+    }
+    let mut chunks = Vec::new();
+    let mut offset = 0u64;
+    while offset < rounded {
+        let count = (rounded - offset).min(step);
+        chunks.push((offset, count));
+        offset += count;
+    }
+    Ok(chunks)
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{
+        plan_duplicate_chunks, unix_time_from_filetime, CloneOutcome, FileStat, VolumeInfo,
+    };
+    use std::ffi::{c_void, OsString};
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{self, Write};
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Path, PathBuf};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileEndOfFileInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+        GetVolumeInformationByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
+        FILE_END_OF_FILE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    use windows_sys::Win32::System::Ioctl::{
+        CHECKSUM_TYPE_NONE, DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+        FSCTL_GET_INTEGRITY_INFORMATION, FSCTL_GET_INTEGRITY_INFORMATION_BUFFER,
+        FSCTL_SET_INTEGRITY_INFORMATION, FSCTL_SET_INTEGRITY_INFORMATION_BUFFER, FSCTL_SET_SPARSE,
+    };
+    use windows_sys::Win32::System::SystemServices::FILE_SUPPORTS_BLOCK_REFCOUNTING;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    pub fn probe_volume(path: &Path) -> io::Result<VolumeInfo> {
+        // Follow mount points so a Dev Drive mounted at a folder reports the
+        // mounted ReFS volume rather than the host volume.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let info = file_information(&file)?;
+        let supports_block_cloning = supports_block_cloning(&file)?;
+        Ok(VolumeInfo {
+            volume_serial: info.dwVolumeSerialNumber,
+            supports_block_cloning,
+        })
+    }
+
+    pub fn open_directory_locked(path: &Path) -> io::Result<File> {
+        // Follow mount points on the worktree root so Dev Drives mounted at a
+        // folder work, while every relative child component still rejects reparse points.
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let info = file_information(&file)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a directory: {}", path.display()),
+            ));
+        }
+        Ok(file)
+    }
+
+    pub fn open_relative_regular_file_locked(root: &File, relative: &Path) -> io::Result<File> {
+        let mut parent = root.try_clone()?;
+        let mut components = relative.components().peekable();
+        if components.peek().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty tracked relative path",
+            ));
+        }
+        while let Some(component) = components.next() {
+            let Component::Normal(name) = component else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unsafe relative path: {}", relative.display()),
+                ));
+            };
+            let leaf = components.peek().is_none();
+            let path = final_path(&parent)?.join(name);
+            let mut options = OpenOptions::new();
+            options.read(true);
+            let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+            if leaf {
+                // Denying concurrent write and delete shares prevents a writer
+                // from mutating the donor between stat checks and block cloning.
+                options.share_mode(FILE_SHARE_READ);
+            } else {
+                options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+                flags |= FILE_FLAG_BACKUP_SEMANTICS;
+            }
+            let file = options.custom_flags(flags).open(&path)?;
+            let info = file_information(&file)?;
+            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("path component is a reparse point: {}", path.display()),
+                ));
+            }
+            let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+            if leaf {
+                if is_dir {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("leaf path is a directory: {}", path.display()),
+                    ));
+                }
+            } else if !is_dir {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("parent component is not a directory: {}", path.display()),
+                ));
+            }
+            parent = file;
+        }
+        Ok(parent)
+    }
+
+    pub fn open_file_stat(file: &File) -> io::Result<FileStat> {
+        let info = file_information(file)?;
+        let (ctime_seconds, ctime_nanoseconds) =
+            unix_time_from_filetime(filetime_to_u64(info.ftCreationTime));
+        let (mtime_seconds, mtime_nanoseconds) =
+            unix_time_from_filetime(filetime_to_u64(info.ftLastWriteTime));
+        let file_size = u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow);
+        Ok(FileStat {
+            ctime_seconds,
+            ctime_nanoseconds,
+            mtime_seconds,
+            mtime_nanoseconds,
+            file_size,
+        })
+    }
+
+    pub fn clone_open_file(
+        source: &File,
+        destination: &Path,
+    ) -> io::Result<(CloneOutcome, FileStat)> {
+        let metadata = source.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source is not a regular file",
+            ));
+        }
+        if !supports_block_cloning(source)? {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "volume does not support block cloning",
+            ));
+        }
+        let integrity = integrity_information(source)?;
+        let destination_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        let result = populate_cloned_destination(
+            source,
+            &destination_file,
+            metadata.file_attributes(),
+            metadata.file_size(),
+            integrity,
+        );
+        match result {
+            Ok(outcome) => {
+                let stat = open_file_stat(&destination_file)?;
+                Ok((outcome, stat))
+            }
+            Err(error) => {
+                drop(destination_file);
+                let _ = fs::remove_file(destination);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn read_open_file_all(file: &File, expected_length: u64) -> io::Result<Vec<u8>> {
+        let capacity = usize::try_from(expected_length)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file too large to buffer"))?;
+        let mut bytes = vec![0u8; capacity];
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let read = file.seek_read(&mut bytes[offset..], offset as u64)?;
+            if read == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "source file shrank while being read",
+                ));
+            }
+            offset += read;
+        }
+        let mut extra = [0u8; 1];
+        if file.seek_read(&mut extra, expected_length)? != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source file grew while being read",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn populate_cloned_destination(
+        source: &File,
+        destination: &File,
+        source_attributes: u32,
+        length: u64,
+        integrity: FSCTL_GET_INTEGRITY_INFORMATION_BUFFER,
+    ) -> io::Result<CloneOutcome> {
+        // ReFS requires equal sparse and integrity settings between donor and target.
+        if source_attributes & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+            control::<(), ()>(destination, FSCTL_SET_SPARSE, None, None)?;
+        }
+        if integrity.ChecksumAlgorithm != CHECKSUM_TYPE_NONE as u16 {
+            let settings = FSCTL_SET_INTEGRITY_INFORMATION_BUFFER {
+                ChecksumAlgorithm: integrity.ChecksumAlgorithm,
+                Reserved: integrity.Reserved,
+                Flags: integrity.Flags,
+            };
+            control::<_, ()>(
+                destination,
+                FSCTL_SET_INTEGRITY_INFORMATION,
+                Some(&settings),
+                None,
+            )?;
+        }
+        if length == 0 {
+            return Ok(CloneOutcome::Empty);
+        }
+        if length < u64::from(integrity.ClusterSizeInBytes) {
+            copy_bytes(source, destination, length)?;
+            return Ok(CloneOutcome::CopiedResident { bytes: length });
+        }
+        set_end_of_file(destination, length)?;
+        duplicate_extents(source, destination, length, integrity.ClusterSizeInBytes)?;
+        Ok(CloneOutcome::BlockCloned {
+            bytes: length,
+            cluster_size: integrity.ClusterSizeInBytes,
+        })
+    }
+
+    fn copy_bytes(source: &File, destination: &File, length: u64) -> io::Result<()> {
+        let bytes = read_open_file_all(source, length)?;
+        let mut writer = destination;
+        writer.write_all(&bytes)
+    }
+
+    fn duplicate_extents(
+        source: &File,
+        destination: &File,
+        length: u64,
+        cluster_size: u32,
+    ) -> io::Result<()> {
+        for (offset, count) in plan_duplicate_chunks(length, cluster_size)? {
+            let source_offset = i64::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "offset overflow"))?;
+            let byte_count = i64::try_from(count)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "byte count overflow"))?;
+            let request = DUPLICATE_EXTENTS_DATA {
+                FileHandle: source.as_raw_handle(),
+                SourceFileOffset: source_offset,
+                TargetFileOffset: source_offset,
+                ByteCount: byte_count,
+            };
+            control::<_, ()>(
+                destination,
+                FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                Some(&request),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn integrity_information(file: &File) -> io::Result<FSCTL_GET_INTEGRITY_INFORMATION_BUFFER> {
+        // SAFETY: zero-initialized POD output buffer for FSCTL_GET_INTEGRITY_INFORMATION.
+        let mut buffer: FSCTL_GET_INTEGRITY_INFORMATION_BUFFER = unsafe { zeroed() };
+        control::<(), _>(
+            file,
+            FSCTL_GET_INTEGRITY_INFORMATION,
+            None,
+            Some(&mut buffer),
+        )?;
+        Ok(buffer)
+    }
+
+    fn supports_block_cloning(file: &File) -> io::Result<bool> {
+        let mut flags = 0u32;
+        // SAFETY: live file handle; zero-length name buffers are never written.
+        let result = unsafe {
+            GetVolumeInformationByHandleW(
+                file.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                &mut flags,
+                null_mut(),
+                0,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags & FILE_SUPPORTS_BLOCK_REFCOUNTING != 0)
+    }
+
+    fn set_end_of_file(file: &File, length: u64) -> io::Result<()> {
+        let end_of_file = i64::try_from(length)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file length overflow"))?;
+        let info = FILE_END_OF_FILE_INFO {
+            EndOfFile: end_of_file,
+        };
+        // SAFETY: live handle and properly sized FILE_END_OF_FILE_INFO buffer.
+        let result = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileEndOfFileInfo,
+                (&raw const info).cast(),
+                size_of::<FILE_END_OF_FILE_INFO>() as u32,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn file_information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+        // SAFETY: zero-initialized POD output buffer for GetFileInformationByHandle.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+        // SAFETY: live file handle and valid mutable output struct.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
+    }
+
+    fn final_path(file: &File) -> io::Result<PathBuf> {
+        let mut buffer = vec![0u16; 512];
+        loop {
+            // SAFETY: live handle and writable UTF-16 buffer of `buffer.len()` units.
+            let written = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                    0,
+                )
+            } as usize;
+            if written == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if written < buffer.len() {
+                buffer.truncate(written);
+                return Ok(OsString::from_wide(&buffer).into());
+            }
+            buffer.resize(written + 1, 0);
+        }
+    }
+
+    fn control<I, O>(
+        file: &File,
+        code: u32,
+        input: Option<&I>,
+        output: Option<&mut O>,
+    ) -> io::Result<()> {
+        let (input_ptr, input_size) = input.map_or((null(), 0), |value| {
+            ((value as *const I).cast::<c_void>(), size_of::<I>() as u32)
+        });
+        let (output_ptr, output_size) = output.map_or((null_mut(), 0), |value| {
+            ((value as *mut O).cast::<c_void>(), size_of::<O>() as u32)
+        });
+        let mut returned = 0u32;
+        // SAFETY: synchronous DeviceIoControl with live handle and caller-typed buffers.
+        let result = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                code,
+                input_ptr,
+                input_size,
+                output_ptr,
+                output_size,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    const fn filetime_to_u64(time: FILETIME) -> u64 {
+        (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use super::{CloneOutcome, FileStat, VolumeInfo};
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
+
+    fn unsupported() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "ReFS block cloning is only available on Windows",
+        )
+    }
+
+    pub fn probe_volume(_path: &Path) -> io::Result<VolumeInfo> {
+        Err(unsupported())
+    }
+
+    pub fn open_directory_locked(_path: &Path) -> io::Result<File> {
+        Err(unsupported())
+    }
+
+    pub fn open_relative_regular_file_locked(_root: &File, _relative: &Path) -> io::Result<File> {
+        Err(unsupported())
+    }
+
+    pub fn open_file_stat(_file: &File) -> io::Result<FileStat> {
+        Err(unsupported())
+    }
+
+    pub fn clone_open_file(
+        _source: &File,
+        _destination: &Path,
+    ) -> io::Result<(CloneOutcome, FileStat)> {
+        Err(unsupported())
+    }
+
+    pub fn read_open_file_all(_file: &File, _expected_length: u64) -> io::Result<Vec<u8>> {
+        Err(unsupported())
+    }
+}
+
+/// Probes the volume backing `path` (following mount points) for block-cloning support and serial.
+pub fn probe_volume(path: &Path) -> io::Result<VolumeInfo> {
+    platform::probe_volume(path)
+}
+
+/// Opens a real directory handle denying deletion while the handle is held.
+pub fn open_directory_locked(path: &Path) -> io::Result<File> {
+    platform::open_directory_locked(path)
+}
+
+/// Opens `relative` beneath `root` without following any reparse point and denies concurrent writes.
+pub fn open_relative_regular_file_locked(root: &File, relative: &Path) -> io::Result<File> {
+    platform::open_relative_regular_file_locked(root, relative)
+}
+
+/// Reads Git-compatible file timestamps and size from an open file handle.
+pub fn open_file_stat(file: &File) -> io::Result<FileStat> {
+    platform::open_file_stat(file)
+}
+
+/// Clones an already-open donor regular file into a new destination file on the same ReFS volume.
+pub fn clone_open_file(source: &File, destination: &Path) -> io::Result<(CloneOutcome, FileStat)> {
+    platform::clone_open_file(source, destination)
+}
+
+/// Reads all `expected_length` bytes from an open file handle using positional reads.
+pub fn read_open_file_all(file: &File, expected_length: u64) -> io::Result<Vec<u8>> {
+    platform::read_open_file_all(file, expected_length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_filetime_to_git_unix_time() {
+        assert_eq!(unix_time_from_filetime(116_444_736_000_000_000), (0, 0));
+        assert_eq!(
+            unix_time_from_filetime(116_444_736_000_000_000 + 12_345_678),
+            (1, 234_567_800)
+        );
+    }
+
+    #[test]
+    fn plans_cluster_aligned_chunks_under_four_gib() {
+        let cluster = 65_536u32;
+        assert_eq!(
+            plan_duplicate_chunks(70_001, cluster).expect("partial tail cluster"),
+            vec![(0, 131_072)]
+        );
+        assert_eq!(
+            plan_duplicate_chunks(65_536, cluster).expect("exact cluster"),
+            vec![(0, 65_536)]
+        );
+
+        let large = MAX_CLONE_BYTES + 100_000;
+        let chunks = plan_duplicate_chunks(large, cluster).expect("multi-chunk");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0], (0, MAX_CLONE_BYTES));
+        assert_eq!(chunks[1], (MAX_CLONE_BYTES, 131_072));
+        assert!(chunks.iter().all(|(_, count)| *count <= MAX_CLONE_BYTES));
+    }
+
+    #[test]
+    fn rejects_non_power_of_two_cluster_sizes() {
+        assert!(plan_duplicate_chunks(10_000, 0).is_err());
+        assert!(plan_duplicate_chunks(10_000, 3_000).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probes_volume_and_handles_ntfs_or_refs_cleanly() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("soda-win-cow-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let nested = dir.join("nested");
+        fs::create_dir_all(&nested).expect("create nested dir");
+
+        let source_path = nested.join("payload.bin");
+        let payload: Vec<u8> = (0..70_001u32).map(|index| (index % 251) as u8).collect();
+        fs::write(&source_path, &payload).expect("write source");
+
+        let root_vol = probe_volume(&dir).expect("probe root volume");
+        let nested_vol = probe_volume(&nested).expect("probe nested volume");
+        assert_eq!(root_vol.volume_serial, nested_vol.volume_serial);
+
+        let root_handle = open_directory_locked(&dir).expect("open locked dir");
+        let source_handle =
+            open_relative_regular_file_locked(&root_handle, Path::new("nested\\payload.bin"))
+                .expect("open relative file");
+        let stat = open_file_stat(&source_handle).expect("stat file");
+        assert_eq!(stat.file_size, payload.len() as u64);
+        assert_eq!(
+            read_open_file_all(&source_handle, stat.file_size).expect("read bytes"),
+            payload
+        );
+
+        let dest_path = dir.join("cloned.bin");
+        match clone_open_file(&source_handle, &dest_path) {
+            Ok((outcome, dest_stat)) => {
+                assert!(root_vol.supports_block_cloning);
+                assert!(matches!(outcome, CloneOutcome::BlockCloned { .. }));
+                assert_eq!(dest_stat.file_size, payload.len() as u64);
+                assert_eq!(fs::read(&dest_path).expect("read clone"), payload);
+                fs::write(&dest_path, b"mutated").expect("private write");
+                assert_eq!(fs::read(&source_path).expect("source intact"), payload);
+            }
+            Err(error) => {
+                assert!(
+                    !root_vol.supports_block_cloning,
+                    "unexpected error: {error}"
+                );
+                assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+                assert!(!dest_path.exists());
+            }
+        }
+
+        drop(source_handle);
+        drop(root_handle);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
