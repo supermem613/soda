@@ -5803,7 +5803,8 @@ impl GitRepository {
             .tree()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         // Populate and persist the target index before checkout so libgit2's attribute
-        // session reads target `.gitattributes` entries from the index while filtering files.
+        // session reads target `.gitattributes` entries while filtering files, and let
+        // `checkout_tree` update the index stat cache for the checked-out worktree.
         let mut index = linked_repository
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -5814,7 +5815,7 @@ impl GitRepository {
             .write()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let mut checkout = CheckoutBuilder::new();
-        checkout.force().update_index(false);
+        checkout.force();
         linked_repository
             .checkout_tree(commit.as_object(), Some(&mut checkout))
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
