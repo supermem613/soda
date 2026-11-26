@@ -206,6 +206,7 @@ inspect the explicit error and retained backup before any further recovery.
 
 - A stolen `core.hooksPath` (`user-owned-hooks-path`) is contention. Doctor names auto-reconcile on the next sd command. Hint text: soda restores core.hooksPath on the next sd command.
 - Missing or stale managed hook files still use `sd doctor fix`.
+- Git-interlock discovery skips stale linked worktree registrations when the checkout directory no longer exists (`NotFound`) without mutating `.git/worktrees`; plain `sd doctor` reports prunable registrations under `git-worktrees`, while `sd doctor fix` prunes non-sidequest prunable registrations.
 - If a developer intentionally disables the managed hook set, `sd doctor` reports that separately and points to `sd dev git-interlock enable` instead of claiming the repo is healthy.
 - Doctor is a diagnostic pass. It can fix safe drift. A stolen `core.hooksPath` is restored on the next sd command that builds context.
 
