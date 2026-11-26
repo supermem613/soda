@@ -2506,7 +2506,7 @@ fn canonicalize_submit_paths(
             .collect::<Vec<_>>(),
         None => Vec::new(),
     };
-    let repository = Repository::open(&context.repo_root)
+    let repository = git_engine::open_native_repository(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let mut head_keys = None;
     let mut index_keys = None;
@@ -3550,7 +3550,7 @@ fn reconcile_auto_discovered_submit_files_forced(
     timestamp: &str,
     forced_paths: &BTreeSet<String>,
 ) -> Result<(), CliCommandError> {
-    let repository = Repository::open(&context.repo_root)
+    let repository = git_engine::open_native_repository(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
@@ -5149,7 +5149,7 @@ fn auto_open_for_assign(
     context: &WorkspaceContext,
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
-    let repository = Repository::open(&context.repo_root)
+    let repository = git_engine::open_native_repository(&context.repo_root)
         .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
     let status = repository
         .status_file(Path::new(requested_path))

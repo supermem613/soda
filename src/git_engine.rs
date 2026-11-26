@@ -834,7 +834,7 @@ fn materialization_prepare(
     path: &Path,
 ) -> Result<(), GitRepositoryError> {
     let mut removal = materialization_scratch(target, Some(path))?;
-    let preparation = Repository::open(repository.path())
+    let preparation = open_native_repository(repository.path())
         .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
     let odb = preparation
         .odb()
@@ -956,9 +956,39 @@ impl CheckoutConversion {
     }
 }
 
+fn configure_windows_longpaths_defaults(repository: &Repository) -> Result<(), git2::Error> {
+    #[cfg(windows)]
+    {
+        let mut config = repository.config()?;
+        // Attach a lowest-precedence read-only fallback so pre-existing Windows repositories
+        // handle >260-character paths without mutating .git/config, while honoring any explicit
+        // core.longpaths setting in local, worktree, global, system, or programdata config.
+        config.add_default_entries(&[("core.longpaths", "true")])?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = repository;
+    }
+    Ok(())
+}
+
+pub(crate) fn open_native_repository<P: AsRef<Path>>(path: P) -> Result<Repository, git2::Error> {
+    let repository = Repository::open(path)?;
+    configure_windows_longpaths_defaults(&repository)?;
+    Ok(repository)
+}
+
+pub(crate) fn discover_native_repository<P: AsRef<Path>>(
+    path: P,
+) -> Result<Repository, git2::Error> {
+    let repository = Repository::discover(path)?;
+    configure_windows_longpaths_defaults(&repository)?;
+    Ok(repository)
+}
+
 impl GitRepository {
     pub fn discover<P: AsRef<Path>>(path: P) -> Result<Self, GitRepositoryError> {
-        let repository = Repository::discover(path)
+        let repository = discover_native_repository(path)
             .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
         let config_path = repository.commondir().join("config");
         let config = git2::Config::open(&config_path)
@@ -4578,7 +4608,7 @@ impl GitRepository {
             .worktree
             .as_deref()
             .ok_or_else(|| index_input_error("checkout requires a working tree"))?;
-        let native = Repository::open(&self.info.git_dir)
+        let native = open_native_repository(&self.info.git_dir)
             .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
         let original = self
             ._repository
@@ -4697,7 +4727,7 @@ impl GitRepository {
         }
         let (preparation, writer, metadata) = {
             let open = || {
-                Repository::open(&self.info.git_dir)
+                open_native_repository(&self.info.git_dir)
                     .map_err(|error| GitRepositoryError::Discover(error_details(error)))
             };
             (open()?, open()?, open()?)
@@ -5078,7 +5108,7 @@ impl GitRepository {
         write_index_transaction(self._repository.path(), |temporary_index, _bytes| {
             self.refresh_locked_phantom_index(target, path, temporary_index)
         })?;
-        let persisted = Repository::open(self._repository.path())
+        let persisted = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         if persisted
             .head()
@@ -5108,7 +5138,7 @@ impl GitRepository {
         lock_path: &Path,
     ) -> Result<(), GitRepositoryError> {
         // Keep a rejected refresh out of the caller's shared in-memory index.
-        let repository = Repository::open(self._repository.path())
+        let repository = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let head = repository
             .head()
@@ -5702,7 +5732,7 @@ impl GitRepository {
             })
         })?;
         let main_path = main_path.to_path_buf();
-        let main_repository = Repository::open(&main_path)
+        let main_repository = open_native_repository(&main_path)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let mut entries = vec![read_worktree_info(&main_repository, main_path)?];
 
@@ -5724,7 +5754,7 @@ impl GitRepository {
                 .find_worktree(name)
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
             let path = worktree.path().to_path_buf();
-            let repository = Repository::open(&path)
+            let repository = open_native_repository(&path)
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
             entries.push(read_worktree_info(&repository, path)?);
         }
@@ -5750,7 +5780,10 @@ impl GitRepository {
             }
         }
 
-        let options = git2::WorktreeAddOptions::new();
+        let mut options = git2::WorktreeAddOptions::new();
+        // Skip libgit2's internal HEAD checkout because it opens a fresh handle without our
+        // in-memory Windows long-path fallback; target checkout runs on linked_repository below.
+        options.no_checkout();
         let worktree = self
             ._repository
             .worktree(name, path, Some(&options))
@@ -5761,7 +5794,7 @@ impl GitRepository {
                     GitRepositoryError::Reference(error_details(error))
                 }
             })?;
-        let linked_repository = Repository::open(path)
+        let linked_repository = open_native_repository(path)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let commit = linked_repository
             .find_commit(target)
@@ -5811,7 +5844,8 @@ impl GitRepository {
             }
         }
 
-        let options = git2::WorktreeAddOptions::new();
+        let mut options = git2::WorktreeAddOptions::new();
+        options.no_checkout();
         let worktree = self
             ._repository
             .worktree(name, path, Some(&options))
@@ -5822,7 +5856,7 @@ impl GitRepository {
                     GitRepositoryError::Reference(error_details(error))
                 }
             })?;
-        let linked_repository = Repository::open(path)
+        let linked_repository = open_native_repository(path)
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let mut index = linked_repository
             .index()
@@ -6127,7 +6161,7 @@ impl GitRepository {
     ) -> Result<Option<Oid>, GitRepositoryError> {
         // Native stash can clean files before it reports a locked index.
         self.with_index_transaction(|| Ok::<_, GitRepositoryError>(()))?;
-        let mut repository = Repository::open(self._repository.path())
+        let mut repository = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let signature = repository
             .signature()
@@ -6148,7 +6182,7 @@ impl GitRepository {
         &self,
         message: &str,
     ) -> Result<Option<Oid>, GitRepositoryError> {
-        let mut repository = Repository::open(self._repository.path())
+        let mut repository = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let mut selected = None;
         repository
@@ -6182,7 +6216,7 @@ impl GitRepository {
         transaction
             .lock_ref("refs/stash")
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let mut repository = Repository::open(self._repository.path())
+        let mut repository = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let mut selected = None;
         repository
@@ -6558,7 +6592,7 @@ impl GitRepository {
         let prior_entry = index.get_path(path, 0);
         // Prepare native metadata before a cleaner can change the worktree.
         // A separate handle keeps failed conversion out of this repository's cached index.
-        let staging_repository = Repository::open(self._repository.path())
+        let staging_repository = open_native_repository(self._repository.path())
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let mut staging_index = staging_repository
             .index()
@@ -20477,5 +20511,180 @@ mod tests {
             message.contains(".git"),
             "expected checkout error to retain underlying path cause, got: {message}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_windows_repo_without_longpaths_config_supports_long_paths_without_mutating_config()
+    {
+        let fixture = TestRepository::new("existing-windows-longpaths");
+        let setup_repo =
+            Repository::init(fixture.path()).required("init pre-existing long-path repository");
+        let long_segments = [
+            "tools",
+            "industry_segment_alpha_0123456789abcdef",
+            "classifier_segment_beta_0123456789abcdef",
+            "pipeline_segment_gamma_0123456789abcdef",
+            "feature_segment_delta_0123456789abcdef",
+            "models_segment_epsilon_0123456789abcdef",
+            "payload_segment_zeta_0123456789abcdef",
+        ];
+        let mut rel_path = PathBuf::new();
+        for segment in long_segments {
+            rel_path.push(segment);
+        }
+        rel_path.push("deep_existing_file.txt");
+        let full_path = fixture.path().join(&rel_path);
+        assert!(
+            full_path.as_os_str().len() > 260,
+            "fixture path must exceed Windows MAX_PATH (260), got {}",
+            full_path.as_os_str().len()
+        );
+        let rel_git_path = rel_path.to_string_lossy().replace('\\', "/");
+
+        // Commit the long-path file using a temporary local core.longpaths=true, then remove it
+        // so the repository represents a pre-existing repo where core.longpaths is unset.
+        {
+            let mut local = setup_repo
+                .config()
+                .required("open setup config")
+                .open_level(git2::ConfigLevel::Local)
+                .required("open setup local config");
+            local
+                .set_bool("core.longpaths", true)
+                .required("enable core.longpaths for fixture setup");
+        }
+        fs::create_dir_all(full_path.parent().required("long file parent"))
+            .required("create long fixture directories");
+        fs::write(&full_path, b"original long-path content\n").required("write long fixture file");
+        let mut index = setup_repo.index().required("open setup index");
+        index
+            .add_path(Path::new(&rel_git_path))
+            .required("stage long-path fixture");
+        index.write().required("write setup index");
+        let tree_id = index.write_tree().required("write setup tree");
+        let tree = setup_repo.find_tree(tree_id).required("find setup tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create setup signature");
+        let head = setup_repo
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "seed long-path file",
+                &tree,
+                &[],
+            )
+            .required("commit long-path fixture");
+        setup_repo
+            .set_head("refs/heads/main")
+            .required("point setup HEAD to main");
+        {
+            let mut local = setup_repo
+                .config()
+                .required("reopen setup config")
+                .open_level(git2::ConfigLevel::Local)
+                .required("reopen setup local config");
+            local
+                .remove("core.longpaths")
+                .required("remove core.longpaths so fixture starts unset");
+        }
+        drop(tree);
+        drop(index);
+        drop(setup_repo);
+
+        let config_path = fixture.path().join(".git").join("config");
+        let config_before = fs::read(&config_path).required("read .git/config before open");
+
+        // Modify the tracked >260-character worktree file so status and diff must inspect it.
+        fs::write(&full_path, b"modified long-path content\n")
+            .required("modify tracked long-path file");
+
+        let discovered = GitRepository::discover(fixture.path())
+            .required("discover pre-existing long-path repository");
+        let status_payload = crate::status::run(&[], fixture.path())
+            .required("run status on pre-existing long-path repository");
+        let status_files = status_payload["files"]
+            .as_array()
+            .required("status files array");
+        assert!(
+            status_files
+                .iter()
+                .any(|entry| entry["path"].as_str() == Some(rel_git_path.as_str())),
+            "expected status to include modified >260-char path {rel_git_path}, got: {status_payload}"
+        );
+
+        let diff_entries = discovered
+            .diff_commit_to_worktree(head)
+            .required("diff pre-existing long-path repository");
+        assert!(
+            diff_entries
+                .iter()
+                .any(|entry| entry.new_path.as_deref() == Some(rel_git_path.as_str())),
+            "expected diff to include modified >260-char path {rel_git_path}, got: {diff_entries:?}"
+        );
+
+        let diff_payload = crate::diff::run(&[], fixture.path())
+            .required("run diff command on pre-existing long-path repository");
+        let diff_text = diff_payload.to_string();
+        assert!(
+            diff_text.contains(&rel_git_path),
+            "expected diff command output to include {rel_git_path}, got: {diff_text}"
+        );
+
+        let worktree_parent = TestRepository::new("existing-windows-longpaths-wt");
+        let worktree_path = worktree_parent.path().join("linked");
+        discovered
+            .worktree_add_detached(&worktree_path, head)
+            .required("check out linked worktree with >260-char path");
+        assert_eq!(
+            fs::read_to_string(worktree_path.join(&rel_path))
+                .required("read linked worktree >260-char file")
+                .trim_end(),
+            "original long-path content"
+        );
+
+        let config_after = fs::read(&config_path).required("read .git/config after operations");
+        assert_eq!(
+            config_after, config_before,
+            "opening and inspecting a pre-existing repository must not mutate .git/config"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_windows_repo_with_explicit_longpaths_false_honors_opt_out() {
+        let fixture = TestRepository::new("existing-windows-longpaths-opt-out");
+        let setup_repo =
+            Repository::init(fixture.path()).required("init opt-out long-path repository");
+        {
+            let mut local = setup_repo
+                .config()
+                .required("open opt-out setup config")
+                .open_level(git2::ConfigLevel::Local)
+                .required("open opt-out setup local config");
+            local
+                .set_bool("core.longpaths", false)
+                .required("explicitly disable core.longpaths");
+        }
+        drop(setup_repo);
+
+        let opened =
+            super::open_native_repository(fixture.path()).required("open opt-out repository");
+        let config = opened.config().required("read opt-out config");
+        assert!(
+            !config
+                .get_bool("core.longpaths")
+                .required("read effective core.longpaths"),
+            "explicit local core.longpaths = false must override in-memory default"
+        );
+        match config.open_level(git2::ConfigLevel::App) {
+            Err(error) => assert_eq!(
+                error.code(),
+                git2::ErrorCode::NotFound,
+                "App config level must stay absent for ssh_transport compatibility"
+            ),
+            Ok(_) => panic!("expected App config level to remain NotFound"),
+        }
     }
 }

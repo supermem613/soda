@@ -1,8 +1,10 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::marker;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::str;
+use std::sync::Arc;
 
 use crate::util::{self, Binding};
 use crate::{raw, Buf, ConfigLevel, Error, IntoCString};
@@ -165,6 +167,44 @@ impl Config {
             ));
             Ok(())
         }
+    }
+
+    /// Attach read-only in-memory default entries at lowest precedence.
+    ///
+    /// Entries are registered strictly below `ProgramData` (raw level `0`), so
+    /// any explicit Git config file or app-level override takes precedence,
+    /// `open_level(ConfigLevel::App)` stays untouched, and writes continue to
+    /// target the normal writable config backend without mutating `.git/config`.
+    pub fn add_default_entries(&mut self, entries: &[(&str, &str)]) -> Result<(), Error> {
+        let mut owned = Vec::with_capacity(entries.len());
+        for (name, value) in entries {
+            let normalized_key = normalize_config_key(name);
+            owned.push(MemoryConfigEntry {
+                name: CString::new(normalized_key.as_str())?,
+                normalized_key,
+                value: CString::new(*value)?,
+            });
+        }
+        let backend = create_memory_backend(Arc::new(owned))?;
+        let backend_ptr = Box::into_raw(backend);
+        // Raw level 0 sits strictly below GIT_CONFIG_LEVEL_PROGRAMDATA (1),
+        // giving lowest read precedence without colliding with any ConfigLevel.
+        let rc = unsafe {
+            raw::git_config_add_backend(
+                self.raw,
+                backend_ptr.cast::<raw::git_config_backend>(),
+                DEFAULT_MEMORY_BACKEND_LEVEL,
+                ptr::null(),
+                1,
+            )
+        };
+        if rc < 0 {
+            unsafe {
+                drop(Box::from_raw(backend_ptr));
+            }
+            return Err(Error::last_error(rc));
+        }
+        Ok(())
     }
 
     /// Delete a config variable from the config file with the highest level
@@ -640,6 +680,275 @@ impl<'cfg> Drop for ConfigEntry<'cfg> {
     }
 }
 
+const DEFAULT_MEMORY_BACKEND_LEVEL: raw::git_config_level_t = 0;
+const MEMORY_BACKEND_TYPE: &[u8] = b"in-memory\0";
+
+struct MemoryConfigEntry {
+    normalized_key: String,
+    name: CString,
+    value: CString,
+}
+
+#[repr(C)]
+struct MemoryConfigBackend {
+    parent: raw::git_config_backend,
+    entries: Arc<Vec<MemoryConfigEntry>>,
+}
+
+#[repr(C)]
+struct OwnedMemoryConfigBackendEntry {
+    parent: raw::git_config_backend_entry,
+    // Keep the backing CString entries alive after the originating backend drops.
+    _entries: Arc<Vec<MemoryConfigEntry>>,
+}
+
+#[repr(C)]
+struct MemoryConfigIterator {
+    parent: raw::git_config_iterator,
+    _entries: Arc<Vec<MemoryConfigEntry>>,
+    raw_entries: Vec<raw::git_config_backend_entry>,
+    index: usize,
+}
+
+fn normalize_config_key(key: &str) -> String {
+    match (key.find('.'), key.rfind('.')) {
+        (Some(first), Some(last)) if first != last => {
+            let mut normalized = String::with_capacity(key.len());
+            normalized.push_str(&key[..first].to_ascii_lowercase());
+            normalized.push_str(&key[first..=last]);
+            normalized.push_str(&key[last + 1..].to_ascii_lowercase());
+            normalized
+        }
+        _ => key.to_ascii_lowercase(),
+    }
+}
+
+fn raw_config_entry(entry: &MemoryConfigEntry) -> raw::git_config_entry {
+    raw::git_config_entry {
+        name: entry.name.as_ptr(),
+        value: entry.value.as_ptr(),
+        backend_type: MEMORY_BACKEND_TYPE.as_ptr().cast::<libc::c_char>(),
+        origin_path: ptr::null(),
+        include_depth: 0,
+        // Use a valid ConfigLevel value so ConfigEntry::level() never panics.
+        level: raw::GIT_CONFIG_LEVEL_PROGRAMDATA,
+    }
+}
+
+fn create_memory_backend(
+    entries: Arc<Vec<MemoryConfigEntry>>,
+) -> Result<Box<MemoryConfigBackend>, Error> {
+    let mut backend = Box::new(MemoryConfigBackend {
+        parent: unsafe { mem::zeroed() },
+        entries,
+    });
+    unsafe {
+        try_call!(raw::git_config_init_backend(
+            &mut backend.parent,
+            raw::GIT_CONFIG_BACKEND_VERSION
+        ));
+    }
+    backend.parent.readonly = 1;
+    backend.parent.open = Some(memory_backend_open);
+    backend.parent.get = Some(memory_backend_get);
+    backend.parent.set = Some(memory_backend_set);
+    backend.parent.set_multivar = Some(memory_backend_set_multivar);
+    backend.parent.del = Some(memory_backend_del);
+    backend.parent.del_multivar = Some(memory_backend_del_multivar);
+    backend.parent.iterator = Some(memory_backend_iterator);
+    backend.parent.snapshot = Some(memory_backend_snapshot);
+    backend.parent.lock = Some(memory_backend_lock);
+    backend.parent.unlock = Some(memory_backend_unlock);
+    backend.parent.free = Some(memory_backend_free);
+    Ok(backend)
+}
+
+extern "C" fn memory_backend_open(
+    _backend: *mut raw::git_config_backend,
+    _level: raw::git_config_level_t,
+    _repo: *const raw::git_repository,
+) -> libc::c_int {
+    0
+}
+
+extern "C" fn memory_backend_get(
+    backend: *mut raw::git_config_backend,
+    key: *const libc::c_char,
+    out: *mut *mut raw::git_config_backend_entry,
+) -> libc::c_int {
+    if backend.is_null() || key.is_null() || out.is_null() {
+        return raw::GIT_ERROR as libc::c_int;
+    }
+    unsafe {
+        *out = ptr::null_mut();
+        let backend = &*backend.cast::<MemoryConfigBackend>();
+        let Ok(key_str) = CStr::from_ptr(key).to_str() else {
+            return raw::GIT_ENOTFOUND as libc::c_int;
+        };
+        let normalized = normalize_config_key(key_str);
+        let Some(entry) = backend
+            .entries
+            .iter()
+            .rev()
+            .find(|candidate| candidate.normalized_key == normalized)
+        else {
+            return raw::GIT_ENOTFOUND as libc::c_int;
+        };
+        let owned = Box::new(OwnedMemoryConfigBackendEntry {
+            parent: raw::git_config_backend_entry {
+                entry: raw_config_entry(entry),
+                free: Some(memory_backend_entry_free),
+            },
+            _entries: Arc::clone(&backend.entries),
+        });
+        *out = Box::into_raw(owned).cast::<raw::git_config_backend_entry>();
+        0
+    }
+}
+
+extern "C" fn memory_backend_entry_free(entry: *mut raw::git_config_backend_entry) {
+    if entry.is_null() {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(entry.cast::<OwnedMemoryConfigBackendEntry>()));
+    }
+}
+
+extern "C" fn memory_backend_iterator(
+    out: *mut *mut raw::git_config_iterator,
+    backend: *mut raw::git_config_backend,
+) -> libc::c_int {
+    if out.is_null() || backend.is_null() {
+        return raw::GIT_ERROR as libc::c_int;
+    }
+    unsafe {
+        *out = ptr::null_mut();
+        let mem_backend = &*backend.cast::<MemoryConfigBackend>();
+        let entries = Arc::clone(&mem_backend.entries);
+        let raw_entries = entries
+            .iter()
+            .map(|entry| raw::git_config_backend_entry {
+                entry: raw_config_entry(entry),
+                free: None,
+            })
+            .collect();
+        let iter = Box::new(MemoryConfigIterator {
+            parent: raw::git_config_iterator {
+                backend,
+                flags: 0,
+                next: Some(memory_iterator_next),
+                free: Some(memory_iterator_free),
+            },
+            _entries: entries,
+            raw_entries,
+            index: 0,
+        });
+        *out = Box::into_raw(iter).cast::<raw::git_config_iterator>();
+        0
+    }
+}
+
+extern "C" fn memory_iterator_next(
+    out: *mut *mut raw::git_config_backend_entry,
+    iter: *mut raw::git_config_iterator,
+) -> libc::c_int {
+    if out.is_null() || iter.is_null() {
+        return raw::GIT_ERROR as libc::c_int;
+    }
+    unsafe {
+        *out = ptr::null_mut();
+        let iter = &mut *iter.cast::<MemoryConfigIterator>();
+        if iter.index >= iter.raw_entries.len() {
+            return raw::GIT_ITEROVER as libc::c_int;
+        }
+        *out = &mut iter.raw_entries[iter.index];
+        iter.index += 1;
+        0
+    }
+}
+
+extern "C" fn memory_iterator_free(iter: *mut raw::git_config_iterator) {
+    if iter.is_null() {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(iter.cast::<MemoryConfigIterator>()));
+    }
+}
+
+extern "C" fn memory_backend_snapshot(
+    out: *mut *mut raw::git_config_backend,
+    backend: *mut raw::git_config_backend,
+) -> libc::c_int {
+    if out.is_null() || backend.is_null() {
+        return raw::GIT_ERROR as libc::c_int;
+    }
+    unsafe {
+        *out = ptr::null_mut();
+        let src = &*backend.cast::<MemoryConfigBackend>();
+        match create_memory_backend(Arc::clone(&src.entries)) {
+            Ok(cloned) => {
+                *out = Box::into_raw(cloned).cast::<raw::git_config_backend>();
+                0
+            }
+            Err(_) => raw::GIT_ERROR as libc::c_int,
+        }
+    }
+}
+
+extern "C" fn memory_backend_set(
+    _backend: *mut raw::git_config_backend,
+    _name: *const libc::c_char,
+    _value: *const libc::c_char,
+) -> libc::c_int {
+    raw::GIT_ERROR as libc::c_int
+}
+
+extern "C" fn memory_backend_set_multivar(
+    _backend: *mut raw::git_config_backend,
+    _name: *const libc::c_char,
+    _regexp: *const libc::c_char,
+    _value: *const libc::c_char,
+) -> libc::c_int {
+    raw::GIT_ERROR as libc::c_int
+}
+
+extern "C" fn memory_backend_del(
+    _backend: *mut raw::git_config_backend,
+    _name: *const libc::c_char,
+) -> libc::c_int {
+    raw::GIT_ERROR as libc::c_int
+}
+
+extern "C" fn memory_backend_del_multivar(
+    _backend: *mut raw::git_config_backend,
+    _name: *const libc::c_char,
+    _regexp: *const libc::c_char,
+) -> libc::c_int {
+    raw::GIT_ERROR as libc::c_int
+}
+
+extern "C" fn memory_backend_lock(_backend: *mut raw::git_config_backend) -> libc::c_int {
+    raw::GIT_ERROR as libc::c_int
+}
+
+extern "C" fn memory_backend_unlock(
+    _backend: *mut raw::git_config_backend,
+    _success: libc::c_int,
+) -> libc::c_int {
+    raw::GIT_ERROR as libc::c_int
+}
+
+extern "C" fn memory_backend_free(backend: *mut raw::git_config_backend) {
+    if backend.is_null() {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(backend.cast::<MemoryConfigBackend>()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;
@@ -774,5 +1083,91 @@ mod tests {
         assert_eq!(Config::parse_i64("1M").unwrap(), 1048576);
         assert_eq!(Config::parse_i64("1G").unwrap(), 1024 * 1024 * 1024);
         assert_eq!(Config::parse_i64("100G").unwrap(), 100 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn default_entries_lowest_precedence_and_readonly() {
+        let td = TempDir::new().unwrap();
+        let path = td.path().join("local-config");
+        File::create(&path).unwrap();
+
+        let mut cfg = Config::new().unwrap();
+        cfg.add_file(&path, crate::ConfigLevel::Local, false)
+            .unwrap();
+        cfg.add_default_entries(&[
+            ("CoRe.LoNgPaThS", "true"),
+            ("core.autocrlf", "false"),
+            ("REMOTE.MyRemote.URL", "https://example.invalid/repo.git"),
+        ])
+        .unwrap();
+
+        assert!(cfg.get_bool("core.longpaths").unwrap());
+        assert!(!cfg.get_bool("core.autocrlf").unwrap());
+        assert_eq!(
+            cfg.get_string("remote.MyRemote.url").unwrap(),
+            "https://example.invalid/repo.git"
+        );
+        assert!(cfg.get_string("remote.myremote.url").is_err());
+        match cfg.open_level(crate::ConfigLevel::App) {
+            Err(err) => assert_eq!(err.code(), crate::ErrorCode::NotFound),
+            Ok(_) => panic!("expected App level to stay absent"),
+        }
+
+        let snap = cfg.snapshot().unwrap();
+        assert!(snap.get_bool("core.longpaths").unwrap());
+        let mut seen = Vec::new();
+        snap.entries(Some("core.longpaths"))
+            .unwrap()
+            .for_each(|entry| {
+                let _ = entry.level();
+                seen.push((
+                    entry.name().unwrap().to_string(),
+                    entry.value().unwrap().to_string(),
+                ));
+            })
+            .unwrap();
+        assert_eq!(
+            seen,
+            vec![("core.longpaths".to_string(), "true".to_string())]
+        );
+
+        let mut multivar_seen = Vec::new();
+        cfg.multivar("core.longpaths", None)
+            .unwrap()
+            .for_each(|entry| {
+                multivar_seen.push((
+                    entry.name().unwrap().to_string(),
+                    entry.value().unwrap().to_string(),
+                ));
+            })
+            .unwrap();
+        assert_eq!(
+            multivar_seen,
+            vec![("core.longpaths".to_string(), "true".to_string())]
+        );
+
+        let mut remote_seen = Vec::new();
+        cfg.multivar("remote.MyRemote.url", None)
+            .unwrap()
+            .for_each(|entry| {
+                remote_seen.push((
+                    entry.name().unwrap().to_string(),
+                    entry.value().unwrap().to_string(),
+                ));
+            })
+            .unwrap();
+        assert_eq!(
+            remote_seen,
+            vec![(
+                "remote.MyRemote.url".to_string(),
+                "https://example.invalid/repo.git".to_string()
+            )]
+        );
+
+        // Writes target the writable local backend and override the in-memory default.
+        cfg.set_bool("core.longpaths", false).unwrap();
+        assert!(!cfg.get_bool("core.longpaths").unwrap());
+        let reloaded_local = Config::open(&path).unwrap();
+        assert!(!reloaded_local.get_bool("core.longpaths").unwrap());
     }
 }

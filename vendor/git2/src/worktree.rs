@@ -172,6 +172,13 @@ impl<'a> WorktreeAddOptions<'a> {
         self
     }
 
+    /// Skip the initial HEAD checkout when creating the worktree.
+    pub fn no_checkout(&mut self) -> &mut WorktreeAddOptions<'a> {
+        self.raw.checkout_options.checkout_strategy = (raw::GIT_CHECKOUT_NONE as libc::c_uint)
+            | (raw::GIT_CHECKOUT_DONT_UPDATE_INDEX as libc::c_uint);
+        self
+    }
+
     /// reference to use for the new worktree HEAD
     pub fn reference(
         &mut self,

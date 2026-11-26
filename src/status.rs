@@ -186,7 +186,7 @@ fn run_internal(
             }
         }
     }
-    let repository = Repository::open(&repo_root)
+    let repository = crate::git_engine::open_native_repository(&repo_root)
         .map_err(|error| StatusError::Failed(format!("could not open repository: {error}")))?;
     let native_files = read_native_files(&repository, &discovered, &repo_root, &mut diagnostics)?;
     let head = repo_info.head.clone().unwrap_or_default();
