@@ -440,7 +440,7 @@ fn try_open_compatible_donor<B: CowBackend>(
     selected_dirs: &BTreeSet<PathBuf>,
     backend: &B,
 ) -> Option<SelectedDonor<B::DirHandle>> {
-    let donor_repo = Repository::open(donor_path).ok()?;
+    let donor_repo = crate::git_engine::open_native_repository(donor_path).ok()?;
     // Per-worktree config can override core.autocrlf or core.eol independently
     // of the shared repository config, which would make donor bytes unsafe to clone.
     if donor_repo.path().join("config.worktree").exists() {

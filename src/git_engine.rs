@@ -5867,7 +5867,7 @@ impl GitRepository {
 
         let materialize_result =
             (|| -> Result<crate::worktree_cow::WorktreeCowReport, GitRepositoryError> {
-                let linked_repository = Repository::open(path)
+                let linked_repository = open_native_repository(path)
                     .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
                 let linked_git = GitRepository::discover(path)?;
                 crate::worktree_cow::materialize_worktree_with_backend(
@@ -20716,6 +20716,18 @@ mod tests {
         assert_eq!(
             fs::read_to_string(worktree_path.join(&rel_path))
                 .required("read linked worktree >260-char file")
+                .trim_end(),
+            "original long-path content"
+        );
+
+        let cow_worktree_parent = TestRepository::new("existing-windows-longpaths-cow-wt");
+        let cow_worktree_path = cow_worktree_parent.path().join("linked-cow");
+        discovered
+            .worktree_add_detached_cow(&cow_worktree_path, head, None)
+            .required("check out CoW linked worktree with >260-char path");
+        assert_eq!(
+            fs::read_to_string(cow_worktree_path.join(&rel_path))
+                .required("read CoW linked worktree >260-char file")
                 .trim_end(),
             "original long-path content"
         );
