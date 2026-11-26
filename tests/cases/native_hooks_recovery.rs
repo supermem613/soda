@@ -261,6 +261,138 @@ fn make_legacy_provenance(root: &Path) -> TestResult<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Clone, Copy)]
+enum MovedHookPolicy {
+    Internal,
+    External,
+    Default,
+}
+
+fn moved_repository_recovers_hook_provenance(legacy: bool, policy: MovedHookPolicy) -> TestResult {
+    let fixture = crate::disposable_fixture::DisposableFixture::new(true);
+    let root = &fixture.cwd;
+    let moved = root.with_file_name("relocated repo");
+    let prior = match policy {
+        MovedHookPolicy::Internal => root.join(".husky").join("_"),
+        MovedHookPolicy::External => root.with_file_name("external hooks"),
+        MovedHookPolicy::Default => root.join(".git").join("hooks"),
+    };
+    fs::create_dir_all(&prior)?;
+    fs::write(prior.join("post-commit"), LIFECYCLE_HOOK)?;
+    let setting = match policy {
+        MovedHookPolicy::Internal => ".husky/_".to_owned(),
+        MovedHookPolicy::External => slash_path(&prior),
+        MovedHookPolicy::Default => String::new(),
+    };
+    if !setting.is_empty() {
+        Repository::open(root)?
+            .config()?
+            .set_str("core.hooksPath", &setting)?;
+    }
+    let run = |cwd: &Path, args: &[&str]| {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        fixture.run_native_at("repo-move", &args, cwd)
+    };
+    for args in [["init"].as_slice(), ["change", "moving-repo"].as_slice()] {
+        let record = run(root, args);
+        if !record.success {
+            return Err(format!("relocation fixture setup: {record:?}").into());
+        }
+    }
+    fs::write(root.join("tracked.txt"), "pending edit\n")?;
+    let assigned = run(root, &["assign", "-c", "moving-repo", "tracked.txt"]);
+    if !assigned.success {
+        return Err(format!("relocation fixture ownership: {assigned:?}").into());
+    }
+    if legacy {
+        // Legacy provenance keeps the relative Husky setting separate from its resolved path.
+        let path = Fixture::metadata_path(root);
+        let mut metadata: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        metadata["priorHooksPath"] = json!(setting);
+        fs::write(path, serde_json::to_vec(&metadata)?)?;
+        make_legacy_provenance(root)?;
+    }
+    let before = run(root, &["opened"]);
+    if !before.success {
+        return Err(format!("pre-move provenance must be valid: {before:?}").into());
+    }
+    let before: Value = serde_json::from_str(&before.stdout)?;
+    let pending_path = Path::new(".sd")
+        .join("worktrees")
+        .join("main")
+        .join("pending.json");
+    let pending = fs::read(root.join(&pending_path))?;
+    let head = fs::read(root.join(".git").join("HEAD"))?;
+    let index = fs::read(root.join(".git").join("index"))?;
+    fs::rename(root, &moved)?;
+
+    let old_metadata = fs::read(Fixture::metadata_path(&moved))?;
+    let old_config = fs::read(moved.join(".git").join("config"))?;
+    let diagnosis = run(&moved, &["doctor"]);
+    assert_eq!(diagnosis.exit_code, Some(1), "{}", diagnosis.stdout);
+    assert_eq!(fs::read(Fixture::metadata_path(&moved))?, old_metadata);
+    assert_eq!(fs::read(moved.join(".git").join("config"))?, old_config);
+    let repaired = run(&moved, &["doctor", "fix"]);
+    let opened = run(&moved, &["opened"]);
+    let after: Value = serde_json::from_str(&opened.stdout)?;
+    assert_eq!(
+        (repaired.exit_code, opened.exit_code, &after["data"]),
+        (Some(0), Some(0), &before["data"]),
+        "doctor fix must recover an intact moved repository with legacy={legacy} and preserve its opened work\nrepair: {}\nopened: {}",
+        repaired.stdout,
+        opened.stdout,
+    );
+    let status = run(&moved, &["hooks", "status"]);
+    let status: Value = serde_json::from_str(&status.stdout)?;
+    assert_eq!(status["data"]["protected"], true, "{status}");
+    let expected_prior = match policy {
+        MovedHookPolicy::Internal => moved.join(".husky").join("_"),
+        MovedHookPolicy::External => prior,
+        MovedHookPolicy::Default => moved.join(".git").join("hooks"),
+    };
+    assert_eq!(
+        lifecycle_hook_path(&moved, "post-commit")?,
+        Some(expected_prior.join("post-commit")),
+    );
+    assert_eq!(fs::read(moved.join(pending_path))?, pending);
+    assert_eq!(fs::read(moved.join(".git").join("HEAD"))?, head);
+    assert_eq!(fs::read(moved.join(".git").join("index"))?, index);
+    assert_eq!(fs::read(moved.join("tracked.txt"))?, b"pending edit\n");
+    let metadata = fs::read(Fixture::metadata_path(&moved))?;
+    let repeated = run(&moved, &["doctor", "fix"]);
+    assert_eq!(repeated.exit_code, Some(0), "{}", repeated.stdout);
+    assert_eq!(fs::read(Fixture::metadata_path(&moved))?, metadata);
+    let repaired: Value = serde_json::from_str(&repaired.stdout)?;
+    assert!(has_successful_named_check(&repaired, "git-interlock"));
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_recovers_moved_repository_with_legacy_hook_provenance() -> TestResult {
+    moved_repository_recovers_hook_provenance(true, MovedHookPolicy::Internal)
+}
+
+#[test]
+fn doctor_fix_recovers_moved_repository_with_native_hook_provenance() -> TestResult {
+    moved_repository_recovers_hook_provenance(false, MovedHookPolicy::Internal)
+}
+
+#[test]
+fn doctor_fix_recovers_moved_repository_with_external_prior_hooks() -> TestResult {
+    for legacy in [true, false] {
+        moved_repository_recovers_hook_provenance(legacy, MovedHookPolicy::External)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn doctor_fix_recovers_moved_repository_with_default_prior_hooks() -> TestResult {
+    for legacy in [true, false] {
+        moved_repository_recovers_hook_provenance(legacy, MovedHookPolicy::Default)?;
+    }
+    Ok(())
+}
+
 fn has_failed_named_check(value: &Value, name: &str) -> bool {
     match value {
         Value::Object(object) => {

@@ -82,7 +82,7 @@ Install writes a small provenance sidecar in the repo workspace: prior hooks pat
 
 The native core accepts both native provenance and the legacy version-1 capture
 format. It validates the format-specific restoration token and the recorded
-prior and managed paths against the current repository. It preserves valid
+prior and managed paths against the current repository. During ordinary use it preserves valid
 legacy metadata bytes and tokens rather than rewriting them. Legacy path
 strings retain meaningful spaces.
 
@@ -157,6 +157,24 @@ the selected user policy and cannot capture that repaired dispatcher as user
 hooks. Ordinary native and legacy provenance retains its original semantics.
 
 ## Explicit recovery after a checkout copy
+
+### Repository moves
+
+After moving an intact checkout, run `sd doctor fix`. Doctor authenticates the
+recorded hook provenance against its original repository path before updating
+the binding. The original path must no longer exist. The managed guards and
+prior-hook pointer must be intact and enabled. Reads do not relocate metadata.
+
+The repair updates the managed hooks path, repository-local prior-hook paths,
+and `core.hooksPath`. External absolute prior-hook paths keep their locations.
+An empty prior setting retains the moved checkout's default Git hooks. Native
+and legacy records are accepted. A repaired record uses the native format and
+the next generation. Repeating the repair preserves the current record.
+Pending work, refs, index content, user hooks, and product files are retained.
+Missing or damaged provenance, redirected paths, disabled guards, and a still
+accessible original checkout are not treated as an intact repository move.
+
+### Checkout copies
 
 Normal commands reject provenance bound to another repository, even when its
 token is valid. To recover an adopted checkout with copied metadata, run:

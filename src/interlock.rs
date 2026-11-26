@@ -456,6 +456,159 @@ pub fn rebind_git_interlock(
     })
 }
 
+pub(crate) fn relocate_git_interlock(root: &Path) -> Result<bool, GitInterlockError> {
+    let (_, root) = open_repository(root)?;
+    let workspace = WorkspacePaths::from_repo_root(&root);
+    let metadata_path = workspace.git_interlock_meta_path();
+    require_regular_hook_path(&metadata_path, false)?;
+    let original = match fs::read_to_string(&metadata_path) {
+        Ok(contents) => contents,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(io_error(&metadata_path, source)),
+    };
+    let provenance = parse_interlock_provenance(&metadata_path, &original)?;
+    let managed = workspace.git_interlock_hooks_dir();
+    if valid_provenance(&provenance, &root, &managed) {
+        return Ok(false);
+    }
+    let previous_root = captured_repository_root(&provenance)?;
+    let previous_managed = WorkspacePaths::from_repo_root(&previous_root).git_interlock_hooks_dir();
+    // Relocation must authenticate the old binding before issuing a new one.
+    if paths_equal(&previous_root, &root)
+        || !valid_provenance(&provenance, &previous_root, &previous_managed)
+    {
+        return Ok(false);
+    }
+
+    with_hook_leases(&root, || {
+        if fs::read_to_string(&metadata_path).map_err(|source| io_error(&metadata_path, source))?
+            != original
+        {
+            return Err(GitInterlockError::Invalid(
+                "hook provenance changed during relocation; run sd doctor fix again".to_owned(),
+            ));
+        }
+        match fs::symlink_metadata(&previous_root) {
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error(&previous_root, source)),
+            Ok(_) => {
+                return Err(GitInterlockError::Invalid(
+                    "captured repository still exists; use sd hooks rebind for a copied checkout"
+                        .to_owned(),
+                ));
+            }
+        }
+        require_regular_hook_path(workspace.root(), true)?;
+        require_regular_hook_path(&managed, true)?;
+        if developer_disabled_state(&managed)?.disabled {
+            return Err(GitInterlockError::Invalid(
+                "developer-disabled hooks cannot be relocated; enable them explicitly first"
+                    .to_owned(),
+            ));
+        }
+        for (name, _, _) in REQUIRED_HOOKS {
+            let path = managed.join(name);
+            require_regular_hook_path(&path, false)?;
+            if fs::read_to_string(&path).map_err(|source| io_error(&path, source))?
+                != hook_body_for(name)
+            {
+                return Err(GitInterlockError::Invalid(format!(
+                    "managed guard is not intact for relocation: {}",
+                    path.display()
+                )));
+            }
+        }
+        let pointer_path = managed.join("prior.path");
+        require_regular_hook_path(&pointer_path, false)?;
+        let previous_prior = if provenance.prior_hooks_path().is_empty() {
+            String::new()
+        } else {
+            slash_path(&provenance_prior_path(&provenance, &previous_root))
+        };
+        validate_rebind_prior_pointer(&workspace, &previous_prior)?;
+        let prior = if previous_prior.is_empty() {
+            String::new()
+        } else {
+            let path = normalize_path(Path::new(&previous_prior));
+            let relative = crate::git_engine::rel_repo_path(&path, &previous_root);
+            let internal = relative != ".."
+                && !relative.starts_with("../")
+                && paths_equal(&normalize_path(&previous_root.join(&relative)), &path);
+            let relocated = if internal { root.join(relative) } else { path };
+            let value = slash_path(&relocated);
+            resolve_prior_hooks_policy(&root, &value, true)?;
+            value
+        };
+        let (generation, scope) = match &provenance {
+            InterlockProvenance::Native(metadata) => (metadata.generation, metadata.scope.clone()),
+            InterlockProvenance::Legacy(metadata) => (metadata.generation, metadata.scope.clone()),
+        };
+        let generation = generation.checked_add(1).ok_or_else(|| {
+            GitInterlockError::Invalid("Git interlock generation overflow".to_owned())
+        })?;
+        let captured_at = captured_at()?;
+        let current_config = slash_path(&managed);
+        let metadata = InterlockMetadata {
+            version: 1,
+            restoration_token: restoration_token(
+                &prior,
+                &managed,
+                &scope,
+                generation,
+                &captured_at,
+                &current_config,
+            ),
+            prior_hooks_path: prior.clone(),
+            resolved_managed_path: managed,
+            repository_root: root.clone(),
+            scope,
+            generation,
+            captured_at,
+            current_config: current_config.clone(),
+        };
+        let previous_config = effective_hooks_path(&root)?;
+        let previous_pointer = if previous_prior.is_empty() {
+            None
+        } else {
+            Some(fs::read(&pointer_path).map_err(|source| io_error(&pointer_path, source))?)
+        };
+        let result = (|| {
+            if !prior.is_empty() {
+                fs::write(&pointer_path, format!("{prior}\n"))
+                    .map_err(|source| io_error(&pointer_path, source))?;
+            }
+            write_interlock_meta(&metadata_path, &metadata)?;
+            set_effective_hooks_path(&root, &current_config)?;
+            inspect_git_interlock(&root)?;
+            Ok(true)
+        })();
+        if let Err(error) = result {
+            let rollback = (|| {
+                fs::write(&metadata_path, &original)
+                    .map_err(|source| io_error(&metadata_path, source))?;
+                if let Some(pointer) = previous_pointer {
+                    fs::write(&pointer_path, pointer)
+                        .map_err(|source| io_error(&pointer_path, source))?;
+                }
+                if effective_hooks_path(&root)? == previous_config {
+                    return Ok(());
+                }
+                match previous_config {
+                    Some(config) => set_effective_hooks_path(&root, &config),
+                    None => unset_effective_hooks_path(&root),
+                }
+            })();
+            return match rollback {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(GitInterlockError::Invalid(format!(
+                    "{error}; hook relocation rollback failed: {rollback}"
+                ))),
+            };
+        }
+        result
+    })
+}
+
 pub(crate) fn hook_lease_paths(root: &Path) -> Result<Vec<PathBuf>, GitInterlockError> {
     let repository = GitRepository::discover(root)?;
     let shared = WorkspacePaths::from_common_git_dir(&repository.info().common_git_dir)
@@ -2148,6 +2301,108 @@ pub(crate) mod tests {
             crate::hook_protocol::lifecycle_hook_path(&alternate_root, "post-commit")
                 .required("resolve native provenance with trailing root separator"),
             Some(hook),
+        );
+    }
+
+    fn moved_managed_repository() -> TestRepository {
+        let mut repository = TestRepository::new();
+        let prior = repository.root.join("prior hooks");
+        fs::create_dir(&prior).required("create prior hooks");
+        set_effective_hooks_path(&repository.root, "prior hooks").required("configure prior hooks");
+        install_git_interlock(&repository.root).required("install provenance before moving");
+        let moved = repository.root.with_extension("moved");
+        fs::rename(&repository.root, &moved).required("move adopted repository");
+        repository.root = moved;
+        repository
+    }
+
+    #[test]
+    fn moved_hook_relocation_preserves_state_on_authentication_or_guard_failure() {
+        for case in ["token", "pointer", "guard", "disabled"] {
+            let repository = moved_managed_repository();
+            let workspace = WorkspacePaths::from_repo_root(&repository.root);
+            match case {
+                "token" => {
+                    let mut metadata = crate::interlock_meta::read_interlock_meta(
+                        &workspace.git_interlock_meta_path(),
+                    )
+                    .required("read captured metadata");
+                    metadata.restoration_token = "invalid token".to_owned();
+                    write_interlock_meta(&workspace.git_interlock_meta_path(), &metadata)
+                        .required("corrupt captured token");
+                }
+                "pointer" => fs::write(
+                    workspace.git_interlock_hooks_dir().join("prior.path"),
+                    "different prior hooks\n",
+                )
+                .required("change captured prior pointer"),
+                "guard" => fs::write(
+                    workspace.git_interlock_hooks_dir().join("pre-commit"),
+                    "changed guard\n",
+                )
+                .required("change managed guard"),
+                "disabled" => fs::write(
+                    workspace
+                        .git_interlock_hooks_dir()
+                        .join(".developer-disabled"),
+                    "developer choice\n",
+                )
+                .required("disable managed hooks"),
+                _ => unreachable!("known fixture case"),
+            }
+            let paths = [
+                workspace.git_interlock_meta_path(),
+                workspace.git_interlock_hooks_dir().join("prior.path"),
+                repository.root.join(".git").join("config"),
+                workspace.git_interlock_hooks_dir().join("pre-commit"),
+            ];
+            let before = paths
+                .each_ref()
+                .map(|path| fs::read(path).required("capture hook state"));
+            let result = relocate_git_interlock(&repository.root);
+            if case == "token" {
+                assert!(!result.required("leave unauthenticated provenance for diagnosis"));
+            } else {
+                let expected = match case {
+                    "pointer" => "managed prior-hook pointer does not match",
+                    "guard" => "managed guard is not intact for relocation",
+                    "disabled" => "developer-disabled hooks cannot be relocated",
+                    _ => unreachable!("known refusal case"),
+                };
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(expected), "{case}: {error}");
+            }
+            assert_eq!(
+                paths
+                    .each_ref()
+                    .map(|path| fs::read(path).required("read retained hook state")),
+                before,
+                "{case}",
+            );
+        }
+    }
+
+    #[test]
+    fn moved_hook_relocation_restores_provenance_when_git_configuration_is_locked() {
+        let repository = moved_managed_repository();
+        let workspace = WorkspacePaths::from_repo_root(&repository.root);
+        let paths = [
+            workspace.git_interlock_meta_path(),
+            workspace.git_interlock_hooks_dir().join("prior.path"),
+            repository.root.join(".git").join("config"),
+        ];
+        let before = paths
+            .each_ref()
+            .map(|path| fs::read(path).required("capture hook state"));
+        fs::write(repository.root.join(".git").join("config.lock"), b"")
+            .required("hold Git config writer lock");
+        let error = relocate_git_interlock(&repository.root).unwrap_err();
+        assert!(error.to_string().contains("lock"), "{error}");
+        assert_eq!(
+            paths
+                .each_ref()
+                .map(|path| fs::read(path).required("read restored hook state")),
+            before,
         );
     }
 
