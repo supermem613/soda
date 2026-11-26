@@ -514,6 +514,7 @@ pub enum GitRepositoryError {
     Authentication(GitErrorDetails),
     Config(GitErrorDetails),
     Attributes(GitErrorDetails),
+    Checkout(GitErrorDetails),
     CheckoutForm(CheckoutFormError),
     InvalidInput(GitErrorDetails),
     NonUtf8Path,
@@ -540,6 +541,9 @@ impl fmt::Display for GitRepositoryError {
             Self::Config(error) => write!(formatter, "could not read repository config: {error}"),
             Self::Attributes(error) => {
                 write!(formatter, "could not read repository attributes: {error}")
+            }
+            Self::Checkout(error) => {
+                write!(formatter, "could not check out worktree: {error}")
             }
             Self::CheckoutForm(error) => {
                 write!(formatter, "could not resolve checkout form policy: {error}")
@@ -7715,7 +7719,7 @@ fn clone_single_branch_into(
     });
     repository
         .checkout_head(Some(&mut checkout))
-        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+        .map_err(|error| GitRepositoryError::Checkout(error_details(error)))?;
     Ok(())
 }
 
@@ -20416,5 +20420,62 @@ mod tests {
         assert!(!local
             .get_bool("core.longpaths")
             .required("read opt-out core.longpaths"));
+    }
+
+    #[test]
+    fn clone_checkout_failure_reports_worktree_checkout_error() {
+        let source_dir = TestRepository::new("clone-checkout-error-source");
+        let source = Repository::init(source_dir.path()).required("init checkout-error source");
+        let blob_id = source
+            .blob(b"invalid checkout target\n")
+            .required("write checkout-error blob");
+        let mut raw_tree = b"100644 .git\0".to_vec();
+        raw_tree.extend_from_slice(blob_id.as_bytes());
+        let tree_id = source
+            .odb()
+            .required("open source odb")
+            .write(git2::ObjectType::Tree, &raw_tree)
+            .required("write raw tree with .git entry");
+        let tree = source
+            .find_tree(tree_id)
+            .required("find raw checkout-error tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create checkout-error signature");
+        source
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "commit path rejected during checkout",
+                &tree,
+                &[],
+            )
+            .required("commit checkout-error tree");
+        source
+            .set_head("refs/heads/main")
+            .required("point source HEAD to main");
+
+        let destination_parent = TestRepository::new("clone-checkout-error-dest");
+        let destination = destination_parent.path().join("cloned");
+        let source_url = source_dir
+            .path()
+            .to_str()
+            .required("render source path for clone");
+        let error = GitRepository::clone_repository(source_url, &destination)
+            .err()
+            .required("clone with rejected checkout path must fail");
+        assert!(
+            matches!(error, GitRepositoryError::Checkout(_)),
+            "expected GitRepositoryError::Checkout, got: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.starts_with("could not check out worktree: "),
+            "expected checkout error prefix, got: {message}"
+        );
+        assert!(
+            message.contains(".git"),
+            "expected checkout error to retain underlying path cause, got: {message}"
+        );
     }
 }
