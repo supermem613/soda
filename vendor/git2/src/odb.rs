@@ -291,6 +291,290 @@ impl<'repo> Odb<'repo> {
             Ok(Mempack::from_raw(mempack))
         }
     }
+
+    /// Register a writepack-only custom backend at `priority`.
+    ///
+    /// Higher `priority` values take precedence over libgit2's default loose (1)
+    /// and pack (2) backends for `git_odb_write_pack`. All object reads, writes,
+    /// existence checks, and refreshes fall through to lower-priority backends.
+    pub fn add_writepack_backend<B: OdbWritepackBackend>(
+        &self,
+        backend: B,
+        priority: i32,
+    ) -> Result<(), Error> {
+        unsafe {
+            let mut raw_backend: raw::git_odb_backend = std::mem::zeroed();
+            try_call!(raw::git_odb_init_backend(
+                &mut raw_backend,
+                raw::GIT_ODB_BACKEND_VERSION
+            ));
+            // libgit2's `git_odb_foreach` invokes `backend->foreach` without a
+            // null check, so writepack-only backends must install a no-op hook.
+            raw_backend.foreach = Some(writepack_backend_foreach);
+            raw_backend.writepack = Some(writepack_backend_open);
+            raw_backend.free = Some(writepack_backend_free);
+
+            let boxed = Box::new(CustomWritepackBackend {
+                raw: raw_backend,
+                inner: Box::new(backend),
+            });
+            let backend_ptr = Box::into_raw(boxed);
+            let res = raw::git_odb_add_backend(
+                self.raw,
+                backend_ptr as *mut raw::git_odb_backend,
+                priority as c_int,
+            );
+            if res < 0 {
+                drop(Box::from_raw(backend_ptr));
+                return Err(Error::last_error(res));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Progress counters exchanged with libgit2 during custom pack ingestion.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WritepackProgress {
+    /// Total number of objects advertised in the pack header.
+    pub total_objects: usize,
+    /// Number of objects whose index entries have been resolved.
+    pub indexed_objects: usize,
+    /// Number of objects received from the incoming pack stream.
+    pub received_objects: usize,
+    /// Number of local objects reused to complete thin packs.
+    pub local_objects: usize,
+    /// Total number of delta objects to resolve.
+    pub total_deltas: usize,
+    /// Number of delta objects resolved so far.
+    pub indexed_deltas: usize,
+    /// Total compressed pack bytes received so far.
+    pub received_bytes: usize,
+}
+
+impl WritepackProgress {
+    fn from_raw(raw: &raw::git_indexer_progress) -> Self {
+        Self {
+            total_objects: raw.total_objects as usize,
+            indexed_objects: raw.indexed_objects as usize,
+            received_objects: raw.received_objects as usize,
+            local_objects: raw.local_objects as usize,
+            total_deltas: raw.total_deltas as usize,
+            indexed_deltas: raw.indexed_deltas as usize,
+            received_bytes: raw.received_bytes,
+        }
+    }
+
+    fn write_to_raw(&self, raw: &mut raw::git_indexer_progress) {
+        raw.total_objects = self.total_objects.min(c_uint::MAX as usize) as c_uint;
+        raw.indexed_objects = self.indexed_objects.min(c_uint::MAX as usize) as c_uint;
+        raw.received_objects = self.received_objects.min(c_uint::MAX as usize) as c_uint;
+        raw.local_objects = self.local_objects.min(c_uint::MAX as usize) as c_uint;
+        raw.total_deltas = self.total_deltas.min(c_uint::MAX as usize) as c_uint;
+        raw.indexed_deltas = self.indexed_deltas.min(c_uint::MAX as usize) as c_uint;
+        raw.received_bytes = self.received_bytes;
+    }
+}
+
+/// A streaming pack writer invoked by libgit2 during fetch/clone.
+pub trait OdbWritepack {
+    /// Append raw packfile bytes received from the transport.
+    ///
+    /// Invoke `report` only on the current thread; returning `false` indicates
+    /// the caller requested cancellation.
+    fn append(
+        &mut self,
+        data: &[u8],
+        progress: &mut WritepackProgress,
+        report: &mut dyn FnMut(&WritepackProgress) -> bool,
+    ) -> Result<(), Error>;
+
+    /// Finalize the packfile and its index on disk.
+    ///
+    /// Invoke `report` only on the current thread; returning `false` indicates
+    /// the caller requested cancellation.
+    fn commit(
+        &mut self,
+        progress: &mut WritepackProgress,
+        report: &mut dyn FnMut(&WritepackProgress) -> bool,
+    ) -> Result<(), Error>;
+}
+
+/// Factory for [`OdbWritepack`] streams registered via [`Odb::add_writepack_backend`].
+pub trait OdbWritepackBackend: Send + 'static {
+    /// Open a new packfile writer for an incoming pack transfer.
+    fn open(&self) -> Result<Box<dyn OdbWritepack>, Error>;
+}
+
+#[repr(C)]
+struct CustomWritepackBackend {
+    raw: raw::git_odb_backend,
+    inner: Box<dyn OdbWritepackBackend>,
+}
+
+#[repr(C)]
+struct CustomWritepack {
+    raw: raw::git_odb_writepack,
+    odb: *mut raw::git_odb,
+    progress_cb: raw::git_indexer_progress_cb,
+    progress_payload: *mut c_void,
+    inner: Box<dyn OdbWritepack>,
+}
+
+fn set_callback_git_error(err: &Error) -> c_int {
+    let sanitized: String = err
+        .message()
+        .chars()
+        .map(|c| if c == '\0' { ' ' } else { c })
+        .collect();
+    if let Ok(msg) = CString::new(sanitized) {
+        unsafe {
+            raw::git_error_set_str(err.class() as c_int, msg.as_ptr());
+        }
+    }
+    let code = err.raw_code();
+    if code < 0 {
+        code
+    } else {
+        raw::GIT_ERROR
+    }
+}
+
+extern "C" fn writepack_backend_foreach(
+    _backend: *mut raw::git_odb_backend,
+    _cb: raw::git_odb_foreach_cb,
+    _payload: *mut c_void,
+) -> c_int {
+    0
+}
+
+extern "C" fn writepack_backend_free(backend: *mut raw::git_odb_backend) {
+    if backend.is_null() {
+        return;
+    }
+    let _ = panic::wrap(|| unsafe {
+        drop(Box::from_raw(backend as *mut CustomWritepackBackend));
+    });
+}
+
+extern "C" fn writepack_backend_open(
+    out: *mut *mut raw::git_odb_writepack,
+    backend: *mut raw::git_odb_backend,
+    odb: *mut raw::git_odb,
+    progress_cb: raw::git_indexer_progress_cb,
+    progress_payload: *mut c_void,
+) -> c_int {
+    panic::wrap(|| unsafe {
+        let custom = &*(backend as *const CustomWritepackBackend);
+        match custom.inner.open() {
+            Ok(inner) => {
+                let wp = Box::new(CustomWritepack {
+                    raw: raw::git_odb_writepack {
+                        backend,
+                        append: Some(writepack_append),
+                        commit: Some(writepack_commit),
+                        free: Some(writepack_free),
+                    },
+                    odb,
+                    progress_cb,
+                    progress_payload,
+                    inner,
+                });
+                *out = Box::into_raw(wp) as *mut raw::git_odb_writepack;
+                0
+            }
+            Err(err) => set_callback_git_error(&err),
+        }
+    })
+    .unwrap_or(raw::GIT_ERROR)
+}
+
+extern "C" fn writepack_append(
+    wp: *mut raw::git_odb_writepack,
+    data: *const c_void,
+    size: size_t,
+    stats: *mut raw::git_indexer_progress,
+) -> c_int {
+    panic::wrap(|| unsafe {
+        let custom = &mut *(wp as *mut CustomWritepack);
+        let slice = if size == 0 || data.is_null() {
+            &[]
+        } else {
+            slice::from_raw_parts(data as *const u8, size)
+        };
+        let mut fallback = raw::git_indexer_progress::default();
+        let raw_stats = if stats.is_null() {
+            &mut fallback
+        } else {
+            &mut *stats
+        };
+        let mut progress = WritepackProgress::from_raw(raw_stats);
+        let cb = custom.progress_cb;
+        let payload = custom.progress_payload;
+        let mut report = |p: &WritepackProgress| -> bool {
+            p.write_to_raw(raw_stats);
+            match cb {
+                Some(func) => func(raw_stats as *const raw::git_indexer_progress, payload) == 0,
+                None => true,
+            }
+        };
+        let result = custom.inner.append(slice, &mut progress, &mut report);
+        progress.write_to_raw(raw_stats);
+        match result {
+            Ok(()) => 0,
+            Err(err) => set_callback_git_error(&err),
+        }
+    })
+    .unwrap_or(raw::GIT_ERROR)
+}
+
+unsafe extern "C" fn writepack_commit(
+    wp: *mut raw::git_odb_writepack,
+    stats: *mut raw::git_indexer_progress,
+) -> c_int {
+    panic::wrap(|| {
+        let custom = &mut *(wp as *mut CustomWritepack);
+        let mut fallback = raw::git_indexer_progress::default();
+        let raw_stats = if stats.is_null() {
+            &mut fallback
+        } else {
+            &mut *stats
+        };
+        let mut progress = WritepackProgress::from_raw(raw_stats);
+        let cb = custom.progress_cb;
+        let payload = custom.progress_payload;
+        let mut report = |p: &WritepackProgress| -> bool {
+            p.write_to_raw(raw_stats);
+            match cb {
+                Some(func) => func(raw_stats as *const raw::git_indexer_progress, payload) == 0,
+                None => true,
+            }
+        };
+        let result = custom.inner.commit(&mut progress, &mut report);
+        progress.write_to_raw(raw_stats);
+        match result {
+            Ok(()) => {
+                if !custom.odb.is_null() {
+                    let refresh_res = raw::git_odb_refresh(custom.odb);
+                    if refresh_res < 0 {
+                        return refresh_res;
+                    }
+                }
+                0
+            }
+            Err(err) => set_callback_git_error(&err),
+        }
+    })
+    .unwrap_or(raw::GIT_ERROR)
+}
+
+unsafe extern "C" fn writepack_free(wp: *mut raw::git_odb_writepack) {
+    if wp.is_null() {
+        return;
+    }
+    let _ = panic::wrap(|| {
+        drop(Box::from_raw(wp as *mut CustomWritepack));
+    });
 }
 
 /// An object from the Object Database.

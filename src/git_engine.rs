@@ -7619,15 +7619,23 @@ fn attach_transport_progress_callbacks(
     callbacks.transfer_progress(move |stats| {
         let total_objects = stats.total_objects();
         let received_objects = stats.received_objects();
+        let indexed_objects = stats.indexed_objects();
         let total_deltas = stats.total_deltas();
         let indexed_deltas = stats.indexed_deltas();
         let stage: u8 = if total_deltas > 0 && received_objects == total_objects {
             2
+        } else if total_deltas == 0
+            && total_objects > 0
+            && received_objects == total_objects
+            && indexed_objects > 0
+        {
+            3
         } else {
             1
         };
         let done = (stage == 1 && total_objects > 0 && received_objects == total_objects)
-            || (stage == 2 && total_deltas > 0 && indexed_deltas == total_deltas);
+            || (stage == 2 && total_deltas > 0 && indexed_deltas == total_deltas)
+            || (stage == 3 && total_objects > 0 && indexed_objects == total_objects);
         let now = Instant::now();
         let should_emit = done
             || stage != last_stage
@@ -7639,6 +7647,8 @@ fn attach_transport_progress_callbacks(
             last_stage = stage;
             let message = if stage == 2 {
                 format_progress_count("Resolving deltas", indexed_deltas, total_deltas, None)
+            } else if stage == 3 {
+                format_progress_count("Indexing objects", indexed_objects, total_objects, None)
             } else {
                 format_progress_count(
                     "Receiving objects",
@@ -7753,6 +7763,8 @@ fn clone_single_branch_into(
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
     #[cfg(windows)]
     configure_windows_longpaths_for_new_repository(&repository)?;
+    crate::pack_indexer::install_parallel_pack_indexer(&repository)
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
     let mut remote = repository
         .remote("origin", url)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;

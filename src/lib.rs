@@ -30,6 +30,7 @@ pub mod lifecycle;
 pub mod locks;
 pub mod merge;
 pub mod owned_process;
+mod pack_indexer;
 pub mod path_policy;
 pub mod print;
 pub mod progress;
