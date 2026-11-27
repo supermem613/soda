@@ -8691,7 +8691,10 @@ mod tests {
         let value = assert_success(&output, "status");
         let summary = &value["data"]["summary"];
 
-        assert_eq!(summary["repoRoot"], root.to_string_lossy().as_ref());
+        assert!(crate::interlock::paths_equal(
+            Path::new(summary["repoRoot"].as_str().unwrap_or_default()),
+            root
+        ));
         assert_eq!(summary["initialized"], false);
         assert_eq!(summary["head"], expected_head);
         assert_eq!(summary["clean"], true);

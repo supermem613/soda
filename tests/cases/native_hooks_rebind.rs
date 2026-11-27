@@ -11,6 +11,16 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
+fn paths_equivalent(left: &std::path::Path, right: &std::path::Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
 struct Fixture {
     base: PathBuf,
     root: PathBuf,
@@ -260,13 +270,19 @@ fn rebind_preserves_authenticated_native_and_legacy_prior_hooks_then_allows_subm
             source
         );
         let rebound: Value = serde_json::from_slice(&fs::read(fixture.metadata_path())?)?;
-        assert_eq!(
-            PathBuf::from(rebound["repositoryRoot"].as_str().ok_or("root")?),
-            fixture.root
+        let rebound_root = PathBuf::from(rebound["repositoryRoot"].as_str().ok_or("root")?);
+        assert!(
+            paths_equivalent(&rebound_root, &fixture.root),
+            "rebound root mismatch: observed={}, expected={}",
+            rebound_root.display(),
+            fixture.root.display()
         );
-        assert_eq!(
-            lifecycle_hook_path(&fixture.root, "probe")?,
-            Some(fixture.prior.join("probe"))
+        let probe_path = lifecycle_hook_path(&fixture.root, "probe")?.ok_or("probe hook path")?;
+        assert!(
+            paths_equivalent(&probe_path, &fixture.prior.join("probe")),
+            "probe hook path mismatch: observed={}, expected={}",
+            probe_path.display(),
+            fixture.prior.join("probe").display()
         );
         assert_eq!(fixture.cli(&["hooks", "status"])?["protected"], true);
         let submitted = fixture.cli(&[
@@ -409,7 +425,13 @@ fn empty_prior_setting_keeps_the_current_default_hook_policy() -> TestResult {
         fixture.backup().to_str().ok_or("backup path")?,
     ])?;
     assert_eq!(fs::read(fixture.backup())?, original);
-    assert_eq!(lifecycle_hook_path(&fixture.root, "probe")?, Some(probe));
+    let resolved_probe = lifecycle_hook_path(&fixture.root, "probe")?.ok_or("probe hook path")?;
+    assert!(
+        paths_equivalent(&resolved_probe, &probe),
+        "probe hook path mismatch: observed={}, expected={}",
+        resolved_probe.display(),
+        probe.display()
+    );
     assert_eq!(fixture.cli(&["hooks", "status"])?["protected"], true);
     Ok(())
 }
@@ -431,17 +453,24 @@ fn authenticated_captured_path_aliases_keep_the_original_binding_and_prior_hooks
             "-o",
             fixture.backup().to_str().ok_or("backup path")?,
         ])?;
-        assert_eq!(
-            PathBuf::from(
-                result["previousRepositoryRoot"]
-                    .as_str()
-                    .ok_or("original root")?
-            ),
-            fixture.original,
+        let previous_root = PathBuf::from(
+            result["previousRepositoryRoot"]
+                .as_str()
+                .ok_or("original root")?,
         );
-        assert_eq!(
-            lifecycle_hook_path(&fixture.root, "probe")?,
-            Some(fixture.prior.join("probe"))
+        assert!(
+            paths_equivalent(&previous_root, &fixture.original),
+            "previousRepositoryRoot mismatch: observed={}, expected={}",
+            previous_root.display(),
+            fixture.original.display()
+        );
+        let resolved_probe =
+            lifecycle_hook_path(&fixture.root, "probe")?.ok_or("probe hook path")?;
+        assert!(
+            paths_equivalent(&resolved_probe, &fixture.prior.join("probe")),
+            "probe hook path mismatch: observed={}, expected={}",
+            resolved_probe.display(),
+            fixture.prior.join("probe").display()
         );
     }
     Ok(())

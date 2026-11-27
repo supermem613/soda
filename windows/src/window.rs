@@ -13615,16 +13615,39 @@ fn run_inner(
             classes.1.push(name);
         }
         let title_wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let mut work_area = RECT::default();
+        // Fit the initial frame inside the primary work area so displays narrower than 1361x944
+        // (for example 1024x768 headless CI runners) do not clip the right edge off-screen.
+        let (initial_x, initial_y, initial_width, initial_height) = if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut work_area as *mut RECT).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+        .is_ok()
+        {
+            let max_width = (work_area.right - work_area.left).max(1);
+            let max_height = (work_area.bottom - work_area.top).max(1);
+            let width = 1361.min(max_width);
+            let height = 944.min(max_height);
+            if width < 1361 || height < 944 {
+                (work_area.left, work_area.top, width, height)
+            } else {
+                (CW_USEDEFAULT, CW_USEDEFAULT, width, height)
+            }
+        } else {
+            (CW_USEDEFAULT, CW_USEDEFAULT, 1361, 944)
+        };
         let frame = Frame(
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("SodaNativeReview"),
                 PCWSTR(title_wide.as_ptr()),
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                1361,
-                944,
+                initial_x,
+                initial_y,
+                initial_width,
+                initial_height,
                 None,
                 None,
                 Some(instance),
@@ -15290,6 +15313,10 @@ mod tests {
             state.render_work.get().painted_rows > 0,
             "first native paint must draw the measured viewport"
         );
+        // Re-run resize after the initial draw populates change_position so narrow displays
+        // (for example 1024x768) settle toolbar/sidebar width before height-only resizes begin.
+        state.resize(state.frame)?;
+        state.draw_rows()?;
         let mut outer = RECT::default();
         let mut client = RECT::default();
         unsafe {

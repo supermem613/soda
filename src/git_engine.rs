@@ -71,6 +71,23 @@ pub fn repository_from_remote_url(url: Option<&str>) -> Option<String> {
 }
 
 pub fn rel_repo_path(abs_path: &Path, repo_root: &Path) -> String {
+    let relative = lexical_rel_repo_path(abs_path, repo_root);
+    #[cfg(windows)]
+    if abs_path.is_absolute()
+        && repo_root.is_absolute()
+        && (relative == ".." || relative.starts_with("../"))
+    {
+        let canonical_abs = crate::interlock::canonical_existing_path(abs_path);
+        let canonical_root = crate::interlock::canonical_existing_path(repo_root);
+        let resolved = lexical_rel_repo_path(&canonical_abs, &canonical_root);
+        if resolved != ".." && !resolved.starts_with("../") {
+            return resolved;
+        }
+    }
+    relative
+}
+
+fn lexical_rel_repo_path(abs_path: &Path, repo_root: &Path) -> String {
     let path_components: Vec<_> = abs_path.components().collect();
     let root_components: Vec<_> = repo_root.components().collect();
     let common = root_components
@@ -10936,7 +10953,12 @@ mod tests {
         config
             .set_str(
                 "credential.helper",
-                &format!("store --file={}", credentials_path.display()),
+                // Git executes credential helpers through `sh -c` when `sh` is on PATH,
+                // so Windows backslashes would be stripped as shell escapes.
+                &format!(
+                    "store --file={}",
+                    credentials_path.to_string_lossy().replace('\\', "/")
+                ),
             )
             .required("configure isolated Git credential helper");
         let mut provider = super::git_config_credential_provider(config);
@@ -14073,8 +14095,12 @@ mod tests {
             .workdir()
             .required("list-worktrees-missing-checkout repository has a worktree")
             .to_path_buf();
-        assert!(listed.iter().any(|entry| entry.path == main_path));
-        assert!(listed.iter().any(|entry| entry.path == worktree_live));
+        assert!(listed
+            .iter()
+            .any(|entry| crate::interlock::paths_equal(&entry.path, &main_path)));
+        assert!(listed
+            .iter()
+            .any(|entry| crate::interlock::paths_equal(&entry.path, &worktree_live)));
         assert!(stale_admin_directory.exists());
 
         fs::remove_dir_all(&worktree_live)

@@ -206,15 +206,22 @@ fn available_cpus() -> usize {
 }
 
 fn ci_thread_counts(available_cpus: usize) -> (usize, usize) {
+    // Measured on 2-CPU Windows (dpk_sidequest, 47 unit tests): 1t=66.0s, 2t=36.9s, 4t=34.2s, 6t=37.7s, 8t=40.3s.
+    // Measured on 2-CPU Windows (native_branch_workflows, 18 integration tests): 1t=22.2s, 2t=13.7s, 4t=12.1s, 6t=12.2s.
+    const MIN_CI_TEST_THREADS: usize = 4;
     // Measured on soda-rs --lib (22-CPU Windows): 4t=59.2s, 8t=42.1s, 12t=52.8s, 16t=57.5s.
     const MAX_UNIT_TEST_THREADS: usize = 8;
     // Measured on soda-rs --test integration (excl live): 8t=206.2s; 12t regresses above 200s.
     const MAX_INTEGRATION_TEST_THREADS: usize = 8;
 
-    let half_cpus = (available_cpus / 2).max(1);
+    let threads = if available_cpus <= 1 {
+        1
+    } else {
+        (available_cpus / 2).max(MIN_CI_TEST_THREADS)
+    };
     (
-        half_cpus.min(MAX_UNIT_TEST_THREADS),
-        half_cpus.min(MAX_INTEGRATION_TEST_THREADS),
+        threads.min(MAX_UNIT_TEST_THREADS),
+        threads.min(MAX_INTEGRATION_TEST_THREADS),
     )
 }
 
@@ -609,7 +616,7 @@ mod tests {
     fn ci_caps_unit_tests_at_measured_thread_floor() {
         let actual =
             [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[3].clone());
-        let expected = ["1", "1", "1", "2", "7", "8", "8"].map(|threads| {
+        let expected = ["1", "4", "4", "4", "7", "8", "8"].map(|threads| {
             [
                 "test",
                 "--workspace",
@@ -692,8 +699,9 @@ mod tests {
             .expect("xtask has a repository parent");
         let workflow = fs::read_to_string(root.join(".github").join("workflows").join("ci.yml"))
             .expect("read CI workflow");
-        assert!(workflow.contains("cargo xtask ci-lint"));
-        assert!(workflow.contains("cargo xtask ci-unit"));
-        assert!(workflow.contains("cargo xtask ci-integration"));
+        assert!(
+            workflow.contains("cargo xtask ci\n") || workflow.contains("cargo xtask ci\r\n"),
+            "CI workflow must run unified `cargo xtask ci` in one job"
+        );
     }
 }

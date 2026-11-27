@@ -324,11 +324,21 @@ fn normalize_runtime_state(value: &mut Value, repo: &StateRepo) {
                 return;
             }
             let mut normalized = text.clone();
-            for path in [
-                repo.cwd.to_string_lossy().as_ref(),
-                repo.root.to_string_lossy().as_ref(),
-            ] {
-                normalized = normalized.replace(path, "<machine-path>");
+            let mut candidates: Vec<String> = Vec::new();
+            for raw in [&repo.cwd, &repo.root] {
+                if let Ok(canonical) = std::fs::canonicalize(raw) {
+                    let text = canonical.to_string_lossy();
+                    let stripped = text
+                        .strip_prefix(r"\\?\UNC\")
+                        .map(|unc| format!(r"\\{unc}"))
+                        .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+                        .unwrap_or_else(|| text.into_owned());
+                    candidates.push(stripped);
+                }
+                candidates.push(raw.to_string_lossy().into_owned());
+            }
+            for path in &candidates {
+                normalized = normalized.replace(path.as_str(), "<machine-path>");
                 normalized = normalized.replace(&path.replace('\\', "/"), "<machine-path>");
             }
             *text = normalized;

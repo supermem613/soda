@@ -795,9 +795,13 @@ mod tests {
         let observed_event = inspected["lastError"]["eventId"].as_str();
         let expected_workspace = paths.root().to_string_lossy().into_owned();
 
+        assert!(
+            crate::interlock::paths_equal(Path::new(observed_workspace), paths.root()),
+            "linked report workspaceDir must match fixture root: observed={observed_workspace}, expected={expected_workspace}"
+        );
         assert_eq!(
-            (observed_workspace, observed_records, observed_event,),
-            (expected_workspace.as_str(), 1, Some("legacy-pack-error"),),
+            (observed_records, observed_event),
+            (1, Some("legacy-pack-error")),
             "linked report must include the shared journal error"
         );
         Ok(())

@@ -99,7 +99,10 @@ impl Fixture {
 
         let repository = Repository::open(&fixture.origin)?;
         let configured = repository.config()?.get_string("core.hooksPath")?;
-        assert_eq!(configured, slash_path(&managed_dir));
+        assert_eq!(
+            canonical_slash_path(Path::new(&configured)),
+            canonical_slash_path(&managed_dir)
+        );
         for (name, blocked_verb, guidance) in [
             ("pre-commit", "commit", "sd submit"),
             ("reference-transaction", "commit", "sd submit"),
@@ -279,6 +282,17 @@ fn optional_file(path: &Path) -> TestResult<Option<Vec<u8>>> {
 
 fn slash_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+fn canonical_slash_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|unc| format!(r"\\{unc}"))
+        .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or_else(|| text.into_owned());
+    stripped.replace('\\', "/")
 }
 
 fn output_text(output: &Output) -> String {

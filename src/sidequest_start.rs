@@ -791,13 +791,16 @@ mod tests {
         expected_root: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let expected_path = expected_root.join(name);
-        assert_eq!(
-            PathBuf::from(
-                result[0]["path"]
-                    .as_str()
-                    .ok_or("start response path is not a string")?
-            ),
-            expected_path
+        let observed_path = PathBuf::from(
+            result[0]["path"]
+                .as_str()
+                .ok_or("start response path is not a string")?,
+        );
+        assert!(
+            crate::interlock::paths_equal(&observed_path, &expected_path),
+            "start response path mismatch: observed={}, expected={}",
+            observed_path.display(),
+            expected_path.display()
         );
         let keys = result[0]
             .as_object()
@@ -829,7 +832,12 @@ mod tests {
         assert!(expected_path.is_dir());
         let registry = read_global_sidequests(&fixture.home)?;
         let entry = &registry.sidequests[name];
-        assert_eq!(PathBuf::from(&entry.path), expected_path);
+        assert!(
+            crate::interlock::paths_equal(Path::new(&entry.path), &expected_path),
+            "registry sidequest path mismatch: observed={}, expected={}",
+            entry.path,
+            expected_path.display()
+        );
         assert_eq!(entry.origin_stream, DEFAULT_STREAM);
         assert_eq!(entry.base_sha, fixture.head);
         assert_eq!(entry.state, "active");

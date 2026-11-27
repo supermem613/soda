@@ -1055,11 +1055,8 @@ fn clean_protected_roots(context: &WorkspaceContext) -> Result<Vec<String>, Stre
     } else {
         context.repo_root.join(profile_dir)
     };
-    let Ok(relative) = profile_dir.strip_prefix(&context.repo_root) else {
-        return Ok(Vec::new());
-    };
-    let relative = path_to_git(relative);
-    if relative.is_empty() {
+    let relative = crate::git_engine::rel_repo_path(&profile_dir, &context.repo_root);
+    if relative.is_empty() || relative == "." || relative == ".." || relative.starts_with("../") {
         Ok(Vec::new())
     } else {
         Ok(vec![relative])

@@ -775,12 +775,22 @@ fn has_true_field(value: &Value, field: &str) -> bool {
     }
 }
 
+fn paths_equivalent(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
 fn worktrees_contain_root(worktrees: &Value, root: &Path) -> bool {
     worktrees.as_array().is_some_and(|worktrees| {
         worktrees.iter().any(|worktree| {
             worktree["repoRoot"]
                 .as_str()
-                .is_some_and(|repo_root| Path::new(repo_root) == root)
+                .is_some_and(|repo_root| paths_equivalent(Path::new(repo_root), root))
         })
     })
 }
@@ -810,9 +820,12 @@ fn fresh_baseline_stays_protected_after_adopting_another_worktree() -> TestResul
         let status = fixture.cli(root, &["hooks", "status"])?;
         assert_eq!(status["protected"], true);
         assert_eq!(status["healthy"], true);
-        assert_eq!(
-            lifecycle_hook_path(root, "post-commit")?,
-            Some(fixture.prior.join("post-commit"))
+        let hook_path = lifecycle_hook_path(root, "post-commit")?.ok_or("post-commit hook path")?;
+        assert!(
+            paths_equivalent(&hook_path, &fixture.prior.join("post-commit")),
+            "post-commit hook path mismatch: observed={}, expected={}",
+            hook_path.display(),
+            fixture.prior.join("post-commit").display()
         );
     }
 
@@ -877,7 +890,18 @@ fn fresh_baseline_stays_protected_after_adopting_another_worktree() -> TestResul
     fs::write(&guard, b"modified intermediate guard\n")?;
     assert_rejected("invalid managed prior hook")?;
     fs::remove_file(&guard)?;
-    assert_rejected(&guard.display().to_string())?;
+    let expected_guard = fs::canonicalize(&hooks)
+        .map(|canonical| {
+            let text = canonical.to_string_lossy();
+            let stripped = text
+                .strip_prefix(r"\\?\UNC\")
+                .map(|unc| format!(r"\\{unc}"))
+                .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+                .unwrap_or_else(|| text.into_owned());
+            PathBuf::from(stripped).join("pre-commit")
+        })
+        .unwrap_or_else(|_| guard.clone());
+    assert_rejected(&expected_guard.display().to_string())?;
     fs::write(&guard, authentic_guard)?;
     let restored = fixture.cli(&fixture.root, &["hooks", "status"])?;
     assert_eq!(restored["protected"], true);
@@ -1025,14 +1049,14 @@ fn fresh_baseline_recovers_missing_provenance() -> TestResult {
         assert!(
             repaired["baseline"]
                 .as_str()
-                .is_some_and(|path| Path::new(path) == fixture.prior.as_path()),
+                .is_some_and(|path| paths_equivalent(Path::new(path), fixture.prior.as_path())),
             "repaired record baseline must match {}: {repaired}",
             fixture.prior.display()
         );
         assert!(
             repaired["backup"]
                 .as_str()
-                .is_some_and(|path| Path::new(path) == backup_path.as_path()),
+                .is_some_and(|path| paths_equivalent(Path::new(path), backup_path.as_path())),
             "repaired record backup must match external archive {}: {repaired}",
             backup_path.display()
         );
@@ -1056,7 +1080,7 @@ fn fresh_baseline_recovers_missing_provenance() -> TestResult {
         assert!(
             manifest["baseline"]
                 .as_str()
-                .is_some_and(|path| Path::new(path) == fixture.prior.as_path()),
+                .is_some_and(|path| paths_equivalent(Path::new(path), fixture.prior.as_path())),
             "backup manifest baseline must match {}: {manifest}",
             fixture.prior.display()
         );

@@ -887,7 +887,24 @@ fn replace_node_version(input: &str) -> String {
 
 fn normalize(input: &str, cwd: &str, home: &str) -> String {
     let mut out = input.to_owned();
-    for (path, token) in [(home, "<HOME>"), (cwd, "<CWD>")] {
+    let canonical_str = |raw: &str| -> Option<String> {
+        let canonical = fs::canonicalize(raw).ok()?;
+        let text = canonical.to_string_lossy();
+        let stripped = text
+            .strip_prefix(r"\\?\UNC\")
+            .map(|unc| format!(r"\\{unc}"))
+            .or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or_else(|| text.into_owned());
+        (stripped != raw).then_some(stripped)
+    };
+    let mut replacements: Vec<(String, &str)> = Vec::new();
+    for (raw, token) in [(home, "<HOME>"), (cwd, "<CWD>")] {
+        if let Some(canonical) = canonical_str(raw) {
+            replacements.push((canonical, token));
+        }
+        replacements.push((raw.to_owned(), token));
+    }
+    for (path, token) in &replacements {
         out = replace_all(&out, path, token);
         out = replace_all(&out, &path.replace('\\', "/"), token);
         out = replace_all(&out, &path.replace('\\', "\\\\"), token);

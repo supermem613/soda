@@ -1840,10 +1840,57 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
+pub(crate) fn canonical_existing_path(path: &Path) -> PathBuf {
+    let normalized = normalize_path(path);
+    if let Ok(canonical) = fs::canonicalize(&normalized) {
+        return strip_windows_verbatim(&canonical);
+    }
+    let mut missing = Vec::new();
+    let mut current = normalized.as_path();
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canonical_ancestor) = fs::canonicalize(parent) {
+            let mut resolved = strip_windows_verbatim(&canonical_ancestor);
+            for component in missing.into_iter().rev() {
+                resolved.push(component);
+            }
+            return resolved;
+        }
+        current = parent;
+    }
+    normalized
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     {
-        slash_path(left).eq_ignore_ascii_case(&slash_path(right))
+        if slash_path(left).eq_ignore_ascii_case(&slash_path(right)) {
+            return true;
+        }
+        // Windows runners and >8-char profiles can alias the same path via 8.3 short names
+        // (for example RUNNER~1 vs runneradmin). Resolve existing prefixes only on mismatch.
+        let left_canonical = canonical_existing_path(left);
+        let right_canonical = canonical_existing_path(right);
+        slash_path(&left_canonical).eq_ignore_ascii_case(&slash_path(&right_canonical))
     }
     #[cfg(not(windows))]
     {
@@ -2303,10 +2350,14 @@ pub(crate) mod tests {
             repository.root.display(),
             sep = std::path::MAIN_SEPARATOR
         ));
-        assert_eq!(
-            crate::hook_protocol::lifecycle_hook_path(&alternate_root, "post-commit")
-                .required("resolve native provenance with trailing root separator"),
-            Some(hook),
+        let resolved = crate::hook_protocol::lifecycle_hook_path(&alternate_root, "post-commit")
+            .required("resolve native provenance with trailing root separator")
+            .required("expected resolved post-commit hook path");
+        assert!(
+            paths_equal(&resolved, &hook),
+            "resolved hook path mismatch: observed={}, expected={}",
+            resolved.display(),
+            hook.display()
         );
     }
 

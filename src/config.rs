@@ -1542,11 +1542,49 @@ fn gitdir_condition_matches(
     let real_git_dir = gix_path::realpath(git_dir)
         .map_err(|error| ConfigError::Git(format!("could not resolve Git directory: {error}")))?;
     let real_git_dir_text = real_git_dir.to_string_lossy().replace('\\', "/");
-    Ok(git_glob_matches(
-        pattern.as_bytes(),
-        real_git_dir_text.as_bytes(),
-        mode,
-    ))
+    if git_glob_matches(pattern.as_bytes(), real_git_dir_text.as_bytes(), mode) {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        let canonical_git_dir = crate::interlock::canonical_existing_path(git_dir)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let canonical_git_dir_slash = if canonical_git_dir.ends_with('/') {
+            canonical_git_dir.clone()
+        } else {
+            format!("{canonical_git_dir}/")
+        };
+        let canonical_pattern =
+            canonicalize_windows_gitdir_pattern(&pattern).unwrap_or_else(|| pattern.clone());
+        for candidate_pattern in [&pattern, &canonical_pattern] {
+            for candidate_dir in [&git_dir_text, &canonical_git_dir, &canonical_git_dir_slash] {
+                if git_glob_matches(candidate_pattern.as_bytes(), candidate_dir.as_bytes(), mode) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn canonicalize_windows_gitdir_pattern(pattern: &str) -> Option<String> {
+    let prefix_end = pattern
+        .find(['*', '?', '['])
+        .and_then(|glob_index| pattern[..glob_index].rfind('/'))
+        .unwrap_or(pattern.len());
+    let literal_prefix = &pattern[..prefix_end];
+    if literal_prefix.is_empty() {
+        return None;
+    }
+    let resolved = crate::interlock::canonical_existing_path(Path::new(literal_prefix))
+        .to_string_lossy()
+        .replace('\\', "/");
+    if resolved.eq_ignore_ascii_case(literal_prefix) {
+        return None;
+    }
+    Some(format!("{resolved}{}", &pattern[prefix_end..]))
 }
 
 fn git_hasconfig_condition_matches(remote_urls: &[GitRemoteUrl], condition: &str) -> bool {
