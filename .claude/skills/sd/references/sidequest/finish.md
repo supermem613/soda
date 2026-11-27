@@ -47,10 +47,12 @@ Finish a whole batch in one call, for unattended multi-agent operation:
 ```text
 sd sidequest finish -a
 sd sidequest finish -o <id>
+sd sidequest finish <name> -d "<merge description>"
 ```
 
-- `--all` finishes every sidequest in this repo; `--owner <id>` restricts to that
-  owner. A name always names a single target and wins over the batch flags.
+- `-a` finishes every sidequest in this repo; `-o <id>` restricts to that owner.
+  A `<name>` always targets one sidequest and overrides batch flags.
+- `-d "<text>"` sets a custom merge commit description on finish.
 - The batch is deterministic (entries ordered by name) and self-heals co-based
   staleness: folding one sidequest advances the origin, so a later sidequest
   started from the same base is auto-refreshed onto the advanced origin before it
@@ -78,33 +80,18 @@ sd config unset sidequest.finishCheck
 - The check runs in the refreshed sidequest worktree before the merge exists. A
   failure blocks finish, leaves the origin untouched, and keeps the sidequest
   active so it can be fixed and finished again.
+- Checks have a 10-minute deadline (30 minutes for `npm run ci` and
+  `npm run perf-gate`) and a 256 MiB stdout/stderr capture budget.
 - `sd sidequest finish <name> -n` reports the resolved gate as
   `finishCheck: { configured, mode, command, cwd }` without running it.
 - `sd sidequest finish <name> -f` skips the gate and audits the bypass by
-  recording `Sidequest-Finish-Check: bypassed via --force` on the merge commit
+  recording `Sidequest-Finish-Check: bypassed via -f` on the merge commit
   and `finishCheck.bypassed: true` in the result. Use it only when a fold must
   land despite a red or unrunnable check.
 - A submitted commit inside the sidequest is not a finished sidequest. A clean
   `sd status` only proves the sidequest worktree has no opened files. Finish is
   complete only after the finish command returns a successful terminal result
   and `sd sidequest list` confirms the sidequest is no longer `active`.
-
-### Performance gate (opt-in)
-
-```text
-sd config set sidequest.finishCheck "npm run perf-gate"
-```
-
-This gate compares the sidequest candidate to its origin tip on the
-same machine in one execution window. It provisions and cleans a temporary
-baseline worktree, builds each side once, interleaves measurements, uses one
-warmup and three timed runs per side at concurrency 8, compares the
-minimum elapsed time, and blocks when the candidate is slower than 1.05x
-baseline. Finish gives this check a 30-minute timeout instead of the normal
-10-minute check timeout. No timing baseline is stored. CLI-only overrides are
-`--base <ref>`, `--tolerance <ratio>`, `--warmups <count>`, `--runs <count>`,
-and `--concurrency <count>`. Normal sidequest finish flows auto-resolve the
-origin tip for the baseline.
 
 ## Standard path
 

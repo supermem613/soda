@@ -18,16 +18,32 @@ refresh/finish path as a substitute for target reconciliation.
 ```text
 sd status
 sd sidequest start <name>
-sd sidequest start <name> -o <id>
+sd sidequest start <name> -o <owner-id>
+sd sidequest start <name> -r <root-dir>
+sd sidequest start <name> -e <target-stream>                 # PR-backed sidequest bound to target stream
+sd sidequest start <name> -s auto|install|off                # override sidequest.setup for this start
+sd sidequest start <name> -z <path1> [path2...]              # sparse checkout paths (override sidequest.sparse)
 sd sidequest start <name> -m run.host=claude -m run.sessionRef=<id>
 sd sidequest path <name>
 ```
 
-Start from the worktree and stream that should receive the work later. The sidequest records that origin, and finish must run from that same origin worktree or from inside the sidequest itself.
+Start from the worktree and stream that should receive the work later. The
+sidequest records that origin, and local finish must run from that same origin
+worktree or from inside the sidequest itself.
 
-### Opaque metadata for AI session recovery
+Worktree root and setup defaults:
 
-soda stores opaque string pairs only. Skills own key meaning. Canonical keys:
+- Base directory defaults to `sidequest.root` (`~/.sd/sidequests`). On Windows,
+  if the resolved path exceeds `MAX_PATH`, soda falls back to `<drive>:\s`.
+- Dependency setup defaults to `sidequest.setup` (`auto`). On ReFS volumes on
+  Windows, soda can Copy-on-Write clone dependency trees from a healthy donor
+  worktree instead of re-installing.
+- Use `-Z` (uppercase) when capturing a performance profile of `sd sidequest start`
+  so it does not collide with `-z` (sparse paths).
+
+### Opaque metadata for AI session recovery (`sd sidequest metadata`)
+
+Soda stores opaque string pairs only. Skills own key meaning. Canonical keys:
 
 | Key | Meaning |
 | --- | --- |
@@ -36,12 +52,17 @@ soda stores opaque string pairs only. Skills own key meaning. Canonical keys:
 | `run.attemptId` | Pre-launch attempt id (bind before the host process starts) |
 | `run.updatedAt` | ISO timestamp of the last metadata write by the skill |
 
-Update after launch or on rebind:
+Read, CAS-update, unset, or clear metadata (single-letter flags only):
 
 ```text
-sd sidequest metadata <name> -p run.sessionRef=<id> --if-match run.sessionRef=<old>
+sd sidequest metadata <name>                                              # read all metadata
+sd sidequest metadata <name> -p run.sessionRef=<id> -i run.sessionRef=<old>
+sd sidequest metadata <name> -u run.attemptId                             # unset one key
+sd sidequest metadata <name> -x                                           # clear all metadata
 sd sidequest list
 ```
+
+`-i <k=v>` performs a compare-and-swap check before writing.
 
 Resume same session when possible (host-specific):
 
@@ -49,13 +70,9 @@ Resume same session when possible (host-specific):
 - Claude: `claude --resume <run.sessionRef>`
 - Codex: `codex resume <run.sessionRef>`
 
-If resume fails (missing/expired session), cold-start a new host session, then CAS-update `run.sessionRef`. Agency crash watchers and GC policy stay outside soda.
-
-Use a custom root when you need a predictable location:
-
-```text
-sd sidequest start <name> -r <dir>
-```
+If resume fails (missing/expired session), cold-start a new host session, then
+CAS-update `run.sessionRef` with `-i`. Agency crash watchers and GC policy stay
+outside soda.
 
 ## Work inside the sidequest
 
@@ -112,21 +129,22 @@ sd vdiff -c <mergeCommit>
 
 Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit from the finish receipt is the single source of truth after finish.
 
-## Inspect and recover
+## Inspect, backup, recover, close, reclaim, and abandon
 
 ```text
 sd sidequest list
+sd sidequest status <name>
+sd sidequest review <name>
 sd sidequest diagnose <name>
 sd sidequest recover <name> -t <known-good-tip>
+sd pack -s <name> -o <external-backup.dpk>       # net backup without mutating source
+sd sidequest reclaim [name]                      # reclaim orphaned sidequest directory
+sd sidequest close <name>                        # close a published sidequest
+sd sidequest abandon <name>                      # discard a clean sidequest
+sd sidequest abandon <name> -f                   # discard sidequest and uncommitted work
 ```
 
-Use diagnose before recovery. Recovery resets the sidequest stream and worktree to an explicit known-good tip.
-
-## Abandon
-
-```text
-sd sidequest abandon <name>
-sd sidequest abandon <name> -f
-```
-
-Plain abandon refuses when the sidequest has uncommitted work. `-f` discards the sidequest and its work.
+Use `sd sidequest diagnose <name>` before `sd sidequest recover`. Recovery
+resets the sidequest stream and worktree to an explicit known-good tip (`-t`).
+Plain `abandon` refuses when the sidequest has uncommitted work; `-f` discards
+the sidequest and its work.

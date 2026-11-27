@@ -15,19 +15,32 @@ Replaces `git log` / `git log --oneline`. `sd history` groups by stream and adds
 a bounded submitted tail rather than a single flat list, but it carries the same
 `sha` + subject you need to pick a commit to inspect.
 
-## Resolve a revision, branch, or repo root (rev-parse)
+## Status and revision resolution (rev-parse)
 
 ```text
-sd status                     # data.summary.head    = git rev-parse HEAD (full sha)
-                              # data.summary.branch  = git rev-parse --abbrev-ref HEAD
-                              # data.summary.repoRoot = git rev-parse --show-toplevel
+sd status                     # full snapshot: head, branch, remote, remoteBranch, upstream, repoRoot, CLs, sidequests
+sd status -s                  # fast summary only (skips per-file arrays and sidequest registry read)
 sd describe <ref>             # data[].commit = full sha for ANY ref (HEAD~1, branch, tag, short sha)
 ```
 
-Replaces `git rev-parse`. `sd status` carries the current head sha, branch name,
-and repo root as summary fields, so there is no separate resolve verb. To turn a
-symbolic revision into its full commit sha, read `data[].commit` from
-`sd describe <ref>`; it resolves branches, tags, `HEAD~n`, and short shas.
+Replaces `git rev-parse`. `sd status` carries the current head sha
+(`data.summary.head`), branch (`data.summary.branch`), and repo root
+(`data.summary.repoRoot`). To resolve any symbolic revision into its full commit
+sha, read `data[].commit` from `sd describe <ref>`.
+
+## Tracked files and file bytes (`sd files`, `sd print`, `sd materialize`)
+
+```text
+sd files <pattern...>                   # list tracked files matching path, glob, or dir/...
+sd print "<path>@<sha>"                 # file bytes at a past commit (e.g. sd print "src/foo.ts@550e17c")
+sd print "<path>@HEAD~1"                # relative revs, branches, and tags work too
+sd materialize <path>                   # inspect base/post bytes for an opened file (or -c <cl>)
+sd materialize <path> -r <sequence>     # inspect base/post bytes for a specific DPK/history record
+```
+
+Quote `"<path>@<rev>"` so the shell does not treat `@` specially. `sd files` and
+`sd print` use tracked-file selectors; `sd materialize` requires one concrete
+repository file path.
 
 ## One commit: message, files, stat, and diff
 
@@ -49,76 +62,76 @@ Known gap: `sd describe` does not itself emit a file list or diffstat, so the
 `--stat` view requires the second `sd diff -c` call. That is the intended path,
 not a workaround.
 
-## A file's contents at a past commit
+## A single file's revision history (`sd filelog`)
 
 ```text
-sd print "<path>@<sha>"        # e.g. sd print "src/foo.ts@550e17c"
-sd print "<path>@HEAD~1"       # relative revs work too
-```
-
-Replaces `git show <rev>:<path>`. The `@<rev>` suffix accepts a SHA (short or
-full), `HEAD~N`, or any rev soda resolves. Quote the argument so the shell does
-not treat `@` specially.
-
-## A single file's revision history
-
-```text
-sd filelog "<path>"            # { path, revisions: [ { cl, date, description } ] }
-sd filelog "<path>" -m 10
+sd filelog "<path>"             # { path, revisions: [ { cl, date, description } ] }
+sd filelog "<path>" -m 10       # cap revision count
 sd filelog -s "<text>" "<path>" # revisions where the literal occurrence count changes
 sd filelog -l 20,35 "<path>"    # evolving line-range metadata and focused patches
 ```
 
 Replaces `git log -- <path>` / `git log --follow <path>` for the per-file view.
-`-s` is case-sensitive Git pickaxe behavior and preserves normal filelog rename
-following. `-l` accepts one literal tracked HEAD path and a one-based inclusive
-range. It returns `data.file` with the resolved `startCl`, requested range, and
-Git-ordered revisions carrying parent SHAs and an opaque focused `diff`.
-Line-history rename and merge traversal remains native Git behavior; Soda does
-not combine `-l` with `--follow`.
+`-s` is case-sensitive Git pickaxe behavior and preserves normal rename
+following. `-l` accepts one literal tracked `HEAD` path and a one-based
+inclusive range, returning `data.file` with resolved `startCl`, requested range,
+and Git-ordered revisions carrying parent SHAs and a focused `diff` (native Git
+line-history traversal; `-l` does not combine with `--follow`).
 
-## Per-line attribution (blame)
-
-```text
-sd annotate "<path>"           # one record per line: { line, sha, author, email, date, summary }
-sd annotate "<path>@HEAD~1"    # attribute lines as of an older revision
-```
-
-Replaces `git blame`. Each line becomes a structured record carrying the full
-`sha` of the commit that last changed it, the `author`/`email`, an ISO `date`,
-and the commit `summary`, so an agent reads attribution as JSON instead of
-parsing porcelain. The `@<rev>` suffix blames the file as of that revision
-(SHA, `HEAD~n`, branch, or tag). Quote the argument so the shell does not treat
-`@` specially.
-
-## The delta between two revisions
+## Per-line attribution (`sd annotate`)
 
 ```text
-sd diff -i <a> -t <b>          # per-file records for the committed range
-sd diff -i <a> -t HEAD src/... # narrow the range to a pathspec
-sd diff -i <a>                   # -t defaults to HEAD
+sd annotate "<path>"            # one record per line: { line, sha, author, email, date, summary }
+sd annotate "<path>@HEAD~1"     # attribute lines as of an older revision
 ```
 
-Replaces `git diff <a> <b>` and `git diff <a>..<b>`. Each record is the same
-`{ path, action, additions, deletions, diff }` shape `sd diff -c` returns, so an
-agent reads the structured delta instead of parsing patch text. Both revisions
-resolve through soda's rev parser (branch, tag, `HEAD~n`, SHA). `--from` is
-read-only and cannot combine with `-c`, `--stream`, or a DPK source. The
-current-vs-worktree comparison stays on `sd diff -- <path>`.
+Replaces `git blame`. Each line is a structured record carrying full `sha`,
+`author`, `email`, ISO `date`, and commit `summary`. Quote `"<path>@<rev>"` so
+the shell does not treat `@` specially.
+
+## Diffing: worktree, CL, commit, range, stream, and pack (`sd diff`)
+
+```text
+sd diff                          # pending worktree diff across opened files
+sd diff -- <path...>             # pending worktree diff scoped to opened paths
+sd diff -c <cl-or-sha>           # diff one pending CL or one committed change (SHA/ref)
+sd diff -i <a> -t <b> [paths...] # committed range diff (<a>..<b>); -t defaults to HEAD
+sd diff -s <stream>              # diff against another stream or sidequest stream
+sd diff -p <file.dpk>            # inspect the diff inside a .dpk pack file
+```
+
+Each record carries `{ path, action, additions, deletions, diff }`, so agents
+read structured counts and patches directly. `-i` (from revision) is read-only
+and cannot combine with `-c`, `-s`, or `-p`.
+
+## Interactive viewers for humans (`sd tdiff`, `sd vdiff`)
+
+Agents must **not** launch interactive viewers; use `sd diff` for JSON output.
+Suggest these only when a human wants a visual review:
+
+```text
+sd tdiff [-c <cl|sha>] [-m <sha>] [-s <stream>] [-p <file.dpk>] [-i <rev>] [paths...]
+sd vdiff [-c <cl|sha>] [-m <sha>] [-s <stream>] [-p <file.dpk>] [-i <rev>] [-w] [paths...]
+```
+
+- `-c <cl|sha>`: view one pending CL or commit; `-m <sha>`: view a merge commit
+- `-s <stream>`: view stream diff; `-p <file.dpk>`: view a DPK archive
+- `-i <rev>`: view diff from revision; `-w` (`vdiff` only): stay open and watch
 
 ## git → sd inspection map
 
 | git (do not use) | sd |
 | --- | --- |
-| `git log` / `git log --oneline` | `sd history` |
+| `git log` / `git log --oneline` | `sd history [-m <n>]` |
+| `git ls-files <pattern>` | `sd files <pattern...>` |
 | `git show <sha>` (message) | `sd describe <sha>` |
-| `git show <sha> --stat` | `sd diff -c <sha>` (per-file additions/deletions) |
-| `git show <sha>` (full patch) | `sd diff -c <sha>` (includes unified diff) |
+| `git show <sha> --stat` / full patch | `sd diff -c <sha>` (per-file additions/deletions + unified diff) |
 | `git show <sha>:<path>` | `sd print "<path>@<sha>"` |
-| `git log -- <path>` | `sd filelog "<path>"` |
+| `git log -- <path>` | `sd filelog "<path>" [-m <n>]` |
 | `git log -S <text> -- <path>` | `sd filelog -s "<text>" "<path>"` |
 | `git log -L <start>,<end>:<path>` | `sd filelog -l <start>,<end> "<path>"` |
 | `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
+| `git diff` / `git diff -- <path>` | `sd diff` / `sd diff -- <path>` |
 | `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
 | `git rev-parse HEAD` | `sd status` → `data.summary.head` |
 | `git rev-parse --abbrev-ref HEAD` | `sd status` → `data.summary.branch` |

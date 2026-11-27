@@ -9,11 +9,14 @@ const commands = [];
 
 for (const skill of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
   if (!skill.isDirectory()) continue;
-  const skillFile = path.join(skillsRoot, skill.name, 'SKILL.md');
+  const skillDir = path.join(skillsRoot, skill.name);
+  const skillFile = path.join(skillDir, 'SKILL.md');
   if (!fs.existsSync(skillFile)) continue;
   const text = fs.readFileSync(skillFile, 'utf8');
-  for (const match of text.matchAll(/\bnode\s+(\S*vcs-mode\.mjs)\b/g)) {
-    commands.push({ skill: skill.name, resolver: match[1] });
+  for (const match of text.matchAll(/\bnode\s+(?:"([^"]*vcs-mode\.mjs)"|(\S*vcs-mode\.mjs))/g)) {
+    const raw = match[1] ?? match[2];
+    const resolver = raw.replace(/<skill-base>/g, skillDir);
+    commands.push({ skill: skill.name, resolver });
   }
 }
 

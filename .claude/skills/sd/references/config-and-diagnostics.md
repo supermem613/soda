@@ -1,0 +1,120 @@
+# Configuration, hooks, diagnostics, and maintenance
+
+## Configuration (`sd config`)
+
+Soda stores versioned JSON config in two scopes:
+
+| Scope | Flag | File | Purpose |
+| --- | --- | --- | --- |
+| Profile | `-p` | `~/.sd/config.json` | User-wide identity, defaults, and repo-defaults |
+| Workspace | `-e` | `<repo>/.sd/config.json` | Repo-local identity, policy, and sidequest settings |
+
+Resolution precedence:
+
+```text
+built-in defaults < profile < workspace < CLI override
+```
+
+When soda has no value for `user.name`, `user.email`, or `pack.client`, it falls
+back to Git (`user.name`, `user.email`, `soda.client`) until soda owns a value.
+
+### Config commands
+
+```text
+sd config [list] [-p|-e] [-g]           # list effective or scope-specific values (-g shows source scope & file)
+sd config get <key> [-p|-e] [-g]        # read one key
+sd config set <key> <value> [-p|-e]     # write one key (default scope: workspace)
+sd config unset <key> [-p|-e]           # remove one key
+sd config path [-p|-e]                  # show config file path(s)
+sd config migrate -p|-e                 # migrate compatible Git identity/client config into soda
+```
+
+### Repo-defaults (`sd config repo-defaults`)
+
+Stored in profile config (`-p` required). Matches repositories by URL/pattern
+and supports `sidequest.root`, `sidequest.setup`, and `sidequest.sparse`:
+
+```text
+sd config repo-defaults list -p
+sd config repo-defaults set -p <match> <key> <value>
+sd config repo-defaults unset -p <match> <key>
+sd config repo-defaults remove -p <match>
+```
+
+### All 21 configuration keys
+
+| Key | Scope / Default | Meaning |
+| --- | --- | --- |
+| `user.name` | Git fallback | Author/committer and pack user name |
+| `user.email` | Git fallback | Author/committer email |
+| `pack.client` | Git fallback | Client name written to DPK `Client` header |
+| `push.blocked` | Repo policy / `false` | Blocks `sd push`, `sd sync`, `sd repair -p` (incl. previews) across all worktrees/sidequests |
+| `commit.blocked` | Repo policy / `false` | Blocks every new soda-created commit across all worktrees/sidequests |
+| `sidequest.enabled` | Repo policy / `true` | Set `false` to block `start`/`finish`/`refresh`/`recover` and sidequest `sync`; read/cleanup remain allowed |
+| `sidequest.root` | `~/.sd/sidequests` | Base directory for new sidequest worktrees (Windows auto-uses `<drive>:\s` if over `MAX_PATH`) |
+| `sidequest.setup` | `auto` | Dependency bootstrap on start: `auto`, `install`, or `off` (overridden by `-s`) |
+| `sidequest.sparse` | unset | Comma-separated repo-relative sparse paths for start (overridden by `-z`) |
+| `sidequest.finishCheck` | unset / `off` | Pre-fold check: `off`, `auto`, or an explicit command |
+| `journal.ringMaxBytes` | built-in | Local journal ring buffer size cap |
+| `journal.segmentMaxBytes` | built-in | Local journal segment rotation size |
+| `journal.outputPreviewCapBytes` | built-in | Cap on stdout/stderr preview stored per journal event |
+| `journal.undo.maxEntries` | `50` | Max retained undo operations before oldest-first eviction |
+| `journal.undo.maxBytes` | `1073741824` (1 GiB) | Max retained undo snapshot bytes |
+| `journal.undo.minEntries` | `10` | Minimum newest undo operations always preserved |
+| `lifecycleHooks.enabled` | `true` | Run repo `post-merge` / `post-checkout` hooks at verb boundaries (`-k` skips once) |
+| `doctor.indexLockStaleHours` | `24` | Min age in hours before `doctor` flags/removes a stale `.git/index.lock` |
+| `remote.trace.enabled` | `false` | Enable remote transport tracing |
+| `remote.trace.path` | unset | Output path for remote transport trace logs |
+| `grits.enabled` | Profile-only / `false` | Historical `@supermem613/grits` PAL flag (rejected in workspace scope) |
+
+## Managed hooks and raw-Git interlock (`sd hooks`, `sd dev git-interlock`)
+
+Adopted repos install managed hooks under `.sd/git-hooks` so raw `git commit`
+and `git push` fail with guidance to use `sd submit` or `sd push`. The next
+context-building `sd` command automatically re-points `core.hooksPath` if
+another manager stole the slot (`sd status`, `sd doctor`, and `sd hooks status`
+never auto-reconcile).
+
+```text
+sd hooks status                                 # inspect live managed-hooks state without auto-reconcile
+sd hooks rebind -o <external-backup-file>       # back up and rebind valid copied hook provenance after a checkout copy
+sd doctor fix                                   # restore missing hook files or rebind after an intact repo move
+sd doctor fix -p <hook-dir> -o <backup.zip>     # recover managed hooks using an explicit fresh user-hook baseline
+```
+
+Local developer bypass (explicit, reversible, reported by `sd doctor`):
+
+```text
+sd dev git-interlock status                     # check bypass state
+sd dev git-interlock disable -d "<reason>"      # temporarily disable raw-Git interlock locally
+sd dev git-interlock enable                     # re-enable raw-Git interlock
+```
+
+## Performance breakdown (`-z`, `sd dev perf`)
+
+Every `sd` command supports opt-in JSON performance capture (`schemaVersion` 1)
+written under `<repo>/.sd/perf/` with only the report path echoed to stderr so
+stdout remains valid JSON:
+
+```text
+sd status -z            # capture one command trace (works on any command; use `-Z` if `-z` is sidequest sparse paths)
+sd dev perf on          # sticky: capture every sd command in this repo
+sd dev perf status      # check sticky capture state
+sd dev perf off         # turn sticky capture off
+```
+
+Inspect `phases` (`runtime:build-context`, `runtime:command`, `git:<verb>`) and
+`events` in the generated JSON report.
+
+## Maintenance, diagnostics, and surface discovery
+
+```text
+sd report create                # create diagnostic zip bundle from journal in system temp
+sd report inspect <zip>         # summarize a diagnostic zip bundle as JSON
+sd update                       # self-update: sync, build, and install the Rust sd binary
+sd schema                       # emit full machine-readable command & type catalog
+sd schema -s                    # compact summary: version, command count, command paths
+sd schema <command...>          # emit schema for specific command path(s)
+sd help [topic]                 # human-readable help for a command or topic
+sd --home <dir> <command...>    # override profile home directory for one invocation
+```

@@ -1,65 +1,56 @@
-# Conflict and sidequest workflow
+# Conflict workflow (`sd conflicts`, `sd resolve`, `sd continue`, `sd abort`)
 
-Use the same conflict path for sidequests, stream merges, pull, and sync:
-
-```text
-operation
-sd conflicts -c
-sd resolve <path> [-c <id>] -u|-i|-b
-sd continue
-```
-
-Use `sd abort` to restore the pre-transaction worktree and keep the source of the work alive.
-
-## Sidequest finish
-
-Sidequest finish is refresh-first. Do not use raw git replay or cherry-pick.
-Do not finish a sidequest while the repo has known failing tests. Fix or
-explicitly isolate the failures first, then rerun the smallest relevant test
-command before finishing.
+Soda uses one uniform conflict transaction loop across `sd pull`, `sd sync`,
+`sd merge`, `sd sidequest refresh`, and `sd shelf restore`:
 
 ```text
-sd sidequest finish <name> -n
-sd sidequest refresh <name>
-sd conflicts -c
-sd resolve <path> [-c <id>] -u|-i|-b
-sd continue
-sd sidequest finish <name>
+<operation>                             # stops on conflict and opens a transaction
+sd conflicts                            # list conflicted files and active transaction
+sd conflicts -c                         # include per-chunk IDs, sides, and previews
+sd resolve <path> -u|-i|-b              # resolve whole file by role
+sd resolve <path> -c <id> -u|-i|-b      # resolve one chunk by role
+sd resolve <path> -c <id> -a <ref>      # resolve one chunk by ref
+sd continue                             # finalize the active transaction
 ```
 
-`sd sidequest finish <name>` refuses to touch the origin when the sidequest is stale. Run `sd sidequest refresh <name>` first so conflicts are recorded and resolved inside the sidequest worktree.
-
-## Preview before finish, inspect after finish
-
-Before you run the real finish command, preview the fold-back with:
+To cancel the transaction and restore the pre-transaction worktree, index, refs,
+and pending state while keeping the source of work alive:
 
 ```text
-sd sidequest finish <name> -n
+sd abort
 ```
 
-That preview exposes the stream preview commands for the sidequest. After a successful finish, inspect the resulting merge commit with `sd sidequest inspect <mergeCommit>` or review it with `sd diff -c <mergeCommit>` / `sd vdiff -c <mergeCommit>`. Use `sd sidequest history` to list recently finished sidequests from the finish receipts' commit trailers. The merge commit in the finish receipt is the single source of truth after finish.
+Do not hand-edit conflict markers and run `git add` or `git commit`; resolve
+through `sd resolve` and finalize through `sd continue` so soda's rerere cache
+and transaction ledger stay consistent.
 
-## Roles
+## Transaction matrix
 
-Conflict sides use stable role names:
+| Operation | Conflict worktree | On `sd continue` | On `sd abort` |
+| --- | --- | --- | --- |
+| `sd pull` / `sd pull <target>` | Current worktree | Commits merge on current stream | Restores pre-pull state |
+| `sd sync` | Current worktree | Commits merge **and** publishes bound source branch (do not re-run `sd sync`) | Restores pre-sync state |
+| `sd merge <stream>` | Current worktree | Commits two-parent merge (`sd merge continue` is an alias) | Restores pre-merge state (`sd merge abort` is an alias) |
+| `sd sidequest refresh <name>` | Sidequest worktree | Updates sidequest base; sidequest stays active for `sd sidequest finish` | Restores pre-refresh sidequest; origin untouched |
+| `sd shelf restore` | Current worktree | Writes resolved edits into target pending CL | Restores pre-restore state; shelf stays intact |
 
-| Role | Meaning |
-| --- | --- |
-| `current` | The side the active worktree is on |
-| `incoming` | The side being merged in |
-| `base` | The common ancestor |
+## Stable conflict roles
 
-Prefer role flags over positional names:
+Always prefer role flags over positional side names:
 
-```text
-sd resolve src/file.ts -u
-sd resolve src/file.ts -c <id> -i
-```
+| Role | Flag | Meaning |
+| --- | --- | --- |
+| `current` | `-u` | Active worktree / stream / sidequest receiving the change |
+| `incoming` | `-i` | Source branch, stream, origin, PR target, or shelf being merged in |
+| `base` | `-b` | Common ancestor |
 
-Only `current`, `incoming`, and `base` are resolvable roles.
+Only `current`, `incoming`, and `base` are resolvable roles. `-a <ref>` resolves
+a conflict by explicit ref (whole file or with `-c <id>` for a single chunk).
+`sd resolve` takes one concrete repository file path (no globs or `...`).
 
-## Abort and continue
+## Related workflows
 
-`sd continue` finalizes the active transaction after all recorded conflicts are resolved. For a sidequest refresh, it updates the sidequest base and leaves the sidequest active. Then `sd sidequest finish <name>` lands and prunes it.
+- Stream merges and ancestry recording: [Merging streams](merge.md)
+- Refresh-first sidequest finish: [Sidequest finish workflow](sidequest/finish.md)
+- PR target pull on a bound sidequest: [Sidequest target-pull workflow](sidequest/target-pull.md)
 
-`sd abort` restores the active worktree to the pre-transaction state. For a sidequest refresh, it restores the sidequest and leaves the origin untouched.

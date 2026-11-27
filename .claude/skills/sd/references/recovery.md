@@ -1,61 +1,88 @@
 # sd-only recovery cookbook
 
-Use this when a sidequest fold left an origin worktree behind its current HEAD
-or when `sd recovery scan` reports a `stale-checkout-marker`. Stay on sd-native
-commands for the operator flow. Do not hand-edit `.sd/worktrees/*/state.json`.
+Stay on sd-native recovery commands. Do not hand-edit `.sd/worktrees/*/state.json`
+or manually prune `.git/worktrees/*`.
 
-## 1. Scan
-
-Run:
+## 1. Scan recoverable state (`sd recovery scan`)
 
 ```text
-sd recovery scan
+sd recovery scan     # alias: `sd recovery`
 ```
 
-Read `data.staleCheckouts[]`. Each record names the worktree, the stale `from`
-commit, the fold target `to`, and the action. Sidequest husks, shelves, and carry
-journals still appear in the same scan so you can separate marker repair from
-ordinary recoverable state.
+Inspect every category returned in one pass:
 
-## 2. Check repo health
+- `data.staleCheckouts[]`: worktrees left behind their folded `HEAD`
+  (`stale-checkout-marker`), naming the worktree, stale `from` commit, fold
+  target `to`, and recommended action.
+- Sidequest husks, orphaned worktrees, shelves, carry journals, and incomplete
+  unsubmit transactions (each with its recovery ref).
 
-Run:
+## 2. Check and repair repo health (`sd doctor`, `sd doctor fix`)
 
 ```text
-sd doctor
+sd doctor                                       # read-only health check (never mutates or auto-reconciles hooks)
+sd doctor fix                                   # repair stale checkout markers, hooks, orphaned worktrees, stale index.lock, undo residue
+sd doctor fix -p <hook-dir> -o <backup.zip>     # rebuild managed hooks from an explicit fresh user-hook baseline
 ```
 
-For stale checkout markers, doctor reports a `semantic-recovery` issue with
-`issueKind: "stale-checkout-marker"` and an action. If the output recommends the
-general repair path, run:
+What `sd doctor` checks and `sd doctor fix` repairs:
 
-```text
-sd doctor fix
-```
+- **Stale checkout markers** (`semantic-recovery` / `stale-checkout-marker`):
+  repaired via the same guarded refresh path as `sd recovery fix`.
+- **Managed hooks**: restores missing hook files or rebinds intact moved repos;
+  use `-p <dir> -o <backup>` when an explicit fresh baseline is needed, or
+  `sd hooks rebind -o <backup>` after copying a checkout.
+- **Orphaned sidequest worktrees**: reclaims directories left behind after
+  inside-sidequest finish.
+- **Stale `.git/index.lock`**: flagged/removed only when older than
+  `doctor.indexLockStaleHours` (default 24h).
+- **Undo storage hygiene**: reclaims grace-expired unreachable undo snapshots
+  and temp files under the reclamation lease (reports `reclaimedBytes`).
+- **Interlock bypasses**: reports when `sd dev git-interlock disable` is active.
+- `sd doctor` never retargets a valid mismatched soda stream bind.
 
-`sd doctor fix` repairs stale checkout markers through the same guarded
-refresh path as `sd recovery fix`.
-
-## 3. Repair the marker directly
-
-Run:
+## 3. Repair a stale checkout marker directly (`sd recovery fix`)
 
 ```text
 sd recovery fix
 ```
 
-The result reports `{ op, worktree, refreshed, from, to }`. `refreshed: true`
-means the worktree was reset to the fold target and the marker was cleared.
-`refreshed: false` means there was no applicable marker in the current worktree.
+Returns `{ op, worktree, refreshed, from, to }`:
 
-Implementation invariant: reset the worktree to `to` first, then clear the
-marker. Clearing first can leave a stale checkout with no durable recovery cue.
-If genuine uncommitted work is present, the repair fails loud and keeps the
-marker so the user can commit or revert that work before retrying.
+- `refreshed: true`: the worktree was reset to `to` and the marker cleared.
+- `refreshed: false`: no applicable marker in the current worktree.
 
-## 4. Verify
+Invariant: reset the worktree to `to` first, then clear the marker. If genuine
+uncommitted work is present, `sd recovery fix` fails loudly and keeps the marker
+so you can commit, pack, or revert that work before retrying.
 
-Run:
+## 4. Export and import workspace state archives (`sd recovery export`, `sd recovery import`)
+
+Back up or restore pending work, commits, and metadata within the same
+repository:
+
+```text
+sd recovery export -o <archive.zip>     # write a versioned state recovery archive
+sd recovery import -i <archive.zip>     # restore from an archive (including `sd pull -f` backups)
+```
+
+For `sd pull -f` backups, restore from the **same repo** on the **same clean
+stream** while the archive and its Git recovery refs remain in this repository
+(the ZIP is not a portable copy of Git objects).
+
+## 5. Other targeted recovery commands
+
+| Scenario | Command |
+| --- | --- |
+| Incomplete `sd unsubmit` transaction | Inspect ref from `sd recovery scan`, then re-run `sd unsubmit` to resume |
+| Diverged `default` stream | `sd repair -n`, then `sd repair` (or `sd repair -p` to publish) |
+| Broken sidequest worktree | `sd sidequest diagnose <name>`, then `sd sidequest recover <name> -t <known-good-tip>` |
+| Reclaim orphaned sidequest directories | `sd sidequest reclaim [name]` |
+| Undo a local `sd` command | `sd journal undoable`, then `sd undo -n <eventId>` / `sd undo <eventId>` |
+| Copied checkout hook provenance | `sd hooks status`, then `sd hooks rebind -o <external-backup>` |
+| Share a diagnostic bundle | `sd report create` and `sd report inspect <zip>` |
+
+## 6. Verify clean recovery
 
 ```text
 sd recovery scan
@@ -63,6 +90,6 @@ sd opened
 sd status
 ```
 
-The good state is: no stale checkout marker for the repaired worktree, no
-opened changelist created by the stale checkout, and a clean status against the
-current HEAD.
+Good state: no stale checkout marker for the repaired worktree, no stray opened
+CL created by a stale checkout, and a clean `sd status` against current `HEAD`.
+

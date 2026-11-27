@@ -1,381 +1,105 @@
 ---
 name: sd
 description: |
-  Use when running version control in a soda-managed repo (one containing a `.sd/` directory): commit, stage, diff, sync, pull, push, stash, log, revert, inspect history, work with changelists, or start, review, and finish a sidequest. Prefer `sd` over raw `git` there, including soda-native pack, apply, and rewind. Does not apply in a plain-git repo with no `.sd/`; use git directly.
+  Use when running version control in a soda-managed repo (one containing a `.sd/` directory): changelists, chunks, move/rename, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Prefer `sd` over raw `git` there. Does not apply in a plain-git repo with no `.sd/`; use git directly.
 ---
 
 # sd — drive version control through soda, not git
 
-Resolve `<skill-base>` from this skill's reported base directory. All paths that use it are relative to that installed copy, not the repository working directory.
+Resolve `<skill-base>` from this skill's reported base directory. All paths that
+use it are relative to that installed copy, not the repository working directory.
 
-In a soda-managed repo the day-to-day version-control loop runs through **`sd`**. It wraps
-git, adds changelists (a multi-level git stage), a divergence-unioning
-`sd pull`/`sd push`/`sd sync`, and DPK packs. Use raw `git` only as a desperate
-bypass when `sd` has no command for the job.
+In a soda-managed repo (`.sd/` present), run version control through **`sd`**,
+not raw `git`. Open the matching file in `references/` before running unfamiliar
+or multi-step workflows.
 
-sd-powered repos install managed local hooks under `.sd/git-hooks` so raw
-`git commit` and `git push` fail with guidance to use `sd submit` or `sd push`.
-Adoption is automatic: the next `sd` command that builds context re-points
-`core.hooksPath` if another manager stole the slot. `sd status`, `sd doctor`,
-and `sd hooks status` do not auto-reconcile; doctor names the next sd command
-for stolen-path contention (`hooks-path-contention`). `sd doctor fix` restores
-missing managed hook files. `sd uninit` is the clean public off-ramp: it restores
-the prior hooks path when the live generation still matches, otherwise retains
-the current path, and removes the repo `.sd/` workspace so the checkout returns
-to plain Git.
+## Non-negotiable rules
 
-The `.sd/` workspace is created by exactly one mechanism — the establishing verbs
-`sd init`, `sd clone`, and `sd connect` (or `sd doctor fix`), which all route
-through the shared `initializeOrAdopt` primitive. Every other command requires an
-adopted repo and fails loud with `run \`sd init\`` until then. The one exception
-is `sd status`: on an un-adopted repo it returns a git-only snapshot flagged
-`"initialized": false` and creates nothing. If a command reports `run \`sd init\``,
-adopt the repo once with `sd init` and retry.
+- **Single-letter flags only**: `sd` rejects all public `--long` flags and
+  bundled `-ab` flags at runtime (exit 2). The only `--` forms are `--home <dir>`
+  and `--` end-of-options.
+- **JSON-only output**: parse `data` from stdout. Only `sd help` and `--help`
+  emit plain text.
+- **Adoption and off-ramp**: `.sd/` is created only by `sd init`, `sd clone`,
+  `sd connect`, or `sd doctor fix`. Other commands fail loudly with
+  `run \`sd init\`` until adopted (`sd status` returns a read-only Git snapshot
+  with `"initialized": false`). `sd uninit` cleanly returns to plain Git.
+- **No staging step**: edits, additions, and deletions auto-track into `default`
+  at chunk granularity (`sd assign` for files, `sd chunk` for line ranges).
+- **No interactive viewers for agents**: never launch `sd vdiff` or `sd tdiff`
+  from an agent; use `sd status`, `sd diff`, `sd opened`, and `sd describe`.
+- **No landing on red tests**: do not submit a CL or finish a sidequest while
+  known tests fail. Fix or isolate failures and rerun the smallest relevant
+  test first.
+- **Freeze verified work before widening scope**: submit (if approved), move
+  into a named CL (`sd assign` / `sd chunk`), or snapshot (`sd pack`) before
+  starting follow-up work, replans, or speculative fixes.
+- **Unexpected `sd` failure**: capture and inspect a bundle with
+  `sd report create` → `sd report inspect <zip>` before root-causing.
 
-soda command output is **JSON-only** — parse the `data` field. The only text
-exceptions are `sd help` and `--help` usage screens.
+## Resolving VCS mode from another skill
 
-## Resolving the mode from another skill
+Skills that run across both soda and plain-Git repos must resolve mode instead
+of guessing:
 
-A skill that runs in many repos cannot assume soda. Outside an adopted repo only
-`sd status` works; every other verb exits 1. Instead of probing by hand, run:
-
-```
+```text
 node "<skill-base>\scripts\vcs-mode.mjs" [--cwd <path>]
 ```
 
-It prints JSON with `mode` (`soda` or `git`), the repo facts from `sd status`
-(`repoRoot`, `branch`, `head`, `upstream`, `remoteUrl`, `repository`, `ahead`,
-`behind`, `clean`, `added`, `changed`, `deleted`, `opened`, `conflicts`), and a
-`commands` map holding the mode-correct string for `status`, `diff`, `diffStat`,
-`log`, `show`, `blame`, `stage`, `commit`, `push`, `branchCreate`, `branchSwitch`,
-and `revert`. Both modes publish the same keys, so a caller names
-`commands.commit` and never hardcodes a surface.
+Returns JSON with `mode` (`soda` or `git`), repo facts from `sd status`, and a
+mode-correct `commands` map (`status`, `diff`, `diffStat`, `log`, `show`,
+`blame`, `stage`, `commit`, `push`, `branchCreate`, `branchSwitch`, `revert`).
+Exits `0` in any Git repo, `1` outside one, `2` on usage error—fail closed on
+non-zero exit. Keep `git credential fill` as `git` in both modes (auth, not
+VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
+`node --test scripts/resolver-path-contract.test.mjs`.
 
-Exit 0 in any git repo, 1 outside one, 2 on usage error. Callers must fail closed
-on a non-zero exit rather than assuming a mode.
+## Everyday `git` → `sd` quick map
 
-Soda has no staging step: changed files are already opened into a changelist, so
-`commands.stage` scopes a subset with `sd chunk` rather than mirroring `git add`.
-`git credential fill` is authentication, not version control, and has no `sd`
-equivalent; skills keep it as git in both modes.
-
-`scripts/vcs-mode.test.mjs` guards the resolver and the list of skills that route
-through it. Run it with `node --test scripts/vcs-mode.test.mjs` from this skill
-directory.
-
-## Review surfaces (`sd vdiff`, `sd tdiff`)
-
-Human review UIs stay on their launchers:
-
-- `sd vdiff` opens the native Windows review and conflict surface. Inline review
-  comments stay in memory during the session and export as Markdown agent
-  instructions via **Copy All**.
-- `sd tdiff` opens the terminal review surface.
-
-Agents must not launch interactive `sd vdiff` or `sd tdiff` UIs just to inspect
-changes; use `sd status`, `sd diff`, `sd opened`, and `sd describe` instead.
-
-## Diagnostic bundle workflow
-
-When an `sd` command fails or behaves unexpectedly, run `sd report create`, read the returned zip path, then run `sd report inspect <zip>` and use that JSON summary before root-causing or escalating.
-
-## Undo storage hygiene
-
-Undo history is bounded oldest-first by `journal.undo.maxEntries` (default 50)
-and `journal.undo.maxBytes` (default 1 GiB), while
-`journal.undo.minEntries` preserves at least the newest 10 operations. Use
-`sd config set journal.undo.maxEntries <count>` and the matching `maxBytes` or
-`minEntries` keys to override the defaults.
-
-`sd doctor` reports counts of unreachable undo snapshots and stale undo-history
-temp files only when there is grace-expired residue to reclaim; a clean scan
-emits no undo-hygiene record at all, and benign in-grace objects are never
-flagged. The scan is count-only and never walks snapshot trees for an upfront
-byte total. `sd doctor fix` revalidates under the undo writer and reclamation
-lease, then deletes every grace-expired unreachable object in a single uncapped
-pass, reporting the freed total as `reclaimedBytes` as it deletes. It emits a
-record only when it reclaims something or the lease is busy, preserves reachable
-and in-grace objects, and removes nothing when the lease is busy.
-
-## Recovery for stale sidequest checkout markers
-
-If a sidequest checkout marker is stale, use the sd-only recovery flow in
-[Recovery cookbook](references/recovery.md). Start with `sd recovery scan` to
-inspect the stale marker state, use `sd doctor` for repo-health checks, and run
-`sd doctor fix` when the doctor output asks to restore managed state. When the
-issue is a stale checkout marker, use `sd recovery fix` for the reset-then-clear
-workflow.
-
-## Failing-test stop rule
-
-Do not finish a sidequest, submit a changelist, or otherwise land work while the
-repo has known failing tests. Treat existing failures as the first task: reproduce
-the failing test slice, fix or explicitly isolate the failure, and rerun the
-smallest relevant test command before finishing or submitting unrelated work.
-
-## Freeze verified work before widening scope
-
-When a coherent slice is verified, freeze it before taking on follow-up work,
-replans, cleanup, or adjacent fixes. If the user approved submit or auto-commit,
-submit that slice first. Otherwise move every file in the verified slice into a
-named changelist with `sd assign -c <cl> ...`, or pack it with `sd pack <cl> -o
-<file>.dpk` when it needs to be portable. New investigation or repair work then
-starts in a separate changelist.
-
-Before sealing verification scope, inspect named-changelist diffs and shared-file
-hunk owners. Move default-owned shared-file hunks into their actual slices
-without changing file bytes. Never assign a whole shared file when that would
-absorb another slice.
-
-This is mandatory after a phase-level verification, before a swarm replan, and
-before trying a speculative fix that might need to be abandoned. Do not keep
-layering unrelated attempts into `default` after a verified state exists.
-
-## When you'd reach for git, use sd
-
-| You'd reach for | Use instead |
+| You'd reach for | Use `sd` instead |
 | --- | --- |
-| `git init` / adopt a repo | `sd init` (one-time; `sd clone` / `sd connect` adopt for you) |
-| `git status` | `sd status` |
-| `git add <f>` (stage) | nothing to stage — edits auto-track into `default`; use `sd assign -c <cl> <f>` to group them |
-| `git commit -m "…"` | `sd submit -d "…"` |
-| `git reset HEAD^` (take back the last local commit but keep its changes) | `sd unsubmit` for the current unpublished single-parent tip; use `sd unsubmit -a [-n]` for an unpublished range |
-| `git commit --amend -m "…"` | `sd reword -d "…"` (reword the current HEAD commit); use `sd reword -c <cl> -d "…"` for a pending changelist description |
-| `git diff` | `sd diff` |
-| `git diff <a> <b>` / `git diff <a>..<b>` | `sd diff -i <a> -t <b>` |
-| `git branch` (list lines of work) | `sd stream` (soda-owned lines of work) |
-| `git switch -c <b>` (create line of work) | `sd stream create <name>` (fails if the stream already exists) |
-| `git switch <b>` / `git checkout <b>` (switch line of work) | `sd stream switch <name>` (fails if the stream is absent); reach for raw git only for genuine git-branch interop |
-| `git branch -d <b>` (delete a line of work) | `sd stream delete <name>` |
-| `git branch -u origin/<branch>` (set upstream) | `sd stream bind origin/<branch>` (soda bind; does not write Git `@{u}`) |
-| `git branch --unset-upstream` | `sd stream unbind` (on `default`, restores `remoteBranch` and reattaches the recorded repository default) |
-| `git pull` (catch up / reconcile) | `sd pull` |
-| `git fetch` (update remote-tracking refs only) | `sd pull -e` |
-| `git push` (publish) | `sd push` |
-| `git pull && git push` (sync a shared branch) | `sd sync` |
+| `git status` | `sd status` (or `sd status -s` for fast summary) |
+| `git add <f>` | Auto-tracked in `default`; `sd assign -c <cl> <f>` / `sd chunk -c <cl> <f:a-b>` |
+| `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <src...> <dst>` |
+| `git mv <a> <b>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
+| `git commit -m "..."` | `sd submit -d "..."` (or `-c <cl>`) |
+| `git commit --amend -m "..."` | `sd reword -d "..."` (or `-c <cl>`) |
+| `git reset HEAD^` | `sd unsubmit` (single unpublished tip) or `sd unsubmit -a [-n]` (range) |
+| `git checkout -- <f>` / `git revert <sha>` | `sd revert <f>` / `sd revert <sha>` / `sd rewind "<f>@<rev>"` |
+| `git clean -fd` / `-fdx` | `sd clean [-n]` / `sd clean -x` (writes recovery `.dpk` first) |
+| `git branch` / `switch` / `branch -d` | `sd stream` / `create` / `switch` / `delete` / `bind` / `unbind` / `compact` |
+| `git fetch` / `pull` / `push` / sync | `sd pull -e` / `sd pull` / `sd push` / `sd sync` |
+| `git merge <branch>` | `sd merge <stream>` / `sd merge ancestry -d "..." <remote>/<branch>` |
 | `git stash` / `stash pop` | `sd shelf save [cl]` / `sd shelf restore [id]` |
-| `git clean -fd` (remove untracked files) | `sd clean` (recovery `.dpk` written first; run `sd clean -n` to preview) |
-| `git clean -fdx` (also remove ignored files) | `sd clean -x` |
-| `git log` | `sd history` |
-| `git log -- <path>` | `sd filelog "<path>"` |
-| `git log -S <text> -- <path>` | `sd filelog -s "<text>" "<path>"` |
-| `git log -L <start>,<end>:<path>` | `sd filelog -l <start>,<end> "<path>"` |
-| `git blame <path>` / `git blame <rev> -- <path>` | `sd annotate "<path>"` / `sd annotate "<path>@<rev>"` |
-| `git rev-parse HEAD` | `sd status` (read `data.summary.head`) |
-| `git rev-parse --abbrev-ref HEAD` | `sd status` (read `data.summary.branch`) |
-| `git rev-parse --show-toplevel` | `sd status` (read `data.summary.repoRoot`) |
-| `git rev-parse <ref>` (ref → full sha) | `sd describe <rev>` |
-| `git show <commit>` (message) | `sd describe <sha>` (accepts any SHA) |
-| `git show <commit> --stat` / patch | `sd diff -c <sha>` |
-| `git revert <commit>` | `sd revert <change>` |
-| `git show <rev>:<path>` | `sd print "<path>@<rev>"` |
+| `git log` / `show` / `diff` / `blame` | `sd history` / `sd describe` / `sd diff` / `sd filelog` / `sd annotate` / `sd print` |
+| `git tag` | `sd label [-d "<msg>"] <name>` / `sd labels` |
+| `git rev-parse` | `sd status` (`head`, `branch`, `repoRoot`) / `sd describe <ref>` |
 
-## Take back local submit(s)
+## Route to specialized references
 
-Use plain `sd unsubmit` only for the current unpublished single-tip submit. It
-moves the active attached branch or named Soda stream to HEAD's sole parent and
-reopens the removed commit's add/edit/delete tree delta in one fresh pending
-changelist. The command requires a completely clean starting state, refreshes
-an authoritative bound remote before proving the tip is local-only, and refuses
-root or merge commits.
+Load the reference that matches the task before running multi-step commands:
 
-Use `sd unsubmit -a [-n]` for an unpublished range. Range mode derives the
-merge base of HEAD and the freshly refreshed authoritative upstream, so it also
-works when the upstream has advanced. It accepts no positional base or long
-alias. It supports merge-containing unpublished ranges, proves every removed
-commit is unpublished, and preserves the aggregate base-to-tip tree delta. `-n`
-previews the range without changing the repository; the exact preview form is
-`sd unsubmit -a -n`, and `-n` requires `-a`. If the aggregate delta is empty,
-the operation creates no changelist.
+| Need | Reference | Covers |
+| --- | --- | --- |
+| Pending work, commits, undo-commit, tags | [Changelists, chunks, and commits](references/changelists-and-commits.md) | `opened`, `change`, `assign`, `move`, `chunk`, `chunks`, `submit`, `unsubmit`, `reword`, `revert`, `rewind`, `clean`, `label`, `labels`, path selectors, freezing verified work |
+| Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`), `push` (`-f`/`-t`), `sync`, `repair` |
+| Folding streams or recording ancestry | [Merging streams](references/merge.md) | `merge <stream>`, `merge -f`, `merge ancestry`, `merge continue`, `merge abort` |
+| Resolving conflicts in any transaction | [Conflict workflow](references/conflict-workflow.md) | `conflicts`, `resolve` (`-u`/`-i`/`-b`/`-a`/`-c`), `continue`, `abort`, transaction matrix |
+| Isolated worktrees & PR-backed sidequests | [Sidequest workflows](references/sidequest/README.md) | All 15 `sidequest` verbs → [start](references/sidequest/start.md), [finish](references/sidequest/finish.md), [target-pull](references/sidequest/target-pull.md) |
+| Portable checkpoints, rewinds, shelves | [Packs and shelves](references/packs-and-shelves.md) | `pack` (`-s`/`-p`/`-i`/`-v`), `apply` (`-c`/`-f`/`-n`/`-d`), step rewind loop, `shelf` (`save`/`list`/`show`/`restore`/`delete`) |
+| Read-only history, diffs, blame, viewers | [Inspecting history](references/history-inspection.md) | `status`, `history`, `describe`, `diff` (`-c`/`-i`/`-t`/`-s`/`-p`), `files`, `print`, `filelog` (`-s`/`-l`), `annotate`, `materialize`, `tdiff`, `vdiff` |
+| Command timeline & snapshot undo/redo | [Journal, undo, and redo](references/journal-and-undo.md) | `journal` (`undoable`/`redoable`/detail), `undo`, `redo`, undo retention hygiene |
+| Stale markers, health, archives, hooks | [Recovery cookbook](references/recovery.md) | `recovery` (`scan`/`fix`/`export`/`import`), `doctor [fix]`, `repair`, `hooks`, `report` |
+| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 21 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `--home` |
 
-For a non-empty delta, read `data.changelist` from the JSON result and keep that
-changelist to edit or resubmit the work. An empty delta returns a nullable
-`data.changelist` and creates no changelist. To discard the reopened work as a
-separate deliberate step:
+## Authoritative surface discovery
 
-```bash
-sd revert -c <cl> -a
+When unsure of a command path, flag, or JSON field, trust the binary over any
+cheat sheet:
+
+```text
+sd schema -s                # compact list of all commands and version
+sd schema <command...>      # exact flags and JSON schema for specific command(s)
+sd help <command>           # human-readable usage for one command
 ```
 
-If `sd recovery scan` reports an incomplete unsubmit transaction, inspect its
-recovery ref and run `sd unsubmit` again to resume the recorded operation.
-
-`sd unsubmit -a -n` is read-only. Read `previewBlockers` in its JSON result as
-the list of conditions that still prevent the real rewrite; a successful
-preview does not authorize actual mutation. If the blocker is index-only
-staged data, preserve it and do not claim that recovery proceeds by clearing
-staged content. In that state, sidequest recovery and sidequest refresh remain
-blocked, and actual unsubmit remains blocked.
-
-## Stream binding for pull and push
-
-`sd pull`, `sd push`, and `sd sync` operate on the current soda stream. The
-push/pull pair is stream-bound, not checkout-bound. Before using one, run `sd status`
-and confirm that the current stream is the intended bound stream. On `default`,
-read three identities: `branch` is the attached git branch, `remote`/`remoteBranch`
-is the soda bind, and `upstream` is Git `@{u}`. Do not pass a branch to
-`sd push` or `sd pull` on `default`; those positionals refuse. Persist the soda
-bind with `sd stream bind origin/<branch>` (first slash splits remote from
-branch), then run argumentless `sd pull` then `sd push`. `sd stream unbind` on
-`default` restores `remoteBranch`, reattaches the recorded repository default, and keeps `remote`.
-Repositories without a recorded default fall back to git `init.defaultBranch`.
-It refuses when that config key is missing. `sd doctor` does not retarget
-a valid mismatched bind. For PR target reconciliation, read the target from the
-recorded PR target metadata and name that stream explicitly; `main` is only a
-common example, not a universal target. Never infer a PR target from a checkout
-path or branch name. Named streams still use `sd push <branch>` to bind.
-
-Local sidequests use `sd sidequest refresh` and `sd sidequest finish`; they do not use
-generic pull or push. For a bound or published sidequest that needs PR target
-reconciliation, read the recorded target metadata and follow [Sidequest target-pull
-workflow](references/sidequest/target-pull.md). That workflow preserves the
-sidequest's review binding and handles target conflicts. Do not perform an
-unrestricted sidequest pull. Ordinary `sd sync` is allowed for a bound sidequest:
-it reconciles and publishes only the bound source branch recorded for its remote
-repository. If it conflicts, resolve it with `sd resolve`; `sd continue`
-finalizes and publishes the bound source branch, so do not run `sd sync` again.
-It never pulls the PR integration target; use the explicit target-pull workflow
-instead.
-
-For sidequest discovery and review, use the built-in sidequest workflow:
-- `sd sidequest list` to list active sidequests (includes opaque `metadata`).
-- `sd sidequest metadata <name> -p k=v` / `--if-match k=v` / `--clear` to update the bag.
-- `sd sidequest path <name>` to locate an active sidequest.
-- `sd sidequest review <name>` to review an active sidequest.
-- `sd sidequest finish <name> -n` to preview the finish flow before acting.
-- Finish runs from the origin worktree or from inside the sidequest; batch a whole repo with
-  `sd sidequest finish -a` or `sd sidequest finish -o <id>` (co-based entries are
-  auto-refreshed; a conflicting refresh yields a `needs-refresh` receipt and the batch continues).
-- Gate finish on tests with `sd config set sidequest.finishCheck auto` (or an explicit command);
-  the gate runs in the sidequest before the fold and blocks a red tree. `--force` bypasses it and
-  records the bypass on the merge commit. See [Sidequest finish workflow](references/sidequest/finish.md).
-- When `sd sidequest finish <name>` succeeds, use the receipt to confirm the merge commit it
-  created for that sidequest. Never claim a sidequest is finished from an in-flight
-  Atrium operation, a submitted sidequest commit, or a clean `sd status` alone. First inspect
-  the terminal finish result, then confirm `sd sidequest list` no longer reports that
-  sidequest as `active` and that any remaining entry is `orphaned` with `mergedCommit`.
-- `sd sidequest history` for recent finished sidequests.
-- `sd sidequest inspect <mergeCommit|name>` to inspect finished sidequests.
-
-For read-only archaeology on any commit by SHA, see
-[Inspecting history](references/history-inspection.md). Never fall back to raw
-`git log`/`git show`/`git diff <sha>`.
-
-## Pack / apply / rewind — the soda-native moves git lacks
-
-A DPK pack is a portable `.dpk` snapshot of a changelist. It lives outside the
-branch, so checkpointing, rewinding, or shipping an approach never rewrites
-commits.
-
-| Goal | Command |
-| --- | --- |
-| Checkpoint the current step | `sd pack default -o ~/.sd/steps/<proj>/NN-step.dpk` |
-| Unpack / apply a snapshot | `sd apply -f <step.dpk>` |
-| Rewind to an earlier step | `sd revert -a && sd apply -f <step.dpk>` |
-| Back up / ship a step to another machine | copy the `.dpk`, then `sd apply` it there |
-
-Reverting a pending addition removes its file and cancels its recorded ownership.
-In a rewind, `sd revert -a` removes opened additions, and `sd apply -f` only
-writes paths from the pack. Pack or shelve additions you need to keep before
-reverting them.
-
-`sd shelf save` writes a shelf archive before it clears selected work, including
-added files. `sd revert` removes selected additions without creating a shelf archive.
-If selected files no longer match the archive, cleanup stops and preserves the
-archive and current work.
-
-## Stacked changes — one changelist per step
-
-soda has no mark-for-edit step. Edit, add, or delete files normally and they
-auto-track into the `default` changelist. Keep each agent turn isolated in its
-own named changelist by moving its files there with `sd assign -c <cl>`, so the
-step can be reverted, packed, or submitted on its own:
-
-```bash
-# Edit files normally; auto-discovery opens them in the default changelist.
-sd assign -c step-1 src/a.ts   # group step 1's files
-sd assign -c step-2 src/b.ts   # group step 2's files
-sd revert -c step-2 -a         # drop just step 2
-sd pack step-1 -o step-1.dpk   # snapshot just step 1
-sd submit -c step-1 -d "…"     # land just step 1
-```
-
-When a new request arrives while other work is already in progress, move the new
-request's files into their own changelist before continuing. Keep unrelated
-fixes, instruction updates, and generated artifacts out of the active test-fix
-or feature changelist so phase commits and rollbacks stay clean:
-
-```bash
-sd status
-sd assign -c skill-instructions .claude/skills/sd/SKILL.md
-sd assign -c test-fix src/runtime.ts
-sd submit -c test-fix -d "Fix failing tests"
-```
-
-## Shelve changes to switch context
-
-Use shelves when you need to put pending work aside, do something else, and come
-back later. A shelf is a local DPK snapshot under `.sd/shelves/<id>.dpk`, keyed
-by an immutable shelf id (`s-…`) that `shelf save` prints.
-
-```bash
-sd opened
-# One-way: archives the change, restores the working tree, drains the CL, and
-# prints the new shelf id. No manual revert needed.
-# Omitted cl uses the non-empty default CL, else the sole non-empty pending CL.
-sd shelf save
-# Or pass an explicit CL when more than one non-empty pending CL exists:
-sd shelf save local-serial-runner
-
-# Do the interruption work, then restore the shelf by id when ready. Restore
-# pops the shelf by default; pass --keep to apply without consuming it.
-# Omitted id uses the sole shelf when exactly one exists.
-sd shelf list
-sd shelf restore
-# Or pass an explicit id when multiple shelves exist:
-sd shelf restore s-3k9q2x7t0p
-```
-
-`shelf save` is a one-way transform: it writes the shelf, restores the working
-tree to have-rev, and drains the pending CL, so nothing is left behind and the
-CL is no longer open. Run it once per changelist shown by `sd opened`. When `cl`
-is omitted, soda uses the non-empty default CL, else the sole non-empty pending
-CL, and refuses with candidates when that is ambiguous. Address a shelf by the
-id from `sd shelf save` or `sd shelf list`; the source change name is kept only
-as descriptive metadata. When `id` is omitted on `shelf restore` or
-`shelf show`, soda uses the sole shelf and refuses when zero or many shelves
-exist. Use `sd shelf show [id]` to inspect a shelf and `sd shelf delete <id>`
-to discard one without restoring (`delete` always needs an explicit id).
-
-## Performance breakdown
-
-soda has a universal, opt-in perf breakdown for every `sd` command. It is off by
-default with negligible overhead. Enable it per invocation or per repo:
-
-```bash
-sd status -z                     # capture; report under <repo>/.sd/perf/
-sd dev perf on                       # sticky: capture every command in this repo
-sd dev perf status                   # report whether capture is on
-sd dev perf off                      # turn the sticky toggle off
-```
-
-The report is JSON (`schemaVersion` 1) with `phases` (timed spans) and `events`.
-Look at `runtime:build-context` / `runtime:command` for end-to-end cost and
-`git:<verb>` spans for git-op cost. stdout stays JSON-only; the report path is
-echoed to stderr. `sd vdiff` no longer has its own `--perf` flag — use the
-global or the toggle. See [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/PERFORMANCE.md).
-
-## Discover the surface
-
-`sd schema` emits the full machine-readable catalog of every command, flag, and
-output shape. `sd help <command>` shows per-command help. Trust those over this
-cheat sheet when in doubt.
-
-## References
-
-- [Inspecting history (any commit, any author)](references/history-inspection.md)
-- [Conflict and sidequest workflow](references/conflict-workflow.md)
-- [Recovery cookbook](references/recovery.md)
-- [Sidequest workflows](references/sidequest/README.md)
-- [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/PERFORMANCE.md)

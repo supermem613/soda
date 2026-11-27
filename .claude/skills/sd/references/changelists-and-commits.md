@@ -1,0 +1,215 @@
+# Changelists, chunks, and commits
+
+Soda tracks multiple named, stackable pending changelists (CLs) over one working
+tree. **Chunks** (maximal runs of contiguous changed lines) are the minimum unit
+of ownership, so one dirty file can have chunks in several changelists at once.
+
+Edits, additions, and deletions auto-track into the `default` changelist; there
+is no staging step.
+
+## Path-selector families
+
+Path arguments follow three command-specific families:
+
+- **Opened-file selectors** (`sd assign`, `sd diff`, `sd chunks`, `sd revert`):
+  resolve `.`, `...`, globs, and `dir/...` against opened files under cwd.
+- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd rewind`):
+  resolve the same selectors against tracked Git files.
+- **Single-file paths** (`sd chunk`, `sd resolve`, `sd materialize`, `sd annotate`):
+  require one concrete repository file and reject multi-file selectors.
+
+## Inspecting pending work
+
+```text
+sd status              # full snapshot: stream, branch, bind, CLs, opened files, sidequests, conflicts
+sd status -s           # fast summary only (skips per-file arrays and sidequest registry read)
+sd opened              # opened files grouped by pending CL
+sd opened -c <cl>      # filter to one CL
+sd opened -a           # list all CLs (including empty ones)
+sd opened <path>       # scope to one subtree
+sd chunks [file]       # per-chunk CL ownership mapped onto worktree line numbers
+```
+
+Read-only inspection commands never mutate workspace state.
+
+## Managing named changelists (`sd change`)
+
+```text
+sd change <cl>                     # create a named pending CL
+sd change delete <cl>              # delete a named pending CL
+sd change -b <cl> [-d "<reason>"]  # block (protect) a pending CL from submit
+sd change -a <cl>                  # allow (remove submit protection from) a pending CL
+```
+
+## Moving and renaming files (`sd move`)
+
+Move or rename files or directories across disk and Soda pending state:
+
+```text
+sd move old.txt new.txt                  # rename file and track move in pending state
+sd move docs/guide.md docs/GUIDE.md      # case-only rename (safe on Windows/macOS, 0 caseCollisions)
+sd move -c feat a.rs b.rs src/           # move multiple files into a directory and assign to CL
+sd move -n old-dir new-dir               # preview planned moves without mutating disk or state
+sd move -f old.txt existing.txt          # overwrite an existing destination file
+```
+
+Changelist assignment and per-chunk ownership follow moved files automatically.
+`sd undo`, `sd redo`, and `sd revert` restore the original path and casing.
+
+## Assigning files and chunks (`sd assign`, `sd chunk`)
+
+Move whole opened files into a named CL:
+
+```text
+sd assign -c <cl> [-d "<description>"] <files...>
+```
+
+Assign changed line ranges of a shared file without absorbing other slices:
+
+```text
+sd chunks src/app.rs                        # read worktree line ranges and current owners
+sd chunk -c <cl> src/app.rs:10-25           # move lines 10..25 to <cl>
+sd chunk -d src/app.rs:10-25                # unassign lines 10..25 back to default
+```
+
+## Moving and renaming files and directories (`sd move`)
+
+Move or rename files or directories across both disk and Soda pending state
+(replaces `git mv`):
+
+```text
+sd move <source...> <destination>            # move/rename file(s) or directory
+sd move -n <source...> <destination>         # preview planned moves without mutating disk or state
+sd move -f <source...> <destination>         # overwrite an existing destination file
+sd move -c <cl> <source...> <destination>    # assign moved files to a target pending CL
+```
+
+- Multiple sources require `<destination>` to be an existing directory.
+- Handles case-only renames on case-insensitive filesystems safely via two-step
+  rename and reconciles files already renamed on disk.
+- Preserves pending changelist ownership across the move unless `-c <cl>`
+  reassigns it, and records an undoable journal `eventId`.
+
+## Stacked changes and freezing verified work
+
+Keep each task, turn, or verified slice isolated in its own named CL so it can
+be diffed, packed, reverted, or submitted independently:
+
+```text
+sd assign -c step-1 src/a.rs
+sd assign -c step-2 src/b.rs
+sd revert -c step-2 -a             # drop only step-2
+sd pack step-1 -o step-1.dpk       # snapshot only step-1
+sd submit -c step-1 -d "Add step 1"
+```
+
+Freeze verified work before taking on follow-up work, replans, cleanup, or
+speculative fixes:
+
+1. If approved to commit, submit the verified slice first.
+2. Otherwise move its files or chunks into a named CL (`sd assign` / `sd chunk`)
+   or snapshot it with `sd pack <cl> -o <file>.dpk`.
+3. Before sealing verification scope, run `sd chunks` and move default-owned
+   shared-file hunks into their actual slices without changing file bytes. Never
+   assign a whole shared file when that would absorb another slice.
+4. Start new work in a separate CL instead of layering onto `default`.
+
+## Submitting and rewording (`sd submit`, `sd reword`)
+
+Do not submit a changelist while the repository has known failing tests. Fix or
+explicitly isolate failures and rerun the smallest relevant test command first.
+
+```text
+sd submit -d "<description>"            # submit default CL as a Git commit
+sd submit -c <cl> -d "<description>"    # submit one named CL without touching other CLs
+sd reword -c <cl> -d "<description>"    # update a pending CL description
+sd reword -d "<description>"            # rewrite current HEAD commit message
+sd reword -d "<description>" <rev>      # rewrite commit message (current HEAD)
+```
+
+`sd submit` and `sd reword` honor `commit.blocked` (see
+[Config and diagnostics](config-and-diagnostics.md)).
+
+## Taking back local submits (`sd unsubmit`)
+
+Plain `sd unsubmit` reopens only the current unpublished single-parent tip:
+
+- Moves the active attached branch or named stream to `HEAD`'s sole parent.
+- Reopens the commit's add/edit/delete delta in one fresh pending CL
+  (`data.changelist`).
+- Requires a completely clean starting tree, refreshes an authoritative bound
+  remote to prove the tip is local-only, and refuses root or merge commits.
+
+Range mode `sd unsubmit -a [-n]` reopens the entire verified unpublished range:
+
+```text
+sd unsubmit -a -n    # read-only preview; inspect previewBlockers before mutating
+sd unsubmit -a       # reopen aggregate base-to-tip delta into one pending CL
+```
+
+- Derives the merge base of `HEAD` and the freshly refreshed authoritative
+  upstream, so it works even after upstream advances.
+- Supports merge-containing unpublished ranges and proves every removed commit
+  is unpublished.
+- `-n` requires `-a`. A successful preview does not authorize mutation; inspect
+  `previewBlockers`. If the blocker is index-only staged data, preserve it; do
+  not claim recovery proceeds by clearing staged content.
+- If the aggregate delta is empty, `data.changelist` is `null` and no CL is
+  created.
+- To discard the reopened work deliberately afterward: `sd revert -c <cl> -a`.
+- If `sd recovery scan` reports an incomplete unsubmit transaction, inspect its
+  recovery ref and run `sd unsubmit` again to resume.
+
+## Reverting, rewinding, and cleaning (`sd revert`, `sd rewind`, `sd clean`)
+
+### Discard pending edits (`sd revert`)
+
+```text
+sd revert <files...>          # restore opened files to have-revision
+sd revert -c <cl> <files...>  # scope revert to one CL
+sd revert -a                  # revert all opened files across CLs
+sd revert -c <cl> -a          # revert all opened files in one CL
+```
+
+Reverting a pending addition deletes the file from disk and removes its
+ownership without creating a shelf archive. Pack or shelve additions you need to
+keep before reverting them.
+
+### Revert a submitted commit (`sd revert <change>`)
+
+```text
+sd revert <sha>        # open the inverse of a submitted commit in a new pending CL
+sd revert -f <sha>     # force-resolve a case collision or forced single-commit revert
+```
+
+`-f` applies only when reverting a single submitted change (or resolving a case
+collision by rewriting `HEAD` to drop the colliding index entry).
+
+### Rewind a single file without moving HEAD (`sd rewind`)
+
+```text
+sd rewind <path>@<rev>       # restore tracked file bytes from <rev>; HEAD stays put
+sd rewind -n <path>@<rev>    # preview without changing the file
+sd rewind -f <path>@<rev>    # rewind even when the file is already opened
+```
+
+Quote `"<path>@<rev>"` if the shell treats `@` specially.
+
+### Clean untracked files (`sd clean`)
+
+```text
+sd clean -n    # preview untracked files that would be removed
+sd clean       # write a recovery .dpk snapshot first, then remove untracked files
+sd clean -x    # also remove ignored files
+```
+
+## Labels (`sd label`, `sd labels`)
+
+Labels wrap Git tags:
+
+```text
+sd label <name>                 # create a lightweight label at HEAD
+sd label -d "<msg>" <name>      # create an annotated label
+sd label delete <name>          # delete a label
+sd labels [pattern]             # list labels matching optional substring
+```
