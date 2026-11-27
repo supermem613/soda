@@ -129,6 +129,7 @@ workspace.
 | --- | --- | --- |
 | `git clone <url>` | `sd clone <url>` | ✅ `sd clone` uses the remote's humanish repository name when you omit a target directory, then adopts the fresh clone as its final step so the new checkout is immediately soda-ready. |
 | `git clone -b <branch> <url>` | `sd clone -b <branch> <url>` | ✅ Starts on the selected branch and binds the default stream to it. Omitting `-b` keeps the remote-default behavior. |
+| `git clone --depth <n> <url>` | `sd clone -d <n> <url>` | ✅ Creates a shallow clone truncated to the last `<n>` commits on smart network remotes. |
 | `git init` | `sd init [path]` | ✅ soda always initializes git in place, so the git directory is always `<repo>/.git` and the workspace always `<repo>/.sd`, even when the target directory already contains files. Existing raw-Git repos are bootstrapped on first `sd` use. |
 | `git config user.email …` | `git config …` | 🔁 raw git. `sd` reads your local git identity. |
 | `git remote add …` | `git remote add …` | 🔁 raw git. |

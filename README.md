@@ -74,7 +74,8 @@ to publish local work, or explicit `sd pull -f` to back it up and take the exact
 remote tip without merging histories.
 
 Use `sd clone -b <branch> <remote> [path]` to start a new checkout on a specific
-branch. Without `-b`, clone still selects the remote default branch.
+branch, and `-d <depth>` to create a shallow clone truncated to the last `<depth>`
+commits. Without `-b`, clone still selects the remote default branch.
 
 See [`docs/STREAMS.md`](./docs/STREAMS.md) for the full model.
 

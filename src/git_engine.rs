@@ -1112,13 +1112,14 @@ impl GitRepository {
         url: &str,
         destination: P,
     ) -> Result<Self, GitRepositoryError> {
-        Self::clone_repository_on_branch(url, destination, None)
+        Self::clone_repository_with_options(url, destination, None, None)
     }
 
-    pub(crate) fn clone_repository_on_branch<P: AsRef<Path>>(
+    pub(crate) fn clone_repository_with_options<P: AsRef<Path>>(
         url: &str,
         destination: P,
         branch: Option<&str>,
+        depth: Option<i32>,
     ) -> Result<Self, GitRepositoryError> {
         let provider = if is_https_remote_url(url) {
             let config = git2::Config::open_default()
@@ -1127,7 +1128,7 @@ impl GitRepository {
         } else {
             None
         };
-        Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
+        Self::clone_repository_authenticated_with_options(url, destination, provider, branch, depth)
     }
 
     #[cfg(test)]
@@ -1136,7 +1137,7 @@ impl GitRepository {
         destination: P,
         provider: Option<GitCredentialProvider>,
     ) -> Result<Self, GitRepositoryError> {
-        Self::clone_repository_authenticated_on_branch(url, destination, provider, None)
+        Self::clone_repository_authenticated_with_options(url, destination, provider, None, None)
     }
 
     #[cfg(test)]
@@ -1146,14 +1147,15 @@ impl GitRepository {
         provider: Option<GitCredentialProvider>,
         branch: Option<&str>,
     ) -> Result<Self, GitRepositoryError> {
-        Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
+        Self::clone_repository_authenticated_with_options(url, destination, provider, branch, None)
     }
 
-    fn clone_repository_authenticated_on_branch<P: AsRef<Path>>(
+    fn clone_repository_authenticated_with_options<P: AsRef<Path>>(
         url: &str,
         destination: P,
         provider: Option<GitCredentialProvider>,
         branch: Option<&str>,
+        depth: Option<i32>,
     ) -> Result<Self, GitRepositoryError> {
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -1195,7 +1197,7 @@ impl GitRepository {
 
         let trace = crate::transport_trace::TransportTrace::resolve(None);
         let clone_result =
-            clone_single_branch_into(url, destination, provider, branch, trace.clone());
+            clone_single_branch_into(url, destination, provider, branch, depth, trace.clone());
         if let Err(error) = clone_result {
             if let Some(trace) = &trace {
                 trace.operation_end("clone", Some(&error.to_string()));
@@ -7757,6 +7759,7 @@ fn clone_single_branch_into(
     destination: &Path,
     provider: Option<GitCredentialProvider>,
     branch: Option<&str>,
+    depth: Option<i32>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
     let repository = Repository::init(destination)
@@ -7800,6 +7803,9 @@ fn clone_single_branch_into(
                 None,
                 trace.clone(),
             ));
+        if let Some(depth) = depth {
+            options.depth(depth);
+        }
         options
     };
 
