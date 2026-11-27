@@ -15,8 +15,9 @@ use crate::checkout_form::{
 use git2::{
     build::CheckoutBuilder, AttrCheckFlags, AttrValue, Cred, CredentialType, DiffOptions,
     Direction, ErrorCode, FetchOptions, MergeOptions, ObjectFormat as LibgitObjectFormat, Oid,
-    PushOptions, Reference, RemoteCallbacks, Repository, RepositoryState as LibgitRepositoryState,
-    ResetType, Signature, Sort, Status as LibgitStatus, StatusOptions, Time,
+    PushOptions, Reference, RemoteCallbacks, Repository, RepositoryInitOptions,
+    RepositoryState as LibgitRepositoryState, ResetType, Signature, Sort, Status as LibgitStatus,
+    StatusOptions, Time,
 };
 use gix_config::AsBStr;
 
@@ -512,6 +513,7 @@ impl GitCredential {
 #[derive(Debug)]
 pub enum GitRepositoryError {
     Discover(GitErrorDetails),
+    Init(GitErrorDetails),
     Head(GitErrorDetails),
     Status(GitErrorDetails),
     Index(GitErrorDetails),
@@ -532,6 +534,7 @@ impl fmt::Display for GitRepositoryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Discover(error) => write!(formatter, "could not discover repository: {error}"),
+            Self::Init(error) => write!(formatter, "could not initialize repository: {error}"),
             Self::Head(error) => write!(formatter, "could not read repository HEAD: {error}"),
             Self::Status(error) => write!(formatter, "could not read worktree status: {error}"),
             Self::Index(error) => write!(formatter, "could not update repository index: {error}"),
@@ -993,10 +996,54 @@ pub(crate) fn discover_native_repository<P: AsRef<Path>>(
     Ok(repository)
 }
 
+pub(crate) fn resolve_initial_branch_name(configured: Option<&str>) -> String {
+    configured
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty() && Reference::is_valid_name(&format!("refs/heads/{value}"))
+        })
+        .unwrap_or("main")
+        .to_owned()
+}
+
+fn default_initial_branch() -> String {
+    let configured = git2::Config::open_default()
+        .ok()
+        .and_then(|config| config.get_string("init.defaultBranch").ok());
+    resolve_initial_branch_name(configured.as_deref())
+}
+
 impl GitRepository {
     pub fn discover<P: AsRef<Path>>(path: P) -> Result<Self, GitRepositoryError> {
         let repository = discover_native_repository(path)
             .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+        Self::from_native_repository(repository)
+    }
+
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, GitRepositoryError> {
+        let repository = open_native_repository(path)
+            .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+        Self::from_native_repository(repository)
+    }
+
+    pub fn init<P: AsRef<Path>>(path: P) -> Result<Self, GitRepositoryError> {
+        let initial_head = default_initial_branch();
+        let mut options = RepositoryInitOptions::new();
+        options
+            .bare(false)
+            .mkdir(true)
+            .mkpath(true)
+            .initial_head(&initial_head);
+        let repository = Repository::init_opts(path.as_ref(), &options)
+            .map_err(|error| GitRepositoryError::Init(error_details(error)))?;
+        #[cfg(windows)]
+        configure_windows_longpaths_for_new_repository(&repository)?;
+        configure_windows_longpaths_defaults(&repository)
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        Self::from_native_repository(repository)
+    }
+
+    fn from_native_repository(repository: Repository) -> Result<Self, GitRepositoryError> {
         let config_path = repository.commondir().join("config");
         let config = git2::Config::open(&config_path)
             .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
@@ -7672,11 +7719,11 @@ fn cleanup_failed_clone(destination: &Path, destination_existed: bool) {
 }
 
 #[cfg(windows)]
-fn configure_windows_longpaths_for_clone(
+fn configure_windows_longpaths_for_new_repository(
     repository: &Repository,
 ) -> Result<(), GitRepositoryError> {
     // libgit2 already prefixes Win32 paths with \\?\, but rejects paths over MAX_PATH unless
-    // core.longpaths is true. Persist it in the cloned repo config unless the user opted out.
+    // core.longpaths is true. Persist it in the new repo config unless the user opted out.
     let config = repository
         .config()
         .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
@@ -7705,7 +7752,7 @@ fn clone_single_branch_into(
     let repository = Repository::init(destination)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
     #[cfg(windows)]
-    configure_windows_longpaths_for_clone(&repository)?;
+    configure_windows_longpaths_for_new_repository(&repository)?;
     let mut remote = repository
         .remote("origin", url)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
@@ -20635,7 +20682,7 @@ mod tests {
     fn windows_clone_longpaths_config_enables_by_default_and_honors_explicit_false() {
         let default_repo = TestRepository::new("windows-longpaths-default");
         let repo = Repository::init(default_repo.path()).required("init default longpaths repo");
-        super::configure_windows_longpaths_for_clone(&repo)
+        super::configure_windows_longpaths_for_new_repository(&repo)
             .required("enable core.longpaths on default clone");
         let local = repo
             .config()
@@ -20654,7 +20701,7 @@ mod tests {
             .required("open opt-out repo local config")
             .set_bool("core.longpaths", false)
             .required("set explicit core.longpaths=false");
-        super::configure_windows_longpaths_for_clone(&repo)
+        super::configure_windows_longpaths_for_new_repository(&repo)
             .required("honor explicit core.longpaths=false");
         let local = repo
             .config()

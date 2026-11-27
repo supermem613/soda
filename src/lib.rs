@@ -1085,6 +1085,7 @@ fn prepare_staged_index(
 ) -> Result<Option<String>, crate::git_engine::GitRepositoryError> {
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
+        || (args[0] == "init" && args.len() > 1)
         || (args[0] == "doctor" && args.get(1).is_some_and(|arg| arg == "fix"))
     {
         return Ok(None);

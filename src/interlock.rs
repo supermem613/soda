@@ -1852,7 +1852,13 @@ pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
 }
 
 fn slash_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    let slashed = path.to_string_lossy().replace('\\', "/");
+    let without_verbatim = slashed.strip_prefix("//?/").unwrap_or(&slashed);
+    if let Some(unc) = without_verbatim.strip_prefix("UNC/") {
+        format!("//{unc}")
+    } else {
+        without_verbatim.to_owned()
+    }
 }
 
 fn io_error(path: &Path, source: io::Error) -> GitInterlockError {

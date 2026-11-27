@@ -509,6 +509,9 @@ fn ensure_workspace_excluded(repository: &GitRepository) -> Result<(), Workspace
         contents.push('\n');
     }
     contents.push_str("/.sd/\n");
+    if let Some(parent) = path.parent() {
+        create_directory(parent)?;
+    }
     fs::write(&path, contents).map_err(|source| {
         WorkspaceInitError::Filesystem(FilesystemError {
             operation: "write Git exclude file".to_owned(),
