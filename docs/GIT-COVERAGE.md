@@ -54,14 +54,14 @@ is `sd help` / `-h` usage text.
 
 ---
 
-## Command coverage matrix (generated)
+## Command coverage matrix
 
-This table is generated from the `gitEquivalence` manifest in
-[`src/command_contract_catalog.json`](../src/command_contract_catalog.json) by
-[`scripts/generate-git-coverage.mjs`](../scripts/generate-git-coverage.mjs). It
-is the machine-checked index of the git->sd mapping; the prose sections below
-add workflow detail. Do not edit the region between the markers by hand — run
-the generator instead.
+This table tracks the `gitEquivalence` entries in
+[`src/command_contract_catalog.json`](../src/command_contract_catalog.json),
+which is verified against `src/schema_catalog.json` by
+`cargo xtask check-catalogs`. It is the machine-checked index of the git->sd
+mapping; the prose sections below add workflow detail. Keep the table below in
+parity with `src/command_contract_catalog.json` and `sd schema`.
 
 <!-- BEGIN GENERATED git-coverage -->
 <!-- Generated from the Rust command contract catalog. Keep this region in parity with sd schema. -->

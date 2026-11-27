@@ -3,8 +3,8 @@
   Contract smoke for the git-safety preToolUse hook.
 
 .DESCRIPTION
-  The Copilot CLI hook is PowerShell, so it cannot ride the repo's in-memory TS
-  suite. This self-contained smoke builds a throwaway sd-managed repo fixture
+  The Copilot CLI hook is PowerShell, so it runs outside the Rust test suite.
+  This self-contained smoke builds a throwaway sd-managed repo fixture
   and a plain-git fixture in a temp directory, then feeds the hook the exact
   stdin shapes the CLI emits and asserts the decisions. Because it fabricates
   its own fixtures, it works in any clone or CI, not just an sd-managed checkout.
@@ -82,7 +82,7 @@ $payload = @{
 $stdinFile = Join-Path ([System.IO.Path]::GetTempPath()) ("gs-smoke-" + [guid]::NewGuid().ToString('N') + '.json')
 Set-Content -Path $stdinFile -Value $payload -Encoding UTF8
 try {
-    $out = Get-Content $stdinFile -Raw | & powershell -NoProfile -File $hook
+    $out = Get-Content $stdinFile -Raw | & powershell -NoProfile -ExecutionPolicy Bypass -File $hook
 } finally {
     Remove-Item $stdinFile -Force -ErrorAction SilentlyContinue
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

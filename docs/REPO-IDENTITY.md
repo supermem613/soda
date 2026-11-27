@@ -26,8 +26,8 @@ The id satisfies these properties at once:
 | Independent of history depth (shallow vs full) | The id is not derived from commit history. |
 | Stable across a repo rename/move | `.sd` lives beside the repo and moves with it; the registry also persists the id on each sidequest entry. |
 
-`repoWorkspaceDir` resolves the COMMON git dir, so every linked worktree of a
-clone shares one `.sd` and one id.
+Workspace resolution uses the common Git directory, so every linked worktree of
+a clone shares one `.sd` and one id.
 
 ## Workspace filesystem invariants
 
@@ -45,8 +45,9 @@ filesystem invariants and no more:
 3. **Permissions follow the process umask** — soda does not force `0700` or
    rewrite ACLs. Mode-bit equality with `.git` is not a goal.
 
-`ensureWorkspaceFsParity` applies (1) and (2) during `initializeOrAdopt` and
-`sd doctor fix`. `sd doctor` reports residual drift as `workspace-fs-parity`.
+`workspace_fs_parity_check` and `workspace_init::initialize_or_adopt` apply (1)
+and (2) during adoption and `sd doctor fix`. `sd doctor` reports residual drift
+as `workspace-fs-parity`.
 
 ## Why not the root-commit SHA or a raw path
 

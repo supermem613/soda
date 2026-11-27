@@ -47,7 +47,7 @@ cwd resolved across `cd`-family commands (`cd`, `Set-Location`, `sl`, `pushd`),
 newlines, and chained segments, matching how a shell would apply them before the
 git call.
 
-The hook is PowerShell and cannot ride the repo's in-memory TS suite, so its
+The hook is PowerShell and runs outside the Rust test suite, so its
 regression guard is a spawn-based smoke that feeds the exact CLI stdin shapes
 and asserts the decisions:
 

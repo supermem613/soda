@@ -1,27 +1,17 @@
 # Rust lint policy
 
-This is the first bounded lint-policy slice for the native Soda sidequest. It
-constrains new Rust code before more product surface lands.
+This document defines the Rust formatting, Clippy, semantic, and structural lint policy enforced across the Soda workspace.
 
 ## Toolchain and gates
 
-The measured local toolchain on September 8, 2026 is:
-
-- `rustc 1.97.0`
-- `cargo clippy 0.1.97`
-
-This slice makes no minimum-supported-Rust claim. CI must choose and record that
-policy before release work. Until then, validate the sidequest with:
+The authoritative workspace gate is `cargo xtask ci`, which checks formatting, Clippy, command-catalog parity, `tools/soda-lints`, and the full workspace test suite. To run the underlying lint and test commands individually:
 
 ```text
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-cargo fmt --manifest-path tools\soda-lints\Cargo.toml -- --check
-cargo clippy --manifest-path tools\soda-lints\Cargo.toml --all-targets --all-features -- -D warnings
-cargo test --manifest-path tools\soda-lints\Cargo.toml
+cargo test --workspace --locked
+cargo xtask check-catalogs
 cargo run --quiet --package soda-lints -- check-tests src tests windows ui-contract xtask
-$sources = Get-ChildItem src -Recurse -Filter *.rs | ForEach-Object { $_.FullName }
 cargo run --quiet --manifest-path tools\soda-lints\Cargo.toml -- check src
 ```
 

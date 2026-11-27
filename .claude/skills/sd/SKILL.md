@@ -364,7 +364,7 @@ The report is JSON (`schemaVersion` 1) with `phases` (timed spans) and `events`.
 Look at `runtime:build-context` / `runtime:command` for end-to-end cost and
 `git:<verb>` spans for git-op cost. stdout stays JSON-only; the report path is
 echoed to stderr. `sd vdiff` no longer has its own `--perf` flag — use the
-global or the toggle. See [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/performance.md).
+global or the toggle. See [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/PERFORMANCE.md).
 
 ## Discover the surface
 
@@ -378,4 +378,4 @@ cheat sheet when in doubt.
 - [Conflict and sidequest workflow](references/conflict-workflow.md)
 - [Recovery cookbook](references/recovery.md)
 - [Sidequest workflows](references/sidequest/README.md)
-- [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/performance.md)
+- [Performance breakdown](https://github.com/supermem613/soda/blob/main/docs/PERFORMANCE.md)

@@ -28,20 +28,20 @@ This document is the contributor-facing engineering charter that applies to
 
 ## Architecture
 
-5. **One engine, one funnel per concern.** Each mutation has a single writer and every surface routes through it. For example, `applyResolution` is the only path that clears a carried conflict and records the resolution cache; CLI, visual diff, mergetool, and AI surfaces all funnel through it. No second writer for the same concern.
+4. **One engine, one funnel per concern.** Each mutation has a single writer and every surface routes through it. For example, conflict resolution funnels through one shared writer that clears carried conflicts and records the resolution cache across CLI, visual diff, and agent surfaces. No second writer for the same concern.
 
-6. **Catalogs are the source of truth.** The Rust command-contract and schema
+5. **Catalogs are the source of truth.** The Rust command-contract and schema
 catalogs drive `sd schema`, docs, help examples, and generated integrations.
 They stay in parity. Never edit one surface in isolation and let the others
 drift.
 
-7. **Every command is in the local journal.** New or changed commands route
+6. **Every command is in the local journal.** New or changed commands route
 through the Rust runtime funnel and add focused journal and undo/redo coverage,
 or carry a documented exemption in the journal capture contract. An exemption
 is a closed, typed workflow classification. A reason string alone grants no
 authority. Keep [`JOURNAL.md`](./JOURNAL.md) and the Rust journal tests green.
 
-8. **Recovery is journal evidence plus explicit state.** The journal records the
+7. **Recovery is journal evidence plus explicit state.** The journal records the
    forensic timeline and compact recovery pointers. It is not the sole backup.
    Recoverable soda state must have an explicit artifact (`sd recovery export`,
    DPK provenance, shelves, carry journals, conflict records) that can be
@@ -53,20 +53,23 @@ authority. Keep [`JOURNAL.md`](./JOURNAL.md) and the Rust journal tests green.
    commands themselves undoable operations. Do not parse `outputPreview` to
    rebuild state.
 
-9. **State schemas never coexist silently.** Durable soda state has exactly one
+8. **State schemas never coexist silently.** Durable soda state has exactly one
    current schema at a time. Normal commands must fail loudly on legacy, future,
    or mixed-format state and point at the explicit doctor repair command. Only
    `sd doctor ... fix` may migrate old state or remove retired schema markers.
 
 ## Engineering discipline
 
-10. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to  green. No fix lands without a test that would have caught the bug.
+9. **TDD before fixes.** Reproduce a bug with a failing test before touching product code, verify the failure mode, then fix and confirm the test flips to green. No fix lands without a test that would have caught the bug.
 
-11. **No new env-var configuration; lean deps.** Use explicit config files,
+10. **No new env-var configuration; lean deps.** Use explicit config files,
 CLI args, or constructor parameters for product configuration. Standard
 platform process contracts are narrow exceptions. Adding a runtime dependency
 needs a clear, stated reason.
 
-12. **Cross-platform always.** CI runs on Ubuntu and Windows. No path separator, line-ending, or platform assumptions; code and tests pass on both.
+11. **Cross-platform engineering.** Avoid path-separator, line-ending, or
+hardcoded platform assumptions in core Rust code and tests. GitHub Actions CI
+runs on Windows (`windows-latest`) in `.github/workflows/ci.yml`, and core logic
+keeps Unix and Windows compatibility clean.
 
 ---

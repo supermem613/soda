@@ -31,7 +31,7 @@ These never bend. A change that violates one is a bug.
 6. **JSON-only.** Every command emits a structured JSON envelope. There is no
    human or tagged output format; only `sd help` / `-h` is plain text.
 7. **One creator of `.sd`.** The soda workspace (`.sd/`) is created by exactly one
-   mechanism: the `initializeOrAdopt` primitive, reached only through an
+   mechanism: the `initialize_or_adopt` primitive, reached only through an
    establishing verb (`sd init`, `sd clone`, `sd connect`) or `sd doctor fix`.
    Every other repo-scoped command fails loud with `run \`sd init\`` on an
    un-adopted repo and creates nothing. The sole exception is `sd status`, which
