@@ -459,7 +459,7 @@
       "path": [
         "clone"
       ],
-      "help": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -b <branch>  check out the selected branch instead of the remote default\n  -h           display help for command\n",
+      "help": "Usage: sd clone [options] <remote> [path]\n\nClone a local or bare remote into a new working repository\n\nOptions:\n  -b <branch>  check out the selected branch instead of the remote default\n  -d <depth>   create a shallow clone truncated to the last <depth> commits\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "remote",

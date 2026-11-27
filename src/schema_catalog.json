@@ -3331,6 +3331,12 @@
             "type": "string",
             "value": "<branch>",
             "summary": "Check out and bind the selected branch instead of the remote default."
+          },
+          {
+            "name": "-d",
+            "type": "string",
+            "value": "<depth>",
+            "summary": "Create a shallow clone truncated to the last <depth> commits."
           }
         ]
       },
@@ -3341,9 +3347,10 @@
       "examples": [
         "clone ./remote.git",
         "clone ./remote.git ./repo",
-        "clone -b feature/topic ./remote.git ./repo"
+        "clone -b feature/topic ./remote.git ./repo",
+        "clone -d 1 ./remote.git ./repo"
       ],
-      "usage": "clone [-b <branch>] <remote> [path]",
+      "usage": "clone [-b <branch>] [-d <depth>] <remote> [path]",
       "arguments": [
         {
           "name": "remote",

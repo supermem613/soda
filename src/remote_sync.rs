@@ -3504,6 +3504,7 @@ mod tests {
         upload_advertisement: usize,
         upload_pack: usize,
         upload_pack_wants: Vec<String>,
+        upload_pack_depths: Vec<u32>,
         receive_advertisement: usize,
         receive_pack: usize,
         tls_requests: usize,
@@ -3796,14 +3797,14 @@ mod tests {
                 advertisement(&repository, "git-upload-pack"),
             ),
             ("POST", "/remote.git/git-upload-pack", "") => {
-                let (wants, pack_response) = upload_pack(&repository, &body);
-                counts
-                    .lock()
-                    .map_err(|error| {
-                        std::io::Error::other(format!("lock HTTPS upload wants: {error}"))
-                    })?
-                    .upload_pack_wants
-                    .extend(wants);
+                let (wants, depth, pack_response) = upload_pack(&repository, &body);
+                let mut counts = counts.lock().map_err(|error| {
+                    std::io::Error::other(format!("lock HTTPS upload wants: {error}"))
+                })?;
+                counts.upload_pack_wants.extend(wants);
+                if let Some(depth) = depth {
+                    counts.upload_pack_depths.push(depth);
+                }
                 (200, "application/x-git-upload-pack-result", pack_response)
             }
             ("GET", "/remote.git/info/refs", "service=git-receive-pack") => (
@@ -3911,7 +3912,7 @@ mod tests {
             .target()
             .classified("HTTPS advertised main target");
         let capabilities = if service == "git-upload-pack" {
-            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta symref=HEAD:refs/heads/main"
+            "multi_ack_detailed no-done thin-pack side-band-64k ofs-delta shallow symref=HEAD:refs/heads/main"
         } else {
             "report-status"
         };
@@ -3952,8 +3953,16 @@ mod tests {
         response
     }
 
-    fn parse_upload_pack_wants(request: &[u8]) -> Vec<String> {
+    struct ParsedUploadPackRequest {
+        wants: Vec<String>,
+        depth: Option<u32>,
+        has_done: bool,
+    }
+
+    fn parse_upload_pack_request(request: &[u8]) -> ParsedUploadPackRequest {
         let mut wants = Vec::new();
+        let mut depth = None;
+        let mut has_done = false;
         let mut cursor = request;
         while cursor.len() >= 4 {
             let Ok(length_text) = std::str::from_utf8(&cursor[..4]) else {
@@ -3971,39 +3980,115 @@ mod tests {
             }
             let payload = &cursor[4..length];
             if let Ok(line) = std::str::from_utf8(payload) {
-                if let Some(rest) = line.strip_prefix("want ") {
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if let Some(rest) = trimmed.strip_prefix("want ") {
                     if let Some(oid) = rest.split_whitespace().next() {
                         wants.push(oid.to_owned());
                     }
+                } else if let Some(rest) = trimmed.strip_prefix("deepen ") {
+                    if let Ok(parsed) = rest.trim().parse::<u32>() {
+                        depth = Some(parsed);
+                    }
+                } else if trimmed == "done" {
+                    has_done = true;
                 }
             }
             cursor = &cursor[length..];
         }
-        wants
+        ParsedUploadPackRequest {
+            wants,
+            depth,
+            has_done,
+        }
     }
 
-    fn upload_pack(repository: &Repository, request: &[u8]) -> (Vec<String>, Vec<u8>) {
+    fn collect_shallow_commits(
+        repository: &Repository,
+        roots: &[Oid],
+        depth: u32,
+    ) -> (Vec<Oid>, Vec<Oid>) {
+        let mut included = std::collections::BTreeSet::new();
+        let mut shallow_boundaries = std::collections::BTreeSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        for &root in roots {
+            queue.push_back((root, 1u32));
+        }
+        while let Some((oid, current_depth)) = queue.pop_front() {
+            if !included.insert(oid) {
+                continue;
+            }
+            let Ok(commit) = repository.find_commit(oid) else {
+                continue;
+            };
+            if current_depth >= depth {
+                if commit.parent_count() > 0 {
+                    shallow_boundaries.insert(oid);
+                }
+                continue;
+            }
+            for parent_id in commit.parent_ids() {
+                queue.push_back((parent_id, current_depth + 1));
+            }
+        }
+        (
+            included.into_iter().collect(),
+            shallow_boundaries.into_iter().collect(),
+        )
+    }
+
+    fn upload_pack(repository: &Repository, request: &[u8]) -> (Vec<String>, Option<u32>, Vec<u8>) {
         assert!(request.windows(5).any(|window| window == b"want "));
-        let wants = parse_upload_pack_wants(request);
-        let mut builder = repository
-            .packbuilder()
-            .classified("create HTTPS upload pack builder");
-        if wants.is_empty() {
+        let parsed = parse_upload_pack_request(request);
+        let wants = parsed.wants;
+        let depth = parsed.depth;
+        let want_oids: Vec<Oid> = if wants.is_empty() {
             let target = repository
                 .find_reference("refs/heads/main")
                 .classified("read HTTPS upload target")
                 .target()
                 .classified("HTTPS upload target");
+            vec![target]
+        } else {
+            wants
+                .iter()
+                .map(|want| Oid::from_str(want).classified("parse HTTPS upload want oid"))
+                .collect()
+        };
+
+        let mut response = Vec::new();
+        let mut builder = repository
+            .packbuilder()
+            .classified("create HTTPS upload pack builder");
+        if let Some(depth) = depth.filter(|&value| value > 0) {
+            let (included_commits, shallow_boundaries) =
+                collect_shallow_commits(repository, &want_oids, depth);
+            for boundary in &shallow_boundaries {
+                response.extend_from_slice(&pkt_line(format!("shallow {boundary}").as_bytes()));
+            }
+            response.extend_from_slice(b"0000");
+            if !parsed.has_done {
+                return (wants, Some(depth), response);
+            }
+            for commit_oid in included_commits {
+                builder
+                    .insert_object(commit_oid, None)
+                    .classified("insert shallow commit");
+                if let Ok(commit) = repository.find_commit(commit_oid) {
+                    builder
+                        .insert_tree(commit.tree_id())
+                        .classified("insert shallow commit tree");
+                }
+            }
+        } else if wants.is_empty() {
             let commit = repository
-                .find_commit(target)
+                .find_commit(want_oids[0])
                 .classified("read HTTPS upload commit");
             builder
                 .insert_commit(commit.id())
                 .classified("insert HTTPS upload commit");
         } else {
             let mut inserted = std::collections::BTreeSet::new();
-            for want in &wants {
-                let oid = Oid::from_str(want).classified("parse HTTPS upload want oid");
+            for oid in want_oids {
                 if inserted.insert(oid) {
                     if repository.find_commit(oid).is_ok() {
                         builder
@@ -4022,7 +4107,7 @@ mod tests {
             .write_buf(&mut pack)
             .classified("write HTTPS upload pack");
         let pack: &[u8] = pack.as_ref();
-        let mut response = pkt_line(b"NAK\n");
+        response.extend_from_slice(&pkt_line(b"NAK\n"));
         response.extend_from_slice(&pkt_line(b"\x02Found objects to send.\n"));
         for chunk in pack.chunks(65_515) {
             let mut sideband = Vec::with_capacity(chunk.len() + 1);
@@ -4031,7 +4116,7 @@ mod tests {
             response.extend_from_slice(&pkt_line(&sideband));
         }
         response.extend_from_slice(b"0000");
-        (wants, response)
+        (wants, depth, response)
     }
 
     fn receive_pack(repository: &Repository, request: &[u8]) -> Vec<u8> {
@@ -4299,6 +4384,136 @@ mod tests {
             branch_counts.upload_pack_wants,
             vec![expected_branch_commit.to_string()],
             "-b clone must negotiate only the requested branch OID"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_https_clone_supports_shallow_depth(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let temporary = TempRepository::new();
+        let bare_path = temporary.path().join("remote.git");
+        let bare = Repository::init_bare(&bare_path)?;
+        let seed_path = temporary.path().join("seed");
+        let seed = Repository::init(&seed_path)?;
+        let commit_1 = commit_file(&seed, "README.md", "commit 1\n", "commit 1");
+        let commit_2 = commit_file(&seed, "README.md", "commit 2\n", "commit 2");
+        let commit_3 = commit_file(&seed, "README.md", "commit 3\n", "commit 3");
+        seed.remote("origin", bare_path.to_string_lossy().as_ref())?
+            .push(&["refs/heads/master:refs/heads/main"], None)?;
+        bare.set_head("refs/heads/main")?;
+
+        // Create a second branch with its own tip to verify -b + -d together.
+        let branch_base = bare.find_commit(commit_3)?;
+        let mut tree_builder = bare.treebuilder(Some(&branch_base.tree()?))?;
+        let branch_blob = bare.blob(b"branch tip\n")?;
+        tree_builder.insert("BRANCH.txt", branch_blob, 0o100644)?;
+        let branch_tree = bare.find_tree(tree_builder.write()?)?;
+        let signature = Signature::now("Test", "test@example.com")?;
+        let branch_tip = bare.commit(
+            Some("refs/heads/feature/shallow"),
+            &signature,
+            &signature,
+            "branch tip",
+            &branch_tree,
+            &[&branch_base],
+        )?;
+
+        let server = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server.certificate_der,
+        );
+        let depth_one_dest = temporary.path().join("clone-depth-1");
+        let depth_one_out = crate::render_at(
+            temporary.path(),
+            [
+                "clone",
+                "-d",
+                "1",
+                server.url.as_str(),
+                depth_one_dest.to_string_lossy().as_ref(),
+            ],
+        );
+        let counts = server.stop_with_counts()?;
+        assert_eq!(depth_one_out.exit_code, 0, "{}", depth_one_out.stdout);
+        assert!(
+            counts.upload_pack_depths.contains(&1),
+            "clone -d 1 must negotiate deepen 1: {:?}",
+            counts.upload_pack_depths
+        );
+        let depth_one_repo = Repository::open(&depth_one_dest)?;
+        assert!(depth_one_repo.is_shallow(), "clone -d 1 must be shallow");
+        assert_eq!(depth_one_repo.head()?.target(), Some(commit_3));
+        assert!(depth_one_repo.find_commit(commit_3).is_ok());
+        assert!(depth_one_repo.find_commit(commit_2).is_err());
+        assert!(depth_one_repo.find_commit(commit_1).is_err());
+        assert_eq!(
+            fs::read_to_string(depth_one_dest.join("README.md"))?.replace("\r\n", "\n"),
+            "commit 3\n"
+        );
+        let shallow_file = fs::read_to_string(depth_one_dest.join(".git").join("shallow"))?;
+        assert!(
+            shallow_file.contains(&commit_3.to_string()),
+            ".git/shallow must record boundary commit {commit_3}: {shallow_file}"
+        );
+
+        // Verify -d 2 fetches 2 commits and truncates before commit 1.
+        let server_two = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin_two = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server_two.certificate_der,
+        );
+        let depth_two_dest = temporary.path().join("clone-depth-2");
+        let depth_two_out = crate::render_at(
+            temporary.path(),
+            [
+                "clone",
+                "-d",
+                "2",
+                server_two.url.as_str(),
+                depth_two_dest.to_string_lossy().as_ref(),
+            ],
+        );
+        let counts_two = server_two.stop_with_counts()?;
+        assert_eq!(depth_two_out.exit_code, 0, "{}", depth_two_out.stdout);
+        assert!(counts_two.upload_pack_depths.contains(&2));
+        let depth_two_repo = Repository::open(&depth_two_dest)?;
+        assert!(depth_two_repo.is_shallow(), "clone -d 2 must be shallow");
+        assert!(depth_two_repo.find_commit(commit_3).is_ok());
+        assert!(depth_two_repo.find_commit(commit_2).is_ok());
+        assert!(depth_two_repo.find_commit(commit_1).is_err());
+
+        // Verify combining -b <branch> and -d 1 works together.
+        let server_branch = HttpsGitServer::new(&bare_path)?;
+        let _certificate_pin_branch = crate::git_engine::TestHttpsCertificatePinGuard::new(
+            HTTPS_TEST_HOST,
+            &server_branch.certificate_der,
+        );
+        let branch_dest = temporary.path().join("clone-branch-depth-1");
+        let branch_out = crate::render_at(
+            temporary.path(),
+            [
+                "clone",
+                "-b",
+                "feature/shallow",
+                "-d",
+                "1",
+                server_branch.url.as_str(),
+                branch_dest.to_string_lossy().as_ref(),
+            ],
+        );
+        let counts_branch = server_branch.stop_with_counts()?;
+        assert_eq!(branch_out.exit_code, 0, "{}", branch_out.stdout);
+        assert!(counts_branch.upload_pack_depths.contains(&1));
+        let branch_repo = Repository::open(&branch_dest)?;
+        assert!(branch_repo.is_shallow());
+        assert_eq!(branch_repo.head()?.target(), Some(branch_tip));
+        assert!(branch_repo.find_commit(branch_tip).is_ok());
+        assert!(branch_repo.find_commit(commit_3).is_err());
+        assert_eq!(
+            fs::read_to_string(branch_dest.join("BRANCH.txt"))?.replace("\r\n", "\n"),
+            "branch tip\n"
         );
         Ok(())
     }

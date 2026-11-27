@@ -1,6 +1,6 @@
 [package]
 name = "soda-rs"
-version = "1.8.2"
+version = "1.8.3"
 edition = "2021"
 license = "MIT"
 autotests = false
@@ -36,9 +36,13 @@ gix-filter = "=0.36.1"
 gix-config = { version = "=0.60.0", features = ["sha1"] }
 gix-glob = "=0.27.1"
 gix-hash = { version = "=0.28.1", features = ["sha1"] }
+gix-object = "=0.66.1"
+gix-pack = { version = "=0.77.0", default-features = false, features = ["streaming-input", "parallel", "sha1"] }
 gix-path = "=0.12.6"
 gix-command = "=0.12.1"
 gix-packetline = "=0.24.1"
+gix-utils = { version = "=0.5.2", features = ["progress"] }
+gix-zlib = "=0.4.0"
 git2 = { path = "vendor/git2", version = "0.21", features = ["unstable", "https", "ssh"] }
 icu_collator = { version = "=2.2.1", features = ["compiled_data"] }
 icu_locale = { package = "icu_locale_core", version = "=2.2.0" }

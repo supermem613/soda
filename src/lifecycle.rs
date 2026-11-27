@@ -95,6 +95,7 @@ pub fn connect(invocation_root: &Path, args: &[String]) -> Result<Value, Lifecyc
 
 pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value, LifecycleError> {
     let mut branch = None;
+    let mut depth = None;
     let mut positionals = Vec::new();
     let mut arguments = args.iter();
     let mut literal = false;
@@ -114,6 +115,24 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
                     return Err(invalid(format!("invalid clone branch '{value}'")));
                 }
                 branch = Some(value.as_str());
+            }
+            "-d" if !literal => {
+                if depth.is_some() {
+                    return Err(invalid("clone accepts -d only once"));
+                }
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| invalid("clone -d requires a positive integer depth"))?;
+                let parsed = value
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "invalid clone depth '{value}': expected a positive integer"
+                        ))
+                    })?;
+                depth = Some(parsed);
             }
             flag if !literal && flag.starts_with('-') => {
                 return Err(invalid(format!("unknown clone flag '{flag}'")));
@@ -135,7 +154,7 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
         ),
         _ => {
             return Err(usage(
-                "clone [-b <branch>] <repository-or-url> [destination]",
+                "clone [-b <branch>] [-d <depth>] <repository-or-url> [destination]",
             ))
         }
     };
@@ -143,17 +162,17 @@ pub fn clone_repository(invocation_root: &Path, args: &[String]) -> Result<Value
     let destination_was_present = destination.exists();
 
     crate::progress::phase("Cloning repository");
-    let repository = match GitRepository::clone_repository_on_branch(&source, &destination, branch)
-    {
-        Ok(repository) => repository,
-        Err(error) => {
-            return Err(cleanup_after_failure(
-                &destination,
-                destination_was_present,
-                failed(format!("could not clone repository: {error}")),
-            ));
-        }
-    };
+    let repository =
+        match GitRepository::clone_repository_with_options(&source, &destination, branch, depth) {
+            Ok(repository) => repository,
+            Err(error) => {
+                return Err(cleanup_after_failure(
+                    &destination,
+                    destination_was_present,
+                    failed(format!("could not clone repository: {error}")),
+                ));
+            }
+        };
     let repository_root = repository
         .info()
         .worktree
@@ -1530,5 +1549,85 @@ pub(crate) mod tests {
         assert_eq!(resolve_initial_branch_name(Some("   ")), "main");
         assert_eq!(resolve_initial_branch_name(Some("bad..name")), "main");
         assert_eq!(resolve_initial_branch_name(Some(" trunk ")), "trunk");
+    }
+
+    #[test]
+    fn clone_depth_flag_validates_positive_integer_and_rejects_long_switch() {
+        let source = TestRepository::new("depth-source");
+        let parent = TestRepository::new("depth-parent");
+        let source_text = source.root.to_string_lossy().into_owned();
+        let destination = parent.root.join("clone-dest");
+        let dest_text = destination.to_string_lossy().into_owned();
+
+        for bad_args in [
+            vec!["clone", "-d"],
+            vec!["clone", "-d", "0", source_text.as_str(), dest_text.as_str()],
+            vec![
+                "clone",
+                "-d",
+                "-1",
+                source_text.as_str(),
+                dest_text.as_str(),
+            ],
+            vec![
+                "clone",
+                "-d",
+                "abc",
+                source_text.as_str(),
+                dest_text.as_str(),
+            ],
+            vec![
+                "clone",
+                "-d",
+                "1",
+                "-d",
+                "2",
+                source_text.as_str(),
+                dest_text.as_str(),
+            ],
+            vec![
+                "clone",
+                "--depth",
+                "1",
+                source_text.as_str(),
+                dest_text.as_str(),
+            ],
+        ] {
+            let output = render_at(&parent.root, bad_args.clone());
+            assert_eq!(
+                output.exit_code, INVALID_INPUT_EXIT_CODE,
+                "expected invalid input for {bad_args:?}: {}",
+                output.stdout
+            );
+            assert_eq!(output_value(&output)["ok"], false);
+            assert!(
+                !destination.exists(),
+                "destination must not be created for invalid args {bad_args:?}"
+            );
+        }
+
+        // Valid -d syntax on a local path fails cleanly in libgit2 local transport
+        // (not as an unknown flag) and removes any partial destination directory.
+        let local_shallow = render_at(
+            &parent.root,
+            ["clone", "-d", "1", source_text.as_str(), dest_text.as_str()],
+        );
+        assert_eq!(
+            local_shallow.exit_code, 1,
+            "expected runtime refusal for local shallow clone: {}",
+            local_shallow.stdout
+        );
+        let error_text = output_value(&local_shallow)["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            error_text.contains("shallow"),
+            "expected local transport shallow error, got: {error_text}"
+        );
+        assert!(
+            !destination.exists(),
+            "failed shallow local clone must clean up partial destination"
+        );
     }
 }

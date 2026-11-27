@@ -257,6 +257,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
 name = "crossterm"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -648,6 +682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gix-chunk"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6a775aba54f0d65698126cc4214b6bf8ddb208312e4ef4240dfe34b0697b87"
+dependencies = [
+ "gix-error 0.5.2",
+]
+
+[[package]]
 name = "gix-command"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -874,7 +917,7 @@ version = "24.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4c69157820343bf1c6e4b88b9808e920900de02e18aaf5862b30ada43814848"
 dependencies = [
- "gix-tempfile",
+ "gix-tempfile 24.0.0",
  "gix-utils 0.3.6",
  "thiserror",
 ]
@@ -917,6 +960,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "gix-pack"
+version = "0.77.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2ef461798b1e6cb652192c69dfc9658dfc1bab457ef812dd1ab85d75104cbef"
+dependencies = [
+ "crc32fast",
+ "crossbeam-deque",
+ "gix-chunk",
+ "gix-error 0.5.2",
+ "gix-hash 0.28.1",
+ "gix-object 0.66.1",
+ "gix-parallel",
+ "gix-path 0.14.1",
+ "gix-tempfile 26.0.1",
+ "gix-trace 0.3.1",
+ "gix-utils 0.5.2",
+ "gix-zlib",
+ "memmap2",
+ "parking_lot",
+ "smallvec",
+]
+
+[[package]]
 name = "gix-packetline"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -934,7 +1000,9 @@ version = "0.50.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "58e7e10f8343e05f6ad8651f97dffa1caca1531bb274bfc8e3050e80e3ed5946"
 dependencies = [
+ "crossbeam-channel",
  "gix-trace 0.3.1",
+ "parking_lot",
 ]
 
 [[package]]
@@ -985,7 +1053,7 @@ dependencies = [
  "gix-lock",
  "gix-object 0.64.1",
  "gix-path 0.12.6",
- "gix-tempfile",
+ "gix-tempfile 24.0.0",
  "gix-utils 0.3.6",
  "gix-validate 0.11.4",
  "memmap2",
@@ -1014,6 +1082,19 @@ dependencies = [
  "libc",
  "parking_lot",
  "tempfile",
+]
+
+[[package]]
+name = "gix-tempfile"
+version = "26.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8fdb135a043d6106b59bc58d59a326b277e495ec26fb9e02a1e2b6354bf4b5a"
+dependencies = [
+ "gix-fs 0.24.1",
+ "libc",
+ "parking_lot",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1048,6 +1129,7 @@ checksum = "11a9446060447e9ec58f5d333b98bed53389dfa10de5d8dd46fc76d01dfc2954"
 dependencies = [
  "fastrand",
  "getrandom 0.4.3",
+ "gix-error 0.5.2",
  "prodash",
  "unicode-normalization",
 ]
@@ -1069,6 +1151,16 @@ checksum = "02b617c17754bf37ee7a9b48e33ffb806abecbbed779ba415199ac1480acf699"
 dependencies = [
  "bstr",
  "gix-error 0.5.2",
+]
+
+[[package]]
+name = "gix-zlib"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c5b29808570149d86f417184605111ede9dda5aa06015e9ea6da07f0c3ca41e"
+dependencies = [
+ "gix-error 0.5.2",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -2109,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "soda-rs"
-version = "1.8.2"
+version = "1.8.3"
 dependencies = [
  "crossterm",
  "dirs",
@@ -2120,8 +2212,12 @@ dependencies = [
  "gix-filter",
  "gix-glob 0.27.1",
  "gix-hash 0.28.1",
+ "gix-object 0.66.1",
+ "gix-pack",
  "gix-packetline",
  "gix-path 0.12.6",
+ "gix-utils 0.5.2",
+ "gix-zlib",
  "icu_collator",
  "icu_locale_core",
  "indexmap",

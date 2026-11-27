@@ -1112,13 +1112,14 @@ impl GitRepository {
         url: &str,
         destination: P,
     ) -> Result<Self, GitRepositoryError> {
-        Self::clone_repository_on_branch(url, destination, None)
+        Self::clone_repository_with_options(url, destination, None, None)
     }
 
-    pub(crate) fn clone_repository_on_branch<P: AsRef<Path>>(
+    pub(crate) fn clone_repository_with_options<P: AsRef<Path>>(
         url: &str,
         destination: P,
         branch: Option<&str>,
+        depth: Option<i32>,
     ) -> Result<Self, GitRepositoryError> {
         let provider = if is_https_remote_url(url) {
             let config = git2::Config::open_default()
@@ -1127,7 +1128,7 @@ impl GitRepository {
         } else {
             None
         };
-        Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
+        Self::clone_repository_authenticated_with_options(url, destination, provider, branch, depth)
     }
 
     #[cfg(test)]
@@ -1136,7 +1137,7 @@ impl GitRepository {
         destination: P,
         provider: Option<GitCredentialProvider>,
     ) -> Result<Self, GitRepositoryError> {
-        Self::clone_repository_authenticated_on_branch(url, destination, provider, None)
+        Self::clone_repository_authenticated_with_options(url, destination, provider, None, None)
     }
 
     #[cfg(test)]
@@ -1146,14 +1147,15 @@ impl GitRepository {
         provider: Option<GitCredentialProvider>,
         branch: Option<&str>,
     ) -> Result<Self, GitRepositoryError> {
-        Self::clone_repository_authenticated_on_branch(url, destination, provider, branch)
+        Self::clone_repository_authenticated_with_options(url, destination, provider, branch, None)
     }
 
-    fn clone_repository_authenticated_on_branch<P: AsRef<Path>>(
+    fn clone_repository_authenticated_with_options<P: AsRef<Path>>(
         url: &str,
         destination: P,
         provider: Option<GitCredentialProvider>,
         branch: Option<&str>,
+        depth: Option<i32>,
     ) -> Result<Self, GitRepositoryError> {
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
@@ -1195,7 +1197,7 @@ impl GitRepository {
 
         let trace = crate::transport_trace::TransportTrace::resolve(None);
         let clone_result =
-            clone_single_branch_into(url, destination, provider, branch, trace.clone());
+            clone_single_branch_into(url, destination, provider, branch, depth, trace.clone());
         if let Err(error) = clone_result {
             if let Some(trace) = &trace {
                 trace.operation_end("clone", Some(&error.to_string()));
@@ -7619,15 +7621,23 @@ fn attach_transport_progress_callbacks(
     callbacks.transfer_progress(move |stats| {
         let total_objects = stats.total_objects();
         let received_objects = stats.received_objects();
+        let indexed_objects = stats.indexed_objects();
         let total_deltas = stats.total_deltas();
         let indexed_deltas = stats.indexed_deltas();
         let stage: u8 = if total_deltas > 0 && received_objects == total_objects {
             2
+        } else if total_deltas == 0
+            && total_objects > 0
+            && received_objects == total_objects
+            && indexed_objects > 0
+        {
+            3
         } else {
             1
         };
         let done = (stage == 1 && total_objects > 0 && received_objects == total_objects)
-            || (stage == 2 && total_deltas > 0 && indexed_deltas == total_deltas);
+            || (stage == 2 && total_deltas > 0 && indexed_deltas == total_deltas)
+            || (stage == 3 && total_objects > 0 && indexed_objects == total_objects);
         let now = Instant::now();
         let should_emit = done
             || stage != last_stage
@@ -7639,6 +7649,8 @@ fn attach_transport_progress_callbacks(
             last_stage = stage;
             let message = if stage == 2 {
                 format_progress_count("Resolving deltas", indexed_deltas, total_deltas, None)
+            } else if stage == 3 {
+                format_progress_count("Indexing objects", indexed_objects, total_objects, None)
             } else {
                 format_progress_count(
                     "Receiving objects",
@@ -7747,12 +7759,15 @@ fn clone_single_branch_into(
     destination: &Path,
     provider: Option<GitCredentialProvider>,
     branch: Option<&str>,
+    depth: Option<i32>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
     let repository = Repository::init(destination)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
     #[cfg(windows)]
     configure_windows_longpaths_for_new_repository(&repository)?;
+    crate::pack_indexer::install_parallel_pack_indexer(&repository)
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
     let mut remote = repository
         .remote("origin", url)
         .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
@@ -7788,6 +7803,9 @@ fn clone_single_branch_into(
                 None,
                 trace.clone(),
             ));
+        if let Some(depth) = depth {
+            options.depth(depth);
+        }
         options
     };
 
@@ -7912,45 +7930,7 @@ fn clone_single_branch_into(
         }
     }
 
-    let checkout_trace = trace.clone();
-    let mut last_checkout_emitted: Option<Instant> = None;
-    let mut last_checkout_traced: Option<Instant> = None;
-    let mut checkout = CheckoutBuilder::new();
-    checkout.force().progress(move |_, completed, total| {
-        if total == 0 {
-            return;
-        }
-        let now = Instant::now();
-        let should_emit = completed == total
-            || last_checkout_emitted
-                .map(|previous| now.duration_since(previous) >= PROGRESS_DETAIL_INTERVAL)
-                .unwrap_or(true);
-        if should_emit {
-            last_checkout_emitted = Some(now);
-            crate::progress::detail(format_progress_count(
-                "Checking out files",
-                completed,
-                total,
-                None,
-            ));
-        }
-        if let Some(trace) = &checkout_trace {
-            let should_trace = completed == total
-                || last_checkout_traced
-                    .map(|previous| {
-                        now.duration_since(previous)
-                            >= crate::transport_trace::TRACE_PROGRESS_INTERVAL
-                    })
-                    .unwrap_or(true);
-            if should_trace {
-                last_checkout_traced = Some(now);
-                trace.checkout_progress(completed, total);
-            }
-        }
-    });
-    repository
-        .checkout_head(Some(&mut checkout))
-        .map_err(|error| GitRepositoryError::Checkout(error_details(error)))?;
+    crate::parallel_checkout::checkout_fresh_clone_head(&repository, trace)?;
     Ok(())
 }
 
@@ -9054,6 +9034,10 @@ fn convert_checkout_eol(
         *bytes = converted;
     }
     Ok(())
+}
+
+pub(crate) fn automatic_checkout_preserves_bytes(bytes: &[u8]) -> bool {
+    automatic_checkout_preserves(bytes)
 }
 
 fn automatic_checkout_preserves(bytes: &[u8]) -> bool {
