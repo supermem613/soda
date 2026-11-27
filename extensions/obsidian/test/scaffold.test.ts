@@ -15,6 +15,10 @@ test('Obsidian package metadata stays aligned', () => {
   const packageJson = readJson('package.json');
   const manifest = readJson('manifest.json');
   const versions = readJson('versions.json');
+  const ciWorkflow = fs.readFileSync(
+    path.resolve(packageRoot, '..', '..', '.github', 'workflows', 'ci.yml'),
+    'utf8',
+  );
 
   assert.equal(manifest.id, 'soda-for-obsidian');
   assert.equal(manifest.version, packageJson.version);
@@ -22,9 +26,11 @@ test('Obsidian package metadata stays aligned', () => {
   assert.equal(manifest.isDesktopOnly, true);
   assert.equal(versions[manifest.version], manifest.minAppVersion);
   assert.equal(packageJson.private, true);
+  assert.equal(packageJson.engines?.node, '>=26.0.0');
   assert.equal(packageJson.scripts.build, 'node esbuild.mjs');
   assert.equal(packageJson.scripts.test, 'node --test test/*.test.ts');
   assert.deepEqual(packageJson.dependencies, {});
+  assert.match(ciWorkflow, /^\s*node-version:\s*26\s*$/m);
 });
 
 test('Obsidian package build and local-install toolchain stays pinned', () => {
