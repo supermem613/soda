@@ -1254,6 +1254,7 @@ fn checkout_error_details(error: git2::Error) -> GitErrorDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Required, RequiredErr};
     use std::path::PathBuf;
 
     fn unique_temp_dir(label: &str) -> PathBuf {
@@ -1262,64 +1263,8 @@ mod tests {
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
-        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::create_dir_all(&dir).required("create temp dir");
         dir
-    }
-
-    fn build_packed_repo(dir: &Path, dir_count: usize, files_per_dir: usize) -> Oid {
-        let repo = Repository::init(dir).expect("init repo");
-        let mut config = repo.config().expect("config");
-        config.set_str("user.name", "Test").expect("user.name");
-        config
-            .set_str("user.email", "test@example.com")
-            .expect("user.email");
-        drop(config);
-
-        let mut tree_entries: Vec<(String, Oid, i32)> =
-            Vec::with_capacity(dir_count * files_per_dir);
-        let base_text =
-            "const line = \"the quick brown fox jumps over the lazy dog\";\n".repeat(64);
-        for d in 0..dir_count {
-            for f in 0..files_per_dir {
-                let path = format!("pkg_{d:03}/sub_{:02}/file_{f:03}.txt", f % 4);
-                let content = format!("// dir={d} file={f}\n{base_text}tail={d}-{f}\n");
-                let oid = repo.blob(content.as_bytes()).expect("blob");
-                tree_entries.push((path, oid, 0o100644));
-            }
-        }
-        let mut index = repo.index().expect("index");
-        for (path, oid, mode) in &tree_entries {
-            index
-                .add(&IndexEntry {
-                    ctime: IndexTime::new(0, 0),
-                    mtime: IndexTime::new(0, 0),
-                    dev: 0,
-                    ino: 0,
-                    mode: *mode as u32,
-                    uid: 0,
-                    gid: 0,
-                    file_size: 0,
-                    id: *oid,
-                    flags: 0,
-                    flags_extended: 0,
-                    path: path.as_bytes().to_vec(),
-                })
-                .expect("index add");
-        }
-        let tree_oid = index.write_tree().expect("write tree");
-        let tree = repo.find_tree(tree_oid).expect("find tree");
-        let sig = repo.signature().expect("sig");
-        let commit_oid = repo
-            .commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
-            .expect("commit");
-
-        // Pack all objects into a single packfile so both libgit2 and gix-pack read from pack.
-        let mut pb = repo.packbuilder().expect("packbuilder");
-        pb.insert_commit(commit_oid).expect("insert commit");
-        let pack_dir = repo.path().join("objects").join("pack");
-        pb.write(&pack_dir, 0).expect("write pack");
-
-        commit_oid
     }
 
     fn init_clone_target_from_source(
@@ -1327,18 +1272,18 @@ mod tests {
         dest: &Path,
         commit_oid: Oid,
     ) -> Repository {
-        let dest_repo = Repository::init(dest).expect("init dest");
+        let dest_repo = Repository::init(dest).required("init dest");
         let src_pack_dir = source_repo.path().join("objects").join("pack");
         let dst_pack_dir = dest_repo.path().join("objects").join("pack");
-        fs::create_dir_all(&dst_pack_dir).expect("dst pack dir");
-        for entry in fs::read_dir(&src_pack_dir).expect("read pack dir") {
-            let entry = entry.expect("entry");
-            fs::copy(entry.path(), dst_pack_dir.join(entry.file_name())).expect("copy pack file");
+        fs::create_dir_all(&dst_pack_dir).required("dst pack dir");
+        for entry in fs::read_dir(&src_pack_dir).required("read pack dir") {
+            let entry = entry.required("entry");
+            fs::copy(entry.path(), dst_pack_dir.join(entry.file_name())).required("copy pack file");
         }
         dest_repo
             .reference("refs/heads/main", commit_oid, true, "bench")
-            .expect("ref");
-        dest_repo.set_head("refs/heads/main").expect("set head");
+            .required("ref");
+        dest_repo.set_head("refs/heads/main").required("set head");
         dest_repo
     }
 
@@ -1349,17 +1294,17 @@ mod tests {
         gitlinks: &[(&str, Oid)],
         pack: bool,
     ) -> Oid {
-        let mut config = repo.config().expect("config");
-        config.set_str("user.name", "Test").expect("user.name");
+        let mut config = repo.config().required("config");
+        config.set_str("user.name", "Test").required("user.name");
         config
             .set_str("user.email", "test@example.com")
-            .expect("user.email");
+            .required("user.email");
         drop(config);
 
-        let mut index = repo.index().expect("index");
-        index.clear().expect("clear index");
+        let mut index = repo.index().required("index");
+        index.clear().required("clear index");
         for (path, content, mode) in entries {
-            let oid = repo.blob(content).expect("blob");
+            let oid = repo.blob(content).required("blob");
             index
                 .add(&IndexEntry {
                     ctime: IndexTime::new(0, 0),
@@ -1375,7 +1320,7 @@ mod tests {
                     flags_extended: 0,
                     path: path.as_bytes().to_vec(),
                 })
-                .expect("index add blob");
+                .required("index add blob");
         }
         for (path, commit_id) in gitlinks {
             index
@@ -1393,20 +1338,20 @@ mod tests {
                     flags_extended: 0,
                     path: path.as_bytes().to_vec(),
                 })
-                .expect("index add gitlink");
+                .required("index add gitlink");
         }
-        let tree_oid = index.write_tree().expect("write tree");
-        let tree = repo.find_tree(tree_oid).expect("find tree");
-        let sig = repo.signature().expect("sig");
+        let tree_oid = index.write_tree().required("write tree");
+        let tree = repo.find_tree(tree_oid).required("find tree");
+        let sig = repo.signature().required("sig");
         let commit_oid = repo
             .commit(update_ref, &sig, &sig, "test commit", &tree, &[])
-            .expect("commit");
+            .required("commit");
 
         if pack {
-            let mut pb = repo.packbuilder().expect("packbuilder");
-            pb.insert_commit(commit_oid).expect("insert commit");
+            let mut pb = repo.packbuilder().required("packbuilder");
+            pb.insert_commit(commit_oid).required("insert commit");
             let pack_dir = repo.path().join("objects").join("pack");
-            pb.write(&pack_dir, 0).expect("write pack");
+            pb.write(&pack_dir, 0).required("write pack");
         }
         commit_oid
     }
@@ -1414,7 +1359,7 @@ mod tests {
     #[test]
     fn parallel_checkout_matches_libgit2_across_autocrlf_modes_and_is_stat_clean() {
         let source_dir = unique_temp_dir("mixed-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let entries: Vec<(&str, &[u8], u32)> = vec![
             ("plain.txt", b"line1\nline2\nline3\n", 0o100644),
             ("nested/deep/empty.txt", b"", 0o100644),
@@ -1429,30 +1374,30 @@ mod tests {
             let lib_repo = init_clone_target_from_source(&source_repo, &lib_dir, commit_oid);
             lib_repo
                 .config()
-                .expect("cfg")
+                .required("cfg")
                 .set_str("core.autocrlf", autocrlf)
-                .expect("set autocrlf");
-            run_libgit2_checkout_head(&lib_repo, None, None).expect("libgit2 checkout");
+                .required("set autocrlf");
+            run_libgit2_checkout_head(&lib_repo, None, None).required("libgit2 checkout");
 
             let par_dir = unique_temp_dir(&format!("mixed-par-{autocrlf}"));
             let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
             par_repo
                 .config()
-                .expect("cfg")
+                .required("cfg")
                 .set_str("core.autocrlf", autocrlf)
-                .expect("set autocrlf");
+                .required("set autocrlf");
             checkout_fresh_clone_head_with_threshold(&par_repo, None, 1)
-                .expect("parallel checkout");
+                .required("parallel checkout");
 
             assert_eq!(
-                par_repo.statuses(None).expect("statuses").len(),
+                par_repo.statuses(None).required("statuses").len(),
                 0,
                 "autocrlf={autocrlf} must leave zero dirty files"
             );
             for (path, _, _) in &entries {
                 assert_eq!(
-                    fs::read(par_dir.join(path)).expect("read par"),
-                    fs::read(lib_dir.join(path)).expect("read lib"),
+                    fs::read(par_dir.join(path)).required("read par"),
+                    fs::read(lib_dir.join(path)).required("read lib"),
                     "byte mismatch for {path} with core.autocrlf={autocrlf}"
                 );
             }
@@ -1460,7 +1405,7 @@ mod tests {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = fs::metadata(par_dir.join("scripts/run.sh"))
-                    .expect("stat script")
+                    .required("stat script")
                     .permissions()
                     .mode();
                 assert_ne!(mode & 0o111, 0, "executable bit must be preserved on unix");
@@ -1476,7 +1421,7 @@ mod tests {
     #[test]
     fn parallel_checkout_respects_gitattributes_precedence_and_autocrlf_input() {
         let source_dir = unique_temp_dir("attrs-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let entries: Vec<(&str, &[u8], u32)> = vec![
             (
                 ".gitattributes",
@@ -1499,58 +1444,62 @@ mod tests {
             let lib_repo = init_clone_target_from_source(&source_repo, &lib_dir, commit_oid);
             lib_repo
                 .config()
-                .expect("cfg")
+                .required("cfg")
                 .set_str("core.autocrlf", autocrlf)
-                .expect("set autocrlf");
+                .required("set autocrlf");
             // Populate the index from HEAD before libgit2 checkout (matching `git clone`)
             // so .gitattributes rules apply consistently including to .gitattributes itself.
             {
-                let tree = lib_repo.head().expect("head").peel_to_tree().expect("tree");
+                let tree = lib_repo
+                    .head()
+                    .required("head")
+                    .peel_to_tree()
+                    .required("tree");
                 lib_repo
                     .index()
-                    .expect("idx")
+                    .required("idx")
                     .read_tree(&tree)
-                    .expect("read_tree");
+                    .required("read_tree");
             }
-            run_libgit2_checkout_head(&lib_repo, None, None).expect("libgit2 checkout");
+            run_libgit2_checkout_head(&lib_repo, None, None).required("libgit2 checkout");
 
             let par_dir = unique_temp_dir(&format!("attrs-par-{autocrlf}"));
             let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
             par_repo
                 .config()
-                .expect("cfg")
+                .required("cfg")
                 .set_str("core.autocrlf", autocrlf)
-                .expect("set autocrlf");
+                .required("set autocrlf");
             checkout_fresh_clone_head_with_threshold(&par_repo, None, 1)
-                .expect("parallel checkout");
+                .required("parallel checkout");
 
-            assert_eq!(par_repo.statuses(None).expect("statuses").len(), 0);
+            assert_eq!(par_repo.statuses(None).required("statuses").len(), 0);
             for (path, _, _) in &entries {
                 assert_eq!(
-                    fs::read(par_dir.join(path)).expect("read par"),
-                    fs::read(lib_dir.join(path)).expect("read lib"),
+                    fs::read(par_dir.join(path)).required("read par"),
+                    fs::read(lib_dir.join(path)).required("read lib"),
                     "gitattributes mismatch for {path} with core.autocrlf={autocrlf}"
                 );
             }
             // Explicit positive checks for key precedence outcomes.
             assert_eq!(
-                fs::read(par_dir.join("root.crlf")).expect("root.crlf"),
+                fs::read(par_dir.join("root.crlf")).required("root.crlf"),
                 b"one\r\ntwo\r\n"
             );
             assert_eq!(
-                fs::read(par_dir.join("sub/override.crlf")).expect("sub override"),
+                fs::read(par_dir.join("sub/override.crlf")).required("sub override"),
                 b"one\ntwo\n"
             );
             assert_eq!(
-                fs::read(par_dir.join("keep.lf")).expect("keep.lf"),
+                fs::read(par_dir.join("keep.lf")).required("keep.lf"),
                 b"one\ntwo\n"
             );
             assert_eq!(
-                fs::read(par_dir.join("raw.bin")).expect("raw.bin"),
+                fs::read(par_dir.join("raw.bin")).required("raw.bin"),
                 b"one\ntwo\n"
             );
             assert_eq!(
-                fs::read(par_dir.join("auto_bin.txt")).expect("auto_bin"),
+                fs::read(par_dir.join("auto_bin.txt")).required("auto_bin"),
                 b"one\x00two\n"
             );
 
@@ -1564,7 +1513,7 @@ mod tests {
     #[test]
     fn parallel_checkout_delegates_ident_gitlinks_and_bracket_paths_to_libgit2() {
         let source_dir = unique_temp_dir("special-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let dummy_commit = commit_tree_entries(
             &source_repo,
             None,
@@ -1588,22 +1537,22 @@ mod tests {
 
         let lib_dir = unique_temp_dir("special-lib");
         let lib_repo = init_clone_target_from_source(&source_repo, &lib_dir, commit_oid);
-        run_libgit2_checkout_head(&lib_repo, None, None).expect("libgit2 checkout");
+        run_libgit2_checkout_head(&lib_repo, None, None).required("libgit2 checkout");
 
         let par_dir = unique_temp_dir("special-par");
         let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
-        checkout_fresh_clone_head_with_threshold(&par_repo, None, 1).expect("parallel checkout");
+        checkout_fresh_clone_head_with_threshold(&par_repo, None, 1).required("parallel checkout");
 
         assert_eq!(
-            fs::read(par_dir.join("docs/[draft]/tagged.id")).expect("read par ident"),
-            fs::read(lib_dir.join("docs/[draft]/tagged.id")).expect("read lib ident"),
+            fs::read(par_dir.join("docs/[draft]/tagged.id")).required("read par ident"),
+            fs::read(lib_dir.join("docs/[draft]/tagged.id")).required("read lib ident"),
             "ident file with glob metacharacters in path must be expanded by libgit2 fallback"
         );
         assert!(
             par_dir.join("vendor/submod").is_dir(),
             "submodule gitlink directory must be created by libgit2 fallback"
         );
-        assert_eq!(par_repo.statuses(None).expect("statuses").len(), 0);
+        assert_eq!(par_repo.statuses(None).required("statuses").len(), 0);
 
         let _ = fs::remove_dir_all(&source_dir);
         let _ = fs::remove_dir_all(&lib_dir);
@@ -1613,7 +1562,7 @@ mod tests {
     #[test]
     fn parallel_checkout_falls_back_cleanly_on_custom_attr_macros() {
         let source_dir = unique_temp_dir("macro-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let entries: Vec<(&str, &[u8], u32)> = vec![
             (
                 ".gitattributes",
@@ -1629,17 +1578,17 @@ mod tests {
         let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
         par_repo
             .config()
-            .expect("cfg")
+            .required("cfg")
             .set_bool("core.autocrlf", true)
-            .expect("set autocrlf");
-        checkout_fresh_clone_head_with_threshold(&par_repo, None, 1).expect("fallback checkout");
+            .required("set autocrlf");
+        checkout_fresh_clone_head_with_threshold(&par_repo, None, 1).required("fallback checkout");
 
         assert_eq!(
-            fs::read(par_dir.join("sample.dat")).expect("read dat"),
+            fs::read(par_dir.join("sample.dat")).required("read dat"),
             b"a\nb\n",
             "custom [attr] macro must fall back to libgit2 and keep LF"
         );
-        assert_eq!(par_repo.statuses(None).expect("statuses").len(), 0);
+        assert_eq!(par_repo.statuses(None).required("statuses").len(), 0);
 
         let _ = fs::remove_dir_all(&source_dir);
         let _ = fs::remove_dir_all(&par_dir);
@@ -1648,7 +1597,7 @@ mod tests {
     #[test]
     fn parallel_checkout_falls_back_cleanly_on_case_collision() {
         let source_dir = unique_temp_dir("collision-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let entries: Vec<(&str, &[u8], u32)> = vec![
             ("Alpha.txt", b"upper\n", 0o100644),
             ("alpha.txt", b"lower\n", 0o100644),
@@ -1659,11 +1608,11 @@ mod tests {
         let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
         par_repo
             .config()
-            .expect("cfg")
+            .required("cfg")
             .set_bool("core.ignorecase", true)
-            .expect("set ignorecase");
+            .required("set ignorecase");
         checkout_fresh_clone_head_with_threshold(&par_repo, None, 1)
-            .expect("case collision should delegate cleanly to libgit2");
+            .required("case collision should delegate cleanly to libgit2");
 
         assert!(
             par_dir.join("alpha.txt").exists() || par_dir.join("Alpha.txt").exists(),
@@ -1678,7 +1627,7 @@ mod tests {
     #[test]
     fn parallel_checkout_honors_windows_longpaths_enabled_and_explicit_false() {
         let source_dir = unique_temp_dir("longpath-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let deep_rel = format!(
             "{}/{}/{}/{}/{}/leaf.txt",
             "segment_a".repeat(5),
@@ -1697,19 +1646,19 @@ mod tests {
         let ok_dir = unique_temp_dir("longpath-on");
         let ok_repo = init_clone_target_from_source(&source_repo, &ok_dir, commit_oid);
         {
-            let mut cfg = ok_repo.config().expect("cfg");
+            let mut cfg = ok_repo.config().required("cfg");
             cfg.set_bool("core.autocrlf", false)
-                .expect("autocrlf false");
+                .required("autocrlf false");
             cfg.set_bool("core.longpaths", true)
-                .expect("enable longpaths");
+                .required("enable longpaths");
         }
         checkout_fresh_clone_head_with_threshold(&ok_repo, None, 1)
-            .expect("parallel checkout with core.longpaths=true");
+            .required("parallel checkout with core.longpaths=true");
         let verbatim_leaf = fs::canonicalize(&ok_dir)
-            .expect("canon")
+            .required("canon")
             .join(deep_rel.replace('/', "\\"));
         assert_eq!(
-            fs::read(&verbatim_leaf).expect("read deep file"),
+            fs::read(&verbatim_leaf).required("read deep file"),
             b"deep payload\n"
         );
 
@@ -1717,14 +1666,14 @@ mod tests {
         let fail_dir = unique_temp_dir("longpath-off");
         let fail_repo = init_clone_target_from_source(&source_repo, &fail_dir, commit_oid);
         {
-            let mut cfg = fail_repo.config().expect("cfg");
+            let mut cfg = fail_repo.config().required("cfg");
             cfg.set_bool("core.autocrlf", false)
-                .expect("autocrlf false");
+                .required("autocrlf false");
             cfg.set_bool("core.longpaths", false)
-                .expect("disable longpaths");
+                .required("disable longpaths");
         }
         let err = checkout_fresh_clone_head_with_threshold(&fail_repo, None, 1)
-            .expect_err("parallel checkout with core.longpaths=false must fail >MAX_PATH");
+            .required_err("parallel checkout with core.longpaths=false must fail >MAX_PATH");
         assert!(
             matches!(err, GitRepositoryError::Checkout(_)),
             "expected Checkout error, got {err:?}"
@@ -1738,7 +1687,7 @@ mod tests {
     #[test]
     fn parallel_checkout_emits_final_progress_and_transport_trace() {
         let source_dir = unique_temp_dir("trace-src");
-        let source_repo = Repository::init(&source_dir).expect("init source");
+        let source_repo = Repository::init(&source_dir).required("init source");
         let entries: Vec<(&str, &[u8], u32)> = vec![
             ("a.txt", b"a\n", 0o100644),
             ("b.txt", b"b\n", 0o100644),
@@ -1749,11 +1698,11 @@ mod tests {
         let par_dir = unique_temp_dir("trace-par");
         let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
         let trace_path = par_dir.join("trace.jsonl");
-        let trace = TransportTrace::open_path(trace_path.clone()).expect("open trace");
+        let trace = TransportTrace::open_path(trace_path.clone()).required("open trace");
         checkout_fresh_clone_head_with_threshold(&par_repo, Some(trace), 1)
-            .expect("parallel checkout with trace");
+            .required("parallel checkout with trace");
 
-        let trace_text = fs::read_to_string(&trace_path).expect("read trace");
+        let trace_text = fs::read_to_string(&trace_path).required("read trace");
         assert!(
             trace_text.contains("\"completedSteps\":3") && trace_text.contains("\"totalSteps\":3"),
             "transport trace must record final 3/3 checkout progress, got: {trace_text}"
@@ -1761,147 +1710,5 @@ mod tests {
 
         let _ = fs::remove_dir_all(&source_dir);
         let _ = fs::remove_dir_all(&par_dir);
-    }
-
-    #[test]
-    #[ignore]
-    fn benchmark_parallel_vs_libgit2_checkout() {
-        let source_dir = unique_temp_dir("bench-src");
-        let commit_oid = build_packed_repo(&source_dir, 100, 40);
-        let source_repo = Repository::open(&source_dir).expect("open source");
-
-        // 1. Synthetic 4,000-file repo, autocrlf = false
-        let libgit2_dir = unique_temp_dir("bench-libgit2-raw");
-        let libgit2_repo = init_clone_target_from_source(&source_repo, &libgit2_dir, commit_oid);
-        libgit2_repo
-            .config()
-            .expect("cfg")
-            .set_bool("core.autocrlf", false)
-            .expect("set autocrlf");
-        let t0 = Instant::now();
-        run_libgit2_checkout_head(&libgit2_repo, None, None).expect("libgit2 checkout");
-        let libgit2_raw_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t_s0 = Instant::now();
-        assert_eq!(libgit2_repo.statuses(None).expect("statuses").len(), 0);
-        let libgit2_status_ms = t_s0.elapsed().as_secs_f64() * 1000.0;
-
-        let par_dir = unique_temp_dir("bench-par-raw");
-        let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
-        par_repo
-            .config()
-            .expect("cfg")
-            .set_bool("core.autocrlf", false)
-            .expect("set autocrlf");
-        let t1 = Instant::now();
-        checkout_fresh_clone_head_with_threshold(&par_repo, None, 1).expect("parallel checkout");
-        let par_raw_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        let t_s1 = Instant::now();
-        assert_eq!(
-            par_repo.statuses(None).expect("statuses").len(),
-            0,
-            "parallel checkout must leave zero dirty files in git status"
-        );
-        let par_status_ms = t_s1.elapsed().as_secs_f64() * 1000.0;
-
-        // Compare IndexEntry fields against libgit2 on sample file.
-        let sample = "pkg_000/sub_00/file_000.txt";
-        let lib_idx = libgit2_repo.index().expect("lib idx");
-        let par_idx = par_repo.index().expect("par idx");
-        let lib_ent = lib_idx.get_path(Path::new(sample), 0).expect("lib ent");
-        let par_ent = par_idx.get_path(Path::new(sample), 0).expect("par ent");
-        let par_disk = fs::metadata(par_dir.join(sample)).expect("par disk");
-        let par_disk_mtime = system_time_to_index_time(par_disk.modified().ok());
-        eprintln!(
-            "STAT CHECK: libgit2(mode={:#o}, size={}, mtime={}.{:09}, ctime={}.{:09}, dev={}, ino={}) | par(mode={:#o}, size={}, mtime={}.{:09}, ctime={}.{:09}, dev={}, ino={}) | disk_mtime={}.{:09}",
-            lib_ent.mode,
-            lib_ent.file_size,
-            lib_ent.mtime.seconds(),
-            lib_ent.mtime.nanoseconds(),
-            lib_ent.ctime.seconds(),
-            lib_ent.ctime.nanoseconds(),
-            lib_ent.dev,
-            lib_ent.ino,
-            par_ent.mode,
-            par_ent.file_size,
-            par_ent.mtime.seconds(),
-            par_ent.mtime.nanoseconds(),
-            par_ent.ctime.seconds(),
-            par_ent.ctime.nanoseconds(),
-            par_ent.dev,
-            par_ent.ino,
-            par_disk_mtime.seconds(),
-            par_disk_mtime.nanoseconds(),
-        );
-
-        // 2. Synthetic 4,000-file repo, autocrlf = true
-        let libgit2_crlf_dir = unique_temp_dir("bench-libgit2-crlf");
-        let libgit2_crlf_repo =
-            init_clone_target_from_source(&source_repo, &libgit2_crlf_dir, commit_oid);
-        libgit2_crlf_repo
-            .config()
-            .expect("cfg")
-            .set_bool("core.autocrlf", true)
-            .expect("set autocrlf");
-        let t2 = Instant::now();
-        run_libgit2_checkout_head(&libgit2_crlf_repo, None, None).expect("libgit2 crlf checkout");
-        let libgit2_crlf_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-        let par_crlf_dir = unique_temp_dir("bench-par-crlf");
-        let par_crlf_repo = init_clone_target_from_source(&source_repo, &par_crlf_dir, commit_oid);
-        par_crlf_repo
-            .config()
-            .expect("cfg")
-            .set_bool("core.autocrlf", true)
-            .expect("set autocrlf");
-        let t3 = Instant::now();
-        checkout_fresh_clone_head_with_threshold(&par_crlf_repo, None, 1)
-            .expect("parallel crlf checkout");
-        let par_crlf_ms = t3.elapsed().as_secs_f64() * 1000.0;
-
-        assert_eq!(
-            par_crlf_repo.statuses(None).expect("crlf statuses").len(),
-            0,
-            "parallel crlf checkout must leave zero dirty files in git status"
-        );
-        assert_eq!(
-            fs::read(libgit2_crlf_dir.join(sample)).expect("read libgit2"),
-            fs::read(par_crlf_dir.join(sample)).expect("read par"),
-            "CRLF output must match libgit2 byte-for-byte"
-        );
-
-        // 3. Synthetic 4,000-file repo WITH .gitattributes (text=auto + *.txt eol=crlf + *.bin binary)
-        let attr_dir = unique_temp_dir("bench-par-attrs");
-        let attr_repo = init_clone_target_from_source(&source_repo, &attr_dir, commit_oid);
-        fs::create_dir_all(attr_repo.path().join("info")).expect("info dir");
-        fs::write(
-            attr_repo.path().join("info").join("attributes"),
-            "* text=auto\n*.txt text eol=crlf\n*.bin binary\n",
-        )
-        .expect("write info attrs");
-        let t4 = Instant::now();
-        checkout_fresh_clone_head_with_threshold(&attr_repo, None, 1)
-            .expect("parallel attr checkout");
-        let par_attr_ms = t4.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(attr_repo.statuses(None).expect("attr statuses").len(), 0);
-
-        eprintln!(
-            "BENCH 4000 files (autocrlf=false): libgit2={libgit2_raw_ms:.1} ms (status={libgit2_status_ms:.1} ms) | parallel={par_raw_ms:.1} ms (status={par_status_ms:.1} ms) | speedup={:.2}x",
-            libgit2_raw_ms / par_raw_ms
-        );
-        eprintln!(
-            "BENCH 4000 files (autocrlf=true):  libgit2={libgit2_crlf_ms:.1} ms | parallel={par_crlf_ms:.1} ms | speedup={:.2}x",
-            libgit2_crlf_ms / par_crlf_ms
-        );
-        eprintln!(
-            "BENCH 4000 files (with attrs):     libgit2={libgit2_crlf_ms:.1} ms | parallel={par_attr_ms:.1} ms | speedup={:.2}x",
-            libgit2_crlf_ms / par_attr_ms
-        );
-
-        let _ = fs::remove_dir_all(&source_dir);
-        let _ = fs::remove_dir_all(&libgit2_dir);
-        let _ = fs::remove_dir_all(&par_dir);
-        let _ = fs::remove_dir_all(&libgit2_crlf_dir);
-        let _ = fs::remove_dir_all(&par_crlf_dir);
-        let _ = fs::remove_dir_all(&attr_dir);
     }
 }

@@ -385,15 +385,21 @@ impl ParallelPackWritepack {
                     )
                 })?;
 
-            self.worker = Some(ActiveWorker {
+            return Ok(self.worker.insert(ActiveWorker {
                 tx: Some(tx),
                 done_rx,
                 handle: Some(handle),
                 should_interrupt,
                 counters,
-            });
+            }));
         }
-        Ok(self.worker.as_mut().expect("worker initialized above"))
+        self.worker.as_mut().ok_or_else(|| {
+            Error::new(
+                ErrorCode::GenericError,
+                ErrorClass::Indexer,
+                "pack indexer worker not initialized",
+            )
+        })
     }
 
     fn finish_worker_early(&mut self) -> Error {
@@ -611,6 +617,7 @@ fn run_gix_pack_indexer(
 #[cfg(test)]
 mod tests {
     use super::install_parallel_pack_indexer;
+    use crate::test_support::Required;
     use git2::{Oid, Repository, Signature};
     use sha1::{Digest, Sha1};
     use std::cell::RefCell;
@@ -632,7 +639,7 @@ mod tests {
                 std::process::id()
             ));
             let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("create temp test dir");
+            fs::create_dir_all(&dir).required("create temp test dir");
             Self(dir)
         }
 
@@ -655,8 +662,8 @@ mod tests {
     }
 
     fn build_delta_pack_repo(root: &Path) -> DeltaPackFixture {
-        let repo = Repository::init_bare(root).expect("init bare repo");
-        let sig = Signature::now("Test", "test@example.com").expect("signature");
+        let repo = Repository::init_bare(root).required("init bare repo");
+        let sig = Signature::now("Test", "test@example.com").required("signature");
 
         // Include a >1 MiB blob with multi-step edits (which previously skipped libgit2's
         // 1 MiB delta base cache) plus multiple smaller delta chains.
@@ -668,18 +675,18 @@ mod tests {
         let mut expected_blobs = Vec::new();
         let mut parent_oid: Option<Oid> = None;
         for step in 0..8usize {
-            let mut tb = repo.treebuilder(None).expect("treebuilder");
+            let mut tb = repo.treebuilder(None).required("treebuilder");
             if step > 0 {
                 let offset = step * 8192;
                 let tag = format!("large-edit-step-{step:02}");
                 large_blob[offset..offset + tag.len()].copy_from_slice(tag.as_bytes());
             }
-            let large_oid = repo.blob(&large_blob).expect("write large blob");
+            let large_oid = repo.blob(&large_blob).required("write large blob");
             if step == 7 {
                 expected_blobs.push((large_oid, large_blob.clone()));
             }
             tb.insert("large.bin", large_oid, 0o100644)
-                .expect("insert large");
+                .required("insert large");
 
             for (idx, buf) in small_blobs.iter_mut().enumerate() {
                 if step > 0 {
@@ -687,18 +694,18 @@ mod tests {
                     let tag = format!("small-{idx:02}-step-{step:02}");
                     buf[offset..offset + tag.len()].copy_from_slice(tag.as_bytes());
                 }
-                let oid = repo.blob(buf).expect("write small blob");
+                let oid = repo.blob(buf).required("write small blob");
                 if step == 7 {
                     expected_blobs.push((oid, buf.clone()));
                 }
                 tb.insert(format!("small_{idx:02}.txt"), oid, 0o100644)
-                    .expect("insert small");
+                    .required("insert small");
             }
 
-            let tree_oid = tb.write().expect("write tree");
-            let tree = repo.find_tree(tree_oid).expect("find tree");
+            let tree_oid = tb.write().required("write tree");
+            let tree = repo.find_tree(tree_oid).required("find tree");
             let commit_oid = if let Some(parent) = parent_oid {
-                let parent_commit = repo.find_commit(parent).expect("find parent");
+                let parent_commit = repo.find_commit(parent).required("find parent");
                 repo.commit(
                     Some("refs/heads/main"),
                     &sig,
@@ -707,34 +714,34 @@ mod tests {
                     &tree,
                     &[&parent_commit],
                 )
-                .expect("commit")
+                .required("commit")
             } else {
                 repo.commit(Some("refs/heads/main"), &sig, &sig, "initial", &tree, &[])
-                    .expect("initial commit")
+                    .required("initial commit")
             };
             parent_oid = Some(commit_oid);
         }
-        repo.set_head("refs/heads/main").expect("set head");
+        repo.set_head("refs/heads/main").required("set head");
 
         let mut pack_bytes = Vec::new();
         {
-            let mut pb = repo.packbuilder().expect("packbuilder");
+            let mut pb = repo.packbuilder().required("packbuilder");
             pb.set_threads(0);
-            let mut walk = repo.revwalk().expect("revwalk");
-            walk.push_head().expect("push head");
-            pb.insert_walk(&mut walk).expect("insert walk");
+            let mut walk = repo.revwalk().required("revwalk");
+            walk.push_head().required("push head");
+            pb.insert_walk(&mut walk).required("insert walk");
             pb.foreach(|chunk| {
                 pack_bytes.extend_from_slice(chunk);
                 true
             })
-            .expect("build pack");
+            .required("build pack");
         }
 
         DeltaPackFixture {
             _repo: repo,
             pack_bytes,
             expected_blobs,
-            head_oid: parent_oid.expect("head"),
+            head_oid: parent_oid.required("head"),
         }
     }
 
@@ -749,16 +756,16 @@ mod tests {
             ..
         } = build_delta_pack_repo(src_dir.path());
 
-        let dst_repo = Repository::init(dst_dir.path()).expect("init dst repo");
-        install_parallel_pack_indexer(&dst_repo).expect("install parallel indexer");
+        let dst_repo = Repository::init(dst_dir.path()).required("init dst repo");
+        install_parallel_pack_indexer(&dst_repo).required("install parallel indexer");
 
         // Capture progress on a !Send Rc<RefCell<...>> to lock thread-affinity of callbacks.
         type ProgressSnapshot = (usize, usize, usize, usize, usize, usize);
         let snapshots = Rc::new(RefCell::new(Vec::<ProgressSnapshot>::new()));
         let snapshots_cb = Rc::clone(&snapshots);
         {
-            let odb = dst_repo.odb().expect("odb");
-            let mut writer = odb.packwriter().expect("packwriter");
+            let odb = dst_repo.odb().required("odb");
+            let mut writer = odb.packwriter().required("packwriter");
             writer.progress(move |progress| {
                 snapshots_cb.borrow_mut().push((
                     progress.total_objects(),
@@ -771,16 +778,16 @@ mod tests {
                 true
             });
             for chunk in pack_bytes.chunks(4096) {
-                writer.write_all(chunk).expect("write pack chunk");
+                writer.write_all(chunk).required("write pack chunk");
             }
-            writer.commit().expect("commit pack");
+            writer.commit().required("commit pack");
         }
 
         // Verify all expected objects are immediately readable through libgit2's ODB.
-        let head_commit = dst_repo.find_commit(head_oid).expect("find head commit");
+        let head_commit = dst_repo.find_commit(head_oid).required("find head commit");
         assert_eq!(head_commit.summary(), Ok(Some("commit 7")));
         for (oid, expected_bytes) in &expected_blobs {
-            let blob = dst_repo.find_blob(*oid).expect("find indexed blob");
+            let blob = dst_repo.find_blob(*oid).required("find indexed blob");
             assert_eq!(blob.content(), expected_bytes.as_slice());
         }
 
@@ -788,20 +795,20 @@ mod tests {
         let mut enumerated = 0usize;
         dst_repo
             .odb()
-            .expect("odb")
+            .required("odb")
             .foreach(|_| {
                 enumerated += 1;
                 true
             })
-            .expect("odb.foreach must succeed with writepack-only backend");
+            .required("odb.foreach must succeed with writepack-only backend");
         assert!(enumerated >= expected_blobs.len() + 8);
 
         // Verify exactly one .pack and one .idx remain with no stray .keep or temp files.
         let pack_dir = dst_repo.path().join("objects").join("pack");
         let entries: Vec<String> = fs::read_dir(&pack_dir)
-            .expect("read pack dir")
+            .required("read pack dir")
             .map(|e| {
-                e.expect("dir entry")
+                e.required("dir entry")
                     .file_name()
                     .to_string_lossy()
                     .into_owned()
@@ -831,7 +838,7 @@ mod tests {
         let last = recorded
             .last()
             .copied()
-            .expect("at least one progress callback");
+            .required("at least one progress callback");
         assert!(last.0 > 0, "total_objects must be > 0");
         assert_eq!(last.1, last.0, "received_objects must reach total_objects");
         assert_eq!(last.2, last.0, "indexed_objects must reach total_objects");
@@ -847,14 +854,14 @@ mod tests {
     #[test]
     fn parallel_pack_indexer_handles_empty_pack_and_zero_byte_commit() {
         let dst_dir = TempDir::new("empty-pack");
-        let dst_repo = Repository::init(dst_dir.path()).expect("init dst repo");
-        install_parallel_pack_indexer(&dst_repo).expect("install parallel indexer");
-        let odb = dst_repo.odb().expect("odb");
+        let dst_repo = Repository::init(dst_dir.path()).required("init dst repo");
+        install_parallel_pack_indexer(&dst_repo).required("install parallel indexer");
+        let odb = dst_repo.odb().required("odb");
 
         // Zero-byte commit without any append.
         {
-            let mut writer = odb.packwriter().expect("packwriter");
-            writer.commit().expect("zero-byte commit must succeed");
+            let mut writer = odb.packwriter().required("packwriter");
+            writer.commit().required("zero-byte commit must succeed");
         }
 
         // Valid 32-byte empty packfile (PACK v2, 0 objects, valid SHA-1 trailer).
@@ -865,13 +872,13 @@ mod tests {
         let digest = Sha1::digest(&empty_pack);
         empty_pack.extend_from_slice(&digest);
         {
-            let mut writer = odb.packwriter().expect("packwriter");
-            writer.write_all(&empty_pack).expect("write empty pack");
-            writer.commit().expect("empty pack commit must succeed");
+            let mut writer = odb.packwriter().required("packwriter");
+            writer.write_all(&empty_pack).required("write empty pack");
+            writer.commit().required("empty pack commit must succeed");
         }
 
         let pack_dir = dst_repo.path().join("objects").join("pack");
-        let leftover: Vec<_> = fs::read_dir(&pack_dir).expect("read pack dir").collect();
+        let leftover: Vec<_> = fs::read_dir(&pack_dir).required("read pack dir").collect();
         assert!(
             leftover.is_empty(),
             "empty pack should not leave pack or temp files behind"
@@ -881,12 +888,12 @@ mod tests {
     #[test]
     fn parallel_pack_indexer_propagates_corrupt_pack_error_and_cleans_up() {
         let dst_dir = TempDir::new("corrupt-pack");
-        let dst_repo = Repository::init(dst_dir.path()).expect("init dst repo");
-        install_parallel_pack_indexer(&dst_repo).expect("install parallel indexer");
-        let odb = dst_repo.odb().expect("odb");
+        let dst_repo = Repository::init(dst_dir.path()).required("init dst repo");
+        install_parallel_pack_indexer(&dst_repo).required("install parallel indexer");
+        let odb = dst_repo.odb().required("odb");
 
         let corrupt = b"PACK\x00\x00\x00\x02\x00\x00\x00\x01not-a-valid-zlib-entry";
-        let mut writer = odb.packwriter().expect("packwriter");
+        let mut writer = odb.packwriter().required("packwriter");
         let write_result = writer.write_all(corrupt);
         let commit_result = writer.commit();
         assert!(
@@ -896,7 +903,7 @@ mod tests {
         drop(writer);
 
         let pack_dir = dst_repo.path().join("objects").join("pack");
-        let leftover: Vec<_> = fs::read_dir(&pack_dir).expect("read pack dir").collect();
+        let leftover: Vec<_> = fs::read_dir(&pack_dir).required("read pack dir").collect();
         assert!(
             leftover.is_empty(),
             "failed pack ingestion must not leave temp or partial pack files behind"
@@ -909,11 +916,11 @@ mod tests {
         let dst_dir = TempDir::new("cancel-dst");
         let DeltaPackFixture { pack_bytes, .. } = build_delta_pack_repo(src_dir.path());
 
-        let dst_repo = Repository::init(dst_dir.path()).expect("init dst repo");
-        install_parallel_pack_indexer(&dst_repo).expect("install parallel indexer");
-        let odb = dst_repo.odb().expect("odb");
+        let dst_repo = Repository::init(dst_dir.path()).required("init dst repo");
+        install_parallel_pack_indexer(&dst_repo).required("install parallel indexer");
+        let odb = dst_repo.odb().required("odb");
 
-        let mut writer = odb.packwriter().expect("packwriter");
+        let mut writer = odb.packwriter().required("packwriter");
         writer.progress(|_| false);
         let err = writer
             .write_all(&pack_bytes[..4096.min(pack_bytes.len())])
@@ -922,7 +929,7 @@ mod tests {
         drop(writer);
 
         let pack_dir = dst_repo.path().join("objects").join("pack");
-        let leftover: Vec<_> = fs::read_dir(&pack_dir).expect("read pack dir").collect();
+        let leftover: Vec<_> = fs::read_dir(&pack_dir).required("read pack dir").collect();
         assert!(
             leftover.is_empty(),
             "cancelled pack ingestion must not leave temp or partial pack files behind"
