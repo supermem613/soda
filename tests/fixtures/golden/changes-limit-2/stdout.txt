@@ -1,1 +1,0 @@
-{"ok":true,"command":"changes","schemaVersion":2,"timingMs":<MS>,"data":[{"cl":"<SHA40>","date":"<TS>","user":"tester","description":"c3"},{"cl":"<SHA40>","date":"<TS>","user":"tester","description":"c2"}]}

@@ -3,8 +3,6 @@ use std::process::{Command, ExitCode};
 
 mod capture;
 mod catalogs;
-mod ditl;
-mod vcs;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -50,16 +48,6 @@ fn run(args: Vec<String>) -> Result<i32> {
             );
             Ok(0)
         }
-        "ditl" => {
-            let (report, code) = ditl::run(root, rest)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(code)
-        }
-        "vcs-mode" => {
-            let (report, code) = vcs::run(root, rest)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            Ok(i32::from(code))
-        }
         "-h" | "--help" | "help" if rest.is_empty() => {
             help();
             Ok(0)
@@ -70,7 +58,7 @@ fn run(args: Vec<String>) -> Result<i32> {
 
 fn help() {
     println!(
-        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  ci-lint    Run Rust formatting, Clippy, catalogs, test-target guard, and soda-lints\n  ci-unit    Run workspace Rust unit tests\n  ci-integration    Run workspace Rust integration tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]\n  ditl --left <sd-binary> --right <sd-binary> [--gaps <json>]\n  vcs-mode [--cwd <path>] [--sd <native-sd>]"
+        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  ci-lint    Run Rust formatting, Clippy, catalogs, test-target guard, and soda-lints\n  ci-unit    Run workspace Rust unit tests\n  ci-integration    Run workspace Rust integration tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
     );
 }
 

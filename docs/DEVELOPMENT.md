@@ -38,13 +38,9 @@ Cargo installs `sd.exe` into `%USERPROFILE%\.cargo\bin` (or the configured Cargo
 ```text
 cargo xtask ci
 cargo xtask check-catalogs
-cargo xtask ditl --left <sd-binary> --right <sd-binary>
-cargo install --path xtask --locked --bin soda-vcs-mode
 ```
 
 - `cargo xtask check-catalogs` verifies parity between `src/schema_catalog.json` and `src/command_contract_catalog.json`.
-- `cargo xtask ditl` runs differential day-in-the-life comparisons between two `sd` binaries.
-- `soda-vcs-mode` builds the VCS mode detector binary used by companion skills.
 
 ## Extensions
 
@@ -80,10 +76,8 @@ src/
 tests/                   # Rust integration, golden, and contract tests
 ui-contract/             # Shared UI contract crate for native diff views
 windows/                 # Native Windows visual diff viewer (soda-windows)
-windows-ui/              # Native Windows UI assets, components, and tests
 tools/soda-lints/        # Repository-specific Rust semantic and structural lints
-xtask/                   # Rust CI runner, catalog checks, DITL, and soda-vcs-mode
-bench/                   # Native Rust performance benchmarks
+xtask/                   # Rust CI runner, catalog checks, and CLI reference capture
 fixtures/                # Shared test fixtures
 docs/                    # Architecture, workflow, and contract documentation
 extensions/

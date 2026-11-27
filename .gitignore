@@ -1,7 +1,5 @@
 node_modules/
 dist/
-!tests/fixtures/typescript-oracle/*/dist/
-!tests/fixtures/typescript-oracle/*/dist/**
 coverage/
 test-results/
 .sd/

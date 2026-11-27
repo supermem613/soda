@@ -7,7 +7,6 @@
 #
 # If you are reading this file be aware that the original Cargo.toml
 # will likely look very different (and much more reasonable).
-# See Cargo.toml.orig for the original contents.
 
 [package]
 edition = "2021"
@@ -66,82 +65,6 @@ zlib-ng-compat = ["libgit2-sys/zlib-ng-compat"]
 [lib]
 name = "git2"
 path = "src/lib.rs"
-
-[[example]]
-name = "add"
-path = "examples/add.rs"
-
-[[example]]
-name = "blame"
-path = "examples/blame.rs"
-
-[[example]]
-name = "cat-file"
-path = "examples/cat-file.rs"
-
-[[example]]
-name = "clone"
-path = "examples/clone.rs"
-required-features = [
-    "https",
-    "ssh",
-]
-
-[[example]]
-name = "diff"
-path = "examples/diff.rs"
-
-[[example]]
-name = "fetch"
-path = "examples/fetch.rs"
-required-features = [
-    "https",
-    "ssh",
-]
-
-[[example]]
-name = "file-latest-commit"
-path = "examples/file-latest-commit.rs"
-
-[[example]]
-name = "init"
-path = "examples/init.rs"
-
-[[example]]
-name = "log"
-path = "examples/log.rs"
-
-[[example]]
-name = "ls-remote"
-path = "examples/ls-remote.rs"
-required-features = [
-    "https",
-    "ssh",
-]
-
-[[example]]
-name = "pull"
-path = "examples/pull.rs"
-required-features = [
-    "https",
-    "ssh",
-]
-
-[[example]]
-name = "rev-list"
-path = "examples/rev-list.rs"
-
-[[example]]
-name = "rev-parse"
-path = "examples/rev-parse.rs"
-
-[[example]]
-name = "status"
-path = "examples/status.rs"
-
-[[example]]
-name = "tag"
-path = "examples/tag.rs"
 
 [[test]]
 name = "integration"

@@ -14,8 +14,7 @@ On Windows, build and install the plugin in one step:
 
 The script installs package dependencies without creating a package lock,
 builds `main.js`, and delegates vault validation and file copying to the Node
-installer. You can also build with `node esbuild.mjs`, install from the
-repository root with `npm run obsidian:install -- --vault <path>`, or run
+installer. You can also build with `node esbuild.mjs` or run
 `node extensions/obsidian/scripts/install-local.mjs --vault <path>` after a
 build.
 
@@ -54,5 +53,3 @@ Development dependencies:
 
 - Package `esbuild` bundles the plugin into the JavaScript file Obsidian loads.
 - Package `obsidian` provides the plugin API and TypeScript declarations.
-- Root `obsidian` lets the repository TypeScript installation check this
-  package without a package-local install.

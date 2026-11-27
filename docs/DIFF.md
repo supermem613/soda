@@ -48,9 +48,7 @@ During rollout, existing renderer compatibility remains by continuing to support
 the current `kind:"file"` / `kind:"chunk"` stream as a projection over the same
 canonical record.
 
-The renderer-neutral review seam and the command naming story are documented in
-[`REVIEW-CORE.md`](./REVIEW-CORE.md) as historical architecture. The current
-native implementation is documented in [`NATIVE-VDIFF.md`](./NATIVE-VDIFF.md).
+The current native implementation is documented in [`NATIVE-VDIFF.md`](./NATIVE-VDIFF.md).
 
 ## `sd tdiff` terminal review
 

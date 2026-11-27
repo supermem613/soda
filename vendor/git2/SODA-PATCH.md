@@ -2,10 +2,13 @@
 
 Marcus Markiewicz (marcusm) approved this local patch for Soda checkout selection.
 
-Source: the existing crates.io `git2` 0.21.0 package, copied byte for byte from
-the local Cargo registry. Upstream: <https://github.com/rust-lang/git2-rs>.
-The package retains `LICENSE-MIT`, `LICENSE-APACHE`, its package metadata,
-and `.cargo_vcs_info.json`. No registry cache file was changed.
+Source: the existing crates.io `git2` 0.21.0 package, imported from the local
+Cargo registry. Upstream: <https://github.com/rust-lang/git2-rs>.
+The package retains `LICENSE-MIT`, `LICENSE-APACHE`, its `Cargo.toml` package
+metadata, and `.cargo_vcs_info.json`. Unused upstream extras (`examples/`,
+`.github/`, `ci/`, `CHANGELOG.md`, `CONTRIBUTING.md`, `FUNDING.json`,
+`triagebot.toml`, `Cargo.lock`, `Cargo.toml.orig`, `.cargo-ok`) and the
+`[[example]]` manifest targets were trimmed. No registry cache file was changed.
 The upstream package records commit `dffaf272eb0e62ac15b74283c4e488252db9afc3`.
 
 Only `src/build.rs`, `src/lib.rs`, and `src/odb.rs` differ from the imported files:

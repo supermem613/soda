@@ -17,8 +17,7 @@ dependency updates for this repository.
 
 ## Dependencies and release artifacts
 
-Rust dependency changes must update `Cargo.lock` and pass the policy in
-`deny.toml` and the Rust test gates.
+Rust dependency changes must update `Cargo.lock` and pass the Rust test gates.
 
 Every released standalone binary package must include its CycloneDX SBOM and
 third-party notices. The CI candidate provenance manifest is unsigned evidence;

@@ -1,6 +1,6 @@
 # Performance
 
-Performance work uses the Rust benchmarks (`bench/`) and integration fixtures (`tests/`). Measure the target workload before adding any budget, timeout, retry count, or buffer limit, and record that measurement next to the limit so normal usage stays safely below it.
+Performance work uses the integration fixtures (`tests/`). Measure the target workload before adding any budget, timeout, retry count, or buffer limit, and record that measurement next to the limit so normal usage stays safely below it.
 
 ## Runtime performance-breakdown capture
 
@@ -21,4 +21,4 @@ Opened-file reconciliation compares file bytes only for files that could have be
 
 ## Runtime boundary
 
-Performance verification runs directly against the native Rust binary and benchmarks. Product process boundaries are defined in [`REPLACEMENT-CONTRACT.md`](./REPLACEMENT-CONTRACT.md).
+Performance verification runs directly against the native Rust binary and integration fixtures. Product process boundaries are enforced under [`LINT-POLICY.md`](./LINT-POLICY.md).

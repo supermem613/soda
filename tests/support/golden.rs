@@ -1185,11 +1185,6 @@ fn execute_named(name: &str) {
             let result = repo.run_sd(&["print", "a.txt"]);
             assert_scenario(name, &repo, &result);
         }
-        "help-bare" => {
-            let repo = GoldenRepo::empty();
-            let result = repo.run_sd(&["help"]);
-            assert_scenario(name, &repo, &result);
-        }
         "help-pack" => {
             let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["help", "pack"]);
@@ -1519,26 +1514,6 @@ fn execute_named(name: &str) {
             let result = repo.run_sd(&["resolve", "conf.txt"]);
             assert_scenario(name, &repo, &result);
         }
-        "vdiff-html" => {
-            let repo = GoldenRepo::new(&[("a.txt", "one\ntwo\nthree\n", "first")], true);
-            assert_eq!(
-                repo.open("edit", &["a.txt"], None, Some("one\nTWO\nthree\n"))
-                    .status,
-                0
-            );
-            let html = repo.abs("vdiff.html");
-            let result = repo.run_sd(&["vdiff", "-o", &html]);
-            assert_scenario(name, &repo, &result);
-            let document = fs::read_to_string(&html).expect("read vdiff HTML artifact");
-            assert!(
-                document.starts_with("<!doctype html>"),
-                "vdiff artifact must be a static HTML document"
-            );
-            assert!(
-                document.contains("TWO"),
-                "vdiff artifact must contain the changed worktree text"
-            );
-        }
         "schema-summary" => {
             let repo = GoldenRepo::empty();
             let result = repo.run_sd(&["schema", "-s"]);
@@ -1601,60 +1576,6 @@ fn execute_named(name: &str) {
     }
 }
 
-pub const CATALOG: &[&str] = &[
-    "opened-empty",
-    "opened-one-edit",
-    "status-clean",
-    "status-one-edit",
-    "status-uninitialized",
-    "print-head",
-    "help-bare",
-    "help-pack",
-    "help-apply",
-    "help-history",
-    "help-journal",
-    "help-undo",
-    "help-redo",
-    "help-assign",
-    "help-label",
-    "help-labels",
-    "help-opened",
-    "help-change",
-    "help-submit",
-    "files-glob",
-    "label-create",
-    "labels-list",
-    "stream-list",
-    "filelog-two-commits",
-    "describe-head",
-    "materialize-default",
-    "chunks-split",
-    "config-list",
-    "config-get",
-    "change-create",
-    "assign-to-cl",
-    "revert-one",
-    "chunk-assign",
-    "diff-one",
-    "shelf-save-cl",
-    "shelf-restore-cl",
-    "submit-default",
-    "revert-submitted",
-    "pack-cl",
-    "apply-dpk",
-    "rewind-preview",
-    "conflicts-list",
-    "conflicts-chunks",
-    "merge-conflict",
-    "resolve-conflict",
-    "vdiff-html",
-    "schema-summary",
-    "schema-doctor",
-    "push-preview",
-    "pull-preview",
-    "sync-preview",
-];
-
 pub const MATCHING_CATALOG: &[&str] = &[
     "opened-empty",
     "opened-one-edit",
@@ -1705,27 +1626,6 @@ pub const MATCHING_CATALOG: &[&str] = &[
     "push-preview",
     "pull-preview",
     "sync-preview",
-];
-
-const HISTORICAL_DRIFT: &[(&str, &str)] = &[
-    (
-        "help-bare",
-        "G11 approved static VDiff export retirement changes the advertised help surface",
-    ),
-    (
-        "vdiff-html",
-        "G11 approved static VDiff export retirement refuses before writing HTML",
-    ),
-];
-
-const EXTRA_GOLDEN_DIRS: &[&str] = &[
-    "branch-list",
-    "changes-limit-2",
-    "doctor",
-    "help-reopen",
-    "log-smartlog",
-    "reopen-to-cl",
-    "undo-submitted",
 ];
 
 fn opened_file_type(opened: &Value, path: &str) -> Option<String> {
@@ -1863,45 +1763,37 @@ pub fn assert_matching_scenario(name: &str) {
 }
 
 pub fn assert_catalog_inventory() {
+    let golden_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("golden");
+    let mut disk_dirs = fs::read_dir(&golden_root)
+        .expect("read golden fixture directory")
+        .filter_map(|entry| {
+            let entry = entry.expect("read golden directory entry");
+            entry
+                .file_type()
+                .expect("golden entry file type")
+                .is_dir()
+                .then(|| entry.file_name().to_string_lossy().into_owned())
+        })
+        .collect::<Vec<_>>();
+    disk_dirs.sort();
+
+    let mut expected_dirs = MATCHING_CATALOG
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    expected_dirs.sort();
+
     assert_eq!(
-        HISTORICAL_DRIFT
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>(),
-        ["help-bare", "vdiff-html"],
-        "approved G11 retirements retain their immutable historical goldens"
+        disk_dirs, expected_dirs,
+        "every golden directory on disk must match MATCHING_CATALOG"
     );
-    assert_eq!(
-        MATCHING_CATALOG.len() + HISTORICAL_DRIFT.len(),
-        CATALOG.len(),
-        "matching plus historical drift must cover the catalog"
-    );
-    for name in CATALOG {
-        let matching = MATCHING_CATALOG.iter().any(|item| item == name);
-        let drifted = HISTORICAL_DRIFT.iter().any(|(item, _)| item == name);
-        assert!(
-            matching || drifted,
-            "{name} must be classified as matching or historical drift"
-        );
+    for name in MATCHING_CATALOG {
         assert!(
             corpus_dir(name).join("stdout.txt").is_file(),
             "catalog golden stdout missing for {name}"
-        );
-    }
-    for (name, reason) in HISTORICAL_DRIFT {
-        assert!(
-            !reason.is_empty(),
-            "historical drift {name} needs a recorded reason"
-        );
-        assert!(
-            corpus_dir(name).join("stdout.txt").is_file(),
-            "historical drift golden stdout missing for {name}"
-        );
-    }
-    for name in EXTRA_GOLDEN_DIRS {
-        assert!(
-            corpus_dir(name).join("stdout.txt").is_file(),
-            "extra golden stdout missing for {name}"
         );
     }
 }

@@ -110,8 +110,6 @@ Every detailed specification, workflow guide, and engineering contract lives und
 | [`docs/DEVELOPMENT.md`](./docs/DEVELOPMENT.md) | Build, test, `cargo xtask ci`, Windows scripts, extension toolchains, CI, and repository layout. |
 | [`docs/LINT-POLICY.md`](./docs/LINT-POLICY.md) | Rust formatting, Clippy, semantic lints (`tools/soda-lints`), and structural rules. |
 | [`docs/PERFORMANCE.md`](./docs/PERFORMANCE.md) | Measurement-first limit policy, `-z` / `sd dev perf` trace capture, and reconciliation fast paths. |
-| [`docs/REPLACEMENT-CONTRACT.md`](./docs/REPLACEMENT-CONTRACT.md) | Native Rust runtime invariants, process boundaries, and CLI compatibility guarantees. |
-| [`docs/REVIEW-CORE.md`](./docs/REVIEW-CORE.md) | Historical architecture note for the retired renderer-neutral review seam. |
 
 ## License and security
 
