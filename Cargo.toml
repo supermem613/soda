@@ -42,6 +42,7 @@ gix-path = "=0.12.6"
 gix-command = "=0.12.1"
 gix-packetline = "=0.24.1"
 gix-utils = { version = "=0.5.2", features = ["progress"] }
+gix-zlib = "=0.4.0"
 git2 = { path = "vendor/git2", version = "0.21", features = ["unstable", "https", "ssh"] }
 icu_collator = { version = "=2.2.1", features = ["compiled_data"] }
 icu_locale = { package = "icu_locale_core", version = "=2.2.0" }

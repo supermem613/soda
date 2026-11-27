@@ -31,6 +31,7 @@ pub mod locks;
 pub mod merge;
 pub mod owned_process;
 mod pack_indexer;
+mod parallel_checkout;
 pub mod path_policy;
 pub mod print;
 pub mod progress;

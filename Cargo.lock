@@ -2217,6 +2217,7 @@ dependencies = [
  "gix-packetline",
  "gix-path 0.12.6",
  "gix-utils 0.5.2",
+ "gix-zlib",
  "icu_collator",
  "icu_locale_core",
  "indexmap",

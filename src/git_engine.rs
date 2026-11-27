@@ -7930,45 +7930,7 @@ fn clone_single_branch_into(
         }
     }
 
-    let checkout_trace = trace.clone();
-    let mut last_checkout_emitted: Option<Instant> = None;
-    let mut last_checkout_traced: Option<Instant> = None;
-    let mut checkout = CheckoutBuilder::new();
-    checkout.force().progress(move |_, completed, total| {
-        if total == 0 {
-            return;
-        }
-        let now = Instant::now();
-        let should_emit = completed == total
-            || last_checkout_emitted
-                .map(|previous| now.duration_since(previous) >= PROGRESS_DETAIL_INTERVAL)
-                .unwrap_or(true);
-        if should_emit {
-            last_checkout_emitted = Some(now);
-            crate::progress::detail(format_progress_count(
-                "Checking out files",
-                completed,
-                total,
-                None,
-            ));
-        }
-        if let Some(trace) = &checkout_trace {
-            let should_trace = completed == total
-                || last_checkout_traced
-                    .map(|previous| {
-                        now.duration_since(previous)
-                            >= crate::transport_trace::TRACE_PROGRESS_INTERVAL
-                    })
-                    .unwrap_or(true);
-            if should_trace {
-                last_checkout_traced = Some(now);
-                trace.checkout_progress(completed, total);
-            }
-        }
-    });
-    repository
-        .checkout_head(Some(&mut checkout))
-        .map_err(|error| GitRepositoryError::Checkout(error_details(error)))?;
+    crate::parallel_checkout::checkout_fresh_clone_head(&repository, trace)?;
     Ok(())
 }
 
@@ -9072,6 +9034,10 @@ fn convert_checkout_eol(
         *bytes = converted;
     }
     Ok(())
+}
+
+pub(crate) fn automatic_checkout_preserves_bytes(bytes: &[u8]) -> bool {
+    automatic_checkout_preserves(bytes)
 }
 
 fn automatic_checkout_preserves(bytes: &[u8]) -> bool {
