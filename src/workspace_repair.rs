@@ -169,8 +169,14 @@ fn repair_state_with_restoration(
                 }
                 MissingWorkspaceHeal::RestoreHead if !restore_missing_edits => {
                     // A filesystem deletion is a whole-file change, not a request to restore HEAD.
+                    if let Some(moved_from) = file.moved_from.take() {
+                        assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
+                        file.workspace_path = moved_from.clone();
+                        file.depot_path = format!("//depot/{moved_from}");
+                    } else {
+                        assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
+                    }
                     file.action = "delete".to_owned();
-                    assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
                     retained_files.push(file);
                     result.retained.push(record.clone());
                     changed = true;
@@ -181,11 +187,22 @@ fn repair_state_with_restoration(
                             path: record.workspace_path.clone(),
                         });
                     };
-                    repository.checkout_path(target, Path::new(&record.repo_rel))?;
-                    if is_missing(repository, &record.repo_rel)? {
+                    let restore_rel = if let Some(moved_from) = file.moved_from.as_deref() {
+                        repository_relative_path(repository, moved_from)?
+                    } else {
+                        record.repo_rel.clone()
+                    };
+                    repository.checkout_path(target, Path::new(&restore_rel))?;
+                    if is_missing(repository, &restore_rel)? {
                         retained_files.push(file);
                         result.retained.push(record.clone());
                     } else {
+                        if let Some(moved_from) = file.moved_from.take() {
+                            file.workspace_path = moved_from.clone();
+                            file.depot_path = format!("//depot/{moved_from}");
+                            file.action = "edit".to_owned();
+                            changed = true;
+                        }
                         retained_files.push(file);
                         result.restored.push(record.clone());
                     }
@@ -231,6 +248,14 @@ fn classify_missing(
 
     let heal = if file.action == "edit" {
         match repository.read_head_worktree_form(Path::new(&repo_rel)) {
+            Ok(Some(_)) => MissingWorkspaceHeal::RestoreHead,
+            Ok(None) => MissingWorkspaceHeal::Drop,
+            Err(error) if is_unborn_head(&error) => MissingWorkspaceHeal::Drop,
+            Err(error) => return Err(error.into()),
+        }
+    } else if file.action == "move" {
+        let head_rel = repository_relative_path(repository, file.head_workspace_path())?;
+        match repository.read_head_worktree_form(Path::new(&head_rel)) {
             Ok(Some(_)) => MissingWorkspaceHeal::RestoreHead,
             Ok(None) => MissingWorkspaceHeal::Drop,
             Err(error) if is_unborn_head(&error) => MissingWorkspaceHeal::Drop,
@@ -361,6 +386,7 @@ mod tests {
             have_rev: "head".to_owned(),
             opened_at: "2026-09-13T21:00:00.000Z".to_owned(),
             auto: None,
+            moved_from: None,
         }
     }
 

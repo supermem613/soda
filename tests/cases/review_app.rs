@@ -73,6 +73,7 @@ fn fixture() -> (
                     have_rev: have_rev.clone(),
                     opened_at: "2026-09-30T00:00:00.000Z".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "2026-09-30T00:00:00.000Z",
             )

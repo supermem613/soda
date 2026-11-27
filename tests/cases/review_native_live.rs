@@ -77,6 +77,7 @@ fn live_repo() -> Fixture {
                 have_rev,
                 opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-01-01T00:00:00.000Z",
         )
@@ -152,6 +153,7 @@ fn live_two_file_repo() -> Fixture {
                 have_rev: first_have,
                 opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-01-01T00:00:00.000Z",
         )
@@ -167,6 +169,7 @@ fn live_two_file_repo() -> Fixture {
                 have_rev: second_have,
                 opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-01-01T00:00:00.000Z",
         )
@@ -217,6 +220,7 @@ fn open_pending_path(root: &Path, worktree: &str, path: &str, have_rev: String) 
                 have_rev,
                 opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-01-01T00:00:00.000Z",
         )

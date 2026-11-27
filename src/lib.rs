@@ -29,6 +29,7 @@ pub mod labels;
 pub mod lifecycle;
 pub mod locks;
 pub mod merge;
+pub mod move_ops;
 pub mod owned_process;
 mod pack_indexer;
 mod parallel_checkout;
@@ -2069,6 +2070,7 @@ fn runtime_journal_write_errors_preserve_plain_output_and_return_stderr() {
 const WORKSPACE_COMMANDS: &[&str] = &[
     "change",
     "reword",
+    "move",
     "revert",
     "undo",
     "redo",
@@ -2174,6 +2176,7 @@ fn run_workspace_command(
     match command {
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
+        "move" => run_move(args, repo_root, journal_event_id),
         "revert" => run_revert(args, repo_root, journal_event_id),
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
@@ -2536,6 +2539,9 @@ fn canonicalize_submit_paths(
         return Ok(());
     };
     for file in files {
+        if file.action == "move" {
+            continue;
+        }
         let path = git_relative_path(&context.repo_root, &file.workspace_path);
         let folded = normalize_workspace_path(&path);
         let candidates = if file.action == "add" {
@@ -2892,6 +2898,106 @@ fn reject_native_typed_ownership_before_context(
     Ok(())
 }
 
+fn run_move(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, CliCommandError> {
+    let parsed = crate::move_ops::parse_args(args).map_err(|error| match error {
+        crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
+        crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
+    })?;
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let before_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let plan =
+        crate::move_ops::plan_moves(&context, &before_state, &parsed).map_err(
+            |error| match error {
+                crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
+                crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
+            },
+        )?;
+    if parsed.dry_run {
+        return Ok(crate::move_ops::render_output(&plan, true, None));
+    }
+
+    let snapshot_paths = crate::move_ops::snapshot_paths(&plan);
+
+    let event_id = journal_event_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let before = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::Before,
+        &timestamp,
+        &before_state,
+        &snapshot_paths,
+    )?;
+
+    if let Err(error) = crate::move_ops::execute_disk_moves(&context.repo_root, &plan) {
+        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+        return Err(match error {
+            crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
+        });
+    }
+
+    if let Err(error) = crate::move_ops::apply_pending_moves(&context, &plan, &parsed, &timestamp) {
+        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+        return Err(match error {
+            crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
+        });
+    }
+
+    let after_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let after = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::After,
+        &timestamp,
+        &after_state,
+        &snapshot_paths,
+    )?;
+    let retention = read_undo_retention(context.store.workspace_root())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    record_successful_mutation_with_retention(
+        context.store.undo_history_path(),
+        context.store.undo_lock_path(),
+        context.store.undo_snapshot_root(),
+        UndoOperation {
+            extra: BTreeMap::new(),
+            event_id: event_id.clone(),
+            command: "move".to_owned(),
+            argv: args.to_vec(),
+            worktree: context.worktree.clone(),
+            status: UndoStatus::Ok,
+            recorded_at: timestamp.clone(),
+            before,
+            after,
+            worktree_extra: Some(json!(snapshot_paths)),
+            stash: None,
+        },
+        &timestamp,
+        retention,
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(crate::move_ops::render_output(
+        &plan,
+        false,
+        Some(&event_id),
+    ))
+}
+
 fn run_revert(
     args: &[String],
     repo_root: &Path,
@@ -3024,10 +3130,13 @@ fn run_revert(
     let planned_targets =
         crate::workspace_ops::select_revert_targets(&before_state, &paths, changelist, all)
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-    let mut target_paths = planned_targets
-        .iter()
-        .map(|target| normalize_workspace_path(&target.file.workspace_path))
-        .collect::<Vec<_>>();
+    let mut target_paths = Vec::with_capacity(planned_targets.len() * 2);
+    for target in &planned_targets {
+        target_paths.push(git_relative_path(repo_root, &target.file.workspace_path));
+        if let Some(moved_from) = target.file.moved_from.as_deref() {
+            target_paths.push(git_relative_path(repo_root, moved_from));
+        }
+    }
     target_paths.sort();
     target_paths.dedup();
     let before = capture_revert_snapshot(
@@ -3235,7 +3344,7 @@ fn history_move_output(
 }
 
 fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
-    if operation.command != "revert" {
+    if !matches!(operation.command.as_str(), "revert" | "move") {
         return false;
     }
     let Ok(before) = read_snapshot_manifest(&operation.before.file) else {
@@ -3562,6 +3671,16 @@ fn reconcile_auto_discovered_submit_files_forced(
         CliCommandError::Failed(format!("could not read worktree status: {error}"))
     })?;
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
+    let mut moved_from_paths = BTreeSet::new();
+    for changelist in state.changelists.values() {
+        for file in &changelist.files {
+            if file.action == "move" {
+                if let Some(moved_from) = file.moved_from.as_deref() {
+                    moved_from_paths.insert(normalize_workspace_path(moved_from));
+                }
+            }
+        }
+    }
     let mut discovered = Vec::new();
 
     for entry in statuses.iter() {
@@ -3571,6 +3690,9 @@ fn reconcile_auto_discovered_submit_files_forced(
         let workspace_path = raw_path.replace('\\', "/");
         let normalized_path = normalize_workspace_path(&workspace_path);
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
+            continue;
+        }
+        if moved_from_paths.contains(&normalized_path) {
             continue;
         }
         let status = if forced_paths.contains(&normalized_path) {
@@ -3675,6 +3797,7 @@ fn reconcile_auto_discovered_submit_files_forced(
             have_rev,
             opened_at: timestamp.to_owned(),
             auto: Some(true),
+            moved_from: None,
         });
     }
 
@@ -3858,10 +3981,15 @@ fn run_submit(
             submit
                 .assert_submit_allowed(&submitted_depot_paths)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-            let paths = targets
-                .iter()
-                .map(|target| git_relative_path(repo_root, &target.file.workspace_path))
-                .collect::<Vec<_>>();
+            let mut paths = Vec::with_capacity(targets.len() * 2);
+            for target in &targets {
+                paths.push(git_relative_path(repo_root, &target.file.workspace_path));
+                if target.file.action == "move" {
+                    if let Some(moved_from) = target.file.moved_from.as_deref() {
+                        paths.push(git_relative_path(repo_root, moved_from));
+                    }
+                }
+            }
             let pending_paths = targets
                 .iter()
                 .map(|target| target.file.workspace_path.clone())
@@ -3872,13 +4000,17 @@ fn run_submit(
                     .as_ref()
                     .and_then(|ownership| ownership.get(&target.file.depot_path))
                 {
-                    let path = PathBuf::from(git_relative_path(
+                    let head_path = PathBuf::from(git_relative_path(
+                        repo_root,
+                        target.file.head_workspace_path(),
+                    ));
+                    let work_path = PathBuf::from(git_relative_path(
                         repo_root,
                         &target.file.workspace_path,
                     ));
                     let head_form = context
                         .repository
-                        .read_head_worktree_form(&path)
+                        .read_head_worktree_form(&head_path)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?
                         .ok_or_else(|| {
                             CliCommandError::Failed(format!(
@@ -3888,7 +4020,7 @@ fn run_submit(
                         })?;
                     let worktree = context
                         .repository
-                        .read_worktree_bytes(&path)
+                        .read_worktree_bytes(&work_path)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?
                         .ok_or_else(|| {
                             CliCommandError::Failed(format!(
@@ -3925,20 +4057,55 @@ fn run_submit(
                 .optional_head_commit()
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
                 .is_some();
-            let already_at_head = has_committed_head && targets.iter().zip(paths.iter()).try_fold(
+            let already_at_head = has_committed_head && targets.iter().try_fold(
                 true,
-                |all_match, (target, path)| {
-                    let path = Path::new(path);
+                |all_match, target| {
+                    let target_rel = git_relative_path(repo_root, &target.file.workspace_path);
+                    let path = Path::new(&target_rel);
                     let head_bytes = context
                         .repository
                         .read_head_worktree_form(path)
-                        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                        ;
                     let worktree_bytes = context
                         .repository
                         .read_worktree_bytes(path)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let matches_head = match target.file.action.as_str() {
                         "delete" => head_bytes.is_none() && worktree_bytes.is_none(),
+                        "move" => {
+                            let old_rel = git_relative_path(
+                                repo_root,
+                                target.file.head_workspace_path(),
+                            );
+                            let old_in_head = context
+                                .repository
+                                .read_head_worktree_form(Path::new(&old_rel))
+                                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+                                .is_some();
+                            if old_in_head {
+                                false
+                            } else {
+                                match (&head_bytes, &worktree_bytes) {
+                                    (Some(head_bytes), Some(worktree_bytes)) => {
+                                        let head_mode = context
+                                            .repository
+                                            .read_head_file_mode(path)
+                                            .map_err(|error| {
+                                                CliCommandError::Failed(error.to_string())
+                                            })?;
+                                        let worktree_mode = context
+                                            .repository
+                                            .read_worktree_file_mode(path)
+                                            .map_err(|error| {
+                                                CliCommandError::Failed(error.to_string())
+                                            })?;
+                                        head_bytes == worktree_bytes && head_mode == worktree_mode
+                                    }
+                                    _ => false,
+                                }
+                            }
+                        }
                         _ => match (&head_bytes, &worktree_bytes) {
                             (Some(head_bytes), Some(worktree_bytes)) => {
                                 let head_mode = context
@@ -4046,7 +4213,22 @@ fn run_submit(
                     changes.push(crate::git_engine::GitCommitFile::Delete { path });
                     continue;
                 }
-                let contents = if target.file.action == "edit" {
+                if target.file.action == "move" {
+                    let moved_from = target.file.moved_from.as_deref().ok_or_else(|| {
+                        CliCommandError::Failed(format!(
+                            "moved file is missing movedFrom metadata: {}",
+                            target.file.workspace_path
+                        ))
+                    })?;
+                    let old_path = PathBuf::from(git_relative_path(repo_root, moved_from));
+                    deleted_paths.push(old_path.clone());
+                    changes.push(crate::git_engine::GitCommitFile::Delete { path: old_path });
+                }
+                let head_path = PathBuf::from(git_relative_path(
+                    repo_root,
+                    target.file.head_workspace_path(),
+                ));
+                let contents = if matches!(target.file.action.as_str(), "edit" | "move") {
                     if let Some(checkpoint) = state
                         .ownership
                         .as_ref()
@@ -4054,7 +4236,7 @@ fn run_submit(
                     {
                         let head_form = context
                             .repository
-                            .read_head_worktree_form(&path)
+                            .read_head_worktree_form(&head_path)
                             .map_err(|error| CliCommandError::Failed(error.to_string()))?
                             .ok_or_else(|| {
                                 CliCommandError::Failed(format!(
@@ -4116,7 +4298,7 @@ fn run_submit(
                     } else {
                         let head_form = context
                             .repository
-                            .read_head_worktree_form(&path)
+                            .read_head_worktree_form(&head_path)
                             .map_err(|error| CliCommandError::Failed(error.to_string()))?
                             .ok_or_else(|| {
                                 CliCommandError::Failed(format!(
@@ -4417,6 +4599,26 @@ fn run_submit(
                     "submitted {commit}, but pending cleanup failed: {error}"
                 ))
             })?;
+            // If a chunk-split moved file still has remaining edits in another changelist,
+            // HEAD now contains the destination path and no longer contains moved_from.
+            let submitted_move_targets: BTreeSet<String> = targets
+                .iter()
+                .filter(|target| target.file.action == "move")
+                .map(|target| normalize_workspace_path(&target.file.workspace_path))
+                .collect();
+            if !submitted_move_targets.is_empty() {
+                for cl_value in state.changelists.values_mut() {
+                    for file in &mut cl_value.files {
+                        if file.action == "move"
+                            && submitted_move_targets
+                                .contains(&normalize_workspace_path(&file.workspace_path))
+                        {
+                            file.action = "edit".to_owned();
+                            file.moved_from = None;
+                        }
+                    }
+                }
+            }
             submit.write_pending_under_lock(state).map_err(|error| {
                 CliCommandError::Failed(format!(
                     "submitted {commit}, but pending cleanup failed: {error}"
@@ -5226,6 +5428,7 @@ fn auto_open_for_assign(
                 have_rev,
                 opened_at: timestamp.clone(),
                 auto: Some(true),
+                moved_from: None,
             },
             &timestamp,
         )
@@ -5329,9 +5532,12 @@ fn run_chunk_with_source(
             "file is not opened: {requested_path}"
         )));
     };
+    let head_lookup_path = find_opened_file(&state, &requested_path)
+        .map(|file| state_relative_path(repo_root, file.head_workspace_path()))
+        .unwrap_or_else(|| requested_path.clone());
     let head = context
         .repository
-        .read_head_worktree_form(Path::new(&requested_path))
+        .read_head_worktree_form(Path::new(&head_lookup_path))
         .map_err(|error| CliCommandError::Failed(error.to_string()))?
         .ok_or_else(|| {
             CliCommandError::Invalid(format!(
@@ -5423,7 +5629,7 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     let mut files = BTreeMap::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
-            if file.action == "edit" && file.file_type == "text" {
+            if matches!(file.action.as_str(), "edit" | "move") && file.file_type == "text" {
                 let path = state_relative_path(repo_root, &file.workspace_path);
                 files
                     .entry(path)
@@ -5440,13 +5646,14 @@ fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     }
 
     let mut records = Vec::new();
-    for (path, (depot_path, _file)) in files {
+    for (path, (depot_path, file)) in files {
         if filter.as_ref().is_some_and(|value| value != &path) {
             continue;
         }
+        let head_path = state_relative_path(repo_root, file.head_workspace_path());
         let Some(head) = context
             .repository
-            .read_head_worktree_form(Path::new(&path))
+            .read_head_worktree_form(Path::new(&head_path))
             .map_err(|error| CliCommandError::Failed(error.to_string()))?
         else {
             continue;
@@ -5531,7 +5738,14 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     let mut pending_paths = BTreeSet::new();
     for (name, value) in &state.changelists {
         for file in &value.files {
-            let path = state_relative_path(repo_root, &file.workspace_path);
+            let path = if file.action == "move" {
+                normalize_workspace_path_preserving_case(&git_relative_path(
+                    repo_root,
+                    &file.workspace_path,
+                ))
+            } else {
+                state_relative_path(repo_root, &file.workspace_path)
+            };
             pending_paths.insert(path.clone());
             if changelist.is_some_and(|requested| requested != name)
                 || !crate::workspace_ops::file_visible_for_changelist_from_repository(
@@ -5550,13 +5764,27 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 .and_then(|file| file["action"].as_str())
                 .unwrap_or(&file.action);
             let file_type = opened_workspace_type(repo_root, action, &path, &file.file_type)?;
-            files_by_cl.entry(name.clone()).or_default().push(json!({
-                "path": path,
-                "cl": name,
-                "rev": if action == "add" { "1" } else { "head" },
-                "action": action,
-                "type": file_type,
-            }));
+            let mut record = serde_json::Map::new();
+            record.insert("path".to_owned(), json!(path));
+            if let Some(moved_from) = file.moved_from.as_deref() {
+                record.insert(
+                    "oldPath".to_owned(),
+                    json!(normalize_workspace_path_preserving_case(
+                        &git_relative_path(repo_root, moved_from)
+                    )),
+                );
+            }
+            record.insert("cl".to_owned(), json!(name));
+            record.insert(
+                "rev".to_owned(),
+                json!(if action == "add" { "1" } else { "head" }),
+            );
+            record.insert("action".to_owned(), json!(action));
+            record.insert("type".to_owned(), json!(file_type));
+            files_by_cl
+                .entry(name.clone())
+                .or_default()
+                .push(Value::Object(record));
         }
     }
     for file in status["files"].as_array().cloned().unwrap_or_default() {
@@ -6704,6 +6932,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: opened_at.to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 opened_at,
             )
@@ -6823,6 +7052,7 @@ mod tests {
                         have_rev: parent_blob.clone(),
                         opened_at: "seed".to_owned(),
                         auto: None,
+                        moved_from: None,
                     }],
                     created_at: "seed".to_owned(),
                     updated_at: "seed".to_owned(),
@@ -7070,6 +7300,7 @@ mod tests {
             have_rev: head_blob.to_string(),
             opened_at: "seed".to_owned(),
             auto: None,
+            moved_from: None,
         };
         context
             .store
@@ -7185,6 +7416,7 @@ mod tests {
                     have_rev: head_blob.clone(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -7367,6 +7599,7 @@ mod tests {
                     have_rev: force_head_blob,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -8164,6 +8397,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -9075,6 +9309,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -9149,6 +9384,7 @@ mod tests {
                     have_rev: head.clone(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -9169,6 +9405,7 @@ mod tests {
                     have_rev: head,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 }],
                 created_at: "seed".to_owned(),
                 updated_at: "seed".to_owned(),
@@ -9327,6 +9564,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -9467,6 +9705,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10235,6 +10474,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "guard-seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "guard-seed",
             )
@@ -10296,6 +10536,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10371,6 +10612,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10511,6 +10753,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10644,6 +10887,7 @@ mod tests {
                         have_rev: "1".to_owned(),
                         opened_at: "seed".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "seed",
                 )
@@ -10733,6 +10977,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10804,6 +11049,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10896,6 +11142,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10968,6 +11215,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -10988,6 +11236,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 }],
                 created_at: "seed".to_owned(),
                 updated_at: "seed".to_owned(),
@@ -11080,6 +11329,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11168,6 +11418,7 @@ mod tests {
             have_rev: "1".to_owned(),
             opened_at: "seed".to_owned(),
             auto: None,
+            moved_from: None,
         };
         context
             .store
@@ -11267,6 +11518,7 @@ mod tests {
                         have_rev: have_rev.to_owned(),
                         opened_at: "seed".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "seed",
                 )
@@ -11383,6 +11635,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11453,6 +11706,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11523,6 +11777,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11604,6 +11859,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11669,6 +11925,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11823,6 +12080,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11873,6 +12131,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11929,6 +12188,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -11990,6 +12250,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -12006,6 +12267,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -12080,6 +12342,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -12144,6 +12407,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -12267,6 +12531,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -12355,6 +12620,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -12753,6 +13019,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13312,6 +13579,7 @@ mod tests {
                     have_rev: target.to_string(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13401,6 +13669,7 @@ mod tests {
                         have_rev: "0".to_owned(),
                         opened_at: "seed".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "seed",
                 )
@@ -13468,6 +13737,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13486,6 +13756,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13550,6 +13821,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13566,6 +13838,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13625,6 +13898,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13690,6 +13964,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13741,6 +14016,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13787,6 +14063,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -13838,6 +14115,7 @@ mod tests {
                         have_rev,
                         opened_at: "seed".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "seed",
                 )
@@ -13925,6 +14203,7 @@ mod tests {
                         have_rev,
                         opened_at: "seed".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "seed",
                 )
@@ -13982,6 +14261,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -14022,6 +14302,7 @@ mod tests {
                     have_rev: "not-a-blob".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -14060,6 +14341,7 @@ mod tests {
                     have_rev: "not-a-blob".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -14557,6 +14839,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -14583,6 +14866,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -14816,6 +15100,7 @@ mod tests {
                     have_rev,
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )
@@ -15131,6 +15416,7 @@ mod tests {
                     have_rev: String::new(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "seed",
             )

@@ -145,6 +145,7 @@ mod tests {
                     have_rev,
                     opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "2026-01-01T00:00:00.000Z",
             )
@@ -318,6 +319,7 @@ mod tests {
                         have_rev: revision.to_string(),
                         opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "2026-01-01T00:00:00.000Z",
                 )
@@ -429,6 +431,7 @@ mod tests {
                     have_rev,
                     opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "2026-01-01T00:00:00.000Z",
             )
@@ -637,6 +640,7 @@ mod tests {
                             .to_string(),
                         opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                         auto: None,
+                        moved_from: None,
                     },
                     "2026-01-01T00:00:00.000Z",
                 )
@@ -865,6 +869,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                     auto: Some(true),
+                    moved_from: None,
                 },
                 "2026-01-01T00:00:00.000Z",
             )
@@ -880,6 +885,7 @@ mod tests {
                     have_rev: "head".to_owned(),
                     opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                     auto: Some(true),
+                    moved_from: None,
                 },
                 "2026-01-01T00:00:00.000Z",
             )

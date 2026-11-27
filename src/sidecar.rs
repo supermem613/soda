@@ -364,6 +364,14 @@ pub struct OpenedFile {
     pub opened_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto: Option<bool>,
+    #[serde(rename = "movedFrom", default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+}
+
+impl OpenedFile {
+    pub fn head_workspace_path(&self) -> &str {
+        self.moved_from.as_deref().unwrap_or(&self.workspace_path)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -1271,6 +1279,7 @@ mod tests {
                     have_rev: "17".to_owned(),
                     opened_at: "2026-01-02T03:04:05.000Z".to_owned(),
                     auto: Some(true),
+                    moved_from: None,
                 }],
                 created_at: "2026-01-02T03:04:05.000Z".to_owned(),
                 updated_at: "2026-01-02T03:05:05.000Z".to_owned(),
@@ -1639,6 +1648,7 @@ mod tests {
                     have_rev: "1".to_owned(),
                     opened_at: "now".to_owned(),
                     auto: None,
+                    moved_from: None,
                 }],
                 created_at: "now".to_owned(),
                 updated_at: "now".to_owned(),

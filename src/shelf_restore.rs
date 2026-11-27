@@ -706,6 +706,7 @@ fn update_pending(
             have_rev: file.have_rev.clone(),
             opened_at: timestamp.to_owned(),
             auto: None,
+            moved_from: None,
         });
     }
     changelist.updated_at = timestamp.to_owned();

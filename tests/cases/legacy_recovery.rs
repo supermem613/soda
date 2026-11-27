@@ -69,6 +69,7 @@ mod windows {
             have_rev: have_rev.into(),
             opened_at: "fixture-time".into(),
             auto: None,
+            moved_from: None,
         }
     }
 

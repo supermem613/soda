@@ -518,6 +518,8 @@ fn capture_snapshot_with_worktree_filter(
         worktree_entries.entry(entry.name.clone()).or_insert(entry);
     }
     if let Some(worktree_paths) = worktree_paths {
+        let canonical_root = fs::canonicalize(input.repo_root)
+            .map_err(|source| io_error(input.repo_root, source))?;
         let worktree_paths = worktree_paths
             .iter()
             .map(|path| normalize_status_path(input.repo_root, path))
@@ -538,13 +540,27 @@ fn capture_snapshot_with_worktree_filter(
                 continue;
             }
             if source_path.is_file() {
-                worktree_entries.insert(
-                    entry_name.clone(),
-                    SnapshotEntry {
-                        name: entry_name,
-                        source_path,
-                    },
-                );
+                // On case-insensitive filesystems, verify the exact on-disk relative path matches.
+                let exact_match = fs::canonicalize(&source_path)
+                    .ok()
+                    .and_then(|canonical| {
+                        canonical
+                            .strip_prefix(&canonical_root)
+                            .ok()
+                            .and_then(|rel| slash_path(rel).ok())
+                    })
+                    .is_some_and(|actual| actual == *path);
+                if exact_match {
+                    worktree_entries.insert(
+                        entry_name.clone(),
+                        SnapshotEntry {
+                            name: entry_name,
+                            source_path,
+                        },
+                    );
+                } else {
+                    deleted_worktree_files.push(path.clone());
+                }
             } else if !source_path.exists() {
                 deleted_worktree_files.push(path.clone());
             }
@@ -1039,6 +1055,7 @@ mod tests {
                             have_rev: "1".to_owned(),
                             opened_at: "2026-09-09T00:00:00Z".to_owned(),
                             auto: None,
+                            moved_from: None,
                         },
                         OpenedFile {
                             workspace_path: root.join("missing.rs").to_string_lossy().into_owned(),
@@ -1048,6 +1065,7 @@ mod tests {
                             have_rev: "1".to_owned(),
                             opened_at: "2026-09-09T00:00:00Z".to_owned(),
                             auto: None,
+                            moved_from: None,
                         },
                         OpenedFile {
                             workspace_path: inside.to_string_lossy().into_owned(),
@@ -1057,6 +1075,7 @@ mod tests {
                             have_rev: "1".to_owned(),
                             opened_at: "2026-09-09T00:00:00Z".to_owned(),
                             auto: None,
+                            moved_from: None,
                         },
                         OpenedFile {
                             workspace_path: root
@@ -1071,6 +1090,7 @@ mod tests {
                             have_rev: "1".to_owned(),
                             opened_at: "2026-09-09T00:00:00Z".to_owned(),
                             auto: None,
+                            moved_from: None,
                         },
                     ],
                     created_at: "2026-09-09T00:00:00Z".to_owned(),
@@ -1123,6 +1143,7 @@ mod tests {
                         have_rev: "1".to_owned(),
                         opened_at: "2026-09-09T00:00:00Z".to_owned(),
                         auto: None,
+                        moved_from: None,
                     }],
                     created_at: "2026-09-09T00:00:00Z".to_owned(),
                     updated_at: "2026-09-09T00:00:00Z".to_owned(),

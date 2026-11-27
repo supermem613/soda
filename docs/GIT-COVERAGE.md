@@ -82,6 +82,7 @@ parity with `src/command_contract_catalog.json` and `sd schema`.
 | `git log` | Read commit history for the current stream. | `sd history` | ✅ full |
 | `git log -L <start>,<end>:<path>` | Trace how an evolving line range changed across revisions. | `sd filelog -l <start>,<end> <path>` | ✅ full |
 | `git log -S <text> -- <path>` | Find file revisions where a literal text occurrence count changes. | `sd filelog -s <text> <path>` | ✅ full |
+| `git mv <source> <destination>` | Move or rename files or directories across disk and pending state, including case-only renames. | `sd move <source...> <destination>` | ✅ full |
 | `git reset HEAD^` | Move a clean, unpublished, single-parent local tip to its parent while preserving its tree delta as pending work; dirty trees, merges, published tips, and unknown publication state are refused. | `sd unsubmit` | 🟡 partial |
 | `git rev-parse --abbrev-ref HEAD` | Read the current branch name via data.summary.branch. | `sd status` | ✅ full |
 | `git rev-parse --show-toplevel` | Find the repository root path via data.summary.repoRoot. | `sd status` | ✅ full |
@@ -149,7 +150,7 @@ into named changelists with `sd assign` when you want more than one in flight.
 | `git add <f>` (stage an edit) | (just edit the file) | ✅ Auto-discovered into the `default` changelist on the next `sd` command. No mark step. |
 | `git add <new-file>` | (just create the file) | ✅ Auto-discovered as an add. |
 | `git rm <f>` | (just delete the file) | ✅ Auto-discovered as a delete; `sd submit` lands the removal. |
-| `git mv <a> <b>` | (rename on disk) | 🟡 Auto-discovered as a delete of `<a>` plus an add of `<b>`; no dedicated rename verb. |
+| `git mv <a> <b>` | `sd move <a> <b>` | ✅ Moves files or directories across disk and Soda pending state (`-f` overwrite, `-n` dry-run, `-c <cl>` target CL), preserves changelist and chunk ownership, handles case-only renames on Windows/macOS cleanly, and supports `sd undo`/`sd redo`/`sd revert`. |
 | `git restore <f>` / `git checkout -- <f>` | `sd rewind <pathspec>` | ✅ Byte-exact restore from the have-revision (HEAD) or from a past `@<rev>`; supports files, `./...`, directories, and globs. |
 | `git reset <f>` (unstage, keep edits) | `sd assign -c <other-cl> <f>` | 🟡 `sd` has no unstaged tier; move the file to a different pending CL, or `sd revert` to drop the edit entirely. |
 | `git diff` | `sd diff` | ✅ Opened-file diff, grouped by changelist. Each JSON record carries `path`, `action`, `cl`, `oldPath`, `newPath`, `format`, `additions`, `deletions`, and chunk-only `diff` text, so an agent reads the structured answer instead of parsing text. No `-du` / `-dn` / `-dc` format switches by design; the structured record replaces them. |

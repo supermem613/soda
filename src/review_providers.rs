@@ -1005,6 +1005,7 @@ impl ReviewProviders {
                     have_rev: if action == "add" { "0" } else { "head" }.to_owned(),
                     opened_at: "0".to_owned(),
                     auto: Some(true),
+                    moved_from: None,
                 });
         }
         Ok(pending)
@@ -1931,6 +1932,7 @@ mod tests {
             have_rev: "head".to_owned(),
             opened_at: "0".to_owned(),
             auto: None,
+            moved_from: None,
         };
         write_pending(&fixture.root, worktree_file, DEFAULT_CHANGELIST)?;
         fs::write(fixture.root.join("tracked.txt"), "three\n")?;
@@ -1971,6 +1973,7 @@ mod tests {
             have_rev: "head".to_owned(),
             opened_at: "0".to_owned(),
             auto: None,
+            moved_from: None,
         };
         write_pending(&fixture.root, file, "review")?;
         let mut options = fixture.options();
@@ -2039,6 +2042,7 @@ mod tests {
                 have_rev: "head".to_owned(),
                 opened_at: "0".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "review",
         )?;
@@ -2181,6 +2185,7 @@ mod tests {
                 have_rev: "head".to_owned(),
                 opened_at: "0".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "default",
         )?;
@@ -2377,6 +2382,7 @@ mod tests {
                 have_rev: "head".to_owned(),
                 opened_at: "0".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "default",
         )?;
@@ -2434,6 +2440,7 @@ mod tests {
             have_rev: "0".to_owned(),
             opened_at: "0".to_owned(),
             auto: Some(true),
+            moved_from: None,
         });
         default_cl.files.push(OpenedFile {
             workspace_path: "MixedCaseDeleted.txt".to_owned(),
@@ -2443,6 +2450,7 @@ mod tests {
             have_rev: "head".to_owned(),
             opened_at: "0".to_owned(),
             auto: Some(true),
+            moved_from: None,
         });
         sidecar::write_pending(&paths.pending_path("main"), &state)?;
 
@@ -2507,6 +2515,7 @@ mod tests {
                 have_rev: head_oid.to_string(),
                 opened_at: "0".to_owned(),
                 auto: None,
+                moved_from: None,
             });
         sidecar::write_pending(&paths.pending_path("main"), &commit_rev_state)?;
         let commit_deleted = providers
@@ -2563,6 +2572,7 @@ mod tests {
                 have_rev: "head".to_owned(),
                 opened_at: "0".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             DEFAULT_CHANGELIST,
         )?;

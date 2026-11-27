@@ -1138,6 +1138,7 @@ mod tests {
                     have_rev: "0".to_owned(),
                     opened_at: "recovery-export".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "recovery-export",
             )

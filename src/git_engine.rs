@@ -6704,7 +6704,27 @@ impl GitRepository {
             ._repository
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        // Apply removals before upserts so case-only renames on case-insensitive indices never
+        // delete the newly added casing.
         for (path, update) in updates {
+            if update.is_some() {
+                continue;
+            }
+            let Some(path) = path.to_str() else {
+                return Err(GitRepositoryError::NonUtf8Path);
+            };
+            let path_ref = Path::new(path);
+            let has_entry = (0..=3).any(|stage| index.get_path(path_ref, stage).is_some());
+            if has_entry {
+                index
+                    .remove_path(path_ref)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        }
+        for (path, update) in updates {
+            let Some((mode, oid)) = update else {
+                continue;
+            };
             let Some(path) = path.to_str() else {
                 return Err(GitRepositoryError::NonUtf8Path);
             };
@@ -6716,9 +6736,6 @@ impl GitRepository {
                     .remove_path(path_ref)
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             }
-            let Some((mode, oid)) = update else {
-                continue;
-            };
             let mut entry = prior_entry.unwrap_or(git2::IndexEntry {
                 ctime: git2::IndexTime::new(0, 0),
                 mtime: git2::IndexTime::new(0, 0),

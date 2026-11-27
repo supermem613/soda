@@ -406,6 +406,122 @@
     },
     {
       "path": [
+        "move"
+      ],
+      "summary": "Move or rename files or directories across disk and Soda pending state, including case-only renames.",
+      "effect": "local",
+      "input": {
+        "positionals": [
+          {
+            "name": "source",
+            "required": true
+          },
+          {
+            "name": "destination",
+            "required": true
+          }
+        ],
+        "flags": [
+          {
+            "name": "-f",
+            "type": "boolean",
+            "summary": "Overwrite an existing destination file."
+          },
+          {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "Dry run; report planned moves without modifying disk or pending state."
+          },
+          {
+            "name": "-c",
+            "type": "string",
+            "value": "<cl>",
+            "summary": "Assign moved files to target changelist."
+          }
+        ]
+      },
+      "output": {
+        "documented": true,
+        "schema": "MovedFile[]"
+      },
+      "examples": [
+        "move old.txt new.txt",
+        "move docs/guide.md docs/GUIDE.md",
+        "move -c feat a.rs b.rs src/",
+        "move -n old-dir new-dir"
+      ],
+      "arguments": [
+        {
+          "name": "source",
+          "summary": "One or more source file or directory paths."
+        },
+        {
+          "name": "destination",
+          "summary": "Destination file path or target directory."
+        }
+      ],
+      "aliases": [],
+      "description": "Move or rename files or directories across disk and Soda pending state, including case-only renames.",
+      "labeledExamples": [
+        {
+          "label": "Rename a file",
+          "command": "move old.txt new.txt",
+          "explanation": "Move a file on disk and record the rename in Soda pending state."
+        },
+        {
+          "label": "Case-only rename",
+          "command": "move docs/guide.md docs/GUIDE.md",
+          "explanation": "Safely change filename casing on Windows and macOS without creating case collisions."
+        },
+        {
+          "label": "Move into a directory and changelist",
+          "command": "move -c feat a.rs b.rs src/",
+          "explanation": "Move multiple files into a directory and assign them to the target changelist."
+        },
+        {
+          "label": "Dry run",
+          "command": "move -n old-dir new-dir",
+          "explanation": "Preview every planned file move without modifying disk or pending state."
+        }
+      ],
+      "criticalCases": [
+        "Case-only renames on Windows and macOS use a safe two-step rename and repair already-renamed files on disk without creating case collisions.",
+        "Changelist assignment and per-chunk ownership follow moved files automatically."
+      ],
+      "pitfalls": [
+        "Use `sd help move` for command-specific guidance."
+      ],
+      "seeAlso": [
+        {
+          "label": "revert",
+          "command": "sd help revert"
+        },
+        {
+          "label": "undo",
+          "command": "sd help undo"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": 0,
+          "summary": "Command completed successfully."
+        },
+        {
+          "code": 1,
+          "summary": "The command failed."
+        }
+      ],
+      "gitEquivalence": [
+        {
+          "git": "git mv <source> <destination>",
+          "intent": "Move or rename files or directories across disk and pending state, including case-only renames.",
+          "coverage": "full",
+          "sd": "sd move <source...> <destination>"
+        }
+      ]
+    },
+    {
+      "path": [
         "revert"
       ],
       "summary": "Discard pending changes for file(s) or revert a previously submitted change into a new pending CL.",

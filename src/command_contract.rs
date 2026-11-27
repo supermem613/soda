@@ -146,10 +146,7 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
             argument.required
         }
     }
-    let variadic = contract
-        .arguments
-        .last()
-        .is_some_and(|argument| argument.variadic);
+    let variadic = contract.arguments.iter().any(|argument| argument.variadic);
     if !variadic && positionals > contract.arguments.len() {
         let display_name = contract.path.last().unwrap_or(command);
         return Err(ArityError {

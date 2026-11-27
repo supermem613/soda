@@ -10,7 +10,10 @@ use sha2::{Digest, Sha256};
 
 use crate::git_engine::{rel_repo_path, repository_from_remote_url, GitRepository};
 use crate::sidecar::{self, PendingState, WorkspaceState, STATE_VERSION};
-use crate::workspace::{classify_workspace_file, default_pending_state, normalize_workspace_path};
+use crate::workspace::{
+    classify_workspace_file, default_pending_state, normalize_workspace_path,
+    normalize_workspace_path_preserving_case,
+};
 use crate::workspace_init::read_repo_meta;
 use crate::workspace_paths::WorkspacePaths;
 
@@ -604,7 +607,61 @@ fn project_files(
     repo_root: &Path,
 ) -> Vec<Value> {
     let mut files_by_path = BTreeMap::new();
+    let mut suppressed_native_exact = BTreeSet::new();
+    let mut suppressed_native_folded = BTreeSet::new();
+
+    // Project pending move entries directly so pure case-only renames on case-insensitive
+    // filesystems appear as one move record without duplicate delete/add or case collisions.
+    for (changelist, value) in &pending.changelists {
+        for opened in &value.files {
+            if opened.action != "move" {
+                continue;
+            }
+            let Some(moved_from_raw) = opened.moved_from.as_deref() else {
+                continue;
+            };
+            let new_path = workspace_path_preserving_case(repo_root, &opened.workspace_path);
+            let old_path = workspace_path_preserving_case(repo_root, moved_from_raw);
+            suppressed_native_exact.insert(new_path.clone());
+            suppressed_native_exact.insert(old_path.clone());
+            suppressed_native_exact.insert(workspace_path(repo_root, &opened.workspace_path));
+            suppressed_native_exact.insert(workspace_path(repo_root, moved_from_raw));
+            if new_path.eq_ignore_ascii_case(&old_path) {
+                suppressed_native_folded.insert(new_path.to_lowercase());
+            }
+            let prefer_existing = files_by_path
+                .get(&new_path)
+                .is_some_and(|existing: &Value| {
+                    existing["cl"].as_str() != Some("default") || changelist == "default"
+                });
+            if prefer_existing {
+                continue;
+            }
+            let file_type = if opened.file_type.is_empty() {
+                "text"
+            } else {
+                opened.file_type.as_str()
+            };
+            files_by_path.insert(
+                new_path.clone(),
+                json!({
+                    "cl": changelist,
+                    "action": "move",
+                    "path": new_path,
+                    "oldPath": old_path,
+                    "type": file_type,
+                    "auto": opened.auto.unwrap_or(false),
+                }),
+            );
+        }
+    }
+
     for file in native_files {
+        if suppressed_native_exact.contains(&file.path)
+            || suppressed_native_folded.contains(&file.path.to_lowercase())
+        {
+            continue;
+        }
         let pending_file = pending.changelists.iter().find_map(|(changelist, value)| {
             value
                 .files
@@ -739,6 +796,16 @@ fn workspace_path(repo_root: &Path, path: &str) -> String {
         path.to_string_lossy().into_owned()
     };
     normalize_workspace_path(&relative)
+}
+
+fn workspace_path_preserving_case(repo_root: &Path, path: &str) -> String {
+    let path = Path::new(path);
+    let relative = if path.is_absolute() {
+        rel_repo_path(path, repo_root)
+    } else {
+        path.to_string_lossy().into_owned()
+    };
+    normalize_workspace_path_preserving_case(&relative)
 }
 
 fn is_workspace_path(path: &str) -> bool {

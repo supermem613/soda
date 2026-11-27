@@ -37,6 +37,8 @@ mod legacy_recovery;
 mod lock_scope_resilience;
 #[path = "cases/merge_continue_recovery.rs"]
 mod merge_continue_recovery;
+#[path = "cases/move_cmd.rs"]
+mod move_cmd;
 #[path = "cases/native_apply_shelf_pack_forms.rs"]
 mod native_apply_shelf_pack_forms;
 #[path = "cases/native_branch_workflows.rs"]

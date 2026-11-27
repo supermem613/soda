@@ -301,6 +301,7 @@ fn lifecycle_pending(fixture: &DisposableFixture) -> Vec<PendingState> {
                     have_rev: have_rev.clone(),
                     opened_at: "2026-11-15T00:00:00Z".to_owned(),
                     auto: Some(false),
+                    moved_from: None,
                 }],
                 created_at: "2026-11-15T00:00:00Z".to_owned(),
                 updated_at: "2026-11-15T00:00:00Z".to_owned(),

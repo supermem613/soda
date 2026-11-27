@@ -576,6 +576,27 @@ fn is_consumed_opened(
     let head_blob = repository.lookup_blob_at(head, Path::new(relative))?;
     match file.action.as_str() {
         "delete" => Ok(head_blob.is_none()),
+        "move" => {
+            let Some(head_blob) = head_blob else {
+                return Ok(false);
+            };
+            if let Some(moved_from) = file.moved_from.as_deref() {
+                if repository
+                    .lookup_blob_at(head, Path::new(moved_from))?
+                    .is_some()
+                {
+                    return Ok(false);
+                }
+            }
+            if !matches!(
+                repository.read_worktree_file_mode(Path::new(relative))?,
+                GitFileMode::Regular | GitFileMode::Executable
+            ) {
+                return Ok(false);
+            }
+            let _ = head_blob;
+            Ok(!worktree_diff_paths_scoped(repository, head, &[relative])?.contains(relative))
+        }
         "add" | "edit" => {
             let Some(head_blob) = head_blob else {
                 return Ok(false);
@@ -816,6 +837,7 @@ mod tests {
                 have_rev: have_rev.to_owned(),
                 opened_at: "seed".to_owned(),
                 auto: None,
+                moved_from: None,
             });
         assert_eq!(pending.version, PENDING_VERSION);
         pending

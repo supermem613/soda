@@ -158,11 +158,10 @@ fn run_pack(
         .get(&changelist)
         .ok_or_else(|| DpkOpsError::Invalid(format!("changelist {changelist} is unknown")))?;
 
-    let mut records = changelist_state
-        .files
-        .iter()
-        .map(|file| pack_record(&context, &pending, &changelist, file))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut records = Vec::new();
+    for file in &changelist_state.files {
+        records.extend(pack_records(&context, &pending, &changelist, file)?);
+    }
     if records.is_empty() {
         return Err(DpkOpsError::Invalid(format!(
             "changelist {changelist} has no opened files"
@@ -545,6 +544,7 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
                 },
                 opened_at: now.clone(),
                 auto: None,
+                moved_from: None,
             });
         }
         changelist.updated_at = now;
@@ -882,6 +882,109 @@ fn inspect_or_verify_pack(options: &PackOptions, repo_root: &Path) -> Result<Val
     }]))
 }
 
+fn pack_records(
+    context: &WorkspaceContext,
+    pending: &PendingState,
+    changelist: &str,
+    file: &OpenedFile,
+) -> Result<Vec<DpkRecord>, DpkOpsError> {
+    if file.action == "move" {
+        let old_workspace = file.moved_from.as_deref().ok_or_else(|| {
+            DpkOpsError::Invalid(format!(
+                "moved file {} is missing movedFrom metadata",
+                file.workspace_path
+            ))
+        })?;
+        let file_type = parse_file_type(&file.file_type)?;
+        let old_rel = repo_relative_path(&context.repo_root, old_workspace)?;
+        let old_depot = validate_depot_path(&format!("//depot/{old_rel}"))?;
+        let new_requested = repo_relative_path(&context.repo_root, &file.workspace_path)?;
+        let new_rel = resolve_pack_path(context, &new_requested)?;
+        let new_depot = validate_depot_path(&file.depot_path)?;
+
+        ensure_regular_mode(
+            context
+                .repository
+                .read_head_file_mode(&old_rel)
+                .map_err(git_failed)?,
+            &old_rel,
+        )?;
+        ensure_regular_mode(
+            context
+                .repository
+                .read_worktree_file_mode(&new_rel)
+                .map_err(git_failed)?,
+            &new_rel,
+        )?;
+        let old_head_blob = context
+            .repository
+            .read_blob_at_head(&old_rel)
+            .map_err(git_failed)?;
+        let new_worktree = require_worktree(
+            context
+                .repository
+                .read_worktree_bytes(&new_rel)
+                .map_err(git_failed)?,
+            &new_rel,
+        )?;
+        let delete_base = if matches!(file_type, DpkFileType::Text) {
+            Some(require_head(old_head_blob.clone(), &old_rel)?)
+        } else {
+            None
+        };
+        let add_changed = if matches!(file_type, DpkFileType::Text) {
+            let assignments = pending
+                .chunk_ownership
+                .as_ref()
+                .and_then(|ownership| ownership.get(&file.depot_path))
+                .filter(|assignments| !assignments.is_empty());
+            match (
+                context
+                    .repository
+                    .read_head_worktree_form(&old_rel)
+                    .map_err(git_failed)?
+                    .as_deref(),
+                assignments,
+            ) {
+                (Some(head), Some(assignments)) => crate::chunks::materialize_with_ownership(
+                    head,
+                    &new_worktree,
+                    assignments,
+                    changelist,
+                    DEFAULT_CHANGELIST,
+                ),
+                _ => new_worktree,
+            }
+        } else {
+            new_worktree
+        };
+        let delete_record = DpkRecord::new(
+            0,
+            DpkAction::Delete,
+            file_type.clone(),
+            old_depot.clone(),
+            1,
+            old_depot,
+            delete_base,
+            None,
+            None,
+        );
+        let add_record = DpkRecord::new(
+            0,
+            DpkAction::Add,
+            file_type,
+            new_depot.clone(),
+            0,
+            new_depot,
+            None,
+            Some(add_changed),
+            None,
+        );
+        return Ok(vec![delete_record, add_record]);
+    }
+    Ok(vec![pack_record(context, pending, changelist, file)?])
+}
+
 fn pack_record(
     context: &WorkspaceContext,
     pending: &PendingState,
@@ -1210,14 +1313,23 @@ fn materialize_pending_record(
     rel_path: &str,
     changelist: &str,
 ) -> Result<Value, DpkOpsError> {
-    let action = parse_action(&file.action)?;
+    let action = if file.action == "move" {
+        DpkAction::Edit
+    } else {
+        parse_action(&file.action)?
+    };
     let file_type = parse_file_type(&file.file_type)?;
+    let head_rel = if file.action == "move" {
+        repo_relative_path(&context.repo_root, file.head_workspace_path())?
+    } else {
+        rel_path.to_owned()
+    };
     let base = if matches!(action, DpkAction::Add) {
         None
     } else {
         context
             .repository
-            .read_head_worktree_form(rel_path)
+            .read_head_worktree_form(&head_rel)
             .map_err(git_failed)?
     };
     let post = if matches!(action, DpkAction::Delete) {
@@ -1943,6 +2055,7 @@ mod tests {
             have_rev: original_blob_id.to_string(),
             opened_at: timestamp.clone(),
             auto: None,
+            moved_from: None,
         };
         let changelist = PendingChangelist {
             description: "Legacy lowercase path fixture".to_owned(),

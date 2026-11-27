@@ -1868,6 +1868,7 @@ mod tests {
                 have_rev: "1".to_owned(),
                 opened_at: "test".to_owned(),
                 auto: None,
+                moved_from: None,
             });
         let path = fixture.path.join(".sd").join("worktrees").join("main");
         fs::create_dir_all(&path).required("create pending sidecar directory");

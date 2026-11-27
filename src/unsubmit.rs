@@ -1244,6 +1244,7 @@ fn opened_file(context: &UnsubmitContext, entry: &ExpectedPath, timestamp: &str)
         have_rev: entry.parent_blob.clone().unwrap_or_else(|| "0".to_owned()),
         opened_at: timestamp.to_owned(),
         auto: None,
+        moved_from: None,
     }
 }
 

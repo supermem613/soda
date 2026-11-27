@@ -175,16 +175,96 @@ fn render_worktree_diff(
         "previewKind": "worktree",
         "readOnly": true,
     })];
-    for (record_index, entry) in entries.iter().enumerate() {
+    let mut suppressed_native_exact = std::collections::BTreeSet::new();
+    let mut suppressed_native_folded = std::collections::BTreeSet::new();
+    let mut pending_moves = BTreeMap::<String, (String, String)>::new();
+    for (cl, value) in &pending.changelists {
+        for opened in &value.files {
+            if opened.action != "move" {
+                continue;
+            }
+            let Some(moved_from_raw) = opened.moved_from.as_deref() else {
+                continue;
+            };
+            let new_path = normalize_path(&opened.workspace_path);
+            let old_path = normalize_path(moved_from_raw);
+            suppressed_native_exact.insert(new_path.clone());
+            suppressed_native_exact.insert(old_path.clone());
+            if new_path.eq_ignore_ascii_case(&old_path) {
+                suppressed_native_folded.insert(new_path.to_lowercase());
+            }
+            let replace = pending_moves.get(&new_path).is_none_or(|(existing_cl, _)| {
+                existing_cl != DEFAULT_CHANGELIST && cl == DEFAULT_CHANGELIST
+            });
+            if replace {
+                pending_moves.insert(new_path, (cl.clone(), old_path));
+            }
+        }
+    }
+
+    let mut next_record_index = 0usize;
+    for (new_path, (owner, old_path)) in &pending_moves {
+        let matches_filter = path_matches_filter(new_path, path_filter.as_ref())
+            || path_matches_filter(old_path, path_filter.as_ref());
+        if !matches_filter {
+            continue;
+        }
+        let synthetic_entry = GitDiffEntry {
+            status: git2::Delta::Renamed,
+            old_path: Some(old_path.clone()),
+            new_path: Some(new_path.clone()),
+            old_oid: None,
+            new_oid: None,
+        };
+        if let Some(selected) = selected_cl {
+            if let Some(selected_records) = render_selected_pending_file(
+                &synthetic_entry,
+                next_record_index,
+                &repo_root,
+                &discovered,
+                &pending,
+                owner,
+                selected,
+            )? {
+                next_record_index += 1;
+                records.extend(selected_records);
+            }
+            continue;
+        }
+        let old_bytes = discovered
+            .read_head_worktree_form(Path::new(old_path))
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        let new_bytes = discovered
+            .read_worktree_bytes(Path::new(new_path))
+            .map_err(|error| DiffError::Failed(error.to_string()))?;
+        let patch = buffer_patch(&synthetic_entry, old_bytes.as_deref(), new_bytes.as_deref())?;
+        records.push(render_file_contents(
+            &synthetic_entry,
+            next_record_index,
+            Some(&patch),
+            owner,
+            old_bytes,
+            new_bytes,
+        )?);
+        next_record_index += 1;
+    }
+
+    for entry in &entries {
         if is_workspace_path(entry) {
             continue;
         }
         let path = entry_key(entry);
+        if suppressed_native_exact.contains(&path)
+            || suppressed_native_folded.contains(&path.to_lowercase())
+        {
+            continue;
+        }
         if !path_matches_filter(&path, path_filter.as_ref()) {
             continue;
         }
         let owner = pending_file(&pending, &repo_root, &path)
             .map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
+        let record_index = next_record_index;
         if let Some(selected) = selected_cl {
             if let Some(selected_records) = render_selected_pending_file(
                 entry,
@@ -195,6 +275,7 @@ fn render_worktree_diff(
                 owner,
                 selected,
             )? {
+                next_record_index += 1;
                 records.extend(selected_records);
             }
             continue;
@@ -207,6 +288,7 @@ fn render_worktree_diff(
             patches.get(&entry_key(entry)).map(String::as_str),
             owner,
         )?);
+        next_record_index += 1;
     }
     Ok(Value::Array(records))
 }
@@ -475,7 +557,7 @@ fn render_selected_pending_file(
         .map_err(|error| DiffError::Failed(error.to_string()))?
         .flatten();
     let mut selected_chunks = Vec::new();
-    if let (git2::Delta::Modified, Some(head), Some(work)) =
+    if let (git2::Delta::Modified | git2::Delta::Renamed, Some(head), Some(work)) =
         (entry.status, old_bytes.as_deref(), new_bytes.as_deref())
     {
         if !is_binary(head) && !is_binary(work) {
@@ -1188,6 +1270,7 @@ fn action_for(entry: &GitDiffEntry) -> &'static str {
     match entry.status {
         git2::Delta::Added | git2::Delta::Untracked => "add",
         git2::Delta::Deleted => "delete",
+        git2::Delta::Renamed => "move",
         _ => "edit",
     }
 }

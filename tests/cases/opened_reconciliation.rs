@@ -66,6 +66,7 @@ fn reconciliation_retains_current_revision_edits_when_an_unrelated_file_is_busy(
         have_rev,
         opened_at: "fixture".to_owned(),
         auto: Some(true),
+        moved_from: None,
     };
     let mut pending = default_pending_state("fixture");
     pending

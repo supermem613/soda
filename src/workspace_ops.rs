@@ -269,10 +269,16 @@ pub fn select_revert_targets(
                     }
                     for file in &value.files {
                         let file_path = normalize_workspace_path(&file.workspace_path);
-                        let matches = prefix.is_empty()
-                            || file_path
-                                .strip_prefix(prefix)
-                                .is_some_and(|suffix| suffix.starts_with('/'));
+                        let moved_from_path =
+                            file.moved_from.as_deref().map(normalize_workspace_path);
+                        let matches_path = |candidate: &str| {
+                            prefix.is_empty()
+                                || candidate
+                                    .strip_prefix(prefix)
+                                    .is_some_and(|suffix| suffix.starts_with('/'))
+                        };
+                        let matches = matches_path(&file_path)
+                            || moved_from_path.as_deref().is_some_and(matches_path);
                         if matches && seen.insert((name.clone(), file_path)) {
                             targets.push(RevertTarget {
                                 changelist: name.clone(),
@@ -288,13 +294,18 @@ pub fn select_revert_targets(
                     return None;
                 }
                 value.files.iter().find_map(|file| {
-                    (normalize_workspace_path(&file.workspace_path) == normalized)
-                        .then(|| (name.clone(), file.clone()))
+                    let matches = normalize_workspace_path(&file.workspace_path) == normalized
+                        || file
+                            .moved_from
+                            .as_deref()
+                            .is_some_and(|from| normalize_workspace_path(from) == normalized);
+                    matches.then(|| (name.clone(), file.clone()))
                 })
             }) else {
                 return Err(WorkspaceOpError::FileNotOpened(path.clone()));
             };
-            if !seen.insert((name.clone(), normalized)) {
+            let dedup_key = normalize_workspace_path(&file.workspace_path);
+            if !seen.insert((name.clone(), dedup_key)) {
                 continue;
             }
             targets.push(RevertTarget {
@@ -308,6 +319,7 @@ pub fn select_revert_targets(
         if target.file.action != "add"
             && target.file.action != "edit"
             && target.file.action != "delete"
+            && target.file.action != "move"
         {
             return Err(WorkspaceOpError::UnsupportedRevertAction {
                 path: target.file.workspace_path.clone(),
@@ -344,7 +356,7 @@ pub fn select_submit_targets(
         .collect::<Vec<_>>();
     for target in &targets {
         match target.file.action.as_str() {
-            "add" | "delete" | "edit" => {}
+            "add" | "delete" | "edit" | "move" => {}
             action => {
                 return Err(WorkspaceOpError::UnsupportedSubmitAction {
                     path: target.file.workspace_path.clone(),
@@ -776,7 +788,10 @@ pub fn file_visible_for_changelist(
     work: Option<&[u8]>,
 ) -> bool {
     let assignments = assignments_for(state, &file.depot_path);
-    if assignments.is_empty() || file.action != "edit" || file.file_type != "text" {
+    if assignments.is_empty()
+        || !matches!(file.action.as_str(), "edit" | "move")
+        || file.file_type != "text"
+    {
         return true;
     }
     let (Some(head), Some(work)) = (head, work) else {
@@ -794,15 +809,19 @@ pub fn file_visible_for_changelist_from_repository(
     repository: &GitRepository,
 ) -> Result<bool, GitRepositoryError> {
     let assignments = assignments_for(state, &file.depot_path);
-    if assignments.is_empty() || file.action != "edit" || file.file_type != "text" {
+    if assignments.is_empty()
+        || !matches!(file.action.as_str(), "edit" | "move")
+        || file.file_type != "text"
+    {
         return Ok(true);
     }
 
-    let path = repository_relative_path(repository, &file.workspace_path);
-    let Some(head) = repository.read_head_worktree_form(&path)? else {
+    let head_path = repository_relative_path(repository, file.head_workspace_path());
+    let work_path = repository_relative_path(repository, &file.workspace_path);
+    let Some(head) = repository.read_head_worktree_form(&head_path)? else {
         return Ok(true);
     };
-    let Some(work) = repository.read_worktree_bytes(&path)? else {
+    let Some(work) = repository.read_worktree_bytes(&work_path)? else {
         return Ok(true);
     };
     Ok(file_visible_for_changelist(
@@ -1260,6 +1279,7 @@ mod tests {
                     have_rev: "seed".to_owned(),
                     opened_at: "seed".to_owned(),
                     auto: None,
+                    moved_from: None,
                 });
         }
         let targets = select_revert_targets(
@@ -1418,6 +1438,7 @@ mod tests {
             have_rev: "1".to_owned(),
             opened_at: "2026-09-11T00:00:00Z".to_owned(),
             auto: None,
+            moved_from: None,
         }
     }
 
@@ -1444,6 +1465,7 @@ mod tests {
                 have_rev: "1".to_owned(),
                 opened_at: "initial".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             OpenedFile {
                 workspace_path: "cargo.lock".to_owned(),
@@ -1453,6 +1475,7 @@ mod tests {
                 have_rev: "1".to_owned(),
                 opened_at: "initial".to_owned(),
                 auto: None,
+                moved_from: None,
             },
         ]);
 

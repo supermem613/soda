@@ -832,6 +832,7 @@ fn reconcile_rewind_pending(
             have_rev: "rewind".to_owned(),
             opened_at: timestamp.to_owned(),
             auto: Some(true),
+            moved_from: None,
         });
     }
     changelist.updated_at = timestamp.to_owned();

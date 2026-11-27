@@ -308,6 +308,22 @@
     {
       "before": "start: [{ name, path, stream, originStream, base, status, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];",
       "after": "start: [{ name, path, stream, originStream, base, status, cow: { active, reason, clonedFiles, residentFiles, emptyFiles, fallbackFiles, donorPath? }, bootstrapStatus, bootstrapManager, bootstrapCommand, bootstrapReason, bootstrapHint, bootstrapNodeWarning }];"
+    },
+    {
+      "before": "  - resolve [options] <file>",
+      "after": "  - move [options] <source...> <destination>\n    Move or rename files or directories across disk and Soda pending state, including case-only\n    renames.\n\n  - resolve [options] <file>"
+    },
+    {
+      "before": "\"commandCount\":83",
+      "after": "\"commandCount\":84"
+    },
+    {
+      "before": ",[\"revert\"]",
+      "after": ",[\"move\"],[\"revert\"]"
+    },
+    {
+      "before": "{\"path\":[\"revert\"]",
+      "after": "{\"aliases\":[],\"arguments\":[{\"name\":\"source\",\"summary\":\"One or more source file or directory paths.\"},{\"name\":\"destination\",\"summary\":\"Destination file path or target directory.\"}],\"criticalCases\":[\"Case-only renames on Windows and macOS use a safe two-step rename and repair already-renamed files on disk without creating case collisions.\",\"Changelist assignment and per-chunk ownership follow moved files automatically.\"],\"description\":\"Move or rename files or directories across disk and Soda pending state, including case-only renames.\",\"effect\":\"local\",\"examples\":[\"move old.txt new.txt\",\"move docs/guide.md docs/GUIDE.md\",\"move -c feat a.rs b.rs src/\",\"move -n old-dir new-dir\"],\"exitCodes\":[{\"code\":0,\"summary\":\"Command completed successfully.\"},{\"code\":1,\"summary\":\"The command failed.\"}],\"gitEquivalence\":[{\"coverage\":\"full\",\"git\":\"git mv <source> <destination>\",\"intent\":\"Move or rename files or directories across disk and pending state, including case-only renames.\",\"sd\":\"sd move <source...> <destination>\"}],\"input\":{\"flags\":[{\"name\":\"-f\",\"summary\":\"Overwrite an existing destination file.\",\"type\":\"boolean\"},{\"name\":\"-n\",\"summary\":\"Dry run; report planned moves without modifying disk or pending state.\",\"type\":\"boolean\"},{\"name\":\"-c\",\"summary\":\"Assign moved files to target changelist.\",\"type\":\"string\",\"value\":\"<cl>\"}],\"positionals\":[{\"name\":\"source\",\"required\":true},{\"name\":\"destination\",\"required\":true}]},\"labeledExamples\":[{\"command\":\"move old.txt new.txt\",\"explanation\":\"Move a file on disk and record the rename in Soda pending state.\",\"label\":\"Rename a file\"},{\"command\":\"move docs/guide.md docs/GUIDE.md\",\"explanation\":\"Safely change filename casing on Windows and macOS without creating case collisions.\",\"label\":\"Case-only rename\"},{\"command\":\"move -c feat a.rs b.rs src/\",\"explanation\":\"Move multiple files into a directory and assign them to the target changelist.\",\"label\":\"Move into a directory and changelist\"},{\"command\":\"move -n old-dir new-dir\",\"explanation\":\"Preview every planned file move without modifying disk or pending state.\",\"label\":\"Dry run\"}],\"output\":{\"documented\":true,\"schema\":\"MovedFile[]\"},\"path\":[\"move\"],\"pitfalls\":[\"Use `sd help move` for command-specific guidance.\"],\"seeAlso\":[{\"command\":\"sd help revert\",\"label\":\"revert\"},{\"command\":\"sd help undo\",\"label\":\"undo\"}],\"summary\":\"Move or rename files or directories across disk and Soda pending state, including case-only renames.\"},{\"path\":[\"revert\"]"
     }
   ]
 }

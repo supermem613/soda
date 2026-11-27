@@ -149,6 +149,7 @@ impl DisposableRepository {
                     },
                     opened_at: TEST_TIMESTAMP.to_owned(),
                     auto: None,
+                    moved_from: None,
                 });
         }
 

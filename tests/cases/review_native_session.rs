@@ -80,6 +80,7 @@ fn live_repo_with_opened(changelist: Option<&str>) -> (Fixture, String) {
                 have_rev,
                 opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-01-01T00:00:00.000Z",
         )
@@ -513,6 +514,7 @@ fn history_source_repo() -> (Fixture, String, String) {
                 have_rev,
                 opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-01-01T00:00:00.000Z",
         )
@@ -1371,6 +1373,7 @@ fn restore_keeps_selected_second_working_set_body() {
                     have_rev,
                     opened_at: "2026-01-01T00:00:00.000Z".to_owned(),
                     auto: None,
+                    moved_from: None,
                 },
                 "2026-01-01T00:00:00.000Z",
             )
@@ -1548,6 +1551,7 @@ fn native_changelist_actions_require_current_membership_confirmation() {
                 have_rev: String::new(),
                 opened_at: "2026-10-15T00:00:00.000Z".to_owned(),
                 auto: None,
+                moved_from: None,
             },
             "2026-10-15T00:00:00.000Z",
         )

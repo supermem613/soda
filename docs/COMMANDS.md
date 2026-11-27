@@ -54,6 +54,7 @@ Soda tracks multiple named, stackable changelists over one working tree with chu
 | `sd change <name>` | Create or protect/unprotect a named pending changelist. |
 | `sd change delete <name>` | Delete a named pending changelist. |
 | `sd assign -c <cl> <paths...>` | Move opened files between pending changelists. |
+| `sd move [-f] [-n] [-c <cl>] <source...> <destination>` | Move or rename files or directories across disk and pending state, including case-only renames. |
 | `sd chunk -c <cl> <file:start-end>` | Assign changed line ranges of a file to a changelist. |
 | `sd submit [-c <cl>] -d "<msg>"` | Submit a pending changelist as a Git commit without touching other changelists. |
 | `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. |

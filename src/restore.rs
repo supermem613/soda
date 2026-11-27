@@ -681,7 +681,28 @@ fn remove_manifest_deletes(
         if relative_canonical.as_os_str().is_empty() {
             continue;
         }
+        // Avoid removing a case-only sibling whose on-disk casing differs from the deleted path.
+        let actual_relative = relative_canonical
+            .components()
+            .filter_map(|component| component.as_os_str().to_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        if actual_relative != *relative {
+            continue;
+        }
         fs::remove_file(&candidate).map_err(|source| io_error(&candidate, source))?;
+        // Prune empty parent directories inside repo_root so case-only directory renames can
+        // recreate directories with their original NTFS casing on undo/redo.
+        let mut parent = candidate.parent();
+        while let Some(dir) = parent {
+            if dir == repo_root {
+                break;
+            }
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+            parent = dir.parent();
+        }
         removed += 1;
     }
     Ok(removed)
@@ -749,6 +770,7 @@ mod tests {
                         have_rev: "1".to_owned(),
                         opened_at: "2026-09-09T00:00:00Z".to_owned(),
                         auto: None,
+                        moved_from: None,
                     }],
                     created_at: "2026-09-09T00:00:00Z".to_owned(),
                     updated_at: "2026-09-09T00:00:00Z".to_owned(),

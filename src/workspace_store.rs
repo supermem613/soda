@@ -703,7 +703,7 @@ impl WorkspaceStore {
                 }
                 let repository = if targets
                     .iter()
-                    .any(|target| target.file.action == "edit" || target.file.action == "delete")
+                    .any(|target| matches!(target.file.action.as_str(), "edit" | "delete" | "move"))
                 {
                     Some(
                         GitRepository::discover(&repo_root)
@@ -868,10 +868,32 @@ impl WorkspaceStore {
                         });
                     }
                     original_files.entry(path).or_insert(before);
+                    if target.file.action == "move" {
+                        if let Some(moved_from) = target.file.moved_from.as_deref() {
+                            let old_path = repo_root.join(moved_from);
+                            if let std::collections::btree_map::Entry::Vacant(entry) =
+                                original_files.entry(old_path)
+                            {
+                                let old_before = match fs::read(entry.key()) {
+                                    Ok(bytes) => Some(bytes),
+                                    Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+                                    Err(source) => {
+                                        return Err(MutationError::Filesystem {
+                                            path: entry.key().clone(),
+                                            source,
+                                        });
+                                    }
+                                };
+                                entry.insert(old_before);
+                            }
+                        }
+                    }
                 }
 
                 let mut planned_state = state.clone();
                 let mut planned_files = std::collections::BTreeMap::new();
+                let mut extra_planned_files =
+                    std::collections::BTreeMap::<PathBuf, Option<Vec<u8>>>::new();
                 for target in &targets {
                     let path = repo_root.join(&target.file.workspace_path);
                     let recorded_path = Path::new(&target.file.workspace_path);
@@ -888,7 +910,71 @@ impl WorkspaceStore {
                         .ownership
                         .as_ref()
                         .and_then(|ownership| ownership.get(&target.file.depot_path));
-                    let replacement = if let Some(checkpoint) = typed_checkpoint {
+                    let replacement = if target.file.action == "move" {
+                        let repository = repository.as_ref().ok_or_else(|| {
+                            MutationError::Git(
+                                "could not restore tracked move without a repository.".to_owned(),
+                            )
+                        })?;
+                        let moved_from = target.file.moved_from.as_deref().ok_or_else(|| {
+                            MutationError::Git(format!(
+                                "could not restore {}: moved file is missing movedFrom metadata.",
+                                target.file.workspace_path
+                            ))
+                        })?;
+                        let old_repo_path = {
+                            let p = Path::new(moved_from);
+                            if p.is_absolute() {
+                                rel_repo_path(p, &repo_root)
+                            } else {
+                                moved_from.replace('\\', "/")
+                            }
+                        };
+                        let old_bytes = repository
+                            .read_head_worktree_form(&old_repo_path)
+                            .map_err(|error| {
+                                MutationError::Git(format!(
+                                    "could not restore {moved_from} from HEAD: {error}"
+                                ))
+                            })?
+                            .ok_or_else(|| {
+                                MutationError::Git(format!(
+                                    "could not restore {moved_from}: HEAD has no file content."
+                                ))
+                            })?;
+                        if let Some(ownership) = planned_state.ownership.as_mut() {
+                            ownership.remove(&target.file.depot_path);
+                            if ownership.is_empty() {
+                                planned_state.ownership = None;
+                            }
+                        }
+                        if let Some(ownership) = planned_state.chunk_ownership.as_mut() {
+                            drop_assignments(
+                                ownership,
+                                &target.file.depot_path,
+                                &target.changelist,
+                            );
+                            if ownership.is_empty() {
+                                planned_state.chunk_ownership = None;
+                            }
+                        }
+                        let old_disk_path = repo_root.join(moved_from);
+                        extra_planned_files.insert(old_disk_path, Some(old_bytes));
+                        // If the move overwrote an existing tracked destination via `-f`,
+                        // restore that destination from HEAD; otherwise remove it.
+                        if !repository_path.eq_ignore_ascii_case(&old_repo_path) {
+                            repository
+                                .read_head_worktree_form(&repository_path)
+                                .map_err(|error| {
+                                    MutationError::Git(format!(
+                                        "could not inspect destination {} in HEAD: {error}",
+                                        target.file.workspace_path
+                                    ))
+                                })?
+                        } else {
+                            None
+                        }
+                    } else if let Some(checkpoint) = typed_checkpoint {
                         if target.file.action != "edit" || target.file.file_type != "text" {
                             return Err(MutationError::Reconcile(format!(
                                 "unsupported typed ownership regions for {}: native revert requires a text edit",
@@ -1097,43 +1183,68 @@ impl WorkspaceStore {
                     }
                 }
                 let original_files = original_files.into_iter().collect::<Vec<_>>();
-                let backup_result_indices = original_files
-                    .iter()
-                    .map(|(path, _)| {
-                        result_indices
-                            .get(path)
-                            .and_then(|indices| indices.first())
-                            .copied()
-                            .ok_or_else(|| {
-                                MutationError::Git(format!(
-                                    "could not determine planned replacement for {}.",
-                                    path.display()
-                                ))
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let unchanged_additions = std::collections::BTreeSet::<std::path::PathBuf>::new();
-                let rollback_files = original_files
-                    .iter()
-                    .filter(|(path, _)| !unchanged_additions.contains(path))
-                    .cloned()
-                    .collect::<Vec<_>>();
+                let mut final_disk_ops =
+                    std::collections::BTreeMap::<PathBuf, Option<Vec<u8>>>::new();
+                let mut prune_empty_parents_for = std::collections::BTreeSet::<PathBuf>::new();
+                for (path, indices) in &result_indices {
+                    if let Some(&first_index) = indices.first() {
+                        final_disk_ops
+                            .insert(path.clone(), results[first_index].replacement.clone());
+                        if results[first_index].replacement.is_none()
+                            && results[first_index].target.file.action == "move"
+                        {
+                            prune_empty_parents_for.insert(path.clone());
+                        }
+                    }
+                }
+                for (path, bytes) in extra_planned_files {
+                    final_disk_ops.insert(path, bytes);
+                }
+                let rollback_files = original_files;
                 let mut created_directories = Vec::new();
-                for ((path, _), result_index) in original_files.iter().zip(backup_result_indices) {
-                    if unchanged_additions.contains(path) {
+                // Remove deleted paths before writing restored paths so case-only renames
+                // on case-insensitive filesystems restore the exact original casing.
+                for (path, replacement) in &final_disk_ops {
+                    if replacement.is_some() {
                         continue;
                     }
-                    let replacement = &results[result_index].replacement;
-                    let result = match replacement {
-                        Some(bytes) => {
-                            created_directories.extend(Self::missing_parent_directories(path));
-                            path.parent()
-                                .map(fs::create_dir_all)
-                                .transpose()
-                                .and_then(|_| fs::write(path, bytes))
+                    let result = match fs::remove_file(path) {
+                        Ok(()) => {
+                            if prune_empty_parents_for.contains(path) {
+                                let mut current_dir = path.parent();
+                                while let Some(dir) = current_dir {
+                                    if dir == repo_root.as_path() || !dir.starts_with(&repo_root) {
+                                        break;
+                                    }
+                                    if fs::remove_dir(dir).is_err() {
+                                        break;
+                                    }
+                                    current_dir = dir.parent();
+                                }
+                            }
+                            Ok(())
                         }
-                        None => fs::remove_file(path),
+                        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+                        Err(source) => Err(source),
                     };
+                    if let Err(source) = result {
+                        Self::restore_files_and_directories(&rollback_files, &created_directories)?;
+                        return Err(MutationError::Filesystem {
+                            path: path.clone(),
+                            source,
+                        });
+                    }
+                }
+                for (path, replacement) in &final_disk_ops {
+                    let Some(bytes) = replacement else {
+                        continue;
+                    };
+                    created_directories.extend(Self::missing_parent_directories(path));
+                    let result = path
+                        .parent()
+                        .map(fs::create_dir_all)
+                        .transpose()
+                        .and_then(|_| fs::write(path, bytes));
                     if let Err(source) = result {
                         Self::restore_files_and_directories(&rollback_files, &created_directories)?;
                         return Err(MutationError::Filesystem {
@@ -1432,6 +1543,7 @@ impl WorkspaceStore {
                             .map_or_else(|| "0".to_owned(), |oid| oid.to_string()),
                         opened_at: timestamp.clone(),
                         auto: None,
+                        moved_from: None,
                     });
                 }
                 changelist_state.updated_at = timestamp.clone();
@@ -1967,6 +2079,7 @@ mod tests {
             have_rev: "1".to_owned(),
             opened_at: "2026-09-11T17:00:00.000Z".to_owned(),
             auto: None,
+            moved_from: None,
         }
     }
 

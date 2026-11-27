@@ -182,7 +182,13 @@ pub fn find_opened_file<'a>(
         .changelists
         .values()
         .flat_map(|changelist| changelist.files.iter())
-        .find(|file| normalize_workspace_path(&file.workspace_path) == normalized_path)
+        .find(|file| {
+            normalize_workspace_path(&file.workspace_path) == normalized_path
+                || file
+                    .moved_from
+                    .as_deref()
+                    .is_some_and(|from| normalize_workspace_path(from) == normalized_path)
+        })
 }
 
 pub fn create_changelist(
@@ -311,6 +317,7 @@ mod tests {
             have_rev: "1".to_owned(),
             opened_at: "2026-01-02T03:04:05.000Z".to_owned(),
             auto: None,
+            moved_from: None,
         }
     }
 

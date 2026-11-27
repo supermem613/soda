@@ -55,6 +55,24 @@
     },
     {
       "path": [
+        "move"
+      ],
+      "help": "Usage: sd move [options] <source...> <destination>\n\nMove or rename files or directories across disk and Soda pending state\n\nOptions:\n  -f       overwrite an existing destination file\n  -n       dry run; print planned moves without modifying disk or pending state\n  -c <cl>  assign moved files to target changelist\n  -h       display help for command\n",
+      "arguments": [
+        {
+          "name": "source",
+          "required": true,
+          "variadic": true
+        },
+        {
+          "name": "destination",
+          "required": true,
+          "variadic": false
+        }
+      ]
+    },
+    {
+      "path": [
         "revert"
       ],
       "help": "Usage: sd revert [options] [files...]\n\nDiscard pending changes for file(s)\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       revert all opened files (use with -c to limit to one CL)\n  -f       force-resolve a case collision by rewriting HEAD to drop the\n           colliding index entry\n  -h       display help for command\n",
