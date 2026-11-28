@@ -879,8 +879,17 @@ impl ConfigResolver {
         let git_dir = repository.info().git_dir.clone();
         let mut source_paths = Vec::new();
         let system_path = self.git_system_path.clone().or_else(|| {
-            let mut no_environment = |_name: &str| None;
-            gix_config::Source::System.storage_location(&mut no_environment)
+            // On Windows, gix_config's System storage lookup spawns `git.exe --exec-path`
+            // (~75ms per process). Use libgit2's in-process PATH/install search instead.
+            #[cfg(windows)]
+            {
+                git2::Config::find_system().ok()
+            }
+            #[cfg(not(windows))]
+            {
+                let mut no_environment = |_name: &str| None;
+                gix_config::Source::System.storage_location(&mut no_environment)
+            }
         });
         if let Some(path) = system_path.filter(|path| path.is_file()) {
             let metadata = gix_config::file::Metadata::from(gix_config::Source::System).at(path);

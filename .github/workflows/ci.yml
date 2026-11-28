@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    name: Windows CI
+  lint:
+    name: Windows Lint
     runs-on: windows-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -33,16 +33,80 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-ci
+          shared-key: windows-ci-lint
           workspaces: ". -> target"
           cache-on-failure: true
+      - name: Run Rust Lint
+        run: cargo xtask ci-lint
+
+  unit:
+    name: Windows Unit (${{ matrix.shard }}/3)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exclude build and temp paths from Windows Defender
+        shell: pwsh
+        run: |
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            $tempLong = (Get-Item $env:TEMP).FullName
+            $paths = @("${{ github.workspace }}", $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Select-Object -Unique
+            Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+          }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-ci-unit
+          workspaces: ". -> target"
+          cache-on-failure: true
+          save-if: ${{ matrix.shard == 1 }}
+      - name: Run Rust Unit Tests
+        run: cargo xtask ci-unit --shard ${{ matrix.shard }}/3
+
+  integration:
+    name: Windows Integration (${{ matrix.shard }}/3)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exclude build and temp paths from Windows Defender
+        shell: pwsh
+        run: |
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            $tempLong = (Get-Item $env:TEMP).FullName
+            $paths = @("${{ github.workspace }}", $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Select-Object -Unique
+            Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
+          }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-ci-integration
+          workspaces: ". -> target"
+          cache-on-failure: true
+          save-if: ${{ matrix.shard == 1 }}
+      - name: Run Rust Integration Tests
+        run: cargo xtask ci-integration --shard ${{ matrix.shard }}/3
+
+  extensions:
+    name: Windows Extensions
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: extensions/vscode/package-lock.json
-      - name: Run Rust CI
-        run: cargo xtask ci
       - name: Test and build Obsidian extension
         working-directory: extensions/obsidian
         run: |

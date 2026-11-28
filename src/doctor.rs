@@ -1153,13 +1153,7 @@ fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
 }
 
 fn is_process_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let mut system = sysinfo::System::new();
-    let process_id = sysinfo::Pid::from_u32(pid);
-    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[process_id]), true);
-    system.process(process_id).is_some()
+    crate::locks::is_process_alive(pid)
 }
 
 fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {

@@ -29,8 +29,8 @@ fn run(args: Vec<String>) -> Result<i32> {
     match command.as_str() {
         "ci" if rest.is_empty() => ci(root),
         "ci-lint" if rest.is_empty() => ci_lint(root),
-        "ci-unit" if rest.is_empty() => ci_unit(root),
-        "ci-integration" if rest.is_empty() => ci_integration(root),
+        "ci-unit" => ci_unit(root, parse_optional_shard_arg(rest)?),
+        "ci-integration" => ci_integration(root, parse_optional_shard_arg(rest)?),
         "check-catalogs" if rest.is_empty() => {
             let commands = catalogs::check(root)?;
             println!("Validated {commands} native command contracts.");
@@ -58,7 +58,7 @@ fn run(args: Vec<String>) -> Result<i32> {
 
 fn help() {
     println!(
-        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  ci-lint    Run Rust formatting, Clippy, catalogs, test-target guard, and soda-lints\n  ci-unit    Run workspace Rust unit tests\n  ci-integration    Run workspace Rust integration tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
+        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  ci-lint    Run Rust formatting, Clippy, catalogs, test-target guard, and soda-lints\n  ci-unit [--shard <index>/<total>]    Run workspace Rust unit tests\n  ci-integration [--shard <index>/<total>]    Run workspace Rust integration tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
     );
 }
 
@@ -394,15 +394,321 @@ fn ci_lint(root: &Path) -> Result<i32> {
     Ok(0)
 }
 
-fn ci_unit(root: &Path) -> Result<i32> {
-    let commands = ci_unit_commands_for_cpu_count(available_cpus());
-    run_cargo_commands(root, &commands)?;
+// Win32 CreateProcessW caps the command line at 32,767 UTF-16 code units.
+// Keep each sharded test-name batch under 16,000 chars so executable path,
+// flags, and future longer test names always stay well below half the limit.
+const MAX_TEST_BATCH_CHARS: usize = 16_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ShardSpec {
+    index: usize,
+    total: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CompiledTestBinary {
+    package_name: String,
+    target_name: String,
+    target_kinds: Vec<String>,
+    manifest_dir: PathBuf,
+    executable: PathBuf,
+}
+
+fn parse_optional_shard_arg(rest: &[String]) -> Result<Option<ShardSpec>> {
+    match rest {
+        [] => Ok(None),
+        [flag, spec] if flag == "--shard" => parse_shard_spec(spec).map(Some),
+        _ => Err(format!(
+            "expected optional `--shard <index>/<total>`, got: {}",
+            rest.join(" ")
+        )
+        .into()),
+    }
+}
+
+fn parse_shard_spec(spec: &str) -> Result<ShardSpec> {
+    let Some((index_str, total_str)) = spec.split_once('/') else {
+        return Err(format!("invalid shard `{spec}`: expected `<index>/<total>`").into());
+    };
+    let index: usize = index_str
+        .parse()
+        .map_err(|_| format!("invalid shard index in `{spec}`"))?;
+    let total: usize = total_str
+        .parse()
+        .map_err(|_| format!("invalid shard total in `{spec}`"))?;
+    if total == 0 || index == 0 || index > total {
+        return Err(
+            format!("invalid shard `{spec}`: require 1 <= index <= total and total >= 1").into(),
+        );
+    }
+    Ok(ShardSpec { index, total })
+}
+
+fn parse_terse_test_list(stdout: &str) -> Vec<String> {
+    let mut tests = stdout
+        .lines()
+        .filter_map(|line| line.trim_end().strip_suffix(": test"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    tests.sort();
+    tests
+}
+
+fn select_shard_tests(all_tests: &[String], shard: ShardSpec) -> Vec<String> {
+    // Round-robin assignment spreads clustered slow modules (for example
+    // `dpk_sidequest::*` and `tests::*`) evenly across shards instead of
+    // dumping an entire slow alphabetical suffix onto the final shard.
+    all_tests
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| idx % shard.total == shard.index - 1)
+        .map(|(_, name)| name.clone())
+        .collect()
+}
+
+fn batch_test_names(names: &[String], max_chars: usize) -> Vec<Vec<String>> {
+    let mut batches = Vec::new();
+    let mut current = Vec::new();
+    let mut current_chars = 0usize;
+    for name in names {
+        let added = name.len() + 1;
+        if !current.is_empty() && current_chars + added > max_chars {
+            batches.push(current);
+            current = Vec::new();
+            current_chars = 0;
+        }
+        current.push(name.clone());
+        current_chars += added;
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+fn build_workspace_test_binaries(
+    root: &Path,
+    extra_args: &[&str],
+) -> Result<Vec<CompiledTestBinary>> {
+    let mut args = vec!["test", "--workspace"];
+    args.extend_from_slice(extra_args);
+    args.extend_from_slice(&["--no-run", "--message-format=json-render-diagnostics"]);
+    eprintln!("cargo {}", args.join(" "));
+    let output = Command::new("cargo")
+        .args(&args)
+        .current_dir(root)
+        .output()?;
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        return Err(format!("cargo {} failed: {}", args.join(" "), output.status).into());
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut binaries = Vec::new();
+    for line in stdout.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if message["reason"].as_str() != Some("compiler-artifact") {
+            continue;
+        }
+        if message["profile"]["test"].as_bool() != Some(true) {
+            continue;
+        }
+        let Some(executable) = message["executable"].as_str() else {
+            continue;
+        };
+        let Some(manifest_path) = message["manifest_path"].as_str() else {
+            continue;
+        };
+        let Some(manifest_dir) = Path::new(manifest_path).parent() else {
+            continue;
+        };
+        let target_name = message["target"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let target_kinds = message["target"]["kind"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let package_name = message["package_id"]
+            .as_str()
+            .and_then(package_name_from_package_id)
+            .unwrap_or_else(|| target_name.clone());
+        binaries.push(CompiledTestBinary {
+            package_name,
+            target_name,
+            target_kinds,
+            manifest_dir: manifest_dir.to_path_buf(),
+            executable: PathBuf::from(executable),
+        });
+    }
+    binaries.sort_by(|left, right| {
+        left.package_name
+            .cmp(&right.package_name)
+            .then_with(|| left.target_name.cmp(&right.target_name))
+            .then_with(|| left.executable.cmp(&right.executable))
+    });
+    binaries.dedup_by(|left, right| left.executable == right.executable);
+    Ok(binaries)
+}
+
+fn package_name_from_package_id(package_id: &str) -> Option<String> {
+    // Cargo package_id formats:
+    // - opaque URL spec (Cargo 1.77+): `path+file:///.../soda#soda-rs@1.9.0` or `path+file:///.../xtask#0.1.0`
+    // - legacy space-separated: `soda-rs 1.9.0 (path+file:///...)`
+    if let Some((_, fragment)) = package_id.split_once('#') {
+        if let Some((name, _)) = fragment.split_once('@') {
+            return Some(name.to_owned());
+        }
+        let base = package_id.split('#').next().unwrap_or("");
+        return base.rsplit('/').next().map(str::to_owned);
+    }
+    package_id.split_whitespace().next().map(str::to_owned)
+}
+
+fn run_test_binary_all(binary: &CompiledTestBinary, threads: usize) -> Result<bool> {
+    eprintln!(
+        "running {} ({}) --test-threads {}",
+        binary.package_name, binary.target_name, threads
+    );
+    let status = Command::new(&binary.executable)
+        .args(["--test-threads", &threads.to_string()])
+        .current_dir(&binary.manifest_dir)
+        .status()?;
+    Ok(status.success())
+}
+
+fn run_test_binary_sharded(
+    binary: &CompiledTestBinary,
+    shard: ShardSpec,
+    threads: usize,
+) -> Result<bool> {
+    let list_output = Command::new(&binary.executable)
+        .args(["--list", "--format", "terse"])
+        .current_dir(&binary.manifest_dir)
+        .output()?;
+    if !list_output.status.success() {
+        return Err(format!(
+            "failed to list tests in {}: {}",
+            binary.executable.display(),
+            list_output.status
+        )
+        .into());
+    }
+    let all_tests = parse_terse_test_list(&String::from_utf8(list_output.stdout)?);
+    if all_tests.is_empty() {
+        return Err(format!("no tests discovered in {}", binary.executable.display()).into());
+    }
+    let selected = select_shard_tests(&all_tests, shard);
+    let batches = batch_test_names(&selected, MAX_TEST_BATCH_CHARS);
+    eprintln!(
+        "shard {}/{}: running {}/{} tests in {} ({}) across {} batch(es) with --test-threads {}",
+        shard.index,
+        shard.total,
+        selected.len(),
+        all_tests.len(),
+        binary.package_name,
+        binary.target_name,
+        batches.len(),
+        threads
+    );
+    let mut all_passed = true;
+    for batch in batches {
+        let status = Command::new(&binary.executable)
+            .arg("--exact")
+            .args(&batch)
+            .args(["--test-threads", &threads.to_string()])
+            .current_dir(&binary.manifest_dir)
+            .status()?;
+        if !status.success() {
+            all_passed = false;
+        }
+    }
+    Ok(all_passed)
+}
+
+fn ci_unit(root: &Path, shard: Option<ShardSpec>) -> Result<i32> {
+    let cpus = available_cpus();
+    let Some(shard) = shard else {
+        let commands = ci_unit_commands_for_cpu_count(cpus);
+        run_cargo_commands(root, &commands)?;
+        return Ok(0);
+    };
+    let (unit_threads, _) = ci_thread_counts(cpus);
+    // Run non-soda-rs workspace targets on the last shard so shard 1 (which saves
+    // rust-cache in CI) stays off the critical path.
+    let run_auxiliary_targets = shard.index == shard.total;
+    if run_auxiliary_targets {
+        // Build workspace binaries in the same workspace feature graph as `--workspace --lib --bins`
+        // so cold-target xtask process tests find target/debug/sd.exe without double compilation.
+        run_cargo_commands(root, &[owned_args(&["build", "--workspace", "--bins"])])?;
+    }
+    let binaries = build_workspace_test_binaries(root, &["--lib", "--bins"])?;
+    let mut soda_lib_found = false;
+    let mut all_passed = true;
+    for binary in &binaries {
+        let is_soda_lib = binary.package_name == "soda-rs"
+            && binary.target_kinds.iter().any(|kind| kind == "lib");
+        if is_soda_lib {
+            soda_lib_found = true;
+            if !run_test_binary_sharded(binary, shard, unit_threads)? {
+                all_passed = false;
+            }
+        } else if run_auxiliary_targets && !run_test_binary_all(binary, unit_threads)? {
+            all_passed = false;
+        }
+    }
+    if !soda_lib_found {
+        return Err("expected compiled soda-rs lib test binary".into());
+    }
+    if !all_passed {
+        return Err(format!("ci-unit shard {}/{} failed", shard.index, shard.total).into());
+    }
     Ok(0)
 }
 
-fn ci_integration(root: &Path) -> Result<i32> {
-    let commands = ci_integration_commands_for_cpu_count(available_cpus());
-    run_cargo_commands(root, &commands)?;
+fn ci_integration(root: &Path, shard: Option<ShardSpec>) -> Result<i32> {
+    let cpus = available_cpus();
+    let Some(shard) = shard else {
+        let commands = ci_integration_commands_for_cpu_count(cpus);
+        run_cargo_commands(root, &commands)?;
+        return Ok(0);
+    };
+    let (_, integration_threads) = ci_thread_counts(cpus);
+    // Run non-soda-rs integration targets on the last shard so shard 1 (which saves
+    // rust-cache in CI) stays off the critical path.
+    let run_auxiliary_targets = shard.index == shard.total;
+    let binaries = build_workspace_test_binaries(root, &["--test", "integration"])?;
+    let mut soda_integration_found = false;
+    let mut all_passed = true;
+    for binary in &binaries {
+        let is_soda_integration = binary.package_name == "soda-rs"
+            && binary.target_name == "integration"
+            && binary.target_kinds.iter().any(|kind| kind == "test");
+        if is_soda_integration {
+            soda_integration_found = true;
+            if !run_test_binary_sharded(binary, shard, integration_threads)? {
+                all_passed = false;
+            }
+        } else if run_auxiliary_targets && !run_test_binary_all(binary, integration_threads)? {
+            all_passed = false;
+        }
+    }
+    if !soda_integration_found {
+        return Err("expected compiled soda-rs integration test binary".into());
+    }
+    if !all_passed {
+        return Err(format!(
+            "ci-integration shard {}/{} failed",
+            shard.index, shard.total
+        )
+        .into());
+    }
     Ok(0)
 }
 
@@ -688,8 +994,72 @@ mod tests {
         let workflow = fs::read_to_string(root.join(".github").join("workflows").join("ci.yml"))
             .expect("read CI workflow");
         assert!(
-            workflow.contains("cargo xtask ci\n") || workflow.contains("cargo xtask ci\r\n"),
-            "CI workflow must run unified `cargo xtask ci` in one job"
+            workflow.contains("cargo xtask ci-lint"),
+            "CI workflow must run `cargo xtask ci-lint`"
+        );
+        assert!(
+            workflow.contains("cargo xtask ci-unit --shard"),
+            "CI workflow must run sharded `cargo xtask ci-unit`"
+        );
+        assert!(
+            workflow.contains("cargo xtask ci-integration --shard"),
+            "CI workflow must run sharded `cargo xtask ci-integration`"
+        );
+        assert!(
+            workflow.contains("extensions/obsidian") && workflow.contains("extensions/vscode"),
+            "CI workflow must test both Obsidian and VS Code extensions"
+        );
+    }
+
+    #[test]
+    fn shard_parsing_and_partitioning_cover_every_test_once() {
+        let shard1 = super::parse_shard_spec("1/3").expect("parse shard 1/3");
+        let shard2 = super::parse_shard_spec("2/3").expect("parse shard 2/3");
+        let shard3 = super::parse_shard_spec("3/3").expect("parse shard 3/3");
+        for invalid in ["0/3", "4/3", "1/0", "abc", "1/", "/3", "1/2/3"] {
+            assert!(
+                super::parse_shard_spec(invalid).is_err(),
+                "expected `{invalid}` to be rejected"
+            );
+        }
+
+        let terse = "b::two: test\na::one: test\nc::bench: benchmark\nd::four: test\nc::three: test\n4 tests, 1 benchmark\n";
+        let all = super::parse_terse_test_list(terse);
+        assert_eq!(all, vec!["a::one", "b::two", "c::three", "d::four"]);
+
+        let mut covered = Vec::new();
+        for shard in [shard1, shard2, shard3] {
+            covered.extend(super::select_shard_tests(&all, shard));
+        }
+        covered.sort();
+        assert_eq!(covered, all, "shards must form an exact disjoint partition");
+
+        let batches = super::batch_test_names(&all, 14);
+        assert_eq!(
+            batches,
+            vec![
+                vec!["a::one".to_owned(), "b::two".to_owned()],
+                vec!["c::three".to_owned()],
+                vec!["d::four".to_owned()],
+            ]
+        );
+    }
+
+    #[test]
+    fn package_name_from_package_id_handles_opaque_and_legacy_specs() {
+        assert_eq!(
+            super::package_name_from_package_id("path+file:///C:/repo/soda#soda-rs@1.9.0"),
+            Some("soda-rs".to_owned())
+        );
+        assert_eq!(
+            super::package_name_from_package_id("path+file:///C:/repo/soda/xtask#0.1.0"),
+            Some("xtask".to_owned())
+        );
+        assert_eq!(
+            super::package_name_from_package_id(
+                "soda-windows 0.1.0 (path+file:///C:/repo/windows)"
+            ),
+            Some("soda-windows".to_owned())
         );
     }
 

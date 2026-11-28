@@ -258,16 +258,25 @@ pub fn install_git_interlock<P: AsRef<Path>>(
     with_hook_leases(&root, || install_git_interlock_unlocked(&root))
 }
 
+#[cfg(test)]
 pub(crate) fn ensure_git_interlock(
     repository_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
     let (repository, root) = open_repository(repository_root)?;
-    let inspection = inspect_repository(&repository, &root)?;
+    ensure_git_interlock_with_repository(&repository, &root)
+}
+
+pub(crate) fn ensure_git_interlock_with_repository(
+    repository: &GitRepository,
+    repository_root: &Path,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let root = absolute_path(repository_root)?;
+    let inspection = inspect_repository(repository, &root)?;
     if inspection.healthy || inspection.developer_disabled {
         return Ok(inspection);
     }
     with_hook_leases(&root, || {
-        let inspection = inspect_repository(&repository, &root)?;
+        let inspection = inspect_repository(repository, &root)?;
         if inspection.healthy || inspection.developer_disabled {
             return Ok(inspection);
         }
@@ -279,10 +288,17 @@ pub(crate) fn legacy_hooks_dir(
     repository_root: &Path,
 ) -> Result<Option<PathBuf>, GitInterlockError> {
     let (repository, current_root) = open_repository(repository_root)?;
-    if !non_redirected_directory(&current_root, false)? {
+    legacy_hooks_dir_with_repository(&repository, &current_root)
+}
+
+fn legacy_hooks_dir_with_repository(
+    repository: &GitRepository,
+    current_root: &Path,
+) -> Result<Option<PathBuf>, GitInterlockError> {
+    if !non_redirected_directory(current_root, false)? {
         return Ok(None);
     }
-    let current_workspace = WorkspacePaths::from_repo_root(&current_root);
+    let current_workspace = WorkspacePaths::from_repo_root(current_root);
     if !non_redirected_directory(current_workspace.root(), true)? {
         return Ok(None);
     }
@@ -296,11 +312,11 @@ pub(crate) fn legacy_hooks_dir(
     else {
         return Ok(None);
     };
-    let configured_path = normalize_configured_path(&current_root, &configured);
+    let configured_path = normalize_configured_path(current_root, &configured);
     let worktrees = repository.list_worktrees()?;
     if !worktrees
         .iter()
-        .any(|worktree| paths_equal(&normalize_path(&worktree.path), &current_root))
+        .any(|worktree| paths_equal(&normalize_path(&worktree.path), current_root))
     {
         return Ok(None);
     }
@@ -350,7 +366,7 @@ pub(crate) fn legacy_hooks_dir(
         return Ok(None);
     }
 
-    if !paths_equal(&owner_root, &current_root) {
+    if !paths_equal(&owner_root, current_root) {
         let current_hooks_dir = current_workspace.git_interlock_hooks_dir();
         if !legacy_hook_directory_healthy(&current_hooks_dir, false)?.unwrap_or(true) {
             return Ok(None);
@@ -988,7 +1004,7 @@ fn inspect_repository(
             validate_rebind_prior_pointer(&workspace, &prior)?;
         }
         Err(SidecarError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            let inherited_legacy = legacy_hooks_dir(repo_root)?
+            let inherited_legacy = legacy_hooks_dir_with_repository(repository, repo_root)?
                 .is_some_and(|path| paths_equal(&path, &inspection.hooks_dir));
             let explicitly_disabled = inspection.is_managed && inspection.developer_disabled;
             if !inherited_legacy && !explicitly_disabled {
@@ -1120,7 +1136,7 @@ fn inspect_repository_hooks(
                 &absolute_path_without_io(&local_hooks_dir),
             )
         });
-    let legacy_hooks_dir = legacy_hooks_dir(repo_root)?;
+    let legacy_hooks_dir = legacy_hooks_dir_with_repository(repository, repo_root)?;
     let inherited_legacy = legacy_hooks_dir.as_ref().is_some_and(|path| {
         !is_managed
             && configured_value.as_deref().is_some_and(|configured| {

@@ -26,9 +26,18 @@ impl DoctorRepo {
         let repository =
             Repository::init_opts(&main, RepositoryInitOptions::new().initial_head("main"))
                 .expect("initialize doctor repository");
-        repository
+        let mut config = repository
             .config()
             .expect("open doctor Git config")
+            .open_level(git2::ConfigLevel::Local)
+            .expect("open doctor local Git config");
+        config
+            .set_str("user.name", "Soda Test")
+            .expect("set fixture user.name");
+        config
+            .set_str("user.email", "soda-test@example.invalid")
+            .expect("set fixture user.email");
+        config
             .set_bool("core.autocrlf", true)
             .expect("set measured autocrlf policy");
         fs::write(main.join(".gitattributes"), "* text=auto eol=lf\n")

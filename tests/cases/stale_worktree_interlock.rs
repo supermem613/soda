@@ -27,6 +27,17 @@ impl StaleWorktreeFixture {
             git2::RepositoryInitOptions::new().initial_head("main"),
         )
         .expect("initialize stale-worktree repository");
+        let mut config = repository
+            .config()
+            .expect("open stale-worktree Git config")
+            .open_level(git2::ConfigLevel::Local)
+            .expect("open stale-worktree local Git config");
+        config
+            .set_str("user.name", "Soda Test")
+            .expect("set stale-worktree user.name");
+        config
+            .set_str("user.email", "soda-test@example.invalid")
+            .expect("set stale-worktree user.email");
         fs::write(main.join(TRACKED), "initial\n").expect("write tracked fixture");
         let mut index = repository.index().expect("open stale-worktree index");
         index

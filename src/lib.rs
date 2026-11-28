@@ -742,12 +742,15 @@ fn render_preprocessed_at<P: AsRef<Path>>(
         }
     };
     let staging_managed = manages_staged_index(&args, staging_read_only);
-    let staging_message = if staging_managed {
+    let (staging_message, discovered_repository) = if staging_managed {
         match prepare_staged_index(repo_root.as_ref(), &args, staging_read_only) {
-            Ok(message) => message,
-            Err(error) if staging_read_only => Some(format!(
-                "warning: could not inspect staged index content: {error}"
-            )),
+            Ok((message, repository)) => (message, repository),
+            Err(error) if staging_read_only => (
+                Some(format!(
+                    "warning: could not inspect staged index content: {error}"
+                )),
+                None,
+            ),
             Err(error) => {
                 return CliOutput {
                     stdout: error_envelope(
@@ -762,15 +765,16 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             }
         }
     } else {
-        None
+        (None, None)
     };
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
         is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
     }) {
-        RuntimeJournalCapture::start(
+        RuntimeJournalCapture::start_with_repository(
             repo_root.as_ref(),
+            discovered_repository.as_ref(),
             &args,
             started_at,
             &mut start_diagnostics,
@@ -778,6 +782,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     } else {
         None
     };
+    drop(discovered_repository);
     let mut output = (|| -> CliOutput {
         match args.as_slice() {
             [] => CliOutput {
@@ -995,7 +1000,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     }
     if staging_managed && !staging_read_only {
         match prepare_staged_index(repo_root.as_ref(), &args, false) {
-            Ok(Some(message)) if Some(&message) != staging_message.as_ref() => {
+            Ok((Some(message), _)) if Some(&message) != staging_message.as_ref() => {
                 output.stderr.push_str("soda: ");
                 output.stderr.push_str(&message);
                 output.stderr.push('\n');
@@ -1085,39 +1090,45 @@ fn prepare_staged_index(
     repo_root: &Path,
     args: &[String],
     read_only: bool,
-) -> Result<Option<String>, crate::git_engine::GitRepositoryError> {
+) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
         || (args[0] == "init" && args.len() > 1)
         || (args[0] == "doctor" && args.get(1).is_some_and(|arg| arg == "fix"))
     {
-        return Ok(None);
+        return Ok((None, None));
     }
     let repository = match crate::git_engine::GitRepository::discover(repo_root) {
         Ok(repository) => repository,
         Err(crate::git_engine::GitRepositoryError::Discover(ref details))
             if details.code == "NotFound" =>
         {
-            return Ok(None);
+            return Ok((None, None));
         }
         Err(error) => return Err(error),
     };
     let paths = repository.staged_index_paths()?;
     if paths.is_empty() {
-        return Ok(None);
+        return Ok((None, Some(repository)));
     }
     if read_only {
-        return Ok(Some(format!(
-            "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
-            paths.len()
-        )));
+        return Ok((
+            Some(format!(
+                "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
+                paths.len()
+            )),
+            Some(repository),
+        ));
     }
     let backup = repository.unstage_index_paths(&paths)?;
-    Ok(Some(format!(
-        "unstaged {} path(s) without changing worktree files; original index backup: {}",
-        paths.len(),
-        backup.display()
-    )))
+    Ok((
+        Some(format!(
+            "unstaged {} path(s) without changing worktree files; original index backup: {}",
+            paths.len(),
+            backup.display()
+        )),
+        Some(repository),
+    ))
 }
 
 pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
@@ -1831,23 +1842,42 @@ struct RuntimeJournalCapture {
 }
 
 impl RuntimeJournalCapture {
+    #[cfg(test)]
     fn start(
         repo_root: &Path,
         args: &[String],
         started_at: Instant,
         diagnostics: &mut Vec<String>,
     ) -> Option<Self> {
-        let adopted_context =
-            match crate::workspace_init::resolve_diagnostic_repository_context(repo_root) {
-                Ok(Some(context)) if context.paths.meta_path().is_file() => Some(context),
-                Ok(_) => None,
-                Err(error) => {
-                    diagnostics.push(format!(
-                        "could not resolve diagnostic repository context: {error}"
-                    ));
-                    return None;
-                }
-            };
+        Self::start_with_repository(repo_root, None, args, started_at, diagnostics)
+    }
+
+    fn start_with_repository(
+        repo_root: &Path,
+        discovered_repository: Option<&GitRepository>,
+        args: &[String],
+        started_at: Instant,
+        diagnostics: &mut Vec<String>,
+    ) -> Option<Self> {
+        let adopted_context = match discovered_repository {
+            Some(repository) => {
+                crate::workspace_init::resolve_diagnostic_repository_context_with_repository(
+                    repository,
+                )
+                .map(Some)
+            }
+            None => crate::workspace_init::resolve_diagnostic_repository_context(repo_root),
+        };
+        let adopted_context = match adopted_context {
+            Ok(Some(context)) if context.paths.meta_path().is_file() => Some(context),
+            Ok(_) => None,
+            Err(error) => {
+                diagnostics.push(format!(
+                    "could not resolve diagnostic repository context: {error}"
+                ));
+                return None;
+            }
+        };
         let (journal_dir, worktree, recovery) = if let Some(context) = adopted_context {
             let recovery = runtime_recovery_metadata(
                 repo_root,

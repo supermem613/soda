@@ -5654,6 +5654,52 @@ impl GitRepository {
             .collect()
     }
 
+    pub(crate) fn worktree_diff_paths_scoped(
+        &self,
+        commit: Oid,
+        paths: &[&str],
+    ) -> Result<BTreeSet<String>, GitRepositoryError> {
+        if self.info.worktree.is_none() {
+            return Err(GitRepositoryError::Status(GitErrorDetails {
+                code: "MissingWorktree".to_owned(),
+                message: "repository has no configured worktree".to_owned(),
+            }));
+        }
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut options = git2::DiffOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .disable_pathspec_match(true);
+        for path in paths {
+            options.pathspec(path);
+        }
+        let diff = self
+            ._repository
+            .diff_tree_to_workdir(Some(&tree), Some(&mut options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        diff.deltas()
+            .map(|delta| {
+                delta
+                    .new_file()
+                    .path()
+                    .or_else(|| delta.old_file().path())
+                    .ok_or(GitRepositoryError::NonUtf8Path)
+                    .and_then(|path| {
+                        path.to_str()
+                            .map(str::to_owned)
+                            .ok_or(GitRepositoryError::NonUtf8Path)
+                    })
+            })
+            .collect()
+    }
+
     pub(crate) fn staged_index_issues(
         &self,
     ) -> Result<Vec<(String, &'static str)>, GitRepositoryError> {
