@@ -1,6 +1,6 @@
 # Local git2 patch
 
-Marcus Markiewicz (marcusm) approved this local patch for Soda checkout selection.
+Marcus Markiewicz (supermem613) approved this local patch for Soda checkout selection.
 
 Source: the existing crates.io `git2` 0.21.0 package, imported from the local
 Cargo registry. Upstream: <https://github.com/rust-lang/git2-rs>.

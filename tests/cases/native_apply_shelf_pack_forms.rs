@@ -252,7 +252,7 @@ fn run_apply_safety_case(case: &str) -> Result<(), Box<dyn Error>> {
         &package,
         &DpkManifest::new(
             "owned",
-            "marcusm",
+            "supermem613",
             "owned",
             1_700_000_042,
             Vec::new(),
@@ -608,7 +608,7 @@ fn run_checkout_pack_byte_domain_case(case: &str) -> Result<(), Box<dyn Error>> 
             );
             let manifest = DpkManifest::new(
                 "owned",
-                "marcusm",
+                "supermem613",
                 "owned",
                 1_700_000_032,
                 Vec::new(),
@@ -830,7 +830,7 @@ fn encoded_text_delete_apply_removes_file_and_records_delete() -> Result<(), Box
     assert!(run_native(&fixture, "encoded delete init", &["init"]).success);
     let manifest = DpkManifest::new(
         "encoded-delete",
-        "marcusm",
+        "supermem613",
         "owned",
         1_700_000_031,
         Vec::new(),

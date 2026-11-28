@@ -1750,19 +1750,19 @@ mod tests {
     #[test]
     fn stream_bind_and_unbind_cover_default_and_named_branch_bindings() {
         let fixture = TestRepository::new();
-        fixture.remote("origin", "user/marcusm/foo");
+        fixture.remote("origin", "user/supermem613/foo");
         repository(&fixture.path)
             .config()
             .required("read stream test config")
             .set_str("init.defaultBranch", "main")
             .required("set stream default branch config");
 
-        fixture.run(&["bind", "origin/user/marcusm/foo"]);
+        fixture.run(&["bind", "origin/user/supermem613/foo"]);
         let state = stream_file(&fixture.path);
         assert_eq!(state["streams"]["default"]["remote"], "origin");
         assert_eq!(
             state["streams"]["default"]["remoteBranch"],
-            "user/marcusm/foo"
+            "user/supermem613/foo"
         );
         fixture.run(&["unbind"]);
         let state = stream_file(&fixture.path);

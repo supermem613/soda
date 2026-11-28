@@ -20,7 +20,6 @@ struct Case {
     exit_code: i32,
     stdout: String,
     stderr: String,
-    paths: ReferencePaths,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +118,7 @@ fn normalize_paths(value: &mut Value, paths: &ReferencePaths) {
     }
 }
 
-fn normalized_stream(text: &str, schema: bool, paths: &ReferencePaths) -> Value {
+fn normalized_stream(text: &str, schema: bool, paths: Option<&ReferencePaths>) -> Value {
     let normalized = native_cli::normalize_version_banners(text);
     match serde_json::from_str::<Value>(&normalized) {
         Ok(mut value) => {
@@ -129,12 +128,16 @@ fn normalized_stream(text: &str, schema: bool, paths: &ReferencePaths) -> Value 
                     object.remove("cliVersion");
                 }
             }
-            normalize_paths(&mut value, paths);
+            if let Some(paths) = paths {
+                normalize_paths(&mut value, paths);
+            }
             value
         }
         Err(_) => {
             let mut value = Value::String(normalized);
-            normalize_paths(&mut value, paths);
+            if let Some(paths) = paths {
+                normalize_paths(&mut value, paths);
+            }
             value
         }
     }
@@ -201,14 +204,14 @@ pub fn assert_group(group: &str) {
             assert_eq!(stderr, expected_stderr, "stderr for {:?}", case.args);
         } else {
             assert_eq!(
-                normalized_stream(&stdout, group == "schema", &actual_paths),
-                normalized_stream(&expected_stdout, group == "schema", &case.paths),
+                normalized_stream(&stdout, group == "schema", Some(&actual_paths)),
+                normalized_stream(&expected_stdout, group == "schema", None),
                 "stdout for {:?}",
                 case.args
             );
             assert_eq!(
-                normalized_stream(&stderr, false, &actual_paths),
-                normalized_stream(&expected_stderr, false, &case.paths),
+                normalized_stream(&stderr, false, Some(&actual_paths)),
+                normalized_stream(&expected_stderr, false, None),
                 "stderr for {:?}",
                 case.args
             );

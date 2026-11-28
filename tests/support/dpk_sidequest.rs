@@ -421,7 +421,7 @@ fn public_apply_checkout_errors_preserve_recipient_state() {
         );
         let manifest = DpkManifest::new(
             "owned",
-            "marcusm",
+            "supermem613",
             "owned",
             1_700_000_032,
             Vec::new(),
@@ -509,7 +509,7 @@ fn public_apply_encodes_preserved_bytes_before_one_smudge() {
         );
         let manifest = DpkManifest::new(
             "owned",
-            "marcusm",
+            "supermem613",
             "owned",
             1_700_000_032,
             Vec::new(),

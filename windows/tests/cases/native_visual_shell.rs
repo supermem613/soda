@@ -7,6 +7,45 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+const PW_CLIENTONLY: u32 = 1;
+const PW_RENDERFULLCONTENT: u32 = 2;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PrintWindow(hwnd: HWND, dc: windows::Win32::Graphics::Gdi::HDC, flags: u32) -> BOOL;
+}
+
+/// Captures a window into an offscreen memory DC so pixel assertions do not stall
+/// the UI thread with live DWM GetPixel readbacks (triggering Windows' 5s hung-window
+/// Ghost overlay) or return CLR_INVALID when another desktop window overlaps the frame.
+unsafe fn with_printed_window<T>(
+    hwnd: HWND,
+    width: i32,
+    height: i32,
+    flags: u32,
+    read: impl FnOnce(windows::Win32::Graphics::Gdi::HDC) -> T,
+) -> Result<T, String> {
+    use windows::Win32::Graphics::Gdi::*;
+    let screen = if flags & PW_CLIENTONLY != 0 {
+        GetDC(Some(hwnd))
+    } else {
+        GetWindowDC(Some(hwnd))
+    };
+    let memory = CreateCompatibleDC(Some(screen));
+    let bitmap = CreateCompatibleBitmap(screen, width, height);
+    let previous = SelectObject(memory, bitmap.into());
+    let printed = PrintWindow(hwnd, memory, flags);
+    let result = printed
+        .ok()
+        .map_err(|e| e.to_string())
+        .map(|()| read(memory));
+    SelectObject(memory, previous);
+    let _ = DeleteObject(bitmap.into());
+    let _ = DeleteDC(memory);
+    ReleaseDC(Some(hwnd), screen);
+    result
+}
+
 #[repr(C)]
 struct TestCopyData {
     dw_data: usize,
@@ -392,21 +431,26 @@ fn reference_source_scrollbar_uses_the_same_native_dark_theme_as_the_tree() {
             )
             .ok()
             .map_err(|e| e.to_string())?;
-            let track = |control| {
+            let track = |control| -> Result<windows::Win32::Foundation::COLORREF, String> {
                 let mut client = windows::Win32::Foundation::RECT::default();
-                GetClientRect(control, &mut client).unwrap();
+                GetClientRect(control, &mut client).map_err(|e| e.to_string())?;
+                let mut bounds = windows::Win32::Foundation::RECT::default();
+                GetWindowRect(control, &mut bounds).map_err(|e| e.to_string())?;
                 let width = windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(
                     SM_CXVSCROLL,
                     windows::Win32::UI::HiDpi::GetDpiForWindow(control),
                 );
-                let dc = GetWindowDC(Some(control));
-                let pixel = GetPixel(dc, client.right + width / 2, client.bottom * 3 / 4);
-                ReleaseDC(Some(control), dc);
-                pixel
+                with_printed_window(
+                    control,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    PW_RENDERFULLCONTENT,
+                    |dc| GetPixel(dc, client.right + width / 2, client.bottom * 3 / 4),
+                )
             };
             assert_eq!(
-                track(pane),
-                track(tree),
+                track(pane)?,
+                track(tree)?,
                 "both real scrollbars must use the same theme"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
@@ -797,13 +841,21 @@ fn approved_toolbar_segments_have_connected_edges() {
                 .0,
                 0
             );
-            let dc = GetDC(Some(toolbar));
+            let mut client = windows::Win32::Foundation::RECT::default();
+            GetClientRect(toolbar, &mut client).map_err(|e| e.to_string())?;
             let y = (button.top + button.bottom) / 2;
-            let colors = [
-                GetPixel(dc, button.right - 1, y).0,
-                GetPixel(dc, button.right - 3, y).0,
-            ];
-            ReleaseDC(Some(toolbar), dc);
+            let colors = with_printed_window(
+                toolbar,
+                client.right,
+                client.bottom,
+                PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                |dc| {
+                    [
+                        GetPixel(dc, button.right - 1, y).0,
+                        GetPixel(dc, button.right - 3, y).0,
+                    ]
+                },
+            )?;
             // The approved segment has one shared border, with selection up to that border.
             assert_eq!(colors, [0x0042_3a34, 0x0058_3d26]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
@@ -909,12 +961,20 @@ fn approved_tree_rows_use_the_sidebar_surface_and_selection_text() {
                 );
                 let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(tree);
                 let status_width = (18 * dpi as i32 + 48) / 96;
-                let dc = GetDC(Some(tree));
+                let mut tree_client = windows::Win32::Foundation::RECT::default();
+                GetClientRect(tree, &mut tree_client).map_err(|e| e.to_string())?;
                 let accent = if theme == 0 { 0x00ff_ba89 } else { 0x0099_5c24 };
-                let has_accent_bar = (row.left + status_width..row.left + status_width + 2)
-                    .flat_map(|x| (row.top..row.bottom).map(move |y| (x, y)))
-                    .any(|(x, y)| GetPixel(dc, x, y).0 == accent);
-                ReleaseDC(Some(tree), dc);
+                let has_accent_bar = with_printed_window(
+                    tree,
+                    tree_client.right,
+                    tree_client.bottom,
+                    PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                    |dc| {
+                        (row.left + status_width..row.left + status_width + 2)
+                            .flat_map(|x| (row.top..row.bottom).map(move |y| (x, y)))
+                            .any(|(x, y)| GetPixel(dc, x, y).0 == accent)
+                    },
+                )?;
                 assert!(
                     !has_accent_bar,
                     "selected file rows must not paint a vertical accent bar"
@@ -1021,8 +1081,9 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
                 RedrawWindow(Some(toolbar), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
                     .ok()
                     .map_err(|e| e.to_string())?;
-                let dc = GetDC(Some(toolbar));
-                let mut theme_gaps = Vec::new();
+                let mut toolbar_client = RECT::default();
+                GetClientRect(toolbar, &mut toolbar_client).map_err(|e| e.to_string())?;
+                let mut group_bounds = Vec::new();
                 for (left, right) in [(66, 62), (63, 64), (65, 85)] {
                     let mut before = RECT::default();
                     let mut after = RECT::default();
@@ -1038,14 +1099,27 @@ fn reference_toolbar_groups_have_flat_gaps_in_both_themes() {
                             return Err("cannot read toolbar group bounds".to_owned());
                         }
                     }
-                    let mut colors: Vec<_> = (before.right..after.left)
-                        .map(|x| GetPixel(dc, x, (before.top + before.bottom) / 2).0)
-                        .collect();
-                    colors.sort_unstable();
-                    colors.dedup();
-                    theme_gaps.push(colors);
+                    group_bounds.push((before, after));
                 }
-                ReleaseDC(Some(toolbar), dc);
+                let theme_gaps = with_printed_window(
+                    toolbar,
+                    toolbar_client.right,
+                    toolbar_client.bottom,
+                    PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                    |dc| {
+                        group_bounds
+                            .iter()
+                            .map(|(before, after)| {
+                                let mut colors: Vec<_> = (before.right..after.left)
+                                    .map(|x| GetPixel(dc, x, (before.top + before.bottom) / 2).0)
+                                    .collect();
+                                colors.sort_unstable();
+                                colors.dedup();
+                                colors
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                )?;
                 gaps.push(theme_gaps);
             }
             assert_eq!(
@@ -1262,33 +1336,49 @@ fn reference_search_typing_preserves_the_field_frame() {
                 let width = rect.right - rect.left;
                 let height = rect.bottom - rect.top;
                 let icon_width = (30.0 * scale).round() as i32;
-                let dc = GetDC(Some(frame));
-                let mut fixed_pixels = Vec::new();
-                for y in 0..height {
-                    for x in 0..width {
-                        if x < icon_width || y == 0 || y == height - 1 {
-                            fixed_pixels.push((
-                                origin.x + x,
-                                origin.y + y,
-                                GetPixel(dc, origin.x + x, origin.y + y),
-                            ));
+                let mut client_rect = RECT::default();
+                GetClientRect(frame, &mut client_rect).map_err(|e| e.to_string())?;
+                let fixed_pixels = with_printed_window(
+                    frame,
+                    client_rect.right,
+                    client_rect.bottom,
+                    PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                    |dc| {
+                        let mut pixels = Vec::new();
+                        for y in 0..height {
+                            for x in 0..width {
+                                if x < icon_width || y == 0 || y == height - 1 {
+                                    pixels.push((
+                                        origin.x + x,
+                                        origin.y + y,
+                                        GetPixel(dc, origin.x + x, origin.y + y),
+                                    ));
+                                }
+                            }
                         }
-                    }
-                }
-                ReleaseDC(Some(frame), dc);
-                let assert_field = || {
-                    let dc = GetDC(Some(frame));
-                    let actual = fixed_pixels
-                        .iter()
-                        .map(|(x, y, _)| GetPixel(dc, *x, *y))
-                        .collect::<Vec<_>>();
-                    ReleaseDC(Some(frame), dc);
+                        pixels
+                    },
+                )?;
+                let assert_field = || -> Result<(), String> {
+                    let actual = with_printed_window(
+                        frame,
+                        client_rect.right,
+                        client_rect.bottom,
+                        PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                        |dc| {
+                            fixed_pixels
+                                .iter()
+                                .map(|(x, y, _)| GetPixel(dc, *x, *y))
+                                .collect::<Vec<_>>()
+                        },
+                    )?;
                     for ((x, y, expected), actual) in fixed_pixels.iter().zip(actual) {
                         assert_eq!(
                             actual, *expected,
                             "editing must preserve Find icon/border pixel ({x},{y})"
                         );
                     }
+                    Ok(())
                 };
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(search));
                 let dc = GetDC(Some(search));
@@ -1307,7 +1397,7 @@ fn reference_search_typing_preserves_the_field_frame() {
                 for index in 0..glyphs {
                     SendMessageW(search, WM_CHAR, Some(WPARAM('W' as usize)), None);
                     if index == 0 || index == glyphs - 1 {
-                        assert_field();
+                        assert_field()?;
                     }
                 }
                 SendMessageW(search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
@@ -1322,7 +1412,7 @@ fn reference_search_typing_preserves_the_field_frame() {
                     Some(WPARAM(1)),
                     Some(LPARAM(replacement.as_ptr() as isize)),
                 );
-                assert_field();
+                assert_field()?;
                 SendMessageW(search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 SendMessageW(search, WM_CHAR, Some(WPARAM(8)), None);
                 for character in "alpha".chars() {
@@ -1331,7 +1421,7 @@ fn reference_search_typing_preserves_the_field_frame() {
                 let mut text = vec![0; GetWindowTextLengthW(search) as usize + 1];
                 let copied = GetWindowTextW(search, &mut text);
                 assert_eq!(String::from_utf16_lossy(&text[..copied as usize]), "alpha");
-                assert_field();
+                assert_field()?;
                 SetWindowTextW(search, w!("")).map_err(|e| e.to_string())?;
                 SendMessageW(frame, WM_COMMAND, Some(WPARAM(73)), None);
             }
@@ -1346,10 +1436,6 @@ fn reference_search_typing_preserves_the_field_frame() {
 fn reference_search_constrains_native_edit_within_the_fixed_field() {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::*;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn PrintWindow(hwnd: HWND, dc: HDC, flags: u32) -> BOOL;
-    }
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
@@ -1447,12 +1533,18 @@ fn reference_search_constrains_native_edit_within_the_fixed_field() {
             );
             let text: Vec<u16> = "test".encode_utf16().chain([0]).collect();
             SetWindowTextW(search, PCWSTR(text.as_ptr())).map_err(|e| e.to_string())?;
-            let dc = GetDC(Some(field));
-            let icon_after_edit = (0..rect.bottom - rect.top).any(|y| {
-                (0..(30.0 * scale).round() as i32)
-                    .any(|x| GetPixel(dc, x, y).0 == 0x00ae_a39a)
-            });
-            ReleaseDC(Some(field), dc);
+            let icon_after_edit = with_printed_window(
+                field,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                |dc| {
+                    (0..rect.bottom - rect.top).any(|y| {
+                        (0..(30.0 * scale).round() as i32)
+                            .any(|x| GetPixel(dc, x, y).0 == 0x00ae_a39a)
+                    })
+                },
+            )?;
             assert!(
                 icon_after_edit,
                 "editing the native search text must preserve its painted icon before a parent redraw"
@@ -1591,14 +1683,20 @@ fn reference_menu_band_uses_the_sidebar_surface() {
             .map_err(|e| e.to_string())?;
             let mut bounds = RECT::default();
             GetWindowRect(frame, &mut bounds).map_err(|e| e.to_string())?;
-            let dc = GetWindowDC(Some(frame));
-            let color = GetPixel(
-                dc,
-                last.right - bounds.left + 10,
-                (last.top + last.bottom) / 2 - bounds.top,
-            )
-            .0;
-            ReleaseDC(Some(frame), dc);
+            let color = with_printed_window(
+                frame,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+                PW_RENDERFULLCONTENT,
+                |dc| {
+                    GetPixel(
+                        dc,
+                        last.right - bounds.left + 10,
+                        (last.top + last.bottom) / 2 - bounds.top,
+                    )
+                    .0
+                },
+            )?;
             assert_eq!(color, 0x0022_1e1b);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -1684,22 +1782,30 @@ fn first_menu_label_uses_the_reference_left_inset() {
                         DRAW_TEXT_FORMAT::default()
                     },
             );
-            let differences = (1..height - 1)
-                .flat_map(|y| (0..width).map(move |x| (x, y)))
-                .filter_map(|(x, y)| {
-                    let a = GetPixel(
-                        screen,
-                        item.left - bounds.left + x,
-                        item.top - bounds.top + y,
-                    )
-                    .0;
-                    let b = GetPixel(expected, x, y).0;
-                    [0, 8, 16]
-                        .into_iter()
-                        .any(|shift| ((a >> shift) & 255).abs_diff((b >> shift) & 255) > 1)
-                        .then_some((x, y, a, b))
-                })
-                .collect::<Vec<_>>();
+            let differences = with_printed_window(
+                frame,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+                PW_RENDERFULLCONTENT,
+                |actual| {
+                    (1..height - 1)
+                        .flat_map(|y| (0..width).map(move |x| (x, y)))
+                        .filter_map(|(x, y)| {
+                            let a = GetPixel(
+                                actual,
+                                item.left - bounds.left + x,
+                                item.top - bounds.top + y,
+                            )
+                            .0;
+                            let b = GetPixel(expected, x, y).0;
+                            [0, 8, 16]
+                                .into_iter()
+                                .any(|shift| ((a >> shift) & 255).abs_diff((b >> shift) & 255) > 1)
+                                .then_some((x, y, a, b))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )?;
             SelectObject(expected, old_font);
             SelectObject(expected, old_bitmap);
             DeleteObject(font.into()).ok().map_err(|e| e.to_string())?;
@@ -1751,11 +1857,24 @@ fn menu_bottom_rule_matches_the_theme_after_nonclient_repaint() {
                     ClientToScreen(frame, &mut origin).ok().map_err(|e| e.to_string())?;
                     let mut bounds = RECT::default();
                     GetWindowRect(frame, &mut bounds).map_err(|e| e.to_string())?;
-                    let dc = GetWindowDC(Some(frame));
-                    let row: Vec<_> = (0..client.right)
-                        .map(|x| GetPixel(dc, origin.x - bounds.left + x, origin.y - bounds.top - 1).0)
-                        .collect();
-                    ReleaseDC(Some(frame), dc);
+                    let row = with_printed_window(
+                        frame,
+                        bounds.right - bounds.left,
+                        bounds.bottom - bounds.top,
+                        PW_RENDERFULLCONTENT,
+                        |memory| {
+                            (0..client.right)
+                                .map(|x| {
+                                    GetPixel(
+                                        memory,
+                                        origin.x - bounds.left + x,
+                                        origin.y - bounds.top - 1,
+                                    )
+                                    .0
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                    )?;
                     colors.push((row, border));
                 }
             }
@@ -1767,11 +1886,13 @@ fn menu_bottom_rule_matches_the_theme_after_nonclient_repaint() {
                     .take(usable_width)
                     .enumerate()
                     .find(|(_, color)| **color != border);
-                assert!(mismatch.is_none(),
+                assert!(
+                    mismatch.is_none(),
                     "the menu/client boundary must use the theme border: expected={border:#x}, mismatch={:?}, width={}, row_len={}",
                     mismatch,
                     row.len(),
-                    row.len());
+                    row.len()
+                );
             }
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -2242,80 +2363,87 @@ fn approved_tree_has_native_folder_and_file_icons() {
                 (0, 0),
                 "the changed file exposes the native file icon"
             );
-            let dc = GetDC(Some(tree));
-            let mut icon_variants = Vec::new();
-            for handle in [folder, file] {
-                let mut row = RECT::default();
-                let mut label = RECT::default();
-                std::ptr::write_unaligned(
-                    (&mut row as *mut RECT).cast::<isize>(),
-                    handle.0,
-                );
-                std::ptr::write_unaligned(
-                    (&mut label as *mut RECT).cast::<isize>(),
-                    handle.0,
-                );
-                assert_ne!(
-                    SendMessageW(
-                        tree,
-                        TVM_GETITEMRECT,
-                        Some(WPARAM(0)),
-                        Some(LPARAM(&mut row as *mut _ as isize)),
-                    )
-                    .0,
-                    0
-                );
-                assert_ne!(
-                    SendMessageW(
-                        tree,
-                        TVM_GETITEMRECT,
-                        Some(WPARAM(1)),
-                        Some(LPARAM(&mut label as *mut _ as isize)),
-                    )
-                    .0,
-                    0
-                );
-                let mut colors = Vec::new();
-                for y in row.top..row.bottom {
-                    for x in row.left..label.left {
-                        colors.push(GetPixel(dc, x, y).0);
+            let mut tree_client = RECT::default();
+            GetClientRect(tree, &mut tree_client).map_err(|e| e.to_string())?;
+            let (icon_variants, label_colors) = with_printed_window(
+                tree,
+                tree_client.right,
+                tree_client.bottom,
+                PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                |dc| {
+                    let mut icon_variants = Vec::new();
+                    for handle in [folder, file] {
+                        let mut row = RECT::default();
+                        let mut label = RECT::default();
+                        std::ptr::write_unaligned(
+                            (&mut row as *mut RECT).cast::<isize>(),
+                            handle.0,
+                        );
+                        std::ptr::write_unaligned(
+                            (&mut label as *mut RECT).cast::<isize>(),
+                            handle.0,
+                        );
+                        assert_ne!(
+                            SendMessageW(
+                                tree,
+                                TVM_GETITEMRECT,
+                                Some(WPARAM(0)),
+                                Some(LPARAM(&mut row as *mut _ as isize)),
+                            )
+                            .0,
+                            0
+                        );
+                        assert_ne!(
+                            SendMessageW(
+                                tree,
+                                TVM_GETITEMRECT,
+                                Some(WPARAM(1)),
+                                Some(LPARAM(&mut label as *mut _ as isize)),
+                            )
+                            .0,
+                            0
+                        );
+                        let mut colors = Vec::new();
+                        for y in row.top..row.bottom {
+                            for x in row.left..label.left {
+                                colors.push(GetPixel(dc, x, y).0);
+                            }
+                        }
+                        colors.sort_unstable();
+                        colors.dedup();
+                        icon_variants.push(colors.len());
                     }
-                }
-                colors.sort_unstable();
-                colors.dedup();
-                icon_variants.push(colors.len());
-            }
-            ReleaseDC(Some(tree), dc);
+
+                    let mut label = RECT::default();
+                    std::ptr::write_unaligned(
+                        (&mut label as *mut RECT).cast::<isize>(),
+                        file.0 as isize,
+                    );
+                    assert_ne!(
+                        SendMessageW(
+                            tree,
+                            TVM_GETITEMRECT,
+                            Some(WPARAM(1)),
+                            Some(LPARAM(&mut label as *mut _ as isize)),
+                        )
+                        .0,
+                        0
+                    );
+                    let mut label_colors = Vec::new();
+                    for y in label.top..label.bottom {
+                        for x in label.left..label.right {
+                            label_colors.push(GetPixel(dc, x, y).0);
+                        }
+                    }
+                    label_colors.sort_unstable();
+                    label_colors.dedup();
+                    (icon_variants, label_colors)
+                },
+            )?;
             assert!(
                 icon_variants.iter().all(|count| *count > 1),
                 "native folder and file icons must render pixels: icon_variants={icon_variants:?}"
             );
-
-            let dc = GetDC(Some(tree));
-            let mut label = RECT::default();
-            std::ptr::write_unaligned(
-                (&mut label as *mut RECT).cast::<isize>(),
-                file.0 as isize,
-            );
-            assert_ne!(
-                SendMessageW(
-                    tree,
-                    TVM_GETITEMRECT,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(&mut label as *mut _ as isize)),
-                )
-                .0,
-                0
-            );
-            let mut label_colors = Vec::new();
-            for y in label.top..label.bottom {
-                for x in label.left..label.right {
-                    label_colors.push(GetPixel(dc, x, y).0);
-                }
-            }
-            ReleaseDC(Some(tree), dc);
-            label_colors.sort_unstable();
-            label_colors.dedup();
             assert!(
                 label_colors.len() > 1,
                 "file status and name must render painted text pixels: label_colors={label_colors:?}"
@@ -3057,14 +3185,21 @@ fn native_shell_clearing_search_restores_real_file_navigation() {
             RedrawWindow(Some(clear), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
                 .ok()
                 .map_err(|e| e.to_string())?;
-            let dc = GetDC(Some(clear));
-            let mut colors = std::collections::BTreeMap::new();
-            for y in 0..clear_rect.bottom - clear_rect.top {
-                for x in 0..clear_rect.right - clear_rect.left {
-                    *colors.entry(GetPixel(dc, x, y).0).or_insert(0) += 1;
-                }
-            }
-            ReleaseDC(Some(clear), dc);
+            let colors = with_printed_window(
+                clear,
+                clear_rect.right - clear_rect.left,
+                clear_rect.bottom - clear_rect.top,
+                PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                |dc| {
+                    let mut colors = std::collections::BTreeMap::new();
+                    for y in 0..clear_rect.bottom - clear_rect.top {
+                        for x in 0..clear_rect.right - clear_rect.left {
+                            *colors.entry(GetPixel(dc, x, y).0).or_insert(0) += 1;
+                        }
+                    }
+                    colors
+                },
+            )?;
             let red = colors.keys().any(|color| {
                 (color & 0xff) > ((color >> 8) & 0xff) && (color & 0xff) > ((color >> 16) & 0xff)
             });

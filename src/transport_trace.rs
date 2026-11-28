@@ -528,10 +528,7 @@ mod tests {
             redact_url("https://onedrive.visualstudio.com/ODSP-Web/_git/odsp-web"),
             "https://onedrive.visualstudio.com/ODSP-Web/_git/odsp-web"
         );
-        assert_eq!(
-            redact_url(r"C:\Users\marcusm\repos\soda"),
-            r"C:\Users\marcusm\repos\soda"
-        );
+        assert_eq!(redact_url(r"C:\repos\soda"), r"C:\repos\soda");
     }
 
     #[test]

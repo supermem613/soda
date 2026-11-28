@@ -26,7 +26,7 @@ impl MoveFixture {
             Repository::init_opts(&root, RepositoryInitOptions::new().initial_head("main"))?;
         let mut config = repository.config()?;
         config.set_str("user.name", "Marcus Markiewicz")?;
-        config.set_str("user.email", "marcusm@example.invalid")?;
+        config.set_str("user.email", "supermem613@example.invalid")?;
         config.set_str("core.autocrlf", "false")?;
 
         for (rel, content) in initial_files {
@@ -44,7 +44,7 @@ impl MoveFixture {
         let tree = repository.find_tree(tree_id)?;
         let signature = Signature::new(
             "Marcus Markiewicz",
-            "marcusm@example.invalid",
+            "supermem613@example.invalid",
             &Time::new(1_700_000_000, 0),
         )?;
         repository.commit(

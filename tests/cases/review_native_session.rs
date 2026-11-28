@@ -2302,7 +2302,7 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         let repo = Repository::init(&root).expect("init git repo");
         let mut cfg = repo.config().expect("git config");
         cfg.set_str("user.name", "Marcus Markiewicz").expect("name");
-        cfg.set_str("user.email", "marcusm@example.com")
+        cfg.set_str("user.email", "supermem613@example.com")
             .expect("email");
         cfg.set_bool("core.autocrlf", false).expect("autocrlf");
         drop(cfg);
@@ -2312,7 +2312,7 @@ fn merge_transaction_controls_guard_continue_and_abort_through_core_merge() {
         index.write().expect("persist index");
         let tree_oid = index.write_tree().expect("write tree");
         let tree = repo.find_tree(tree_oid).expect("find tree");
-        let sig = Signature::now("Marcus Markiewicz", "marcusm@example.com").expect("sig");
+        let sig = Signature::now("Marcus Markiewicz", "supermem613@example.com").expect("sig");
         repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
             .expect("init commit");
         drop(tree);

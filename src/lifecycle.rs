@@ -989,7 +989,7 @@ pub(crate) mod tests {
     fn remote_urls_resolve_for_clone_and_connect() {
         let repository = TestRepository::new("remote-sources");
         for source in [
-            "https://github.com/marcusm_microsoft/industry",
+            "https://github.com/supermem613/industry",
             "http://example.invalid/team/repository.git",
             "ssh://git@example.invalid/team/repository.git",
             "git://example.invalid/team/repository.git",
@@ -1023,7 +1023,7 @@ pub(crate) mod tests {
     #[test]
     fn remote_url_connect_preserves_origin() {
         let repository = TestRepository::new("remote-connect");
-        let source = "https://github.com/marcusm_microsoft/industry";
+        let source = "https://github.com/supermem613/industry";
         let connected = render_at(&repository.root, ["connect", source]);
         assert_eq!(
             connected.exit_code, SUCCESS_EXIT_CODE,

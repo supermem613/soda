@@ -10346,7 +10346,7 @@ mod tests {
         let git = Repository::open(root)?;
         let mut config = git.config()?;
         config.set_str("user.name", "Marcus Markiewicz")?;
-        config.set_str("user.email", "marcusm@example.invalid")?;
+        config.set_str("user.email", "supermem613@example.invalid")?;
         assert_success(
             &render_at(root, ["config", "set", "commit.blocked", "false"]),
             "config",

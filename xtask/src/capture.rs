@@ -27,7 +27,6 @@ struct CommandPath {
 struct Case {
     group: String,
     args: Vec<String>,
-    paths: Value,
     exit_code: i32,
     stdout: String,
     stderr: String,
@@ -273,17 +272,34 @@ fn invoke_fixture(
         .into());
     }
     let output = command(program).args(prefix).args(&args).output()?;
+    let stdout = normalize_captured_paths(&String::from_utf8(output.stdout)?, &cwd, &home);
+    let stderr = normalize_captured_paths(&String::from_utf8(output.stderr)?, &cwd, &home);
     Ok(Case {
         group: group.into(),
         args,
-        paths: json!({ "cwd": cwd, "home": home }),
         exit_code: output
             .status
             .code()
             .ok_or("reference terminated without an exit code")?,
-        stdout: String::from_utf8(output.stdout)?,
-        stderr: String::from_utf8(output.stderr)?,
+        stdout,
+        stderr,
     })
+}
+
+fn normalize_captured_paths(text: &str, cwd: &Path, home: &Path) -> String {
+    let cwd = cwd.to_string_lossy();
+    let home = home.to_string_lossy();
+    let mut normalized = text.to_owned();
+    for (path, replacement) in [
+        (cwd.as_ref(), "<fixture-repo>"),
+        (home.as_ref(), "<fixture-home>"),
+    ] {
+        normalized = normalized
+            .replace(&path.replace('\\', "\\\\"), replacement)
+            .replace(path, replacement)
+            .replace(&path.replace('\\', "/"), replacement);
+    }
+    normalized
 }
 
 #[cfg(test)]

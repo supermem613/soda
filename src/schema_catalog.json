@@ -1717,7 +1717,7 @@
       },
       "examples": [
         "stream bind origin/main",
-        "stream bind origin/user/marcusm/foo"
+        "stream bind origin/user/supermem613/foo"
       ],
       "arguments": [
         {
@@ -1735,7 +1735,7 @@
         },
         {
           "label": "Example 2",
-          "command": "stream bind origin/user/marcusm/foo",
+          "command": "stream bind origin/user/supermem613/foo",
           "explanation": "Bind a slash-separated branch name without fetching or loading files."
         }
       ],

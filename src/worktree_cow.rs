@@ -1126,7 +1126,7 @@ mod tests {
         index.write()?;
         let tree_id = index.write_tree()?;
         let tree = repo.find_tree(tree_id)?;
-        let sig = git2::Signature::now("Marcus Markiewicz", "marcusm@example.com")?;
+        let sig = git2::Signature::now("Marcus Markiewicz", "supermem613@example.com")?;
         let commit_id = repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])?;
         drop(tree);
         drop(index);

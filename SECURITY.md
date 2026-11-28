@@ -5,14 +5,14 @@
 Do not report an unpatched vulnerability in a public issue or pull request.
 Use GitHub's private vulnerability reporting feature for `supermem613/soda` when
 it is enabled. If it is unavailable, contact repository owner Marcus Markiewicz
-(`marcusm`) through a private channel and request a secure disclosure path.
+(`supermem613`) through a private channel and request a secure disclosure path.
 
 Include the affected version or commit, impact, and the smallest useful
 reproduction. Do not send credentials or customer data.
 
 ## Security ownership
 
-Marcus Markiewicz (`marcusm`) owns vulnerability triage, incident response, and
+Marcus Markiewicz (`supermem613`) owns vulnerability triage, incident response, and
 dependency updates for this repository.
 
 ## Dependencies and release artifacts

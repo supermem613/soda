@@ -3244,7 +3244,7 @@ pub(crate) mod tests {
                 .write_tree()
                 .required("initial tree");
             let tree = repository.find_tree(tree_id).required("read initial tree");
-            let signature = git2::Signature::now("Marcus Markiewicz", "marcusm@example.test")
+            let signature = git2::Signature::now("Marcus Markiewicz", "supermem613@example.test")
                 .required("fixture signature");
             repository
                 .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])

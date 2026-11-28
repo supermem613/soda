@@ -1,4 +1,4 @@
-// Recorded with sd 0.41.3 from C:\Users\marcusm\repos\soda:
+// Recorded with sd 0.41.3:
 // sd schema -s
 // sd status -s
 import assert from "node:assert/strict";

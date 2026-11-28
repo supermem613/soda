@@ -18463,7 +18463,7 @@ mod tests {
     }
 
     #[test]
-    fn native_word_boundaries_accept_measured_143286_utf16_workload() -> windows::core::Result<()> {
+    fn native_word_boundaries_accept_measured_143294_utf16_workload() -> windows::core::Result<()> {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         let _apartment = Apartment;
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -18475,10 +18475,10 @@ mod tests {
             .map_err(|error| invalid_text(format!("read measured Word fixture: {error}")))?;
         let source = contents
             .lines()
-            .nth(1005)
-            .ok_or_else(|| invalid_text("measured Word fixture line 1006 was missing"))?;
-        assert_eq!(source.len(), 143_286);
-        assert_eq!(source.encode_utf16().count(), 143_286);
+            .nth(893)
+            .ok_or_else(|| invalid_text("measured Word fixture line 894 was missing"))?;
+        assert_eq!(source.len(), 143_294);
+        assert_eq!(source.encode_utf16().count(), 143_294);
 
         let boundaries = native_word_boundaries(source)?;
         assert_eq!(boundaries.first(), Some(&0));
