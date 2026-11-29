@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use uuid::Uuid;
 
 pub fn sha256(bytes: &[u8]) -> String {
@@ -214,16 +213,6 @@ impl DisposableFixture {
         );
     }
 
-    fn apply_environment(command: &mut Command, environment: &BTreeMap<String, String>) {
-        for (name, value) in environment {
-            if value == "<removed>" {
-                command.env_remove(name);
-            } else {
-                command.env(name, value);
-            }
-        }
-    }
-
     pub fn run_native_at(
         &self,
         label: &'static str,
@@ -266,22 +255,16 @@ impl DisposableFixture {
             environment_overrides.insert(name.to_owned(), value);
         }
 
-        let mut process = Command::new(&executable);
-        process.current_dir(cwd).args(&args);
-        Self::apply_environment(&mut process, &environment_overrides);
-        let output = process
-            .output()
-            .unwrap_or_else(|error| panic!("invoke native command {label}: {error}"));
-        let stdout = String::from_utf8(output.stdout).expect("CLI stdout must be valid UTF-8");
-        let stderr = String::from_utf8(output.stderr).expect("CLI stderr must be valid UTF-8");
+        let (exit_code, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(cwd, &self.home, &args);
         CommandRecord {
             command: label,
             executable: executable.to_string_lossy().into_owned(),
             args,
             cwd: cwd.to_str().expect("UTF-8 command cwd").to_owned(),
             environment_overrides,
-            exit_code: output.status.code(),
-            success: output.status.success(),
+            exit_code: Some(exit_code),
+            success: exit_code == 0,
             stdout,
             stderr,
         }

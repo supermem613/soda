@@ -16,10 +16,11 @@ fn default_vdiff_requires_a_workspace_before_opening_a_viewer() {
     fs::create_dir_all(&root).expect("create default review fixture");
     git2::Repository::init(&root).expect("initialize Git fixture");
     let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .arg("vdiff")
         .current_dir(&root)
+        .env("SODA_HOME", &root)
+        .arg("vdiff")
         .output()
-        .expect("run default VDiff");
+        .expect("run default vdiff");
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("not a soda workspace"),
@@ -55,11 +56,11 @@ fn vdiff_static_export_dpk_is_retired() {
     dpk::write_archive(&root.join("review.dpk"), &archive).expect("write DPK fixture");
     fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
 
-    let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .args(["vdiff", "review.dpk", "-o", "review.html"])
-        .current_dir(&root)
-        .output()
-        .expect("run DPK static-export refusal");
+    let run = crate::support::native_cli::run_in_process_output(
+        &root,
+        &root,
+        ["vdiff", "review.dpk", "-o", "review.html"],
+    );
     let preserved_output = fs::read(&output).ok();
     fs::remove_dir_all(&root).expect("remove offline DPK fixture");
 
@@ -122,11 +123,11 @@ fn vdiff_static_export_captured_file_is_retired() {
         )
         .expect("write captured diff");
         fs::write(&output, OUTPUT_SENTINEL).expect("prewrite static output sentinel");
-        let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "-p", "diff.json", "-o", "review.html"])
-            .current_dir(&root)
-            .output()
-            .expect("run captured-file static-export refusal");
+        let run = crate::support::native_cli::run_in_process_output(
+            &root,
+            &root,
+            ["vdiff", "-p", "diff.json", "-o", "review.html"],
+        );
         let preserved_output = fs::read(&output).ok();
         fs::remove_dir_all(&root).expect("remove captured file fixture");
 
@@ -266,11 +267,11 @@ fn malformed_captured_file_fails_before_worker_handoff() {
     {
         fs::create_dir_all(&root).expect("create malformed captured fixture");
         fs::write(root.join("diff.json"), "{not json").expect("write malformed captured fixture");
-        let run = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["vdiff", "-p", "diff.json", "-w"])
-            .current_dir(&root)
-            .output()
-            .expect("run malformed captured VDiff");
+        let run = crate::support::native_cli::run_in_process_output(
+            &root,
+            &root,
+            ["vdiff", "-p", "diff.json", "-w"],
+        );
         assert_eq!(run.status.code(), Some(1));
         let stdout = String::from_utf8_lossy(&run.stdout);
         assert!(stdout.contains("cannot parse sd diff JSON"), "{stdout}");

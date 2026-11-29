@@ -90,6 +90,10 @@ pub mod workspace_store;
 pub mod worktree_cow;
 
 #[cfg(test)]
+#[path = "../tests/support/filter_fixture.rs"]
+pub(crate) mod test_filter_fixture;
+
+#[cfg(test)]
 #[test]
 fn inspect_git_interlock_reports_healthy_managed_hooks() {
     crate::interlock::tests::inspect_git_interlock_reports_healthy_managed_hooks();
@@ -495,7 +499,7 @@ where
 }
 
 pub fn output_to_stderr(args: &[String]) -> bool {
-    let Ok(args) = preprocess_public_args(args) else {
+    let Ok((args, _)) = preprocess_public_args_inner(args) else {
         return false;
     };
     if args.is_empty()
@@ -609,6 +613,29 @@ where
         Ok(args) => args,
         Err(error) => return public_flag_error(&raw_args, &error, started_at),
     };
+    render_preprocessed_at(repo_root, args, started_at)
+}
+
+/// Runs the CLI command in-process against `repo_root` with a thread-local home directory.
+/// Any `--home <dir>` flag in `args` overrides `home_dir` only for this thread, never the global slot.
+pub fn render_at_with_home<P, H, I, S>(repo_root: P, home_dir: H, args: I) -> CliOutput
+where
+    P: AsRef<Path>,
+    H: AsRef<Path>,
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw_args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let started_at = Instant::now();
+    let (args, explicit_home) = match preprocess_public_args_inner(&raw_args) {
+        Ok(parsed) => parsed,
+        Err(error) => return public_flag_error(&raw_args, &error, started_at),
+    };
+    let effective_home = explicit_home.unwrap_or_else(|| home_dir.as_ref().to_path_buf());
+    let _home_guard = crate::config::ScopedHomeDirGuard::new(effective_home);
     render_preprocessed_at(repo_root, args, started_at)
 }
 
@@ -742,12 +769,15 @@ fn render_preprocessed_at<P: AsRef<Path>>(
         }
     };
     let staging_managed = manages_staged_index(&args, staging_read_only);
-    let staging_message = if staging_managed {
+    let (staging_message, discovered_repository) = if staging_managed {
         match prepare_staged_index(repo_root.as_ref(), &args, staging_read_only) {
-            Ok(message) => message,
-            Err(error) if staging_read_only => Some(format!(
-                "warning: could not inspect staged index content: {error}"
-            )),
+            Ok((message, repository)) => (message, repository),
+            Err(error) if staging_read_only => (
+                Some(format!(
+                    "warning: could not inspect staged index content: {error}"
+                )),
+                None,
+            ),
             Err(error) => {
                 return CliOutput {
                     stdout: error_envelope(
@@ -762,15 +792,16 @@ fn render_preprocessed_at<P: AsRef<Path>>(
             }
         }
     } else {
-        None
+        (None, None)
     };
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
         is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
     }) {
-        RuntimeJournalCapture::start(
+        RuntimeJournalCapture::start_with_repository(
             repo_root.as_ref(),
+            discovered_repository.as_ref(),
             &args,
             started_at,
             &mut start_diagnostics,
@@ -778,6 +809,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     } else {
         None
     };
+    drop(discovered_repository);
     let mut output = (|| -> CliOutput {
         match args.as_slice() {
             [] => CliOutput {
@@ -995,7 +1027,7 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     }
     if staging_managed && !staging_read_only {
         match prepare_staged_index(repo_root.as_ref(), &args, false) {
-            Ok(Some(message)) if Some(&message) != staging_message.as_ref() => {
+            Ok((Some(message), _)) if Some(&message) != staging_message.as_ref() => {
                 output.stderr.push_str("soda: ");
                 output.stderr.push_str(&message);
                 output.stderr.push('\n');
@@ -1085,39 +1117,45 @@ fn prepare_staged_index(
     repo_root: &Path,
     args: &[String],
     read_only: bool,
-) -> Result<Option<String>, crate::git_engine::GitRepositoryError> {
+) -> Result<(Option<String>, Option<GitRepository>), crate::git_engine::GitRepositoryError> {
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "-V" | "help" | "schema" | "clone")
         || (args[0] == "init" && args.len() > 1)
         || (args[0] == "doctor" && args.get(1).is_some_and(|arg| arg == "fix"))
     {
-        return Ok(None);
+        return Ok((None, None));
     }
     let repository = match crate::git_engine::GitRepository::discover(repo_root) {
         Ok(repository) => repository,
         Err(crate::git_engine::GitRepositoryError::Discover(ref details))
             if details.code == "NotFound" =>
         {
-            return Ok(None);
+            return Ok((None, None));
         }
         Err(error) => return Err(error),
     };
     let paths = repository.staged_index_paths()?;
     if paths.is_empty() {
-        return Ok(None);
+        return Ok((None, Some(repository)));
     }
     if read_only {
-        return Ok(Some(format!(
-            "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
-            paths.len()
-        )));
+        return Ok((
+            Some(format!(
+                "warning: {} path(s) have staged index content; Soda does not use staging. Run `sd doctor fix` to back up the index and unstage it without changing worktree files.",
+                paths.len()
+            )),
+            Some(repository),
+        ));
     }
     let backup = repository.unstage_index_paths(&paths)?;
-    Ok(Some(format!(
-        "unstaged {} path(s) without changing worktree files; original index backup: {}",
-        paths.len(),
-        backup.display()
-    )))
+    Ok((
+        Some(format!(
+            "unstaged {} path(s) without changing worktree files; original index backup: {}",
+            paths.len(),
+            backup.display()
+        )),
+        Some(repository),
+    ))
 }
 
 pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
@@ -1205,8 +1243,16 @@ fn optimal_string_alignment_distance(a: &str, b: &str, max_distance: usize) -> u
 }
 
 fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
-    let sidequest_sparse_paths = args.first().is_some_and(|arg| arg == "sidequest");
+    let (remaining, explicit_home) = preprocess_public_args_inner(args)?;
+    if let Some(home) = explicit_home {
+        crate::config::set_explicit_home_dir(Some(home));
+    }
+    Ok(remaining)
+}
+
+fn preprocess_public_args_inner(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>), String> {
     let mut remaining = Vec::with_capacity(args.len());
+    let mut explicit_home = None;
     let mut end_of_options = false;
     let mut index = 0;
     while index < args.len() {
@@ -1216,7 +1262,7 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
             let Some(home) = args.get(index) else {
                 return Err("--home requires a path".to_owned());
             };
-            crate::config::set_explicit_home_dir(Some(PathBuf::from(home)));
+            explicit_home = Some(PathBuf::from(home));
             index += 1;
             continue;
         }
@@ -1231,6 +1277,7 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
             index += 1;
             continue;
         }
+        let sidequest_sparse_paths = remaining.first().is_some_and(|first| first == "sidequest");
         if arg == "-Z" || (arg == "-z" && !sidequest_sparse_paths) {
             index += 1;
             continue;
@@ -1241,7 +1288,7 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
         remaining.push(arg.clone());
         index += 1;
     }
-    Ok(remaining)
+    Ok((remaining, explicit_home))
 }
 
 fn is_public_long_flag(arg: &str) -> bool {
@@ -1831,23 +1878,42 @@ struct RuntimeJournalCapture {
 }
 
 impl RuntimeJournalCapture {
+    #[cfg(test)]
     fn start(
         repo_root: &Path,
         args: &[String],
         started_at: Instant,
         diagnostics: &mut Vec<String>,
     ) -> Option<Self> {
-        let adopted_context =
-            match crate::workspace_init::resolve_diagnostic_repository_context(repo_root) {
-                Ok(Some(context)) if context.paths.meta_path().is_file() => Some(context),
-                Ok(_) => None,
-                Err(error) => {
-                    diagnostics.push(format!(
-                        "could not resolve diagnostic repository context: {error}"
-                    ));
-                    return None;
-                }
-            };
+        Self::start_with_repository(repo_root, None, args, started_at, diagnostics)
+    }
+
+    fn start_with_repository(
+        repo_root: &Path,
+        discovered_repository: Option<&GitRepository>,
+        args: &[String],
+        started_at: Instant,
+        diagnostics: &mut Vec<String>,
+    ) -> Option<Self> {
+        let adopted_context = match discovered_repository {
+            Some(repository) => {
+                crate::workspace_init::resolve_diagnostic_repository_context_with_repository(
+                    repository,
+                )
+                .map(Some)
+            }
+            None => crate::workspace_init::resolve_diagnostic_repository_context(repo_root),
+        };
+        let adopted_context = match adopted_context {
+            Ok(Some(context)) if context.paths.meta_path().is_file() => Some(context),
+            Ok(_) => None,
+            Err(error) => {
+                diagnostics.push(format!(
+                    "could not resolve diagnostic repository context: {error}"
+                ));
+                return None;
+            }
+        };
         let (journal_dir, worktree, recovery) = if let Some(context) = adopted_context {
             let recovery = runtime_recovery_metadata(
                 repo_root,
@@ -2513,8 +2579,7 @@ fn canonicalize_submit_paths(
             .collect::<Vec<_>>(),
         None => Vec::new(),
     };
-    let repository = git_engine::open_native_repository(&context.repo_root)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let repository = context.repository.native_repository();
     let mut head_keys = None;
     let mut index_keys = None;
     let mut options = StatusOptions::new();
@@ -2570,7 +2635,7 @@ fn canonicalize_submit_paths(
                         .and_then(|commit| commit.tree())
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let mut keys = BTreeSet::new();
-                    collect_git_tree_path_keys(&repository, &head_tree, &[], &mut keys)
+                    collect_git_tree_path_keys(repository, &head_tree, &[], &mut keys)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     head_keys = Some(keys);
                 }
@@ -3663,8 +3728,7 @@ fn reconcile_auto_discovered_submit_files_forced(
     timestamp: &str,
     forced_paths: &BTreeSet<String>,
 ) -> Result<(), CliCommandError> {
-    let repository = git_engine::open_native_repository(&context.repo_root)
-        .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
+    let repository = context.repository.native_repository();
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
     let statuses = repository.statuses(Some(&mut options)).map_err(|error| {
@@ -5355,8 +5419,7 @@ fn auto_open_for_assign(
     context: &WorkspaceContext,
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
-    let repository = git_engine::open_native_repository(&context.repo_root)
-        .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
+    let repository = context.repository.native_repository();
     let status = repository
         .status_file(Path::new(requested_path))
         .map_err(|error| {

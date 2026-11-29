@@ -556,6 +556,9 @@ pub fn set_explicit_home_dir(home: Option<PathBuf>) {
 }
 
 pub fn explicit_home_dir() -> Option<PathBuf> {
+    if let Some(home) = SCOPED_HOME_DIR.with(|slot| slot.borrow().clone()) {
+        return Some(home);
+    }
     EXPLICIT_HOME_DIR
         .get_or_init(|| RwLock::new(None))
         .read()
@@ -563,37 +566,35 @@ pub fn explicit_home_dir() -> Option<PathBuf> {
         .and_then(|guard| guard.clone())
 }
 
-#[cfg(test)]
 thread_local! {
-    static TEST_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static SCOPED_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
-pub(crate) struct TestHomeDirGuard {
+pub(crate) struct ScopedHomeDirGuard {
     previous: Option<PathBuf>,
 }
 
-#[cfg(test)]
-impl TestHomeDirGuard {
+impl ScopedHomeDirGuard {
     pub(crate) fn new(home: PathBuf) -> Self {
-        let previous = TEST_HOME_DIR.with(|slot| slot.borrow_mut().replace(home));
+        let previous = SCOPED_HOME_DIR.with(|slot| slot.borrow_mut().replace(home));
         Self { previous }
     }
 }
 
-#[cfg(test)]
-impl Drop for TestHomeDirGuard {
+impl Drop for ScopedHomeDirGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
-        TEST_HOME_DIR.with(|slot| {
+        SCOPED_HOME_DIR.with(|slot| {
             *slot.borrow_mut() = previous;
         });
     }
 }
 
+#[cfg(test)]
+pub(crate) type TestHomeDirGuard = ScopedHomeDirGuard;
+
 pub fn platform_home_dir() -> Result<PathBuf, ConfigError> {
-    #[cfg(test)]
-    if let Some(home) = TEST_HOME_DIR.with(|slot| slot.borrow().clone()) {
+    if let Some(home) = SCOPED_HOME_DIR.with(|slot| slot.borrow().clone()) {
         return Ok(home);
     }
     if let Some(home) = EXPLICIT_HOME_DIR
@@ -887,8 +888,17 @@ impl ConfigResolver {
         let git_dir = repository.info().git_dir.clone();
         let mut source_paths = Vec::new();
         let system_path = self.git_system_path.clone().or_else(|| {
-            let mut no_environment = |_name: &str| None;
-            gix_config::Source::System.storage_location(&mut no_environment)
+            // On Windows, gix_config's System storage lookup spawns `git.exe --exec-path`
+            // (~75ms per process). Use libgit2's in-process PATH/install search instead.
+            #[cfg(windows)]
+            {
+                git2::Config::find_system().ok()
+            }
+            #[cfg(not(windows))]
+            {
+                let mut no_environment = |_name: &str| None;
+                gix_config::Source::System.storage_location(&mut no_environment)
+            }
         });
         if let Some(path) = system_path.filter(|path| path.is_file()) {
             let metadata = gix_config::file::Metadata::from(gix_config::Source::System).at(path);

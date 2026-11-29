@@ -1,5 +1,4 @@
 use crate::support;
-use std::process::Command;
 
 #[test]
 fn schema_catalog_matches_frozen_reference() {
@@ -8,10 +7,8 @@ fn schema_catalog_matches_frozen_reference() {
 
 #[test]
 fn vdiff_schema_makes_bare_launch_canonical_without_removing_deep_links() {
-    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .arg("schema")
-        .output()
-        .expect("run sd schema");
+    let cwd = std::env::current_dir().expect("current directory");
+    let output = support::native_cli::run_in_process_output(&cwd, &cwd, ["schema"]);
     assert!(
         output.status.success(),
         "{}",

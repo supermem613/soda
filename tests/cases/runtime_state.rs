@@ -3,7 +3,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct RunResult {
@@ -53,23 +52,12 @@ impl StateRepo {
     }
 
     fn run_sd(&self, args: &[&str]) -> RunResult {
-        let config = self.home.join("empty.gitconfig");
-        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(&self.cwd)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_SYSTEM", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()
-            .expect("invoke Rust CLI for runtime-state");
+        let (status, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(&self.cwd, &self.home, args);
         RunResult {
-            status: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8(output.stdout).expect("runtime-state stdout must be UTF-8"),
-            stderr: String::from_utf8(output.stderr).expect("runtime-state stderr must be UTF-8"),
+            status,
+            stdout,
+            stderr,
         }
     }
 

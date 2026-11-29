@@ -482,16 +482,10 @@ fn public_apply_encodes_preserved_bytes_before_one_smudge() {
         )
         .required("recipient attributes");
         let repository = Repository::open(&fixture.origin).required("recipient repository");
-        let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
         let mut config = repository.config().required("config");
         config
-            .set_str(
-                "filter.owned.smudge",
-                &format!("node \"{}\" smudge", helper.display()),
-            )
+            .set_str("filter.owned.smudge", &format!("{prefix} smudge"))
             .required("smudge driver");
         config
             .set_bool("filter.owned.required", true)
@@ -1129,159 +1123,175 @@ fn restore_base_attributes_recipient_state_and_public_assignment() {
     );
 }
 
-#[test]
-fn restore_preimage_forms_use_base_attributes_before_archive_changes() {
-    for case in [
-        "checkout",
-        "canonical",
-        "archive-epoch",
-        "current-epoch",
-        "wrong-content",
-    ] {
-        let base_attributes = if matches!(case, "archive-epoch" | "current-epoch") {
-            "file.txt text eol=lf\n"
-        } else {
-            "file.txt text eol=crlf\n"
-        };
-        let fixture = Fixture::new(Some(base_attributes));
-        fs::write(
-            fixture.child.join(".gitattributes"),
-            b"file.txt text eol=lf\n",
-        )
-        .required("pending attribute record");
-        fixture.change();
-        fs::write(fixture.child.join("sparse.txt"), b"second final\n").required("second payload");
-        let mut archive = fixture.success();
-        archive.manifest.provenance.clear();
-        let record = archive
-            .manifest
-            .records
-            .iter_mut()
-            .find(|record| record.mapped_path == "file.txt")
-            .required("payload record");
-        record.orig = Some(match case {
-            "canonical" => b"base\n".to_vec(),
-            "wrong-content" => b"wrong\r\n".to_vec(),
-            _ => b"base\r\n".to_vec(),
-        });
-        if case == "archive-epoch" {
-            archive.manifest.records.insert(
+fn assert_restore_preimage_form_uses_base_attributes(case: &str) {
+    let base_attributes = if matches!(case, "archive-epoch" | "current-epoch") {
+        "file.txt text eol=lf\n"
+    } else {
+        "file.txt text eol=crlf\n"
+    };
+    let fixture = Fixture::new(Some(base_attributes));
+    fs::write(
+        fixture.child.join(".gitattributes"),
+        b"file.txt text eol=lf\n",
+    )
+    .required("pending attribute record");
+    fixture.change();
+    fs::write(fixture.child.join("sparse.txt"), b"second final\n").required("second payload");
+    let mut archive = fixture.success();
+    archive.manifest.provenance.clear();
+    let record = archive
+        .manifest
+        .records
+        .iter_mut()
+        .find(|record| record.mapped_path == "file.txt")
+        .required("payload record");
+    record.orig = Some(match case {
+        "canonical" => b"base\n".to_vec(),
+        "wrong-content" => b"wrong\r\n".to_vec(),
+        _ => b"base\r\n".to_vec(),
+    });
+    if case == "archive-epoch" {
+        archive.manifest.records.insert(
+            0,
+            DpkRecord::new(
                 0,
-                DpkRecord::new(
-                    0,
-                    DpkAction::Edit,
-                    DpkFileType::Text,
-                    "//depot/.gitattributes",
-                    1,
-                    "//depot/.gitattributes",
-                    Some(base_attributes.as_bytes().to_vec()),
-                    Some(b"file.txt text eol=crlf\n".to_vec()),
-                    None,
-                ),
-            );
-        }
-        for (sequence, record) in archive.manifest.records.iter_mut().enumerate() {
-            record.seqno = u32::try_from(sequence).required("fixture sequence");
-        }
-        fs::write(
-            fixture.archive(),
-            encode_archive(&archive.manifest).required("archive encoding"),
-        )
-        .required("controlled archive");
-        let restored = fixture.root.join("preimage-restore");
-        let mut checkout = git2::build::CheckoutBuilder::new();
-        checkout.disable_filters(true);
-        let repo = git2::build::RepoBuilder::new()
-            .with_checkout(checkout)
-            .clone(fixture.origin.to_str().required("origin"), &restored)
-            .required("clone recipient");
-        repo.config()
-            .required("config")
-            .set_bool("core.autocrlf", false)
-            .required("recipient configuration");
-        let base = if base_attributes.contains("eol=crlf") {
-            b"base\r\n".as_slice()
-        } else {
-            b"base\n".as_slice()
-        };
-        fs::write(restored.join("file.txt"), base).required("recipient checkout");
-        assert_eq!(
-            fs::read(restored.join("sparse.txt")).required("second base"),
-            b"sparse base\n"
+                DpkAction::Edit,
+                DpkFileType::Text,
+                "//depot/.gitattributes",
+                1,
+                "//depot/.gitattributes",
+                Some(base_attributes.as_bytes().to_vec()),
+                Some(b"file.txt text eol=crlf\n".to_vec()),
+                None,
+            ),
         );
-        workspace_init::initialize(&restored, "restore").required("adopt recipient");
-        if case == "current-epoch" {
-            fs::write(restored.join(".gitattributes"), b"file.txt text eol=crlf\n")
-                .required("current attribute override");
-            let assigned = render_at(&restored, ["assign", "-c", "attributes", ".gitattributes"]);
-            assert_eq!(assigned.exit_code, 0, "{}", assigned.stdout);
-        }
-        let opened = render_at(&restored, ["opened"]);
-        assert_eq!(opened.exit_code, 0, "{}", opened.stdout);
-        let context = readonly_workspace(&restored).required("recipient context");
-        context
-            .store
-            .with_pending_lock("fixture", |_| Ok(()))
-            .required("establish pending control");
-        let pending = read_optional(&context.store.pending_path()).required("pending snapshot");
-        let protected = [
-            repo.path().join("index"),
-            repo.path().join("HEAD"),
-            repo.path().join("config"),
-            restored.join("file.txt"),
-            restored.join("sparse.txt"),
-            restored.join(".gitattributes"),
-        ]
-        .map(|path| {
-            let bytes = fs::read(&path).required("protected bytes");
-            (path, bytes)
-        });
-        let result = render_at(
-            &restored,
-            ["apply", fixture.archive().to_str().required("archive")],
-        );
-        if matches!(case, "checkout" | "canonical") {
-            assert_eq!(result.exit_code, 0, "{case}: {}", result.stdout);
-            assert_eq!(
-                fs::read(restored.join("file.txt")).required("final file"),
-                b"final\n"
-            );
-            assert_eq!(
-                fs::read(restored.join("sparse.txt")).required("second final"),
-                b"second final\n"
-            );
-            assert_eq!(
-                fs::read(restored.join(".gitattributes")).required("final attributes"),
-                b"file.txt text eol=lf\n"
-            );
-            let pending = context.store.read("verified").required("applied ownership");
-            let paths = pending
-                .changelists
-                .values()
-                .flat_map(|cl| cl.files.iter())
-                .map(|file| file.workspace_path.as_str())
-                .collect::<BTreeSet<_>>();
-            assert_eq!(
-                paths,
-                BTreeSet::from([".gitattributes", "file.txt", "sparse.txt"])
-            );
-        } else {
-            assert_eq!(result.exit_code, 1, "{case}: {}", result.stdout);
-            assert!(
-                result.stdout.contains("base revision mismatch"),
-                "{case}: {}",
-                result.stdout
-            );
-            for (path, bytes) in protected {
-                assert_eq!(fs::read(path).required("preserved state"), bytes, "{case}");
-            }
-            assert_eq!(
-                read_optional(&context.store.pending_path()).required("preserved pending"),
-                pending,
-                "{case}"
-            );
-        }
     }
+    for (sequence, record) in archive.manifest.records.iter_mut().enumerate() {
+        record.seqno = u32::try_from(sequence).required("fixture sequence");
+    }
+    fs::write(
+        fixture.archive(),
+        encode_archive(&archive.manifest).required("archive encoding"),
+    )
+    .required("controlled archive");
+    let restored = fixture.root.join("preimage-restore");
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.disable_filters(true);
+    let repo = git2::build::RepoBuilder::new()
+        .with_checkout(checkout)
+        .clone(fixture.origin.to_str().required("origin"), &restored)
+        .required("clone recipient");
+    repo.config()
+        .required("config")
+        .set_bool("core.autocrlf", false)
+        .required("recipient configuration");
+    let base = if base_attributes.contains("eol=crlf") {
+        b"base\r\n".as_slice()
+    } else {
+        b"base\n".as_slice()
+    };
+    fs::write(restored.join("file.txt"), base).required("recipient checkout");
+    assert_eq!(
+        fs::read(restored.join("sparse.txt")).required("second base"),
+        b"sparse base\n"
+    );
+    workspace_init::initialize(&restored, "restore").required("adopt recipient");
+    if case == "current-epoch" {
+        fs::write(restored.join(".gitattributes"), b"file.txt text eol=crlf\n")
+            .required("current attribute override");
+        let assigned = render_at(&restored, ["assign", "-c", "attributes", ".gitattributes"]);
+        assert_eq!(assigned.exit_code, 0, "{}", assigned.stdout);
+    }
+    let opened = render_at(&restored, ["opened"]);
+    assert_eq!(opened.exit_code, 0, "{}", opened.stdout);
+    let context = readonly_workspace(&restored).required("recipient context");
+    context
+        .store
+        .with_pending_lock("fixture", |_| Ok(()))
+        .required("establish pending control");
+    let pending = read_optional(&context.store.pending_path()).required("pending snapshot");
+    let protected = [
+        repo.path().join("index"),
+        repo.path().join("HEAD"),
+        repo.path().join("config"),
+        restored.join("file.txt"),
+        restored.join("sparse.txt"),
+        restored.join(".gitattributes"),
+    ]
+    .map(|path| {
+        let bytes = fs::read(&path).required("protected bytes");
+        (path, bytes)
+    });
+    let result = render_at(
+        &restored,
+        ["apply", fixture.archive().to_str().required("archive")],
+    );
+    if matches!(case, "checkout" | "canonical") {
+        assert_eq!(result.exit_code, 0, "{case}: {}", result.stdout);
+        assert_eq!(
+            fs::read(restored.join("file.txt")).required("final file"),
+            b"final\n"
+        );
+        assert_eq!(
+            fs::read(restored.join("sparse.txt")).required("second final"),
+            b"second final\n"
+        );
+        assert_eq!(
+            fs::read(restored.join(".gitattributes")).required("final attributes"),
+            b"file.txt text eol=lf\n"
+        );
+        let pending = context.store.read("verified").required("applied ownership");
+        let paths = pending
+            .changelists
+            .values()
+            .flat_map(|cl| cl.files.iter())
+            .map(|file| file.workspace_path.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            paths,
+            BTreeSet::from([".gitattributes", "file.txt", "sparse.txt"])
+        );
+    } else {
+        assert_eq!(result.exit_code, 1, "{case}: {}", result.stdout);
+        assert!(
+            result.stdout.contains("base revision mismatch"),
+            "{case}: {}",
+            result.stdout
+        );
+        for (path, bytes) in protected {
+            assert_eq!(fs::read(path).required("preserved state"), bytes, "{case}");
+        }
+        assert_eq!(
+            read_optional(&context.store.pending_path()).required("preserved pending"),
+            pending,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn restore_preimage_form_checkout_uses_base_attributes() {
+    assert_restore_preimage_form_uses_base_attributes("checkout");
+}
+
+#[test]
+fn restore_preimage_form_canonical_uses_base_attributes() {
+    assert_restore_preimage_form_uses_base_attributes("canonical");
+}
+
+#[test]
+fn restore_preimage_form_archive_epoch_uses_base_attributes() {
+    assert_restore_preimage_form_uses_base_attributes("archive-epoch");
+}
+
+#[test]
+fn restore_preimage_form_current_epoch_uses_base_attributes() {
+    assert_restore_preimage_form_uses_base_attributes("current-epoch");
+}
+
+#[test]
+fn restore_preimage_form_wrong_content_uses_base_attributes() {
+    assert_restore_preimage_form_uses_base_attributes("wrong-content");
 }
 
 #[test]
@@ -1585,11 +1595,7 @@ fn deterministic_source_races_are_detected_and_output_race_preserves_the_winner(
 fn configure_preimage_driver(repo: &Repository, root: &Path, case: &str) {
     let empty = root.join("empty.attributes");
     fs::write(&empty, b"").required("owned empty attributes");
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join("checkout_filter_fixture.mjs");
-    let prefix = format!("node \"{}\"", helper.to_string_lossy().replace('\\', "/"));
+    let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
     let mut config = repo.config().required("owned filter configuration");
     config
         .set_str(
@@ -1659,11 +1665,7 @@ fn restore_configured_filter_preimage(case: &str) -> Value {
         .with_checkout(checkout)
         .clone(fixture.origin.to_str().required("origin"), &restored)
         .required("clone configured recipient");
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join("checkout_filter_fixture.mjs");
-    let driver = format!("node \"{}\"", helper.to_string_lossy().replace('\\', "/"));
+    let driver = crate::test_filter_fixture::checkout_filter_command_prefix();
     repo.config()
         .required("pre-existing owned configuration")
         .set_str("filter.owned.process", &format!("{driver} process"))

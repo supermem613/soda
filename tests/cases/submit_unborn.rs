@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -44,19 +44,9 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(args)
-            .current_dir(&self.root)
-            .arg("--home")
-            .arg(&self.home)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", self.home.join("gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", self.home.join("gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()?)
+        Ok(crate::support::native_cli::run_in_process_output(
+            &self.root, &self.home, args,
+        ))
     }
 
     fn success(&self, args: &[&str]) -> TestResult<Value> {

@@ -1,4 +1,5 @@
 use crate::disposable_fixture::DisposableFixture;
+use crate::support::filter_fixture::checkout_filter_command_prefix;
 use git2::{Repository, Signature, Time};
 use serde_json::{json, Value};
 use soda_rs::dpk::{
@@ -7,8 +8,6 @@ use soda_rs::dpk::{
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
-use std::sync::OnceLock;
 
 const ATTRIBUTES_CRLF: &str = "*.txt text eol=crlf\n*.bin text eol=crlf\n";
 const OLD_CRLF: &[u8] = b"old\n";
@@ -25,10 +24,6 @@ const ENCODED_NEW: &[u8] = b"n\0e\0w\0 \0\xe9\0\r\0\n\0";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn quoted(path: &Path) -> String {
-    format!("\"{}\"", path.to_string_lossy().replace('\\', "/"))
 }
 
 fn owned_bytes(path: &Path) -> Result<Option<Vec<u8>>, std::io::Error> {
@@ -201,21 +196,11 @@ fn run_apply_safety_case(case: &str) -> Result<(), Box<dyn Error>> {
         fs::write(fixture.cwd.join("tracked.txt"), b"staged\r\n")?;
     }
     if filtering {
-        let script = fixture.home.join("owned-filter.cjs");
-        fs::write(
-            &script,
-            "if(process.argv[2]==='smudge'){process.stderr.write('owned smudge refusal');process.exitCode=1;}else{process.stdin.pipe(process.stdout);}\n",
-        )?;
+        let prefix = checkout_filter_command_prefix();
         let repository = Repository::open(&fixture.cwd)?;
         let mut config = repository.config()?;
-        config.set_str(
-            "filter.owned.clean",
-            &format!("node {} clean", quoted(&script)),
-        )?;
-        config.set_str(
-            "filter.owned.smudge",
-            &format!("node {} smudge", quoted(&script)),
-        )?;
+        config.set_str("filter.owned.clean", &format!("{prefix} pass"))?;
+        config.set_str("filter.owned.smudge", &format!("{prefix} smudge-refuse"))?;
         config.set_bool("filter.owned.required", true)?;
     }
     let package = fixture
@@ -337,19 +322,6 @@ apply_safety_tests! {
     (apply_safety_conversion_failure, "conversion-failure"),
 }
 
-fn cached_node_executable() -> Result<&'static str, Box<dyn Error>> {
-    static NODE_EXEC: OnceLock<String> = OnceLock::new();
-    if let Some(node) = NODE_EXEC.get() {
-        return Ok(node.as_str());
-    }
-    let node_output = Command::new("node")
-        .args(["-p", "process.execPath"])
-        .output()?;
-    assert!(node_output.status.success(), "resolve Node executable");
-    let node = String::from_utf8(node_output.stdout)?.trim().to_owned();
-    Ok(NODE_EXEC.get_or_init(|| node).as_str())
-}
-
 fn run_shelf_form_case(case: &str) -> Result<(), Box<dyn Error>> {
     let mut fixture = DisposableFixture::new(true);
     let encoded = case.starts_with("encoding");
@@ -367,12 +339,7 @@ fn run_shelf_form_case(case: &str) -> Result<(), Box<dyn Error>> {
     let filter_command = if encoded {
         String::new()
     } else {
-        let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
-        let node = cached_node_executable()?;
-        format!("{} {}", quoted(Path::new(node)), quoted(&helper))
+        checkout_filter_command_prefix().to_owned()
     };
     {
         let repository = Repository::open(&fixture.cwd)?;

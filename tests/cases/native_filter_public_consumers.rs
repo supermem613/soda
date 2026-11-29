@@ -1,12 +1,11 @@
 use crate::disposable_fixture::{CommandRecord, DisposableFixture};
+use crate::support::filter_fixture::checkout_filter_command_prefix;
 use git2::{ObjectType, Oid, Repository, Signature, Time};
 use serde_json::{json, Value};
 use soda_rs::git_engine::GitRepository;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
-use std::sync::OnceLock;
 
 const OLD: &[u8] = b"old \xc3\xa9\n";
 const NEW: &[u8] = b"new \xc3\xa9\n";
@@ -17,26 +16,6 @@ const NEW_UTF16LE_CRLF_WORK: &[u8] = b"n\0e\0w\0 \0\xe9\0\r\0\n\0";
 
 fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy().replace('\\', "/"))
-}
-
-fn filter_command() -> Result<(String, std::path::PathBuf), Box<dyn Error>> {
-    static NODE_EXEC: OnceLock<String> = OnceLock::new();
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join("checkout_filter_fixture.mjs");
-    if let Some(node) = NODE_EXEC.get() {
-        return Ok((node.clone(), helper));
-    }
-    let node_output = Command::new("node")
-        .args(["-p", "process.execPath"])
-        .output()?;
-    if !node_output.status.success() {
-        return Err("cannot resolve filter Node executable".into());
-    }
-    let node = String::from_utf8(node_output.stdout)?.trim().to_owned();
-    let cached = NODE_EXEC.get_or_init(|| node);
-    Ok((cached.clone(), helper))
 }
 
 fn run_native(fixture: &DisposableFixture, label: &'static str, args: &[&str]) -> CommandRecord {
@@ -359,8 +338,6 @@ fn setup_filter_repo(
     encoded: bool,
     process: bool,
     path_ref: bool,
-    node: &str,
-    helper: &Path,
 ) -> Result<FilterSetup, Box<dyn Error>> {
     let old_work = if encoded {
         OLD_UTF16LE_CRLF_WORK
@@ -377,7 +354,7 @@ fn setup_filter_repo(
     } else {
         b"tracked.txt filter=owned\n"
     };
-    let filter = format!("{} {}", quoted(Path::new(node)), quoted(helper));
+    let filter = checkout_filter_command_prefix().to_owned();
     {
         let repository = Repository::open(&fixture.cwd)?;
         let mut config = repository.config()?;
@@ -430,7 +407,6 @@ fn setup_filter_repo(
 }
 
 fn run_read_and_path_form_case(case: &str) -> Result<(), Box<dyn Error>> {
-    let (node, helper) = filter_command()?;
     {
         let mut fixture = DisposableFixture::new(true);
         let encoded = case.starts_with("encoding");
@@ -438,8 +414,7 @@ fn run_read_and_path_form_case(case: &str) -> Result<(), Box<dyn Error>> {
         let materialize = case.contains("materialize") || case == "required-clean";
         let path_ref = case.ends_with("path-ref");
         let failure = case == "required-clean";
-        let (old_work, new_work, filter) =
-            setup_filter_repo(&fixture, encoded, process, path_ref, &node, &helper)?;
+        let (old_work, new_work, filter) = setup_filter_repo(&fixture, encoded, process, path_ref)?;
         fs::write(fixture.cwd.join("tracked.txt"), new_work)?;
         if materialize {
             assert!(
@@ -548,7 +523,6 @@ read_and_path_form_tests! {
 }
 
 fn run_remaining_consumer_case(case: &str) -> Result<(), Box<dyn Error>> {
-    let (node, helper) = filter_command()?;
     let mut fixture = DisposableFixture::new(true);
     let encoded = case.starts_with("encoding");
     let process = case.starts_with("process");
@@ -556,8 +530,7 @@ fn run_remaining_consumer_case(case: &str) -> Result<(), Box<dyn Error>> {
     let assign = case.ends_with("assign");
     let clean = case.ends_with("clean") || assign;
     let failure = case == "oneshot-required-clean";
-    let (old_work, new_work, _) =
-        setup_filter_repo(&fixture, encoded, process, false, &node, &helper)?;
+    let (old_work, new_work, filter) = setup_filter_repo(&fixture, encoded, process, false)?;
     if assign {
         fs::write(fixture.cwd.join("tracked.txt"), new_work)?;
         assert!(
@@ -581,24 +554,10 @@ fn run_remaining_consumer_case(case: &str) -> Result<(), Box<dyn Error>> {
     let fixture_root = fixture.cwd.parent().ok_or("owned fixture root")?;
     let trace = fixture_root.join("required-clean-trace.txt");
     if failure {
-        let probe = fixture_root.join("required-clean-probe.mjs");
         fs::write(&trace, b"not invoked\n")?;
-        fs::write(
-            &probe,
-            "import fs from 'node:fs';\n\
-             import { pathToFileURL } from 'node:url';\n\
-             fs.writeFileSync(process.argv[3], 'required clean invoked\\n');\n\
-             await import(pathToFileURL(process.argv[4]).href);\n",
-        )?;
         Repository::open(&fixture.cwd)?.config()?.set_str(
             "filter.owned.clean",
-            &format!(
-                "{} {} fail {} {}",
-                quoted(Path::new(&node)),
-                quoted(&probe),
-                quoted(&trace),
-                quoted(&helper),
-            ),
+            &format!("{filter} fail-trace {}", quoted(&trace)),
         )?;
     }
     let before = snapshot(&fixture, true)?;
@@ -726,12 +685,11 @@ fn run_filter_consumer_lifecycle_case(
     encoded: bool,
     process: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let (node, helper) = filter_command()?;
     {
         // Status on clean filtered/encoded checkout.
         {
             let mut fixture = DisposableFixture::new(true);
-            setup_filter_repo(&fixture, encoded, process, false, &node, &helper)?;
+            setup_filter_repo(&fixture, encoded, process, false)?;
             let status = run_native(&fixture, "status -s", &["status", "-s"]);
             assert!(status.success, "{label} status: {status:?}");
             let envelope: Value = serde_json::from_str(&status.stdout)?;
@@ -744,8 +702,7 @@ fn run_filter_consumer_lifecycle_case(
         // Submit stores canonical LF UTF-8 blob while preserving worktree form.
         {
             let mut fixture = DisposableFixture::new(true);
-            let (_, new_work, _) =
-                setup_filter_repo(&fixture, encoded, process, false, &node, &helper)?;
+            let (_, new_work, _) = setup_filter_repo(&fixture, encoded, process, false)?;
             fs::write(fixture.cwd.join("tracked.txt"), new_work)?;
             let submit = run_native(
                 &fixture,
@@ -775,8 +732,7 @@ fn run_filter_consumer_lifecycle_case(
         // Revert restores initial worktree form (smudged/encoded).
         {
             let mut fixture = DisposableFixture::new(true);
-            let (old_work, new_work, _) =
-                setup_filter_repo(&fixture, encoded, process, false, &node, &helper)?;
+            let (old_work, new_work, _) = setup_filter_repo(&fixture, encoded, process, false)?;
             fs::write(fixture.cwd.join("tracked.txt"), new_work)?;
             let revert = run_native(&fixture, "revert -a", &["revert", "-a"]);
             assert!(revert.success, "{label} revert: {revert:?}");

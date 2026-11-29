@@ -788,29 +788,16 @@ fn utf8_output(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::owned_process::ProcessOutput;
-    use std::path::PathBuf;
-
-    fn probe() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("sidequest_runtime_probe.cjs")
-    }
 
     fn run_probe(
         arguments: &[&str],
         timeout: Duration,
     ) -> Result<ProcessOutput, Box<dyn std::error::Error>> {
-        let args = std::iter::once(
-            probe()
-                .to_str()
-                .ok_or("runtime probe path is not UTF-8")?
-                .to_owned(),
-        )
-        .chain(arguments.iter().map(|argument| (*argument).to_owned()))
-        .collect::<Vec<_>>();
+        let args = std::iter::once("sidequest".to_owned())
+            .chain(arguments.iter().map(|argument| (*argument).to_owned()))
+            .collect::<Vec<_>>();
         Ok(run_process(
-            OsStr::new("node"),
+            crate::test_filter_fixture::process_probe_binary().as_os_str(),
             &args,
             Path::new(env!("CARGO_MANIFEST_DIR")),
             timeout,

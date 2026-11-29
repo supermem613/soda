@@ -261,27 +261,12 @@ impl GoldenRepo {
     }
 
     fn invoke(&self, args: &[&str]) -> RunResult {
-        let config = self.home.join("empty.gitconfig");
-        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(&self.cwd)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_SYSTEM", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_AUTHOR_NAME", GOLDEN_AUTHOR_NAME)
-            .env("GIT_AUTHOR_EMAIL", GOLDEN_AUTHOR_EMAIL)
-            .env("GIT_COMMITTER_NAME", GOLDEN_AUTHOR_NAME)
-            .env("GIT_COMMITTER_EMAIL", GOLDEN_AUTHOR_EMAIL)
-            .args(args)
-            .output()
-            .expect("invoke Rust CLI for golden scenario");
+        let (status, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(&self.cwd, &self.home, args);
         RunResult {
-            status: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8(output.stdout).expect("golden stdout must be UTF-8"),
-            stderr: String::from_utf8(output.stderr).expect("golden stderr must be UTF-8"),
+            status,
+            stdout,
+            stderr,
         }
     }
 }

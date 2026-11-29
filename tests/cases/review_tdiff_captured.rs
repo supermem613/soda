@@ -63,12 +63,14 @@ fn tdiff_captured_stdin_matches_typescript_text() {
 #[test]
 fn tdiff_captured_file_matches_typescript_text() {
     let path = std::env::temp_dir().join(format!("soda-tdiff-{}.json", Uuid::new_v4()));
+    let cwd = std::env::temp_dir();
     let result = {
         fs::write(&path, captured_diff().to_string()).expect("fixture should be written");
-        Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(["tdiff", "-p", path.to_str().expect("UTF-8 fixture path")])
-            .output()
-            .expect("Rust sd should finish")
+        crate::support::native_cli::run_in_process_output(
+            &cwd,
+            &cwd,
+            ["tdiff", "-p", path.to_str().expect("UTF-8 fixture path")],
+        )
     };
     fs::remove_file(&path).expect("fixture should be removed");
 

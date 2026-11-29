@@ -417,10 +417,18 @@ fn initialize_with_refresh(
     refresh_root: bool,
 ) -> Result<RepoMeta, WorkspaceInitError> {
     let repo_root = repo_root.as_ref();
-    let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
-    let paths = paths_for_repository(&repository)?;
-    ensure_workspace_excluded(&repository)?;
+    initialize_with_repository(&repository, repo_root, timestamp.into(), refresh_root)
+}
+
+fn initialize_with_repository(
+    repository: &GitRepository,
+    repo_root: &Path,
+    timestamp: String,
+    refresh_root: bool,
+) -> Result<RepoMeta, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
+    ensure_workspace_excluded(repository)?;
     ensure_identity_at(&paths)?;
 
     let existing_metadata = read_meta_at(&paths)?;
@@ -450,18 +458,22 @@ fn initialize_with_refresh(
         .as_ref()
         .map(|metadata| metadata.clone_prefix.clone())
         .unwrap_or_else(|| clone_prefix(first_commit, repo_root));
-    let worktree_name = worktree_name(&repository)?;
+    let worktree_name = worktree_name(repository)?;
 
     create_layout(&paths, &worktree_name)?;
     let metadata = match existing_metadata {
-        Some(mut metadata) => {
-            metadata.repo_path = repo_root.to_string_lossy().into_owned();
-            metadata.origin_url = origin_url;
+        Some(existing) => {
+            let mut updated = existing.clone();
+            updated.repo_path = repo_root.to_string_lossy().into_owned();
+            updated.origin_url = origin_url;
             if let Some(first_commit) = first_commit {
-                metadata.first_commit_sha = Some(first_commit.to_string());
+                updated.first_commit_sha = Some(first_commit.to_string());
             }
-            metadata.last_used = timestamp;
-            metadata
+            updated.last_used = timestamp;
+            if updated != existing {
+                write_meta_at(&paths, &updated)?;
+            }
+            updated
         }
         None => {
             let metadata = RepoMeta {
@@ -479,9 +491,6 @@ fn initialize_with_refresh(
         }
     };
 
-    if read_meta_at(&paths)?.as_ref() != Some(&metadata) {
-        write_meta_at(&paths, &metadata)?;
-    }
     Ok(metadata)
 }
 
@@ -618,7 +627,7 @@ pub fn workspace_paths_for_repo_domain(
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
-    initialize_with_refresh(&repo_root, timestamp, false)?;
+    initialize_with_repository(&repository, &repo_root, timestamp, false)?;
     let paths = paths_for_repository(&repository)?;
     let _identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     Ok(paths)
@@ -628,15 +637,22 @@ fn cli_workspace_impl(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
-    let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    cli_workspace_from_repository(repository, timestamp)
+}
+
+pub(crate) fn cli_workspace_from_repository(
+    repository: GitRepository,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let timestamp = timestamp.into();
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
             code: "MissingWorktree".to_owned(),
             message: "the current repository has no worktree".to_owned(),
         }))
     })?;
-    initialize_with_refresh(&repo_root, timestamp.clone(), false)?;
+    initialize_with_repository(&repository, &repo_root, timestamp.clone(), false)?;
     let paths = paths_for_repository(&repository)?;
     let identity = read_identity_at(&paths)?.ok_or_else(|| stale_workspace(&paths))?;
     let worktree = worktree_name(&repository)?;
@@ -661,9 +677,9 @@ fn cli_workspace_impl(
             .reconcile(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
-    crate::interlock::ensure_git_interlock(&repo_root).map_err(|error| {
-        WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}"))
-    })?;
+    crate::interlock::ensure_git_interlock_with_repository(&repository, &repo_root).map_err(
+        |error| WorkspaceInitError::Reconcile(format!("could not repair git interlock: {error}")),
+    )?;
     Ok(WorkspaceContext {
         repository,
         repo_root,
@@ -898,11 +914,29 @@ pub fn repo_identity(repo_root: impl AsRef<Path>) -> Result<RepoIdentity, Worksp
     })
 }
 
+pub(crate) fn repo_identity_for_repository(
+    repository: &GitRepository,
+) -> Result<RepoIdentity, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
+    read_identity_at(&paths)?.ok_or_else(|| {
+        WorkspaceInitError::StaleWorkspace(StaleWorkspaceError {
+            workspace_dir: PathBuf::new(),
+            missing: REPO_ID_FILE,
+        })
+    })
+}
+
 pub fn ensure_repo_identity(
     repo_root: impl AsRef<Path>,
 ) -> Result<RepoIdentity, WorkspaceInitError> {
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
-    let paths = paths_for_repository(&repository)?;
+    ensure_repo_identity_for_repository(&repository)
+}
+
+pub(crate) fn ensure_repo_identity_for_repository(
+    repository: &GitRepository,
+) -> Result<RepoIdentity, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
     ensure_identity_at(&paths)
 }
 
@@ -924,7 +958,13 @@ pub fn ensure_identity(repo_root: impl AsRef<Path>) -> Result<RepoIdentity, Work
 
 pub fn read_repo_meta(repo_root: impl AsRef<Path>) -> Result<Option<RepoMeta>, WorkspaceInitError> {
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
-    let paths = paths_for_repository(&repository)?;
+    read_repo_meta_for_repository(&repository)
+}
+
+pub(crate) fn read_repo_meta_for_repository(
+    repository: &GitRepository,
+) -> Result<Option<RepoMeta>, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
     read_meta_at(&paths)
 }
 
@@ -1027,17 +1067,23 @@ pub(crate) fn resolve_diagnostic_repository_context(
         }
         Err(error) => return Err(WorkspaceInitError::Discovery(error)),
     };
+    resolve_diagnostic_repository_context_with_repository(&repository).map(Some)
+}
+
+pub(crate) fn resolve_diagnostic_repository_context_with_repository(
+    repository: &GitRepository,
+) -> Result<DiagnosticRepositoryContext, WorkspaceInitError> {
     let info = repository.info();
     let head = info.head.clone();
     let reference = info.head_name.clone();
-    let paths = paths_for_repository(&repository)?;
-    let worktree = worktree_name(&repository)?;
-    Ok(Some(DiagnosticRepositoryContext {
+    let paths = paths_for_repository(repository)?;
+    let worktree = worktree_name(repository)?;
+    Ok(DiagnosticRepositoryContext {
         paths,
         worktree,
         head,
         reference,
-    }))
+    })
 }
 
 fn create_layout(paths: &WorkspacePaths, worktree_name: &str) -> Result<(), WorkspaceInitError> {

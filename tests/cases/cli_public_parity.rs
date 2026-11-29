@@ -65,23 +65,12 @@ impl PublicRepo {
     }
 
     fn run_sd_from(&self, cwd: &Path, args: &[&str]) -> RunResult {
-        let config = self.home.join("empty.gitconfig");
-        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(cwd)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_SYSTEM", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()
-            .expect("invoke native public CLI");
+        let (status, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(cwd, &self.home, args);
         RunResult {
-            status: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8(output.stdout).expect("public CLI stdout must be UTF-8"),
-            stderr: String::from_utf8(output.stderr).expect("public CLI stderr must be UTF-8"),
+            status,
+            stdout,
+            stderr,
         }
     }
 

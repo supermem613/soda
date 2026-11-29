@@ -115,11 +115,7 @@ fn seed(fixture: &DisposableFixture, form: &str) -> (Oid, Oid) {
     fs::write(fixture.cwd.join("protected.txt"), b"protected canonical\n").unwrap();
     fs::write(fixture.cwd.join("untracked.keep"), b"unrelated untracked\n").unwrap();
     if ["oneshot", "process", "required_failure"].contains(&form) {
-        let filter = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
-        let prefix = format!("node \"{}\"", filter.to_string_lossy().replace('\\', "/"));
+        let prefix = crate::support::filter_fixture::checkout_filter_command_prefix();
         let mut config = repository.config().unwrap();
         config.set_bool("filter.owned.required", true).unwrap();
         if form == "process" {

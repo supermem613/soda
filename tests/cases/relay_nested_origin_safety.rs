@@ -218,9 +218,18 @@ struct FixtureSnapshot {
 
 fn initial_commit(path: &Path) -> Oid {
     let repository = Repository::init(path).expect("initialize main repository");
-    repository
+    let mut config = repository
         .config()
         .expect("read local repository config")
+        .open_level(git2::ConfigLevel::Local)
+        .expect("open fixture local config");
+    config
+        .set_str("user.name", "Soda Test")
+        .expect("set fixture user.name");
+    config
+        .set_str("user.email", "soda-test@example.invalid")
+        .expect("set fixture user.email");
+    config
         .set_bool("core.autocrlf", false)
         .expect("disable line-ending conversion in fixture");
     fs::write(path.join("main.txt"), b"main\n").expect("write main product");

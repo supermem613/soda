@@ -15948,17 +15948,21 @@ mod tests {
     fn status_closure_descriptor(file: &TextFile, kind: usize) -> TextFile {
         // Actor descriptor provenance: review_display::project_captured_file,
         // shared-core captured record and the current repository documentation.
-        let capture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/shared-core/diff-one.capture.json"
-        ))
+        // Read fixture files at test runtime so changes outside `windows/` do not
+        // invalidate Cargo's fingerprint for `soda-windows`.
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let capture_text = std::fs::read_to_string(
+            manifest_dir.join("../tests/fixtures/shared-core/diff-one.capture.json"),
+        )
         .unwrap();
+        let capture: serde_json::Value = serde_json::from_str(&capture_text).unwrap();
         let mut record = capture["data"][1].clone();
         let object = record.as_object_mut().unwrap();
         for key in ["oldContent", "newContent", "orig", "changed"] {
             object.remove(key);
         }
         object.insert("path".into(), file.path.clone().into());
-        let source = include_str!("../../docs/NATIVE-VDIFF.md");
+        let source = std::fs::read_to_string(manifest_dir.join("../docs/NATIVE-VDIFF.md")).unwrap();
         let patch = format!(
             "@@ -0,0 +1,{} @@\n{}",
             source.lines().count(),
@@ -16619,9 +16623,16 @@ mod tests {
 
     fn cached_scroll_source_workload(state: &State) {
         use soda_ui_contract::{DisplayRow, SourceLine};
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let sources = [
-            ("src/main.rs", include_str!("../../src/main.rs")),
-            ("Cargo.lock", include_str!("../../Cargo.lock")),
+            (
+                "src/main.rs",
+                std::fs::read_to_string(manifest_dir.join("../src/main.rs")).unwrap(),
+            ),
+            (
+                "Cargo.lock",
+                std::fs::read_to_string(manifest_dir.join("../Cargo.lock")).unwrap(),
+            ),
         ];
         *state.files.borrow_mut() = sources
             .into_iter()

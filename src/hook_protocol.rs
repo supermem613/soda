@@ -1047,14 +1047,7 @@ mod tests {
     #[test]
     fn configured_timeout_wakes_before_descendant_keeps_stdout_open() {
         let root = temp_root("pipe-descendant-timeout");
-        let _hook = write_hook(
-            &root,
-            "#!/bin/sh\nnode -e \\\"process.stdout.write('ready'); setTimeout(() => {}, 5000)\\\" &\nexit 0\n",
-        );
-        let hook = write_hook(
-            &root,
-            "#!/bin/sh\nnode -e 'process.stdout.write(\"ready\"); setTimeout(() => {}, 5000)' \n",
-        );
+        let hook = write_hook(&root, "#!/bin/sh\nprintf 'ready'\nsleep 5\n");
         let plan = HookPlanV1::new(HookPhase::Lifecycle, "post-merge", hook, &root)
             .with_timeout(Duration::from_millis(100));
         let request = HookRequestV1::new(plan, HookExecutorKind::ApprovedHost);
@@ -1084,12 +1077,7 @@ mod tests {
         let root = temp_root("descendant-timeout");
         let marker = root.join("descendant-survived");
         let script = format!(
-            "#!/bin/sh\nnode -e \\\"setTimeout(() => require('fs').writeFileSync('{}', 'survived'), 500)\\\" &\nwait\n",
-            marker.to_string_lossy().replace('\\', "/")
-        );
-        let _hook = write_hook(&root, &script);
-        let script = format!(
-            "#!/bin/sh\nnode -e 'setTimeout(() => require(\"fs\").writeFileSync(\"{}\", \"survived\"), 500)' &\nwait\n",
+            "#!/bin/sh\n(sleep 0.4; printf 'survived' > '{}') &\nwait\n",
             marker.to_string_lossy().replace('\\', "/")
         );
         let hook = write_hook(&root, &script);
@@ -1105,7 +1093,8 @@ mod tests {
             "descendant timeout result: {result:?}"
         );
         assert_eq!(result.exit_code, 124);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // Descendant writes after 400ms; 800ms gives 2x margin to prove it was terminated.
+        let deadline = Instant::now() + Duration::from_millis(800);
         while Instant::now() < deadline {
             if marker.exists() {
                 fs::remove_dir_all(root).required("remove descendant timeout test directory");

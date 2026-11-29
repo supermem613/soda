@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "sd"
 path = "src/main.rs"
+test = false
 
 [[test]]
 name = "integration"
@@ -93,3 +94,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Optimize `soda-lints` (leaf binary with no downstream dependents) so CI AST linting runs in ~3s.
+[profile.dev.package.soda-lints]
+opt-level = 2

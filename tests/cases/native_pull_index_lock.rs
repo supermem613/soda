@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -90,17 +90,9 @@ impl Fixture {
     }
 
     fn output(&self, root: &Path, args: &[&str]) -> TestResult<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(root)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &self.global_config)
-            .env("GIT_CONFIG_SYSTEM", &self.global_config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?)
+        Ok(crate::support::native_cli::run_in_process_output(
+            root, &self.home, args,
+        ))
     }
 
     fn successful_cli(&self, root: &Path, args: &[&str]) -> TestResult<Value> {

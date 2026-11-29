@@ -2122,10 +2122,7 @@ mod tests {
 
     #[test]
     fn file_visible_for_changelist_from_repository_compares_configured_filter_bytes() {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
         for process in [false, true] {
             let (test_repository, repository) =
                 committed_test_repository("visibility-configured-filter");
@@ -2141,23 +2138,17 @@ mod tests {
                 .set_str(
                     "filter.lfs.process",
                     &if process {
-                        format!("node \"{}\" process", script.display())
+                        format!("{prefix} process")
                     } else {
                         String::new()
                     },
                 )
                 .required("override ambient process driver");
             config
-                .set_str(
-                    "filter.lfs.clean",
-                    &format!("node \"{}\" clean", script.display()),
-                )
+                .set_str("filter.lfs.clean", &format!("{prefix} clean"))
                 .required("configure owned clean driver");
             config
-                .set_str(
-                    "filter.lfs.smudge",
-                    &format!("node \"{}\" smudge", script.display()),
-                )
+                .set_str("filter.lfs.smudge", &format!("{prefix} smudge"))
                 .required("configure owned smudge driver");
             config
                 .set_bool("filter.lfs.required", true)
@@ -2298,14 +2289,11 @@ mod tests {
 
     #[test]
     fn file_visible_for_changelist_from_repository_propagates_required_filter_failures() {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
         for (command, reason) in [
             (String::new(), "no filter command is configured"),
             (
-                format!("node \"{}\" fail", script.display()),
+                format!("{prefix} fail"),
                 "exit 23: owned required filter failed",
             ),
         ] {

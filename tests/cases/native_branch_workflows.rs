@@ -3,7 +3,6 @@ use serde_json::Value;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -45,21 +44,10 @@ impl Fixture {
     }
 
     fn output(&self, cwd: &Path, args: &[&str]) -> TestResult<(Option<i32>, Value)> {
-        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(cwd)
-            .arg("--home")
-            .arg(&self.home)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", self.home.join("gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", self.home.join("gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?;
-        let value: Value = serde_json::from_slice(&output.stdout)?;
-        Ok((output.status.code(), value))
+        let (code, stdout, _stderr) =
+            crate::support::native_cli::run_in_process_cli(cwd, &self.home, args);
+        let value: Value = serde_json::from_str(&stdout)?;
+        Ok((Some(code), value))
     }
 
     fn client(&self) -> TestResult<PathBuf> {

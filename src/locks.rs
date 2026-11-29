@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use soda_windows::process::{query_process, ProcessQuery};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub const LOCK_OWNER_SCHEMA_VERSION: u32 = 1;
 pub const LOCK_STALE_MS: u64 = 30_000;
@@ -22,6 +23,29 @@ pub const LOCK_RETRY_MAX_MS: u64 = 200;
 
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 static HELD_LOCKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static CURRENT_PROCESS_IDENTITY: OnceLock<CurrentProcessIdentity> = OnceLock::new();
+
+#[derive(Debug)]
+struct CurrentProcessIdentity {
+    pid: u32,
+    process_start_secs: Option<u64>,
+    boot_time_secs: u64,
+    host: String,
+    command: String,
+}
+
+fn current_process_identity() -> &'static CurrentProcessIdentity {
+    CURRENT_PROCESS_IDENTITY.get_or_init(|| {
+        let pid = std::process::id();
+        CurrentProcessIdentity {
+            pid,
+            process_start_secs: process_start_time_secs(pid),
+            boot_time_secs: System::boot_time(),
+            host: current_host_name(),
+            command: current_command_summary(),
+        }
+    })
+}
 
 fn held_locks() -> &'static Mutex<HashSet<String>> {
     HELD_LOCKS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -325,16 +349,16 @@ pub struct LockOwnerRecord {
 
 impl LockOwnerRecord {
     pub fn current(resource: &LockResource, token: impl Into<String>) -> Self {
-        let pid = std::process::id();
+        let identity = current_process_identity();
         Self {
             schema_version: LOCK_OWNER_SCHEMA_VERSION,
             resource: resource.label().to_owned(),
             scope: resource.scope(),
-            pid,
-            process_start_secs: process_start_time_secs(pid),
-            boot_time_secs: System::boot_time(),
-            host: current_host_name(),
-            command: current_command_summary(),
+            pid: identity.pid,
+            process_start_secs: identity.process_start_secs,
+            boot_time_secs: identity.boot_time_secs,
+            host: identity.host.clone(),
+            command: identity.command.clone(),
             acquired_at_ms: unix_millis_u64(),
             token: token.into(),
         }
@@ -532,11 +556,12 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     let Some(owner) = read_owner_record(&owner_path) else {
         return GitLockOwnership::Foreign;
     };
-    if owner.host != current_host_name() {
+    let identity = current_process_identity();
+    if owner.host != identity.host {
         return GitLockOwnership::HostMismatch(owner);
     }
     if owner.pid == 0
-        || owner.boot_time_secs.abs_diff(System::boot_time()) > BOOT_TIME_TOLERANCE_SECS
+        || owner.boot_time_secs.abs_diff(identity.boot_time_secs) > BOOT_TIME_TOLERANCE_SECS
     {
         return GitLockOwnership::SodaDead(owner);
     }
@@ -872,16 +897,30 @@ fn canonical_key_text(path: &Path) -> String {
     }
 }
 
-fn process_start_time_secs(pid: u32) -> Option<u64> {
+pub(crate) fn process_start_time_secs(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
     }
-    let mut system = System::new();
-    let process_id = Pid::from_u32(pid);
-    system.refresh_processes(ProcessesToUpdate::Some(&[process_id]), true);
-    system
-        .process(process_id)
-        .map(|process| process.start_time())
+    match query_process(pid) {
+        ProcessQuery::Alive { start_time_secs } => Some(start_time_secs),
+        ProcessQuery::NotRunning => None,
+        ProcessQuery::Fallback => {
+            let mut system = System::new();
+            let process_id = Pid::from_u32(pid);
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[process_id]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            system
+                .process(process_id)
+                .map(|process| process.start_time())
+        }
+    }
+}
+
+pub(crate) fn is_process_alive(pid: u32) -> bool {
+    process_start_time_secs(pid).is_some()
 }
 
 fn current_host_name() -> String {
@@ -1960,5 +1999,25 @@ mod tests {
         release_git_lock_owner(&lock_path, &winner_owner.token);
         assert!(!git_lock_owner_path(&lock_path).exists());
         fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn direct_process_start_time_matches_sysinfo_for_current_process() {
+        let pid = std::process::id();
+        let fast = process_start_time_secs(pid).required("current process start time");
+        let mut system = System::new();
+        let process_id = Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[process_id]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let sysinfo_start = system
+            .process(process_id)
+            .required("sysinfo current process")
+            .start_time();
+        assert_eq!(fast, sysinfo_start);
+        assert!(is_process_alive(pid));
+        assert!(!is_process_alive(0));
     }
 }

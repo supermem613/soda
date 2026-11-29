@@ -6,8 +6,7 @@ use git2::{ObjectType, Oid};
 
 use crate::chunks::drop_assignments;
 use crate::git_engine::{
-    ChangeKind, GitErrorDetails, GitFileMode, GitIndexEntry, GitRepository, GitRepositoryError,
-    GitTreeEntry,
+    ChangeKind, GitFileMode, GitIndexEntry, GitRepository, GitRepositoryError, GitTreeEntry,
 };
 use crate::sidecar::{OpenedFile, PendingState, WorkspaceState};
 use crate::workspace::prune_empty_named_changelists;
@@ -203,67 +202,6 @@ struct WorktreeObservation {
     phantom_paths: Vec<String>,
 }
 
-fn worktree_diff_paths_scoped(
-    repository: &GitRepository,
-    commit: Oid,
-    paths: &[&str],
-) -> Result<BTreeSet<String>, ReconcileError> {
-    let worktree = repository.info().worktree.as_deref().ok_or_else(|| {
-        GitRepositoryError::Status(GitErrorDetails {
-            code: "MissingWorktree".to_owned(),
-            message: "repository has no configured worktree".to_owned(),
-        })
-    })?;
-    let raw = crate::git_engine::open_native_repository(worktree).map_err(|error| {
-        GitRepositoryError::Status(GitErrorDetails {
-            code: format!("{:?}", error.code()),
-            message: error.message().to_owned(),
-        })
-    })?;
-    let commit = raw.find_commit(commit).map_err(|error| {
-        GitRepositoryError::Reference(GitErrorDetails {
-            code: format!("{:?}", error.code()),
-            message: error.message().to_owned(),
-        })
-    })?;
-    let tree = commit.tree().map_err(|error| {
-        GitRepositoryError::Reference(GitErrorDetails {
-            code: format!("{:?}", error.code()),
-            message: error.message().to_owned(),
-        })
-    })?;
-    let mut options = git2::DiffOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .disable_pathspec_match(true);
-    for path in paths {
-        options.pathspec(path);
-    }
-    let diff = raw
-        .diff_tree_to_workdir(Some(&tree), Some(&mut options))
-        .map_err(|error| {
-            GitRepositoryError::Status(GitErrorDetails {
-                code: format!("{:?}", error.code()),
-                message: error.message().to_owned(),
-            })
-        })?;
-    diff.deltas()
-        .map(|delta| {
-            delta
-                .new_file()
-                .path()
-                .or_else(|| delta.old_file().path())
-                .ok_or(ReconcileError::Git(GitRepositoryError::NonUtf8Path))
-                .and_then(|path| {
-                    path.to_str()
-                        .map(str::to_owned)
-                        .ok_or(ReconcileError::Git(GitRepositoryError::NonUtf8Path))
-                })
-        })
-        .collect()
-}
-
 fn observe_worktree(
     repository: &GitRepository,
     classify_phantoms: bool,
@@ -296,7 +234,7 @@ fn observe_worktree(
                 .as_deref()
                 .map(|head| -> Result<BTreeSet<String>, ReconcileError> {
                     let head = parse_commit_id("HEAD", head)?;
-                    let paths = worktree_diff_paths_scoped(repository, head, &candidate_paths)?;
+                    let paths = repository.worktree_diff_paths_scoped(head, &candidate_paths)?;
                     Ok(paths)
                 })
                 .transpose()?
@@ -595,7 +533,9 @@ fn is_consumed_opened(
                 return Ok(false);
             }
             let _ = head_blob;
-            Ok(!worktree_diff_paths_scoped(repository, head, &[relative])?.contains(relative))
+            Ok(!repository
+                .worktree_diff_paths_scoped(head, &[relative])?
+                .contains(relative))
         }
         "add" | "edit" => {
             let Some(head_blob) = head_blob else {
@@ -616,7 +556,9 @@ fn is_consumed_opened(
                 }
             }
             // Only retirement candidates need content comparison. Unrelated files may be busy.
-            Ok(!worktree_diff_paths_scoped(repository, head, &[relative])?.contains(relative))
+            Ok(!repository
+                .worktree_diff_paths_scoped(head, &[relative])?
+                .contains(relative))
         }
         _ => Ok(false),
     }

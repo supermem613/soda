@@ -3,7 +3,7 @@ use serde_json::Value;
 use soda_rs::git_engine::GitRepository;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use uuid::Uuid;
 
 const TRACKED: &str = "tracked.txt";
@@ -27,6 +27,17 @@ impl StaleWorktreeFixture {
             git2::RepositoryInitOptions::new().initial_head("main"),
         )
         .expect("initialize stale-worktree repository");
+        let mut config = repository
+            .config()
+            .expect("open stale-worktree Git config")
+            .open_level(git2::ConfigLevel::Local)
+            .expect("open stale-worktree local Git config");
+        config
+            .set_str("user.name", "Soda Test")
+            .expect("set stale-worktree user.name");
+        config
+            .set_str("user.email", "soda-test@example.invalid")
+            .expect("set stale-worktree user.email");
         fs::write(main.join(TRACKED), "initial\n").expect("write tracked fixture");
         let mut index = repository.index().expect("open stale-worktree index");
         index
@@ -55,21 +66,7 @@ impl StaleWorktreeFixture {
     }
 
     fn run_sd(&self, cwd: &Path, args: &[&str]) -> Output {
-        let config = self.home.join("empty.gitconfig");
-        Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(cwd)
-            .arg("--home")
-            .arg(&self.home)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_SYSTEM", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()
-            .expect("invoke stale-worktree CLI")
+        crate::support::native_cli::run_in_process_output(cwd, &self.home, args)
     }
 }
 

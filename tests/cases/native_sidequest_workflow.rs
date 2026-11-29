@@ -212,89 +212,96 @@ fn status_exposes_repo_sidequests_array() {
     assert!(sidequests.is_empty());
 }
 
-#[test]
-fn refreshed_sidequest_submits_after_fast_forward_and_merge() {
-    for (diverged, conflict) in [(false, false), (true, false), (true, true)] {
-        let mut fixture = Fixture::new();
+fn assert_refreshed_sidequest_submits(diverged: bool, conflict: bool) {
+    let mut fixture = Fixture::new();
+    successful(
+        &fixture.child,
+        &[
+            "assign", "-c", "default", FILES[0].0, FILES[1].0, FILES[2].0,
+        ],
+    );
+    let saved = successful(&fixture.child, &["shelf", "save", "default"]);
+    let shelf_id = saved["data"][0]["id"].as_str().expect("recovery shelf");
+    if diverged {
+        let path = if conflict {
+            "origin.txt"
+        } else {
+            "sidequest.txt"
+        };
+        fs::write(fixture.child.join(path), b"sidequest change\n").expect("write sidequest commit");
         successful(
             &fixture.child,
-            &[
-                "assign", "-c", "default", FILES[0].0, FILES[1].0, FILES[2].0,
-            ],
+            &["submit", "-d", "Commit sidequest content before refresh"],
         );
-        let saved = successful(&fixture.child, &["shelf", "save", "default"]);
-        let shelf_id = saved["data"][0]["id"].as_str().expect("recovery shelf");
-        if diverged {
-            let path = if conflict {
-                "origin.txt"
-            } else {
-                "sidequest.txt"
-            };
-            fs::write(fixture.child.join(path), b"sidequest change\n")
-                .expect("write sidequest commit");
-            successful(
-                &fixture.child,
-                &["submit", "-d", "Commit sidequest content before refresh"],
-            );
-        }
-        let origin_tip = {
-            fs::write(fixture.origin.join("origin.txt"), b"origin change\n")
-                .expect("write origin change");
-            let repository = Repository::open(&fixture.origin).expect("open origin");
-            let mut index = repository.index().expect("open origin index");
-            index
-                .add_path(Path::new("origin.txt"))
-                .expect("stage origin change");
-            index.write().expect("persist origin index");
-            let tree_id = index.write_tree().expect("write origin tree");
-            let tree = repository.find_tree(tree_id).expect("read origin tree");
-            let parent = repository.find_commit(fixture.base).expect("origin parent");
-            let signature =
-                Signature::now("Soda Test", "soda-test@example.invalid").expect("signature");
-            repository
-                .commit(
-                    Some("HEAD"),
-                    &signature,
-                    &signature,
-                    "Advance origin",
-                    &tree,
-                    &[&parent],
-                )
-                .expect("commit origin change")
-        };
-        sidequest_fold::run(
-            &["refresh".into(), NAME.into()],
-            Some(&fixture.child),
-            &fixture.home,
-        )
-        .expect("refresh sidequest");
-        if conflict {
-            successful(&fixture.child, &["resolve", "origin.txt", "-i"]);
-            // Select the fixture home without changing other test threads.
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
-                .arg("--home")
-                .arg(&fixture.home)
-                .args(["continue"])
-                .current_dir(&fixture.child)
-                .env("HOME", &fixture.home)
-                .env("USERPROFILE", &fixture.home)
-                .output()
-                .expect("continue the fixture refresh");
-            assert!(
-                output.status.success(),
-                "continue refresh: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        fixture.base = origin_tip;
-        successful(&fixture.child, &["shelf", "restore", shelf_id, "-k"]);
-        let submitted = successful(
-            &fixture.child,
-            &["submit", "-d", "Commit reviewed content after refresh"],
-        );
-        assert_submitted_content(&fixture, submitted);
     }
+    let origin_tip = {
+        fs::write(fixture.origin.join("origin.txt"), b"origin change\n")
+            .expect("write origin change");
+        let repository = Repository::open(&fixture.origin).expect("open origin");
+        let mut index = repository.index().expect("open origin index");
+        index
+            .add_path(Path::new("origin.txt"))
+            .expect("stage origin change");
+        index.write().expect("persist origin index");
+        let tree_id = index.write_tree().expect("write origin tree");
+        let tree = repository.find_tree(tree_id).expect("read origin tree");
+        let parent = repository.find_commit(fixture.base).expect("origin parent");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").expect("signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Advance origin",
+                &tree,
+                &[&parent],
+            )
+            .expect("commit origin change")
+    };
+    sidequest_fold::run(
+        &["refresh".into(), NAME.into()],
+        Some(&fixture.child),
+        &fixture.home,
+    )
+    .expect("refresh sidequest");
+    if conflict {
+        successful(&fixture.child, &["resolve", "origin.txt", "-i"]);
+        // Select the fixture home without changing other test threads.
+        let output = crate::support::native_cli::run_in_process_output(
+            &fixture.child,
+            &fixture.home,
+            ["continue"],
+        );
+        assert!(
+            output.status.success(),
+            "continue refresh: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    fixture.base = origin_tip;
+    successful(&fixture.child, &["shelf", "restore", shelf_id, "-k"]);
+    let submitted = successful(
+        &fixture.child,
+        &["submit", "-d", "Commit reviewed content after refresh"],
+    );
+    assert_submitted_content(&fixture, submitted);
+}
+
+#[test]
+fn refreshed_sidequest_submits_after_fast_forward() {
+    assert_refreshed_sidequest_submits(false, false);
+}
+
+#[test]
+fn refreshed_sidequest_submits_after_clean_merge() {
+    assert_refreshed_sidequest_submits(true, false);
+}
+
+#[test]
+fn refreshed_sidequest_submits_after_conflicted_merge() {
+    assert_refreshed_sidequest_submits(true, true);
 }
 
 #[test]

@@ -110,17 +110,9 @@ impl Fixture {
             meta["repoPath"] = json!(root);
             fs::write(meta_path, serde_json::to_vec(&meta)?)?;
         }
-        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(root)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", self.global_config())
-            .env("GIT_CONFIG_SYSTEM", self.global_config())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?)
+        Ok(crate::support::native_cli::run_in_process_output(
+            root, &self.home, args,
+        ))
     }
 
     fn cli(&self, root: &Path, args: &[&str]) -> TestResult<Value> {
@@ -378,19 +370,23 @@ fn doctor_fix_recovers_moved_repository_with_native_hook_provenance() -> TestRes
 }
 
 #[test]
-fn doctor_fix_recovers_moved_repository_with_external_prior_hooks() -> TestResult {
-    for legacy in [true, false] {
-        moved_repository_recovers_hook_provenance(legacy, MovedHookPolicy::External)?;
-    }
-    Ok(())
+fn doctor_fix_recovers_moved_repository_with_legacy_external_prior_hooks() -> TestResult {
+    moved_repository_recovers_hook_provenance(true, MovedHookPolicy::External)
 }
 
 #[test]
-fn doctor_fix_recovers_moved_repository_with_default_prior_hooks() -> TestResult {
-    for legacy in [true, false] {
-        moved_repository_recovers_hook_provenance(legacy, MovedHookPolicy::Default)?;
-    }
-    Ok(())
+fn doctor_fix_recovers_moved_repository_with_native_external_prior_hooks() -> TestResult {
+    moved_repository_recovers_hook_provenance(false, MovedHookPolicy::External)
+}
+
+#[test]
+fn doctor_fix_recovers_moved_repository_with_legacy_default_prior_hooks() -> TestResult {
+    moved_repository_recovers_hook_provenance(true, MovedHookPolicy::Default)
+}
+
+#[test]
+fn doctor_fix_recovers_moved_repository_with_native_default_prior_hooks() -> TestResult {
+    moved_repository_recovers_hook_provenance(false, MovedHookPolicy::Default)
 }
 
 fn has_failed_named_check(value: &Value, name: &str) -> bool {
@@ -953,202 +949,205 @@ fn explicit_fresh_baseline_repairs_shared_scope_without_other_doctor_repairs() -
     Ok(())
 }
 
-#[test]
-fn fresh_baseline_recovers_missing_provenance() -> TestResult {
-    for state in [
-        MissingState::OriginPointsAtLinked,
-        MissingState::LinkedPointsAtItself,
-    ] {
-        let fixture = Fixture::new()?;
-        fixture.prepare_linked_change("baseline-recovery")?;
+fn assert_fresh_baseline_recovers_missing_provenance(state: MissingState) -> TestResult {
+    let fixture = Fixture::new()?;
+    fixture.prepare_linked_change("baseline-recovery")?;
 
-        let root_head = Repository::open(&fixture.root)?
-            .head()?
-            .target()
-            .ok_or("origin initial HEAD")?;
-        let linked_head = Repository::open(&fixture.linked)?
-            .head()?
-            .target()
-            .ok_or("linked initial HEAD")?;
-        let workspace =
-            WorkspacePaths::from_common_git_dir(Repository::open(&fixture.root)?.path())
-                .ok_or("shared Git directory has no repository root")?;
-        let pending_path = workspace.pending_path("linked");
-        let pending_before = fs::read(pending_path)?;
-        let root_tracked_before = fs::read(fixture.root.join("tracked.txt"))?;
-        let linked_tracked_before = fs::read(fixture.linked.join("tracked.txt"))?;
-        let pre_commit_before = fs::read(fixture.prior.join("pre-commit"))?;
-        let post_commit_before = fs::read(fixture.prior.join("post-commit"))?;
+    let root_head = Repository::open(&fixture.root)?
+        .head()?
+        .target()
+        .ok_or("origin initial HEAD")?;
+    let linked_head = Repository::open(&fixture.linked)?
+        .head()?
+        .target()
+        .ok_or("linked initial HEAD")?;
+    let workspace = WorkspacePaths::from_common_git_dir(Repository::open(&fixture.root)?.path())
+        .ok_or("shared Git directory has no repository root")?;
+    let pending_path = workspace.pending_path("linked");
+    let pending_before = fs::read(pending_path)?;
+    let root_tracked_before = fs::read(fixture.root.join("tracked.txt"))?;
+    let linked_tracked_before = fs::read(fixture.linked.join("tracked.txt"))?;
+    let pre_commit_before = fs::read(fixture.prior.join("pre-commit"))?;
+    let post_commit_before = fs::read(fixture.prior.join("post-commit"))?;
 
-        fs::remove_file(Fixture::metadata_path(state.target(&fixture)))?;
-        let snapshots_before_diagnostic = [
-            fixture.snapshot(&fixture.root)?,
-            fixture.snapshot(&fixture.linked)?,
-        ];
-        let doctor = fixture.output(&fixture.linked, &["doctor"])?;
-        let doctor_response: Value = serde_json::from_slice(&doctor.stdout)?;
-        let doctor_records = doctor_response["data"]
-            .as_array()
-            .ok_or("doctor data must be a record array")?
-            .clone();
-        let snapshots_after_diagnostic = [
-            fixture.snapshot(&fixture.root)?,
-            fixture.snapshot(&fixture.linked)?,
-        ];
+    fs::remove_file(Fixture::metadata_path(state.target(&fixture)))?;
+    let snapshots_before_diagnostic = [
+        fixture.snapshot(&fixture.root)?,
+        fixture.snapshot(&fixture.linked)?,
+    ];
+    let doctor = fixture.output(&fixture.linked, &["doctor"])?;
+    let doctor_response: Value = serde_json::from_slice(&doctor.stdout)?;
+    let doctor_records = doctor_response["data"]
+        .as_array()
+        .ok_or("doctor data must be a record array")?
+        .clone();
+    let snapshots_after_diagnostic = [
+        fixture.snapshot(&fixture.root)?,
+        fixture.snapshot(&fixture.linked)?,
+    ];
 
-        let baseline = slash_path(&fixture.prior);
-        let backup_path = fixture.base.join("fresh-baseline-backup.zip");
-        let backup = slash_path(&backup_path);
-        let fix = fixture.output(
-            &fixture.linked,
-            &["doctor", "fix", "-p", &baseline, "-o", &backup],
-        )?;
-        assert_eq!(
+    let baseline = slash_path(&fixture.prior);
+    let backup_path = fixture.base.join("fresh-baseline-backup.zip");
+    let backup = slash_path(&backup_path);
+    let fix = fixture.output(
+        &fixture.linked,
+        &["doctor", "fix", "-p", &baseline, "-o", &backup],
+    )?;
+    assert_eq!(
             fix.status.code(),
             Some(0),
             "fresh-baseline doctor fix must accept an explicit baseline without original provenance: {}",
             output_text(&fix)
         );
-        let fix_response: Value = serde_json::from_slice(&fix.stdout)?;
-        assert_eq!(fix_response["ok"], true, "{fix_response}");
+    let fix_response: Value = serde_json::from_slice(&fix.stdout)?;
+    assert_eq!(fix_response["ok"], true, "{fix_response}");
 
-        let roots = [&fixture.root, &fixture.linked];
-        let missing_interlock = doctor_records
-            .iter()
-            .find(|record| record["name"] == "git-interlock" && record["ok"] == false)
-            .ok_or("doctor must report a failed git-interlock record")?;
-        assert!(
-            missing_interlock.to_string().contains(MISSING_PROVENANCE),
-            "missing provenance diagnostic: {missing_interlock}"
-        );
-        let guidance = missing_interlock.to_string().to_ascii_lowercase();
-        assert!(
+    let roots = [&fixture.root, &fixture.linked];
+    let missing_interlock = doctor_records
+        .iter()
+        .find(|record| record["name"] == "git-interlock" && record["ok"] == false)
+        .ok_or("doctor must report a failed git-interlock record")?;
+    assert!(
+        missing_interlock.to_string().contains(MISSING_PROVENANCE),
+        "missing provenance diagnostic: {missing_interlock}"
+    );
+    let guidance = missing_interlock.to_string().to_ascii_lowercase();
+    assert!(
             guidance.contains("baseline") && guidance.contains("doctor fix") && guidance.contains("-p"),
             "missing provenance diagnostic must give explicit new-baseline repair guidance: {missing_interlock}"
         );
-        for root in roots {
-            assert!(
-                worktrees_contain_root(&missing_interlock["worktrees"], root),
-                "missing provenance diagnostic must identify worktree {}: {missing_interlock}",
-                root.display()
-            );
-        }
-
-        let fix_records = fix_response["data"]
-            .as_array()
-            .ok_or("doctor fix data must be a record array")?;
-        let repaired = fix_records
-            .iter()
-            .find(|record| {
-                record["name"] == "git-interlock"
-                    && record["recordType"] == "fix"
-                    && record["action"] == "repaired"
-            })
-            .ok_or("doctor fix must report a repaired git-interlock record")?;
-        assert_eq!(repaired["name"], "git-interlock");
+    for root in roots {
         assert!(
-            repaired["baseline"]
-                .as_str()
-                .is_some_and(|path| paths_equivalent(Path::new(path), fixture.prior.as_path())),
-            "repaired record baseline must match {}: {repaired}",
-            fixture.prior.display()
-        );
-        assert!(
-            repaired["backup"]
-                .as_str()
-                .is_some_and(|path| paths_equivalent(Path::new(path), backup_path.as_path())),
-            "repaired record backup must match external archive {}: {repaired}",
-            backup_path.display()
-        );
-        assert_eq!(repaired["protected"], true, "{repaired}");
-        assert_eq!(repaired["verified"], true, "{repaired}");
-        for root in roots {
-            assert!(
-                worktrees_contain_root(&repaired["worktrees"], root),
-                "repaired record must identify worktree {}: {repaired}",
-                root.display()
-            );
-        }
-
-        let mut archive = zip::ZipArchive::new(fs::File::open(&backup_path)?)?;
-        let manifest: Value = {
-            let mut entry = archive.by_name("manifest.json")?;
-            let mut contents = String::new();
-            entry.read_to_string(&mut contents)?;
-            serde_json::from_str(&contents)?
-        };
-        assert!(
-            manifest["baseline"]
-                .as_str()
-                .is_some_and(|path| paths_equivalent(Path::new(path), fixture.prior.as_path())),
-            "backup manifest baseline must match {}: {manifest}",
-            fixture.prior.display()
-        );
-        for root in roots {
-            assert!(
-                worktrees_contain_root(&manifest["worktrees"], root),
-                "backup manifest must identify worktree {}: {manifest}",
-                root.display()
-            );
-        }
-
-        assert_eq!(snapshots_after_diagnostic, snapshots_before_diagnostic);
-        assert_eq!(
-            Repository::open(&fixture.root)?.head()?.target(),
-            Some(root_head)
-        );
-        assert_eq!(
-            Repository::open(&fixture.linked)?.head()?.target(),
-            Some(linked_head)
-        );
-        assert_eq!(fs::read(workspace.pending_path("linked"))?, pending_before);
-        assert_eq!(
-            fs::read(fixture.root.join("tracked.txt"))?,
-            root_tracked_before
-        );
-        assert_eq!(
-            fs::read(fixture.linked.join("tracked.txt"))?,
-            linked_tracked_before
-        );
-        assert_eq!(
-            fs::read(fixture.prior.join("pre-commit"))?,
-            pre_commit_before
-        );
-        assert_eq!(
-            fs::read(fixture.prior.join("post-commit"))?,
-            post_commit_before
-        );
-
-        for root in roots {
-            let status = fixture.cli(root, &["hooks", "status"])?;
-            assert!(
-                has_true_field(&status, "protected"),
-                "hooks status must report protected=true for {}: {status}",
-                root.display()
-            );
-        }
-
-        let message = "Fresh baseline recovery commit";
-        let submitted = fixture.cli(
-            &fixture.linked,
-            &["submit", "-c", "baseline-recovery", "-d", message],
-        )?;
-        let linked_repository = Repository::open(&fixture.linked)?;
-        let commit = linked_repository.head()?.peel_to_commit()?;
-        let commit_id = commit.id().to_string();
-        assert_eq!(submitted[0]["commit"].as_str(), Some(commit_id.as_str()));
-        assert_eq!(commit.message()?, message);
-        assert_eq!(fs::read(fixture.prior.join("guard.log"))?, b"guard\n");
-        assert_eq!(
-            fs::read(fixture.prior.join("pre-commit"))?,
-            pre_commit_before
-        );
-        assert_eq!(
-            fs::read(fixture.prior.join("post-commit"))?,
-            post_commit_before
+            worktrees_contain_root(&missing_interlock["worktrees"], root),
+            "missing provenance diagnostic must identify worktree {}: {missing_interlock}",
+            root.display()
         );
     }
+
+    let fix_records = fix_response["data"]
+        .as_array()
+        .ok_or("doctor fix data must be a record array")?;
+    let repaired = fix_records
+        .iter()
+        .find(|record| {
+            record["name"] == "git-interlock"
+                && record["recordType"] == "fix"
+                && record["action"] == "repaired"
+        })
+        .ok_or("doctor fix must report a repaired git-interlock record")?;
+    assert_eq!(repaired["name"], "git-interlock");
+    assert!(
+        repaired["baseline"]
+            .as_str()
+            .is_some_and(|path| paths_equivalent(Path::new(path), fixture.prior.as_path())),
+        "repaired record baseline must match {}: {repaired}",
+        fixture.prior.display()
+    );
+    assert!(
+        repaired["backup"]
+            .as_str()
+            .is_some_and(|path| paths_equivalent(Path::new(path), backup_path.as_path())),
+        "repaired record backup must match external archive {}: {repaired}",
+        backup_path.display()
+    );
+    assert_eq!(repaired["protected"], true, "{repaired}");
+    assert_eq!(repaired["verified"], true, "{repaired}");
+    for root in roots {
+        assert!(
+            worktrees_contain_root(&repaired["worktrees"], root),
+            "repaired record must identify worktree {}: {repaired}",
+            root.display()
+        );
+    }
+
+    let mut archive = zip::ZipArchive::new(fs::File::open(&backup_path)?)?;
+    let manifest: Value = {
+        let mut entry = archive.by_name("manifest.json")?;
+        let mut contents = String::new();
+        entry.read_to_string(&mut contents)?;
+        serde_json::from_str(&contents)?
+    };
+    assert!(
+        manifest["baseline"]
+            .as_str()
+            .is_some_and(|path| paths_equivalent(Path::new(path), fixture.prior.as_path())),
+        "backup manifest baseline must match {}: {manifest}",
+        fixture.prior.display()
+    );
+    for root in roots {
+        assert!(
+            worktrees_contain_root(&manifest["worktrees"], root),
+            "backup manifest must identify worktree {}: {manifest}",
+            root.display()
+        );
+    }
+
+    assert_eq!(snapshots_after_diagnostic, snapshots_before_diagnostic);
+    assert_eq!(
+        Repository::open(&fixture.root)?.head()?.target(),
+        Some(root_head)
+    );
+    assert_eq!(
+        Repository::open(&fixture.linked)?.head()?.target(),
+        Some(linked_head)
+    );
+    assert_eq!(fs::read(workspace.pending_path("linked"))?, pending_before);
+    assert_eq!(
+        fs::read(fixture.root.join("tracked.txt"))?,
+        root_tracked_before
+    );
+    assert_eq!(
+        fs::read(fixture.linked.join("tracked.txt"))?,
+        linked_tracked_before
+    );
+    assert_eq!(
+        fs::read(fixture.prior.join("pre-commit"))?,
+        pre_commit_before
+    );
+    assert_eq!(
+        fs::read(fixture.prior.join("post-commit"))?,
+        post_commit_before
+    );
+
+    for root in roots {
+        let status = fixture.cli(root, &["hooks", "status"])?;
+        assert!(
+            has_true_field(&status, "protected"),
+            "hooks status must report protected=true for {}: {status}",
+            root.display()
+        );
+    }
+
+    let message = "Fresh baseline recovery commit";
+    let submitted = fixture.cli(
+        &fixture.linked,
+        &["submit", "-c", "baseline-recovery", "-d", message],
+    )?;
+    let linked_repository = Repository::open(&fixture.linked)?;
+    let commit = linked_repository.head()?.peel_to_commit()?;
+    let commit_id = commit.id().to_string();
+    assert_eq!(submitted[0]["commit"].as_str(), Some(commit_id.as_str()));
+    assert_eq!(commit.message()?, message);
+    assert_eq!(fs::read(fixture.prior.join("guard.log"))?, b"guard\n");
+    assert_eq!(
+        fs::read(fixture.prior.join("pre-commit"))?,
+        pre_commit_before
+    );
+    assert_eq!(
+        fs::read(fixture.prior.join("post-commit"))?,
+        post_commit_before
+    );
     Ok(())
+}
+
+#[test]
+fn fresh_baseline_recovers_missing_provenance_origin_points_at_linked() -> TestResult {
+    assert_fresh_baseline_recovers_missing_provenance(MissingState::OriginPointsAtLinked)
+}
+
+#[test]
+fn fresh_baseline_recovers_missing_provenance_linked_points_at_itself() -> TestResult {
+    assert_fresh_baseline_recovers_missing_provenance(MissingState::LinkedPointsAtItself)
 }
 
 #[derive(Debug, PartialEq)]

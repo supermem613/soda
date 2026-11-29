@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use soda_rs::git_engine::GitRepository;
 use std::fs::{self, FileTimes, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
@@ -26,9 +26,18 @@ impl DoctorRepo {
         let repository =
             Repository::init_opts(&main, RepositoryInitOptions::new().initial_head("main"))
                 .expect("initialize doctor repository");
-        repository
+        let mut config = repository
             .config()
             .expect("open doctor Git config")
+            .open_level(git2::ConfigLevel::Local)
+            .expect("open doctor local Git config");
+        config
+            .set_str("user.name", "Soda Test")
+            .expect("set fixture user.name");
+        config
+            .set_str("user.email", "soda-test@example.invalid")
+            .expect("set fixture user.email");
+        config
             .set_bool("core.autocrlf", true)
             .expect("set measured autocrlf policy");
         fs::write(main.join(".gitattributes"), "* text=auto eol=lf\n")
@@ -54,21 +63,7 @@ impl DoctorRepo {
     }
 
     fn run_sd(&self, cwd: &Path, args: &[&str]) -> Output {
-        let config = self.home.join("empty.gitconfig");
-        Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(cwd)
-            .arg("--home")
-            .arg(&self.home)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_SYSTEM", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()
-            .expect("invoke doctor fixture CLI")
+        crate::support::native_cli::run_in_process_output(cwd, &self.home, args)
     }
 
     fn adopt(&self, cwd: &Path) {

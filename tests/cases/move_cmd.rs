@@ -62,23 +62,9 @@ impl MoveFixture {
 
     fn sd_raw(&self, args: &[&str]) -> TestResult<(bool, String, String)> {
         let home = self.base.join("home");
-        let gitconfig = home.join("empty.gitconfig");
-        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .args(args)
-            .current_dir(&self.root)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("LOCALAPPDATA", &home)
-            .env("GIT_CONFIG_GLOBAL", &gitconfig)
-            .env("GIT_CONFIG_SYSTEM", &gitconfig)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()?;
-        Ok((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ))
+        let (code, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(&self.root, &home, args);
+        Ok((code == 0, stdout, stderr))
     }
 
     fn sd_json(&self, args: &[&str]) -> TestResult<Value> {

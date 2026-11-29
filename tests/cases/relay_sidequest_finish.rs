@@ -289,6 +289,12 @@ fn initial_commit(repo_path: &Path) -> Oid {
         .open_level(git2::ConfigLevel::Local)
         .expect("open fixture repository local configuration");
     config
+        .set_str("user.name", "Soda Test")
+        .expect("set fixture-local user.name");
+    config
+        .set_str("user.email", "soda-test@example.invalid")
+        .expect("set fixture-local user.email");
+    config
         .set_bool("core.autocrlf", false)
         .expect("disable fixture-local core.autocrlf");
     fs::write(repo_path.join("main.txt"), b"main\n").expect("write main fixture product");
