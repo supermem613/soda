@@ -4,7 +4,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Deserialize)]
@@ -142,21 +141,7 @@ fn normalized_stream(text: &str, schema: bool, paths: &ReferencePaths) -> Value 
 
 fn assert_case(group: &str, case: &Case, fixture: &Fixture) {
     let home = fixture.0.join("home");
-    let config = home.join("empty.gitconfig");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sd"));
-    command
-        .current_dir(fixture.0.join("repo"))
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("LOCALAPPDATA", &home)
-        .env("GIT_CONFIG_GLOBAL", &config)
-        .env("GIT_CONFIG_SYSTEM", &config)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    let actual = command
-        .args(&case.args)
-        .output()
-        .expect("invoke Rust CLI contract");
+    let actual = native_cli::run_in_process_output(&fixture.0.join("repo"), &home, &case.args);
     let actual_paths = ReferencePaths {
         cwd: fixture.0.join("repo").to_string_lossy().into_owned(),
         home: home.to_string_lossy().into_owned(),
@@ -207,15 +192,15 @@ pub fn assert_group(group: &str) {
         "reference must execute the {group} corpus"
     );
     let requires_repo = group != "help";
+    const CONTRACT_WORKERS: usize = 4;
+    let next = AtomicUsize::new(0);
+    let workers = CONTRACT_WORKERS.min(cases.len());
     if !requires_repo {
         // Help subcommands are read-only and need neither a Git repository nor
         // per-case temporary directories. Running them across 4 workers keeps
         // the ~60-command corpus from becoming a serial tail straggler without
-        // oversubscribing a 4-vCPU CI runner.
-        const HELP_WORKERS: usize = 4;
+        // oversubscribing a 2-to-4-vCPU CI runner.
         let fixture = Fixture::new(false);
-        let next = AtomicUsize::new(0);
-        let workers = HELP_WORKERS.min(cases.len());
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
@@ -229,10 +214,20 @@ pub fn assert_group(group: &str) {
         });
         return;
     }
-    for case in cases {
-        let fixture = Fixture::new(true);
-        soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
-            .expect("initialize Rust CLI fixture");
-        assert_case(group, case, &fixture);
-    }
+    // Repo-backed contract groups create an isolated temp directory per case,
+    // so 4 workers overlap git2 init and in-process CLI dispatch safely.
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(case) = cases.get(index) else {
+                    break;
+                };
+                let fixture = Fixture::new(true);
+                soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
+                    .expect("initialize Rust CLI fixture");
+                assert_case(group, case, &fixture);
+            });
+        }
+    });
 }

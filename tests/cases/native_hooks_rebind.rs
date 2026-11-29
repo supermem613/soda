@@ -6,7 +6,7 @@ use soda_rs::interlock::install_git_interlock;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -122,17 +122,9 @@ impl Fixture {
 
     fn output(&self, args: &[&str]) -> TestResult<Output> {
         let home = self.base.join("home");
-        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(&self.root)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("LOCALAPPDATA", &home)
-            .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", home.join("gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?)
+        Ok(crate::support::native_cli::run_in_process_output(
+            &self.root, &home, args,
+        ))
     }
 
     fn cli(&self, args: &[&str]) -> TestResult<Value> {
