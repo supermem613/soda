@@ -3542,3 +3542,235 @@ fn refresh_restores_change_counter_after_same_file_reload() {
     .unwrap();
     observer.unwrap().join().unwrap();
 }
+
+#[test]
+fn action_and_blame_popups_float_without_shrinking_diff_pane_and_follow_theme() {
+    use soda_ui_contract::{
+        NativeActionContext, NativeActionResult, NativeContextAction, NativeContextView,
+        NativeFileAction,
+    };
+    use soda_windows::{
+        NativeActionReply, NativeContextReply, SourceIdentity, SourceLiveCommand, SourceRuntime,
+    };
+    use std::collections::VecDeque;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Graphics::Gdi::GetPixel;
+
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let (commands, received) = mpsc::channel();
+    let pending = Arc::new(Mutex::new(VecDeque::new()));
+    let alpha = ("src/alpha.rs".to_owned(), "default".to_owned());
+    let runtime = SourceRuntime {
+        generation: 1,
+        commands,
+        pending,
+        active_file_identity: Some(alpha.clone()),
+        file_identities: vec![alpha],
+        sources: Vec::new(),
+        source_identity: SourceIdentity::WorkingSet,
+        bound_oid: None,
+        binding_revision: 1,
+        inventory_revision: 1,
+    };
+    let mut observer = None;
+    soda_windows::run_live_sources(
+        vec![fixture("src/alpha.rs")],
+        1,
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let pane = find_child(frame, w!("SodaNativeDiffPane"));
+            let mut baseline_pane = RECT::default();
+            GetWindowRect(pane, &mut baseline_pane).map_err(|e| e.to_string())?;
+            let ui_thread = soda_windows::current_ui_thread();
+            let frame_addr = frame.0 as usize;
+            let pane_addr = pane.0 as usize;
+            observer = Some(std::thread::spawn(move || {
+                let frame = HWND(frame_addr as *mut _);
+                let pane = HWND(pane_addr as *mut _);
+                let find_owned_by_class = |expected: &str| -> Option<HWND> {
+                    struct Search<'a> {
+                        owner: HWND,
+                        expected: &'a str,
+                        found: HWND,
+                    }
+                    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                        let s = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
+                        if GetWindow(hwnd, GW_OWNER).ok() == Some(s.owner)
+                            && IsWindowVisible(hwnd).as_bool()
+                        {
+                            let mut buf = [0u16; 64];
+                            let len = GetClassNameW(hwnd, &mut buf) as usize;
+                            if String::from_utf16_lossy(&buf[..len]) == s.expected {
+                                s.found = hwnd;
+                                return false.into();
+                            }
+                        }
+                        true.into()
+                    }
+                    let mut search = Search {
+                        owner: frame,
+                        expected,
+                        found: HWND::default(),
+                    };
+                    let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut _ as isize));
+                    (!search.found.is_invalid()).then_some(search.found)
+                };
+                let wait_until = |cond: &dyn Fn() -> bool, label: &str| {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !cond() {
+                        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+                        std::thread::yield_now();
+                    }
+                };
+                let proof = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // 1. Open Assign line action popup.
+                    let _ = PostMessageW(Some(frame), WM_COMMAND, WPARAM(15), LPARAM(0));
+                    let SourceLiveCommand::FileAction {
+                        owner,
+                        action,
+                        reply,
+                        ..
+                    } = received.recv_timeout(Duration::from_secs(5)).unwrap()
+                    else {
+                        panic!("expected AssignLine inspection command");
+                    };
+                    assert_eq!(action, NativeFileAction::Inspect);
+                    let context = NativeActionContext {
+                        revision: "rev-1".to_owned(),
+                        file: "src/alpha.rs".to_owned(),
+                        changelist: "default".to_owned(),
+                        old_content: "old\n".to_owned(),
+                        new_content: "new\n".to_owned(),
+                        changelist_files: vec!["src/alpha.rs".to_owned()],
+                        available_changelists: vec!["default".to_owned()],
+                        assignable_files: vec![soda_ui_contract::NativeAssignableFile {
+                            path: "src/alpha.rs".to_owned(),
+                            changelist: "default".to_owned(),
+                        }],
+                        merge_references: Vec::new(),
+                        merge_chunks: Vec::new(),
+                        staged_conflict: None,
+                        merge_transaction: None,
+                    };
+                    reply
+                        .send(NativeActionReply {
+                            owner,
+                            result: NativeActionResult::Available(Box::new(context)),
+                            inspection: true,
+                        })
+                        .unwrap();
+                    soda_windows::wake_ui_thread(ui_thread).unwrap();
+                    wait_until(
+                        &|| find_owned_by_class("SodaNativeActionDialogPopup").is_some(),
+                        "visible ActionDialogPopup",
+                    );
+                    let action_popup =
+                        find_owned_by_class("SodaNativeActionDialogPopup").unwrap();
+                    let mut during_action_pane = RECT::default();
+                    GetWindowRect(pane, &mut during_action_pane).unwrap();
+                    assert_eq!(
+                        during_action_pane, baseline_pane,
+                        "ActionDialogPopup must float without shrinking or shifting the diff pane"
+                    );
+
+                    // Sample dark surface pixel, then toggle to light theme and confirm repaint.
+                    let sample_surface = |popup: HWND| -> u32 {
+                        let mut cr = RECT::default();
+                        GetClientRect(popup, &mut cr).unwrap();
+                        with_printed_window(
+                            popup,
+                            cr.right.max(20),
+                            cr.bottom.max(20),
+                            PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                            |dc| GetPixel(dc, 8, cr.bottom - 8).0,
+                        )
+                        .unwrap()
+                    };
+                    let dark_px = sample_surface(action_popup);
+                    let dark_r = dark_px & 0xFF;
+                    assert!(
+                        dark_r < 80,
+                        "action popup surface must paint dark in dark theme (got {dark_px:#08x})"
+                    );
+                    let _ = PostMessageW(Some(frame), WM_COMMAND, WPARAM(73), LPARAM(0));
+                    wait_until(
+                        &|| (sample_surface(action_popup) & 0xFF) > 200,
+                        "light-themed ActionDialogPopup repaint",
+                    );
+
+                    // Dismiss via Cancel (Esc path) and confirm popup hides.
+                    let _ = PostMessageW(Some(frame), WM_COMMAND, WPARAM(11), LPARAM(0));
+                    wait_until(
+                        &|| find_owned_by_class("SodaNativeActionDialogPopup").is_none(),
+                        "hidden ActionDialogPopup",
+                    );
+
+                    // 2. Open Blame old floating popup.
+                    let _ = PostMessageW(Some(frame), WM_COMMAND, WPARAM(41), LPARAM(0));
+                    let SourceLiveCommand::ReviewContext {
+                        owner,
+                        action,
+                        reply,
+                    } = received.recv_timeout(Duration::from_secs(5)).unwrap()
+                    else {
+                        panic!("expected Blame ReviewContext command");
+                    };
+                    assert_eq!(action, NativeContextAction::Blame { old: true });
+                    let blame_text = concat!(
+                        "Blame old \u{2014} src/alpha.rs [default]\r\n",
+                        "1: old\r\n",
+                        "1111111222222233333334444444555555566666 Alice <a@x.test> 2026-01-01 Init\r\n",
+                    );
+                    reply
+                        .send(NativeContextReply {
+                            owner,
+                            result: Ok(NativeContextView {
+                                text: blame_text.to_owned(),
+                                threads: Vec::new(),
+                                clipboard_text: None,
+                                inline_threads: Vec::new(),
+                                open_note_count: 0,
+                                file_open_counts: Vec::new(),
+                            }),
+                            mutation: false,
+                            applied: false,
+                            composer: false,
+                        })
+                        .unwrap();
+                    soda_windows::wake_ui_thread(ui_thread).unwrap();
+                    wait_until(
+                        &|| find_owned_by_class("SodaNativeBlameDialogPopup").is_some(),
+                        "visible BlameDialogPopup",
+                    );
+                    let blame_popup =
+                        find_owned_by_class("SodaNativeBlameDialogPopup").unwrap();
+                    let mut during_blame_pane = RECT::default();
+                    GetWindowRect(pane, &mut during_blame_pane).unwrap();
+                    assert_eq!(
+                        during_blame_pane, baseline_pane,
+                        "BlameDialogPopup must float without shrinking or shifting the diff pane"
+                    );
+                    wait_until(
+                        &|| (sample_surface(blame_popup) & 0xFF) > 200,
+                        "light-themed BlameDialogPopup paint",
+                    );
+                    let _ = PostMessageW(Some(frame), WM_COMMAND, WPARAM(45), LPARAM(0));
+                    wait_until(
+                        &|| find_owned_by_class("SodaNativeBlameDialogPopup").is_none(),
+                        "hidden BlameDialogPopup",
+                    );
+                }));
+                let _ = PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0));
+                proof.unwrap();
+            }));
+            Ok(())
+        },
+        |_| Ok(()),
+        runtime,
+    )
+    .unwrap();
+    observer.unwrap().join().unwrap();
+}

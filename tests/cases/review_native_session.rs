@@ -1421,6 +1421,7 @@ fn native_assignment_refuses_changed_targets_and_reports_backend_failure() {
     assert_eq!(context.new_content, "after\n");
     let target = NativeFileAction::Assign {
         changelist: "reviewed".to_owned(),
+        files: vec![context.file.clone()],
     };
     for changed in [
         soda_ui_contract::NativeActionContext {
@@ -1445,6 +1446,7 @@ fn native_assignment_refuses_changed_targets_and_reports_backend_failure() {
         &context,
         NativeFileAction::Assign {
             changelist: "../invalid".to_owned(),
+            files: vec![context.file.clone()],
         },
     );
     assert!(
@@ -1503,6 +1505,7 @@ fn native_assignment_keeps_captured_and_commit_sources_read_only() {
             &context,
             NativeFileAction::Assign {
                 changelist: "reviewed".to_owned(),
+                files: vec![context.file.clone()],
             },
         );
         assert!(
@@ -1520,6 +1523,83 @@ fn native_assignment_keeps_captured_and_commit_sources_read_only() {
             .changelist,
         "default"
     );
+}
+
+#[test]
+fn native_assign_lists_all_pending_changelists_and_assigns_multiple_files() {
+    use soda_ui_contract::{NativeActionResult, NativeFileAction};
+
+    let (fixture, _) = live_repo();
+    let status = soda_rs::status::run(&["--summary".to_owned()], &fixture.0).expect("worktree");
+    let store = WorkspaceStore::new(
+        WorkspacePaths::new(fixture.0.join(".sd")),
+        status["summary"]["worktree"]
+            .as_str()
+            .expect("worktree name"),
+    );
+    fs::write(fixture.0.join("second.txt"), "second\n").expect("write second file");
+    store
+        .open_file(
+            "default",
+            OpenedFile {
+                workspace_path: "second.txt".to_owned(),
+                depot_path: "//depot/second.txt".to_owned(),
+                action: "add".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: String::new(),
+                opened_at: "2026-10-15T00:00:00.000Z".to_owned(),
+                auto: None,
+                moved_from: None,
+            },
+            "2026-10-15T00:00:00.000Z",
+        )
+        .expect("open second file");
+    store
+        .create_changelist(
+            "empty-target",
+            "Ready for batch assign",
+            "2026-10-15T00:00:01.000Z",
+        )
+        .expect("create empty existing changelist");
+
+    let mut session = NativeReviewSession::open_live(&fixture.0, &[]).expect("open live session");
+    let context = session.inspect_file_actions().expect("inspect context");
+    assert!(
+        context
+            .available_changelists
+            .contains(&"empty-target".to_owned()),
+        "empty existing changelist must appear in dropdown list: {:?}",
+        context.available_changelists
+    );
+    let paths: Vec<&str> = context
+        .assignable_files
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert!(paths.contains(&"tracked.txt"), "{paths:?}");
+    assert!(paths.contains(&"second.txt"), "{paths:?}");
+
+    let result = session.apply_file_action(
+        &context,
+        NativeFileAction::Assign {
+            changelist: "empty-target".to_owned(),
+            files: vec!["tracked.txt".to_owned(), "second.txt".to_owned()],
+        },
+    );
+    assert!(
+        matches!(&result, NativeActionResult::Applied(msg) if msg.contains("Assigned 2 files to [empty-target]")),
+        "multi-file assign must succeed: {result:?}"
+    );
+    let state = store
+        .read("2026-10-15T00:00:02.000Z")
+        .expect("read updated pending state");
+    let mut moved: Vec<&str> = state.changelists["empty-target"]
+        .files
+        .iter()
+        .map(|file| file.workspace_path.as_str())
+        .collect();
+    moved.sort();
+    assert_eq!(moved, ["second.txt", "tracked.txt"]);
 }
 
 #[test]

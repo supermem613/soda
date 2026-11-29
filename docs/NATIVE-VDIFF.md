@@ -281,41 +281,52 @@ the system DPI-specific message font; replacement installs the new owned font
 before deleting the old one. The selected-file header and footer retain source
 and read-only status. This does not implement merge editing.
 
-For a live working-set file, **Assign file** opens a native input in the
-current frame. Enter a target changelist, then select **Apply action**, or
-select **Cancel action** to leave ownership unchanged. The existing source
-actor checks the source, file, displayed content and current revisions before
-it calls the Rust assignment backend. A changed target requires confirmation
-again. Captured, DPK and history-commit sources cannot assign files. The
-status control reports refusal, backend failure, successful assignment, or
-successful assignment followed by a refresh failure as separate results.
-Apply, Cancel and the input are disabled while a mutation is pending. A
-stale-revision refusal keeps the input open. If inspection confirms the same
+For a live working-set file, **Assign file** opens a floating themed popup
+dialog centered over the current frame without resizing the file tree or diff
+pane. The target changelist control is an editable dropdown (`Down` or chevron
+button) populated with all existing pending changelists in the workspace
+(including empty ones) while still accepting a newly typed changelist name.
+Below the target changelist, a scrollable checkable file list shows all open
+working-set files with their current changelist badges, pre-checking the
+selected file and offering **Select all** and **Clear** controls so one or
+multiple files can be assigned in a single action. Confirm with **Assign**
+(`Enter`) or dismiss with **Cancel** (`Esc`).
+The existing source actor checks the source, file, displayed content and
+current revisions before it calls the Rust assignment backend. A changed target
+requires confirmation again. Captured, DPK and history-commit sources cannot
+assign files. The status control reports refusal, backend failure, successful
+assignment, or successful assignment followed by a refresh failure as separate
+results. Apply, Cancel and the input are disabled while a mutation is pending. A
+stale-revision refusal keeps the popup open. If inspection confirms the same
 target and content, the user can select Apply again. The viewer does not
 retry mutations automatically. If the target changed, cancel and reopen it.
 
-**Revert file** uses the same native confirmation for the selected live
-working-set file. Apply restores its base through the existing protected
-Rust revert operation and refreshes the inventory. Cancel leaves it unchanged.
-Captured, DPK and history-commit sources keep this command disabled.
+**Revert file** uses the same floating popup confirmation with a danger-tinted
+callout for the selected live working-set file. Apply restores its base through
+the existing protected Rust revert operation and refreshes the inventory. Cancel
+leaves it unchanged. Captured, DPK and history-commit sources keep this command
+disabled.
 
-**Assign line** calls the existing chunk-assignment operation for a positive
-worktree line number and target changelist. It assigns the changed chunk or
-chunks that intersect that line, not a display-row range. If the selected
-change has a worktree line, the line input starts there. Otherwise it stays
-blank until the user enters a line. Split and unified views use the same
+**Assign line** opens the same floating popup with both the editable target
+changelist dropdown and the worktree line input, calling the existing
+chunk-assignment operation for a positive worktree line number and target
+changelist. It assigns the changed
+chunk or chunks that intersect that line, not a display-row range. If the
+selected change has a worktree line, the line input starts there. Otherwise it
+stays blank until the user enters a line. Split and unified views use the same
 worktree line numbers. Invalid lines show the backend error in native status
 and leave the inputs open for correction.
 
-**Revert changelist** and **Submit changelist** act on the selected file's
-current changelist. The confirmation shows its name and complete membership
-in a read-only, horizontally scrollable input. Apply calls the existing Rust
-operation. Revert discards those working changes. Submit creates a local
-commit with the changelist's existing description and does not push. Existing
-backend requirements, including a real description for default, still apply.
-The actor rechecks current membership and file content before mutation.
-A changed membership requires a new confirmation. Other changelists retain
-their files and working content.
+**Revert changelist** and **Submit changelist** open the floating popup scoped
+to the selected file's current changelist. The confirmation displays its name,
+file count badge, and complete membership in a scrollable file list (while
+keeping the read-only membership control available to automation). Apply calls
+the existing Rust operation. Revert discards those working changes. Submit
+creates a local commit with the changelist's existing description and does not
+push. Existing backend requirements, including a real description for default,
+still apply. The actor rechecks current membership and file content before
+mutation. A changed membership requires a new confirmation. Other changelists
+retain their files and working content.
 
 For a live pending file with a carried conflict, **Resolve file** and
 **Resolve chunk** replace the ordinary file actions. Choose a stored current,
@@ -355,9 +366,13 @@ return explicit errors. DPK viewing remains offline and read-only.
 
 Bound live sessions provide **Review notes**, **Blame old** and **Blame new**.
 These commands use the selected file and its exact source owner through the
-existing source queue. The native notes panel shows the real journal transcript,
-thread status, agent claim and terminal resolution text. Select a thread to reply,
-or post a new file-anchored note. **Review notes** reloads the transcript. Source
+existing source queue. **Blame old** and **Blame new** open in a resizable,
+themed floating popup (`Blame`) with color-coded commit groups, live
+author/commit/code filtering, a selected-row detail footer, and one-click copy
+without shrinking the diff pane. Both action and blame popups follow the
+viewer's dark and light theme and close on `Esc`. The native notes panel shows
+the real journal transcript, thread status, agent claim and terminal resolution
+text. Select a thread to reply, or post a new file-anchored note. **Review notes** reloads the transcript. Source
 replacement invalidates the panel owner and disables its composer until a current
 notes read succeeds. An applied note is cleared even if its transcript reload
 fails. Reload and inspect the journal before submitting again; there is no

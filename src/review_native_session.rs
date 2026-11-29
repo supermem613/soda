@@ -932,6 +932,69 @@ impl NativeReviewSession {
         } else {
             None
         };
+        let pending_path = crate::workspace_paths::WorkspacePaths::new(&options.workspace_dir)
+            .pending_path(&options.wt_name);
+        let mut available_changelists = Vec::new();
+        if let Ok((pending, _)) = crate::sidecar::read_pending(
+            &pending_path,
+            crate::sidecar::PendingState {
+                version: crate::sidecar::PENDING_VERSION,
+                changelists: Default::default(),
+                chunk_ownership: None,
+                ownership: None,
+                transition: None,
+            },
+        ) {
+            available_changelists.extend(pending.changelists.keys().cloned());
+        }
+        for record in &manifest {
+            if record.get("kind").and_then(Value::as_str) == Some("file") {
+                if let Some(entry_cl) = record.get("cl").and_then(Value::as_str) {
+                    if !entry_cl.is_empty() {
+                        available_changelists.push(entry_cl.to_owned());
+                    }
+                }
+            }
+        }
+        if !cl.is_empty() {
+            available_changelists.push(cl.clone());
+        }
+        available_changelists.sort();
+        available_changelists.dedup();
+        if let Some(pos) = available_changelists
+            .iter()
+            .position(|name| name == "default")
+        {
+            if pos > 0 {
+                let default_cl = available_changelists.remove(pos);
+                available_changelists.insert(0, default_cl);
+            }
+        }
+
+        let mut assignable_files: Vec<soda_ui_contract::NativeAssignableFile> = Vec::new();
+        for record in &manifest {
+            if record.get("kind").and_then(Value::as_str) != Some("file") {
+                continue;
+            }
+            let Some(entry_path) = record.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let entry_cl = record.get("cl").and_then(Value::as_str).unwrap_or("");
+            if let Some(existing) = assignable_files
+                .iter_mut()
+                .find(|item| item.path == entry_path)
+            {
+                if entry_path == path.as_str() && entry_cl == cl.as_str() {
+                    existing.changelist = entry_cl.to_owned();
+                }
+            } else {
+                assignable_files.push(soda_ui_contract::NativeAssignableFile {
+                    path: entry_path.to_owned(),
+                    changelist: entry_cl.to_owned(),
+                });
+            }
+        }
+
         Ok(NativeActionContext {
             revision,
             file: path.clone(),
@@ -939,6 +1002,8 @@ impl NativeReviewSession {
             old_content: body.old.text().to_owned(),
             new_content: body.new.text().to_owned(),
             changelist_files,
+            available_changelists,
+            assignable_files,
             merge_references,
             merge_chunks,
             staged_conflict,
@@ -1178,11 +1243,40 @@ impl NativeReviewSession {
             };
         }
         let (payload, applied) = match action {
-            NativeFileAction::Inspect => return NativeActionResult::Available(current),
-            NativeFileAction::Assign { changelist } => (
-                json!({ "action": "assign", "cl": changelist, "files": [current.file] }),
-                format!("File assignment to [{changelist}] applied."),
-            ),
+            NativeFileAction::Inspect => return NativeActionResult::Available(Box::new(current)),
+            NativeFileAction::Assign { changelist, files } => {
+                let mut target_files = Vec::new();
+                for candidate in files {
+                    if !target_files.contains(&candidate) {
+                        target_files.push(candidate);
+                    }
+                }
+                if target_files.is_empty() {
+                    target_files.push(current.file.clone());
+                }
+                let missing = target_files.iter().any(|candidate| {
+                    candidate != &current.file
+                        && !current
+                            .assignable_files
+                            .iter()
+                            .any(|entry| &entry.path == candidate)
+                });
+                if missing {
+                    return NativeActionResult::Refused(
+                        "soda: one or more selected files are no longer in the review working set. Refresh before acting."
+                            .to_owned(),
+                    );
+                }
+                let applied = if target_files.len() == 1 {
+                    format!("File assignment to [{changelist}] applied.")
+                } else {
+                    format!("Assigned {} files to [{changelist}].", target_files.len())
+                };
+                (
+                    json!({ "action": "assign", "cl": changelist, "files": target_files }),
+                    applied,
+                )
+            }
             NativeFileAction::Revert => (
                 json!({ "action": "revert", "files": [current.file] }),
                 "File revert applied.".to_owned(),

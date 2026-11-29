@@ -120,6 +120,11 @@ mod tests {
             old_content: "base\n".to_owned(),
             new_content: "<<<<<<<\nours\n=======\ntheirs\n>>>>>>>\n".to_owned(),
             changelist_files: vec!["src/lib.rs".to_owned()],
+            available_changelists: vec!["default".to_owned()],
+            assignable_files: vec![soda_ui_contract::NativeAssignableFile {
+                path: "src/lib.rs".to_owned(),
+                changelist: "default".to_owned(),
+            }],
             merge_references: vec![
                 NativeMergeSide {
                     reference: "refs/heads/main".to_owned(),

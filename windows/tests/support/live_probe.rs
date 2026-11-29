@@ -585,11 +585,83 @@ unsafe extern "system" fn named_control(hwnd: HWND, data: LPARAM) -> windows::co
     }
 }
 
+fn owned_popups(frame: HWND) -> Vec<HWND> {
+    struct OwnedSearch {
+        owner: HWND,
+        visible: Vec<HWND>,
+        hidden: Vec<HWND>,
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        let search = unsafe { &mut *(data.0 as *mut OwnedSearch) };
+        if let Ok(owner) = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindow(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::GW_OWNER,
+            )
+        } {
+            if owner == search.owner {
+                if unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
+                } {
+                    search.visible.push(hwnd);
+                } else {
+                    search.hidden.push(hwnd);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut search = OwnedSearch {
+        owner: frame,
+        visible: Vec::new(),
+        hidden: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect),
+            LPARAM(&mut search as *mut OwnedSearch as isize),
+        );
+    }
+    search.visible.extend(search.hidden);
+    search.visible
+}
+
+fn find_control_by_id(frame: HWND, control: i32, visible_popup_only: bool) -> Result<HWND> {
+    for popup in owned_popups(frame) {
+        if visible_popup_only
+            && !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(popup).as_bool() }
+        {
+            continue;
+        }
+        if let Ok(found) =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(popup), control) }
+        {
+            return Ok(found);
+        }
+    }
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(frame), control) }
+}
+
 fn find_named_control(frame: HWND, name: &str) -> Result<HWND> {
     let mut target = NamedControl {
         name: name.to_owned(),
         found: HWND::default(),
     };
+    for popup in owned_popups(frame) {
+        if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(popup).as_bool() } {
+            continue;
+        }
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(popup),
+                Some(named_control),
+                LPARAM(&mut target as *mut NamedControl as isize),
+            );
+        }
+        if !target.found.is_invalid() {
+            return Ok(target.found);
+        }
+    }
     unsafe {
         let _ = EnumChildWindows(
             Some(frame),
@@ -649,7 +721,10 @@ pub fn invoke_review_button_for_pid(pid: u32, name: &str) -> Result<()> {
     let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
     loop {
         if let Ok(control) = find_named_control(found.frame, name) {
-            if unsafe { IsWindowEnabled(control).as_bool() } {
+            if unsafe {
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(control).as_bool()
+                    && IsWindowEnabled(control).as_bool()
+            } {
                 unsafe {
                     SendMessageW(control, BM_CLICK, None, None);
                 }
@@ -710,18 +785,16 @@ pub fn select_review_thread_for_pid(pid: u32, index: usize) -> Result<()> {
 fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
     let found = locate(pid)?;
     unsafe {
-        let input =
-            windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), control)?;
-        if class_of(input) != "Edit" {
-            return Err(windows::core::Error::new(
-                HRESULT(0x80004005u32 as i32),
-                "owned native action input is not an EDIT control",
-            ));
-        }
         let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
-        while !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(input).as_bool()
-            || !IsWindowEnabled(input).as_bool()
-        {
+        let input = loop {
+            if let Ok(candidate) = find_control_by_id(found.frame, control, true) {
+                if class_of(candidate) == "Edit"
+                    && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(candidate).as_bool()
+                    && IsWindowEnabled(candidate).as_bool()
+                {
+                    break candidate;
+                }
+            }
             if Instant::now() >= deadline {
                 return Err(windows::core::Error::new(
                     HRESULT(0x80004005u32 as i32),
@@ -729,7 +802,7 @@ fn set_review_action_edit(pid: u32, control: i32, text: &str) -> Result<()> {
                 ));
             }
             std::thread::yield_now();
-        }
+        };
         let wide = text
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -774,8 +847,8 @@ pub fn review_merge_preview_for_pid(pid: u32) -> Result<(String, bool)> {
 fn review_action_value_for_pid(pid: u32, control: i32) -> Result<(String, bool)> {
     let found = locate(pid)?;
     unsafe {
-        let input =
-            windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(found.frame), control)?;
+        let input = find_control_by_id(found.frame, control, true)
+            .or_else(|_| find_control_by_id(found.frame, control, false))?;
         let length = SendMessageW(input, WM_GETTEXTLENGTH, None, None).0;
         let mut text = vec![0u16; length.max(0) as usize + 1];
         let size = SendMessageW(

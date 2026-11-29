@@ -636,27 +636,66 @@ fn action_prompt_and_result_keep_their_real_controls_and_actor_owner() {
                 let context = NativeActionContext {
                     revision: "fixture-revision".into(), file: owner.file.clone(), changelist: owner.changelist.clone(),
                     old_content: owner.old_content.clone(), new_content: owner.new_content.clone(),
-                    changelist_files: vec![owner.file.clone()], merge_references: Vec::new(), merge_chunks: Vec::new(), staged_conflict: None, merge_transaction: None,
+                    changelist_files: vec![owner.file.clone()],
+                    available_changelists: vec![owner.changelist.clone()],
+                    assignable_files: vec![soda_ui_contract::NativeAssignableFile {
+                        path: owner.file.clone(),
+                        changelist: owner.changelist.clone(),
+                    }],
+                    merge_references: Vec::new(), merge_chunks: Vec::new(), staged_conflict: None, merge_transaction: None,
                 };
-                reply.send(NativeActionReply { owner: owner.clone(), result: NativeActionResult::Available(context.clone()), inspection: true }).unwrap();
+                reply.send(NativeActionReply { owner: owner.clone(), result: NativeActionResult::Available(Box::new(context.clone())), inspection: true }).unwrap();
                 soda_windows::wake_ui_thread(ui_thread).unwrap();
-                let apply = GetDlgItem(Some(frame), 10).unwrap();
-                let cancel = GetDlgItem(Some(frame), 11).unwrap();
+                let find_popup = || -> Option<HWND> {
+                    struct Search {
+                        owner: HWND,
+                        found: HWND,
+                    }
+                    unsafe extern "system" fn find(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+                        let s = unsafe { &mut *(data.0 as *mut Search) };
+                        if GetWindow(hwnd, GW_OWNER).ok() == Some(s.owner)
+                            && IsWindowVisible(hwnd).as_bool()
+                            && GetDlgItem(Some(hwnd), 10).is_ok()
+                        {
+                            s.found = hwnd;
+                            return false.into();
+                        }
+                        true.into()
+                    }
+                    let mut search = Search { owner: frame, found: HWND::default() };
+                    let _ = EnumWindows(Some(find), LPARAM(&mut search as *mut Search as isize));
+                    (!search.found.is_invalid()).then_some(search.found)
+                };
                 let status = GetDlgItem(Some(frame), 14).unwrap();
                 wait_for(|| {
+                    let Some(popup) = find_popup() else {
+                        return false;
+                    };
+                    let Ok(apply) = GetDlgItem(Some(popup), 10) else {
+                        return false;
+                    };
+                    let Ok(cancel) = GetDlgItem(Some(popup), 11) else {
+                        return false;
+                    };
                     IsWindowVisible(apply).as_bool()
                         && IsWindowEnabled(apply).as_bool()
                         && IsWindowVisible(cancel).as_bool()
                         && IsWindowEnabled(cancel).as_bool()
                         && text(status).starts_with("Revert file src/file_000.rs [default]")
                 });
+                let popup = find_popup().expect("floating action popup");
+                let apply = GetDlgItem(Some(popup), 10).unwrap();
+                let cancel = GetDlgItem(Some(popup), 11).unwrap();
                 assert!(IsWindowVisible(apply).as_bool() && IsWindowEnabled(apply).as_bool());
                 assert!(IsWindowVisible(cancel).as_bool() && IsWindowEnabled(cancel).as_bool());
-                let mut status_rect = RECT::default();
-                let mut apply_rect = RECT::default();
-                GetWindowRect(status, &mut status_rect).unwrap();
-                GetWindowRect(apply, &mut apply_rect).unwrap();
-                assert!(apply_rect.top >= status_rect.bottom, "action controls must follow the measured prompt");
+                let mut frame_rect = RECT::default();
+                let mut popup_rect = RECT::default();
+                GetWindowRect(frame, &mut frame_rect).unwrap();
+                GetWindowRect(popup, &mut popup_rect).unwrap();
+                assert!(
+                    popup_rect.right > popup_rect.left && popup_rect.bottom > popup_rect.top,
+                    "floating action popup must have non-zero geometry"
+                );
                 SendMessageW(frame, WM_COMMAND, Some(WPARAM(10)), None);
                 let SourceLiveCommand::FileAction { owner: actual_owner, context: actual_context, action, reply } =
                     received.recv_timeout(Duration::from_secs(10)).unwrap() else {

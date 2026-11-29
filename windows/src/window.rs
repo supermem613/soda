@@ -2450,7 +2450,7 @@ const ACTION_STATUS_CONTROL: usize = 14;
 // status tooltip receive mouse events. These styles are not in the bindings.
 const STATUS_STYLE: WINDOW_STYLE = WINDOW_STYLE(0x000d | 0x0080 | 0x0100);
 const ASSIGN_LINE_COMMAND: usize = 15;
-const ACTION_LINE_CONTROL: usize = 16;
+pub(crate) const ACTION_LINE_CONTROL: usize = 16;
 const REVERT_CL_COMMAND: usize = 17;
 const SUBMIT_CL_COMMAND: usize = 18;
 const RESOLVE_FILE_COMMAND: usize = 19;
@@ -2469,17 +2469,17 @@ const DISCARD_STAGED_COMMAND: usize = 31;
 const EDIT_RESULT_COMMAND: usize = 32;
 const CONTINUE_MERGE_COMMAND: usize = 33;
 const ABORT_MERGE_COMMAND: usize = 34;
-const APPLY_ACTION_COMMAND: usize = 10;
-const CANCEL_ACTION_COMMAND: usize = 11;
-const ACTION_INPUT_CONTROL: usize = 12;
+pub(crate) const APPLY_ACTION_COMMAND: usize = 10;
+pub(crate) const CANCEL_ACTION_COMMAND: usize = 11;
+pub(crate) const ACTION_INPUT_CONTROL: usize = 12;
 const BLAME_OLD_COMMAND: usize = 41;
 const BLAME_NEW_COMMAND: usize = 42;
 const POST_NOTE_COMMAND: usize = 43;
 const REPLY_NOTE_COMMAND: usize = 44;
-const CLOSE_REVIEW_COMMAND: usize = 45;
+pub(crate) const CLOSE_REVIEW_COMMAND: usize = 45;
 const REVIEW_THREAD_CONTROL: usize = 46;
 const REVIEW_INPUT_CONTROL: usize = 47;
-const REVIEW_TEXT_CONTROL: usize = 48;
+pub(crate) const REVIEW_TEXT_CONTROL: usize = 48;
 const COPY_ALL_NOTES_COMMAND: usize = 49;
 const MERGE_PANE_OURS_CONTROL: usize = 50;
 const MERGE_PANE_BASE_CONTROL: usize = 51;
@@ -3336,6 +3336,8 @@ struct State {
     source_labels: RefCell<Vec<String>>,
     source_selected_index: Cell<usize>,
     source_picker_popup: RefCell<Option<crate::picker::SourcePickerPopup>>,
+    action_popup: RefCell<Option<crate::dialogs::ActionDialogPopup>>,
+    blame_popup: RefCell<Option<crate::dialogs::BlameDialogPopup>>,
     context_menu_row: Cell<Option<(usize, soda_ui_contract::NativeNoteSide, u64)>>,
     live_source_identity: RefCell<SourceIdentity>,
     live_binding_revision: Cell<u64>,
@@ -4713,6 +4715,12 @@ impl State {
                 if popup.is_visible() {
                     popup.hide();
                 }
+            }
+            if let Some(popup) = self.action_popup.borrow().as_ref() {
+                popup.set_theme(theme == shell::Theme::Dark);
+            }
+            if let Some(popup) = self.blame_popup.borrow().as_ref() {
+                popup.set_theme(theme == shell::Theme::Dark);
             }
             let menu = GetMenu(self.frame);
             if !menu.is_invalid() {
@@ -6398,14 +6406,15 @@ impl State {
             let status_inset = (10.0 * scale).round() as i32;
             let status_margin =
                 windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYEDGE, self.dpi_y.get());
+            let inline_merge_open =
+                self.action_draft.borrow().is_some() && self.action_prompt.get().is_merge();
             let status_text_height = self.status_height((rect.right - status_inset * 2).max(1))?;
-            let status_height = (status_text_height + status_margin * 2).max(
-                if self.action_draft.borrow().is_none() {
+            let status_height =
+                (status_text_height + status_margin * 2).max(if !inline_merge_open {
                     (25.0 * scale).round() as i32
                 } else {
                     0
-                },
-            );
+                });
             let action_height = {
                 let _ = ShowWindow(self.action_label, SW_SHOW);
                 // Built-in STATIC lacks CS_HREDRAW; discard preserved bits on resize so
@@ -6414,13 +6423,13 @@ impl State {
                     self.action_label,
                     None,
                     status_inset,
-                    if self.action_draft.borrow().is_some() {
+                    if inline_merge_open {
                         toolbar_height + status_margin
                     } else {
                         (rect.bottom - status_height).max(toolbar_height)
                     },
                     (rect.right - status_inset * 2).max(0),
-                    if self.action_draft.borrow().is_none() {
+                    if !inline_merge_open {
                         status_height
                     } else {
                         status_text_height
@@ -6428,7 +6437,7 @@ impl State {
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
                 )?;
                 let _ = InvalidateRect(Some(self.action_label), None, false);
-                if self.action_draft.borrow().is_some() {
+                if inline_merge_open {
                     let mut apply_size = windows::Win32::Foundation::SIZE::default();
                     let mut cancel_size = windows::Win32::Foundation::SIZE::default();
                     for (button, size) in [
@@ -6549,7 +6558,7 @@ impl State {
                     0
                 }
             };
-            if self.action_draft.borrow().is_none() {
+            if !inline_merge_open {
                 rect.bottom = (rect.bottom - status_height).max(0);
             }
             let content_top = toolbar_height + action_height;
@@ -6676,38 +6685,12 @@ impl State {
             self.layout_search_actions()?;
             let tree_top = sidebar_top + source_height + toolbar_height + gap;
             let pane_top = content_top;
-            let review_height = if self.review.blame_open.get() {
-                (rect.bottom - content_top).max(0) / 3
-            } else {
-                0
-            };
-            if self.review.blame_open.get() {
-                let top = rect.bottom - review_height;
-                let close_w = (88.0 * scale).round() as i32;
-                let close_h = (26.0 * scale).round() as i32;
-                MoveWindow(
-                    self.review.blame_close,
-                    (rect.right - close_w - inset).max(0),
-                    top + 4,
-                    close_w,
-                    close_h,
-                    true,
-                )?;
-                MoveWindow(
-                    self.review.blame_text,
-                    0,
-                    top + close_h + 8,
-                    rect.right,
-                    (review_height - close_h - 8).max(0),
-                    true,
-                )?;
-            }
             MoveWindow(
                 self.tree,
                 0,
                 tree_top,
                 tree_width,
-                (rect.bottom - review_height - tree_top).max(0),
+                (rect.bottom - tree_top).max(0),
                 true,
             )?;
             MoveWindow(
@@ -6715,7 +6698,7 @@ impl State {
                 tree_width + separator,
                 pane_top,
                 (rect.right - tree_width - separator).max(0),
-                (rect.bottom - pane_top - review_height).max(0),
+                (rect.bottom - pane_top).max(0),
                 true,
             )?;
             // Invalidate the swept splitter track on the parent frame so previous
@@ -9948,6 +9931,9 @@ impl State {
     }
 
     fn review_text(&self, text: &str) -> windows::core::Result<()> {
+        if let Some(popup) = self.blame_popup.borrow().as_ref() {
+            popup.set_text(text)?;
+        }
         if self.review.blame_text.is_invalid() {
             return Ok(());
         }
@@ -10029,21 +10015,20 @@ impl State {
         action: soda_ui_contract::NativeContextAction,
     ) -> windows::core::Result<()> {
         self.review.blame_open.set(true);
-        // SAFETY: STA owns blame drawer controls.
-        unsafe {
-            for control in self.review.blame_controls() {
-                if !control.is_invalid() {
-                    let _ = ShowWindow(control, SW_SHOW);
-                }
-            }
+        let dark = self.theme.get() == shell::Theme::Dark;
+        if let Some(popup) = self.blame_popup.borrow().as_ref() {
+            popup.set_text("")?;
+            popup.open(dark)?;
         }
-        self.resize(self.frame)?;
         self.send_review(action)
     }
 
     fn close_blame_drawer(&self) -> windows::core::Result<()> {
         self.review.blame_open.set(false);
-        // SAFETY: STA owns blame drawer controls.
+        if let Some(popup) = self.blame_popup.borrow().as_ref() {
+            popup.hide();
+        }
+        // SAFETY: STA owns fallback blame controls.
         unsafe {
             for control in self.review.blame_controls() {
                 if !control.is_invalid() {
@@ -10051,7 +10036,7 @@ impl State {
                 }
             }
         }
-        self.resize(self.frame)
+        Ok(())
     }
 
     fn open_inline_composer_for_line(
@@ -10564,6 +10549,7 @@ impl State {
         for reply in results {
             match reply.result {
                 NativeActionResult::Available(context) => {
+                    let context = *context;
                     if self.action_owner().as_ref() == Some(&reply.owner) {
                         if let Some((draft_owner, draft_context)) =
                             self.action_draft.borrow_mut().as_mut()
@@ -10583,11 +10569,15 @@ impl State {
                                     .borrow()
                                     .as_ref()
                                     .is_some_and(|(owner, _)| owner == &reply.owner));
-                        unsafe {
-                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
-                                self.action_apply,
-                                can_apply,
-                            );
+                        if self.action_prompt.get().is_merge() {
+                            unsafe {
+                                let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                                    self.action_apply,
+                                    can_apply,
+                                );
+                            }
+                        } else if let Some(popup) = self.action_popup.borrow().as_ref() {
+                            popup.set_apply_enabled(can_apply);
                         }
                         if should_open {
                             self.action_open_owner.replace(None);
@@ -10819,6 +10809,70 @@ impl State {
             Some(line) => line.to_string(),
             None => String::new(),
         };
+        if !self.action_prompt.get().is_merge() {
+            if let Some(popup) = self.action_popup.borrow().as_ref() {
+                let kind = match self.action_prompt.get() {
+                    NativeActionPrompt::Assign => crate::dialogs::ActionDialogKind::Assign,
+                    NativeActionPrompt::AssignLine => crate::dialogs::ActionDialogKind::AssignLine,
+                    NativeActionPrompt::Revert => crate::dialogs::ActionDialogKind::Revert,
+                    NativeActionPrompt::RevertChangelist => {
+                        crate::dialogs::ActionDialogKind::RevertChangelist
+                    }
+                    NativeActionPrompt::SubmitChangelist => {
+                        crate::dialogs::ActionDialogKind::SubmitChangelist
+                    }
+                    NativeActionPrompt::ResolveFile | NativeActionPrompt::ResolveChunk => {
+                        unreachable!("merge actions stay inline")
+                    }
+                };
+                let mut existing_changelists = context.available_changelists.clone();
+                for (_, cl) in self.live_identities.borrow().iter() {
+                    if !cl.is_empty() {
+                        existing_changelists.push(cl.clone());
+                    }
+                }
+                if !context.changelist.is_empty() {
+                    existing_changelists.push(context.changelist.clone());
+                }
+                existing_changelists.sort();
+                existing_changelists.dedup();
+                if let Some(pos) = existing_changelists.iter().position(|cl| cl == "default") {
+                    if pos > 0 {
+                        let def = existing_changelists.remove(pos);
+                        existing_changelists.insert(0, def);
+                    }
+                }
+                let mut assignable_files: Vec<crate::dialogs::AssignableFileItem> = context
+                    .assignable_files
+                    .into_iter()
+                    .map(|item| crate::dialogs::AssignableFileItem {
+                        path: item.path,
+                        changelist: item.changelist,
+                    })
+                    .collect();
+                if assignable_files.is_empty() {
+                    for (path, cl) in self.live_identities.borrow().iter() {
+                        if !assignable_files.iter().any(|item| &item.path == path) {
+                            assignable_files.push(crate::dialogs::AssignableFileItem {
+                                path: path.clone(),
+                                changelist: cl.clone(),
+                            });
+                        }
+                    }
+                }
+                popup.open(crate::dialogs::ActionDialogRequest {
+                    kind,
+                    file: context.file,
+                    changelist: context.changelist,
+                    changelist_files: context.changelist_files,
+                    existing_changelists,
+                    assignable_files,
+                    initial_line: line,
+                    dark: self.theme.get() == shell::Theme::Dark,
+                })?;
+                return self.resize(self.frame);
+            }
+        }
         let line: Vec<u16> = line.encode_utf16().chain([0]).collect();
         // SAFETY: All controls are children of the owned frame. No borrow spans dispatch.
         unsafe {
@@ -11156,6 +11210,9 @@ impl State {
     fn close_action_input_force(&self) -> windows::core::Result<()> {
         self.action_draft.replace(None);
         self.action_open_owner.replace(None);
+        if let Some(popup) = self.action_popup.borrow().as_ref() {
+            popup.hide();
+        }
         if let Some(draft) = self.conflict_draft.borrow_mut().as_mut() {
             draft.finalize_after_apply();
         }
@@ -11326,12 +11383,49 @@ impl State {
                 "Action target changed. Reopen and confirm the current target.",
             );
         }
+        let read_action_input = || -> windows::core::Result<String> {
+            if let Some(popup) = self.action_popup.borrow().as_ref() {
+                if popup.is_visible() {
+                    return Ok(popup.input_text());
+                }
+            }
+            self.action_edit_text(self.action_input)
+        };
+        let read_action_line = || -> windows::core::Result<String> {
+            if let Some(popup) = self.action_popup.borrow().as_ref() {
+                if popup.is_visible() {
+                    return Ok(popup.line_text());
+                }
+            }
+            self.action_edit_text(self.action_line)
+        };
         let action = match self.action_prompt.get() {
-            NativeActionPrompt::Assign => NativeFileAction::Assign {
-                changelist: self.action_edit_text(self.action_input)?,
-            },
+            NativeActionPrompt::Assign => {
+                let mut files = self
+                    .action_popup
+                    .borrow()
+                    .as_ref()
+                    .filter(|popup| popup.is_visible())
+                    .map(|popup| popup.selected_files())
+                    .unwrap_or_default();
+                if files.is_empty() {
+                    if self
+                        .action_popup
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|popup| popup.is_visible())
+                    {
+                        return self.set_action_status("Select at least one file to assign.");
+                    }
+                    files.push(context.file.clone());
+                }
+                NativeFileAction::Assign {
+                    changelist: read_action_input()?,
+                    files,
+                }
+            }
             NativeActionPrompt::AssignLine => {
-                let text = self.action_edit_text(self.action_line)?;
+                let text = read_action_line()?;
                 let Ok(line) = text.trim().parse::<u64>() else {
                     return self.set_action_status("Enter a positive worktree line number.");
                 };
@@ -11339,7 +11433,7 @@ impl State {
                     return self.set_action_status("Enter a positive worktree line number.");
                 }
                 NativeFileAction::Chunk {
-                    changelist: self.action_edit_text(self.action_input)?,
+                    changelist: read_action_input()?,
                     line,
                 }
             }
@@ -11417,6 +11511,9 @@ impl State {
         })
         .map_err(invalid_text)?;
         self.action_in_flight.set(true);
+        if let Some(popup) = self.action_popup.borrow().as_ref() {
+            popup.set_enabled(false);
+        }
         // SAFETY: A second confirmation must wait for this actor result.
         unsafe {
             let _ =
@@ -13012,6 +13109,21 @@ unsafe extern "system" fn procedure(
                     m if m == crate::picker::PICKER_SELECT_MESSAGE && hwnd == state.frame => {
                         state.select_source_index(wparam.0)
                     }
+                    m if m == crate::dialogs::BLAME_COPY_MESSAGE && hwnd == state.frame => {
+                        let raw = state
+                            .blame_popup
+                            .borrow()
+                            .as_ref()
+                            .map(crate::dialogs::BlameDialogPopup::raw_text)
+                            .unwrap_or_default();
+                        if !raw.is_empty() {
+                            put_clipboard(state.frame, &raw).and_then(|()| {
+                                state.set_action_status("Copied blame output to clipboard.")
+                            })
+                        } else {
+                            Ok(())
+                        }
+                    }
                     m if m == INLINE_EDIT_SUBMIT_MSG && hwnd == state.frame => {
                         state.submit_inline_composer()
                     }
@@ -13484,6 +13596,12 @@ unsafe extern "system" fn procedure(
                         {
                             state.persist_placement(placement);
                         }
+                        if let Some(popup) = state.action_popup.borrow_mut().take() {
+                            popup.destroy();
+                        }
+                        if let Some(popup) = state.blame_popup.borrow_mut().take() {
+                            popup.destroy();
+                        }
                         state.layouts.replace(Rc::default());
                         state.target.borrow_mut().take();
                         DestroyWindow(hwnd)
@@ -13507,8 +13625,10 @@ unsafe extern "system" fn procedure(
     match outcome {
         Ok(result) => result,
         Err(_) => {
-            // SAFETY: Callback runs on the viewer UI thread; quitting prevents further use after failure.
-            unsafe { PostQuitMessage(1) };
+            // SAFETY: Callback runs on the viewer UI thread; quit cleanly on panic.
+            unsafe {
+                PostQuitMessage(1);
+            }
             LRESULT(0)
         }
     }
@@ -13959,6 +14079,8 @@ fn run_inner(
         } else {
             None
         };
+        let action_popup = Some(crate::dialogs::ActionDialogPopup::create(frame.0)?);
+        let blame_popup = Some(crate::dialogs::BlameDialogPopup::create(frame.0)?);
         let pane = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("SodaNativeDiffPane"),
@@ -14367,6 +14489,8 @@ fn run_inner(
             source_labels: RefCell::new(Vec::new()),
             source_selected_index: Cell::new(0),
             source_picker_popup: RefCell::new(source_picker_popup),
+            action_popup: RefCell::new(action_popup),
+            blame_popup: RefCell::new(blame_popup),
             context_menu_row: Cell::new(None),
             live_source_identity: RefCell::new(live_source_identity),
             live_binding_revision: Cell::new(live_binding_revision),
@@ -15332,6 +15456,8 @@ mod tests {
                 source_labels: RefCell::new(Vec::new()),
                 source_selected_index: Cell::new(0),
                 source_picker_popup: RefCell::new(None),
+                action_popup: RefCell::new(None),
+                blame_popup: RefCell::new(None),
                 context_menu_row: Cell::new(None),
                 live_source_identity: RefCell::new(SourceIdentity::Unspecified),
                 live_binding_revision: Cell::new(0),

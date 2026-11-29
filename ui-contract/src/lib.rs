@@ -189,6 +189,7 @@ pub enum NativeFileAction {
     Inspect,
     Assign {
         changelist: String,
+        files: Vec<String>,
     },
     Chunk {
         changelist: String,
@@ -225,6 +226,12 @@ pub enum NativeFileAction {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeAssignableFile {
+    pub path: String,
+    pub changelist: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeActionContext {
     pub revision: String,
     pub file: String,
@@ -232,6 +239,8 @@ pub struct NativeActionContext {
     pub old_content: String,
     pub new_content: String,
     pub changelist_files: Vec<String>,
+    pub available_changelists: Vec<String>,
+    pub assignable_files: Vec<NativeAssignableFile>,
     pub merge_references: Vec<NativeMergeSide>,
     pub merge_chunks: Vec<NativeMergeChunk>,
     pub staged_conflict: Option<Box<NativeStagedConflict>>,
@@ -261,7 +270,7 @@ pub struct NativeMergeAvailability {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeActionResult {
-    Available(NativeActionContext),
+    Available(Box<NativeActionContext>),
     Applied(String),
     AppliedRefreshError(String),
     Refused(String),

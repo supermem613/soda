@@ -6,6 +6,9 @@ mod conflict_draft;
 mod conflict_preview;
 
 #[cfg(windows)]
+mod dialogs;
+
+#[cfg(windows)]
 mod diff_layout;
 
 #[cfg(windows)]
