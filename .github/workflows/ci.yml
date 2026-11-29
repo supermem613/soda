@@ -88,6 +88,7 @@ jobs:
           key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'tools/**', 'ui-contract/**', 'xtask/**') }}
           restore-keys: |
             windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-
+            windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-
       - uses: actions/setup-node@v4
         with:
           node-version: 26
