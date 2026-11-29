@@ -116,8 +116,43 @@ fn validate_test_targets(metadata: &serde_json::Value) -> std::result::Result<()
     Ok(())
 }
 
+const CARGO_RUN_PACKAGE_ENV_VARS: &[&str] = &[
+    "CARGO_BIN_NAME",
+    "CARGO_CRATE_NAME",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_LINKS",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_PKG_AUTHORS",
+    "CARGO_PKG_DESCRIPTION",
+    "CARGO_PKG_HOMEPAGE",
+    "CARGO_PKG_LICENSE",
+    "CARGO_PKG_LICENSE_FILE",
+    "CARGO_PKG_NAME",
+    "CARGO_PKG_README",
+    "CARGO_PKG_REPOSITORY",
+    "CARGO_PKG_RUST_VERSION",
+    "CARGO_PKG_VERSION",
+    "CARGO_PKG_VERSION_MAJOR",
+    "CARGO_PKG_VERSION_MINOR",
+    "CARGO_PKG_VERSION_PATCH",
+    "CARGO_PKG_VERSION_PRE",
+    "CARGO_PRIMARY_PACKAGE",
+    "OUT_DIR",
+];
+
+fn clean_cargo_command() -> Command {
+    // Strip package env vars injected by `cargo run` (`cargo xtask`) so build scripts
+    // that emit `rerun-if-env-changed` (such as `ring`) record identical fingerprints
+    // whether CI invokes `cargo xtask ci` or `target/debug/xtask.exe ci` directly.
+    let mut command = Command::new("cargo");
+    for var in CARGO_RUN_PACKAGE_ENV_VARS {
+        command.env_remove(var);
+    }
+    command
+}
+
 fn check_test_targets(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
-    let output = Command::new("cargo")
+    let output = clean_cargo_command()
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(root)
         .output()?;
@@ -240,7 +275,6 @@ fn ci_build_test_args() -> &'static [&'static str] {
 }
 
 fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
-    let cargo = PathBuf::from("cargo");
     // Run `cargo fmt --check` concurrently with `cargo clippy` because `rustfmt` does not
     // contend on `target/` and overlaps cleanly while clippy's single-crate frontend runs.
     let (fmt_commands, other_commands): (Vec<&Vec<String>>, Vec<&Vec<String>>) = commands
@@ -252,7 +286,7 @@ fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
             let fmt_handle = scope.spawn(|| -> std::result::Result<(), String> {
                 for args in &fmt_commands {
                     eprintln!("cargo {}", args.join(" "));
-                    let status = Command::new(&cargo)
+                    let status = clean_cargo_command()
                         .args(*args)
                         .current_dir(root)
                         .status()
@@ -266,7 +300,7 @@ fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
             let mut other_err = None;
             for args in &other_commands {
                 eprintln!("cargo {}", args.join(" "));
-                match Command::new(&cargo).args(*args).current_dir(root).status() {
+                match clean_cargo_command().args(*args).current_dir(root).status() {
                     Ok(status) if status.success() => {}
                     Ok(status) => {
                         other_err = Some(format!("cargo {} failed: {status}", args.join(" ")));
@@ -293,7 +327,10 @@ fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
 
     for args in commands {
         eprintln!("cargo {}", args.join(" "));
-        let status = Command::new(&cargo).args(args).current_dir(root).status()?;
+        let status = clean_cargo_command()
+            .args(args)
+            .current_dir(root)
+            .status()?;
         if !status.success() {
             return Err(format!("cargo {} failed: {status}", args.join(" ")).into());
         }
@@ -515,7 +552,7 @@ fn build_workspace_test_binaries(
     args.extend_from_slice(extra_args);
     args.extend_from_slice(&["--no-run", "--message-format=json-render-diagnostics"]);
     eprintln!("cargo {}", args.join(" "));
-    let output = Command::new("cargo")
+    let output = clean_cargo_command()
         .args(&args)
         .current_dir(root)
         .output()?;
@@ -1108,5 +1145,26 @@ mod tests {
             install_cmd.contains("build-install.cmd"),
             "install.cmd must delegate to build-install.cmd, got: {install_cmd}"
         );
+    }
+
+    #[test]
+    fn clean_cargo_command_strips_inherited_cargo_run_package_env_vars() {
+        let cmd = super::clean_cargo_command();
+        let removed: Vec<&std::ffi::OsStr> = cmd
+            .get_envs()
+            .filter_map(|(key, value)| value.is_none().then_some(key))
+            .collect();
+        for expected in [
+            "CARGO_PKG_NAME",
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_VERSION_MAJOR",
+            "CARGO_MANIFEST_LINKS",
+            "OUT_DIR",
+        ] {
+            assert!(
+                removed.contains(&std::ffi::OsStr::new(expected)),
+                "clean_cargo_command must strip {expected} to keep build-script fingerprints stable"
+            );
+        }
     }
 }

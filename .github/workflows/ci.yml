@@ -17,7 +17,7 @@ jobs:
   windows:
     name: Windows CI
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 15 || 10 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "1"
@@ -170,10 +170,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/registry/src
-          key: windows-rust-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
+          key: windows-rust-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
           restore-keys: |
-            windows-rust-v3-${{ steps.env.outputs.rustc-hash }}-
-            windows-rust-v2-${{ steps.env.outputs.rustc-hash }}-
+            windows-rust-${{ steps.env.outputs.rustc-hash }}-
       - name: Prepare cached workspace timestamps
         id: prep-cache
         shell: pwsh
@@ -249,10 +248,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
+          key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
           restore-keys: |
-            windows-rust-incr-v3-${{ steps.env.outputs.rustc-hash }}-
-            windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-
+            windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-
       - uses: actions/setup-node@v4
         if: steps.env.outputs.run-extensions == 'true'
         with:
@@ -340,6 +338,7 @@ jobs:
             @(Get-ChildItem "target\debug" -Recurse -Filter "soda_lints-*.exe" -ErrorAction SilentlyContinue).Count -gt 0
           )
           "rust-compiled=$($rustCompiled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "ci-start-utc=$($ciStartUtc.ToString('o'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           $extCode = 0
           if ($null -ne $extProc) {
             $extProc.WaitForExit()
@@ -353,18 +352,37 @@ jobs:
       - name: Prune incremental cache to soda-rs targets
         if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         shell: pwsh
+        env:
+          CI_START_UTC: ${{ steps.ci-run.outputs.ci-start-utc }}
         run: |
           if (Test-Path "target\debug\incremental") {
-            Get-ChildItem "target\debug\incremental" -Directory | Where-Object {
-              $_.Name -notmatch '^(soda_rs|integration|sd)-'
-            } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            $cutoff = if ($env:CI_START_UTC) { [DateTime]::Parse($env:CI_START_UTC).ToUniversalTime() } else { [DateTime]::MinValue }
+            Get-ChildItem "target\debug\incremental" -Directory | ForEach-Object {
+              if ($_.Name -notmatch '^(soda_rs|integration|sd)-') {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                return
+              }
+              $touched = Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTimeUtc -ge $cutoff } |
+                Select-Object -First 1
+              if ($null -eq $touched) {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                return
+              }
+              # Keep only the newest incremental session directory per active target.
+              $sessions = @(Get-ChildItem $_.FullName -Directory -Filter "s-*" -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTimeUtc -Descending)
+              if ($sessions.Count -gt 1) {
+                $sessions | Select-Object -Skip 1 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+              }
+            }
           }
       - name: Save soda-rs incremental cache
         if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
+          key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
       - name: Trim volatile soda-rs build outputs before cache save
         if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -374,6 +392,17 @@ jobs:
             Remove-Item "target\debug\incremental" -Recurse -Force -ErrorAction SilentlyContinue
           }
           Get-ChildItem "target\debug" -Recurse -Filter "*.pdb" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          if (Test-Path "target\debug\build") {
+            # Remove intermediate C object files already archived into static libs (~90-200 MB uncompressed).
+            Get-ChildItem "target\debug\build" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+              Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                $outDir = Join-Path $_.FullName "out"
+                if (Test-Path $outDir) {
+                  Get-ChildItem $outDir -Recurse -File -Include *.o,*.obj -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                }
+              }
+            }
+          }
           $pendingHashes = Join-Path $env:TEMP "soda-crate-hashes.json"
           if ((Test-Path $pendingHashes) -and (Test-Path "target\debug")) {
             Copy-Item $pendingHashes "target\debug\.soda-crate-hashes.json" -Force
@@ -389,4 +418,4 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/registry/src
-          key: windows-rust-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
+          key: windows-rust-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
