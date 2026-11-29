@@ -17,7 +17,7 @@ jobs:
   windows:
     name: Windows CI
     runs-on: windows-latest
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 15 || 10 }}
+    timeout-minutes: 10
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "1"

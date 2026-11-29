@@ -107,3 +107,9 @@ optional = true
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.openssl-sys]
 version = "0.9.45"
 optional = true
+
+# Vendored upstream crate is exempt from workspace Clippy gating so single-pass
+# `RUSTC_WORKSPACE_WRAPPER=clippy-driver` builds and lints the workspace in one pass.
+[lints.clippy]
+all = { level = "allow", priority = -1 }
+

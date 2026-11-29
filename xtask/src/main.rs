@@ -148,7 +148,37 @@ fn clean_cargo_command() -> Command {
     for var in CARGO_RUN_PACKAGE_ENV_VARS {
         command.env_remove(var);
     }
+    command.env_remove("RUSTC_WORKSPACE_WRAPPER");
+    command.env_remove("CLIPPY_ARGS");
     command
+}
+
+fn ci_clippy_args() -> &'static str {
+    "-Dwarnings"
+}
+
+fn clippy_driver_path() -> Result<PathBuf> {
+    let output = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("rustc --print sysroot failed: {}", output.status).into());
+    }
+    let sysroot = String::from_utf8(output.stdout)?;
+    let bin_name = if cfg!(windows) {
+        "clippy-driver.exe"
+    } else {
+        "clippy-driver"
+    };
+    let driver = PathBuf::from(sysroot.trim()).join("bin").join(bin_name);
+    if !driver.is_file() {
+        return Err(format!(
+            "clippy-driver not found at {}; install the rustup clippy component",
+            driver.display()
+        )
+        .into());
+    }
+    Ok(driver)
 }
 
 fn check_test_targets(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
@@ -250,21 +280,9 @@ fn owned_args(args: &[&str]) -> Vec<String> {
 }
 
 fn ci_lint_commands() -> Vec<Vec<String>> {
-    vec![
-        owned_args(&["fmt", "--all", "--", "--check"]),
-        owned_args(&[
-            "clippy",
-            "--no-deps",
-            "--workspace",
-            "--exclude",
-            "git2",
-            "--all-targets",
-            "--all-features",
-            "--",
-            "-D",
-            "warnings",
-        ]),
-    ]
+    // Clippy runs in a single pass via `RUSTC_WORKSPACE_WRAPPER=clippy-driver` during
+    // `build_workspace_test_binaries` so dependency crates compile once instead of twice.
+    vec![owned_args(&["fmt", "--all", "--", "--check"])]
 }
 
 fn ci_build_test_args() -> &'static [&'static str] {
@@ -275,56 +293,6 @@ fn ci_build_test_args() -> &'static [&'static str] {
 }
 
 fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
-    // Run `cargo fmt --check` concurrently with `cargo clippy` because `rustfmt` does not
-    // contend on `target/` and overlaps cleanly while clippy's single-crate frontend runs.
-    let (fmt_commands, other_commands): (Vec<&Vec<String>>, Vec<&Vec<String>>) = commands
-        .iter()
-        .partition(|args| args.first().is_some_and(|arg| arg == "fmt"));
-
-    if !fmt_commands.is_empty() && !other_commands.is_empty() {
-        let (fmt_result, other_result) = std::thread::scope(|scope| {
-            let fmt_handle = scope.spawn(|| -> std::result::Result<(), String> {
-                for args in &fmt_commands {
-                    eprintln!("cargo {}", args.join(" "));
-                    let status = clean_cargo_command()
-                        .args(*args)
-                        .current_dir(root)
-                        .status()
-                        .map_err(|error| format!("cargo {} failed: {error}", args.join(" ")))?;
-                    if !status.success() {
-                        return Err(format!("cargo {} failed: {status}", args.join(" ")));
-                    }
-                }
-                Ok(())
-            });
-            let mut other_err = None;
-            for args in &other_commands {
-                eprintln!("cargo {}", args.join(" "));
-                match clean_cargo_command().args(*args).current_dir(root).status() {
-                    Ok(status) if status.success() => {}
-                    Ok(status) => {
-                        other_err = Some(format!("cargo {} failed: {status}", args.join(" ")));
-                        break;
-                    }
-                    Err(error) => {
-                        other_err = Some(format!("cargo {} failed: {error}", args.join(" ")));
-                        break;
-                    }
-                }
-            }
-            let fmt_result = match fmt_handle.join() {
-                Ok(result) => result,
-                Err(_) => Err("cargo fmt thread panicked".to_owned()),
-            };
-            (fmt_result, other_err)
-        });
-        if let Some(error) = other_result {
-            return Err(error.into());
-        }
-        fmt_result.map_err(std::io::Error::other)?;
-        return Ok(());
-    }
-
     for args in commands {
         eprintln!("cargo {}", args.join(" "));
         let status = clean_cargo_command()
@@ -548,13 +516,21 @@ fn build_workspace_test_binaries(
     root: &Path,
     extra_args: &[&str],
 ) -> Result<Vec<CompiledTestBinary>> {
+    let clippy_driver = clippy_driver_path()?;
     let mut args = vec!["test", "--workspace"];
     args.extend_from_slice(extra_args);
     args.extend_from_slice(&["--no-run", "--message-format=json-render-diagnostics"]);
-    eprintln!("cargo {}", args.join(" "));
+    eprintln!(
+        "cargo {} (RUSTC_WORKSPACE_WRAPPER={}, CLIPPY_ARGS={})",
+        args.join(" "),
+        clippy_driver.display(),
+        ci_clippy_args()
+    );
     let output = clean_cargo_command()
         .args(&args)
         .current_dir(root)
+        .env("RUSTC_WORKSPACE_WRAPPER", &clippy_driver)
+        .env("CLIPPY_ARGS", ci_clippy_args())
         .output()?;
     if !output.stderr.is_empty() {
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
@@ -697,8 +673,22 @@ fn ci_soda_lints_invocations(root: &Path, target_dir: &Path) -> Vec<TestInvocati
 fn ci(root: &Path) -> Result<i32> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
-    run_cargo_commands(root, &ci_lint_commands())?;
-    let binaries = build_workspace_test_binaries(root, ci_build_test_args())?;
+    // Run `cargo fmt --check` concurrently with the single-pass Clippy+test build because
+    // `rustfmt` does not contend on `target/`.
+    let lint_commands = ci_lint_commands();
+    let (fmt_result, build_result) = std::thread::scope(|scope| {
+        let fmt_handle = scope
+            .spawn(|| run_cargo_commands(root, &lint_commands).map_err(|error| error.to_string()));
+        let build_result = build_workspace_test_binaries(root, ci_build_test_args())
+            .map_err(|error| error.to_string());
+        let fmt_result = match fmt_handle.join() {
+            Ok(result) => result,
+            Err(_) => Err("cargo fmt thread panicked".to_owned()),
+        };
+        (fmt_result, build_result)
+    });
+    fmt_result.map_err(std::io::Error::other)?;
+    let binaries = build_result.map_err(std::io::Error::other)?;
     let windows_dual_lane = cfg!(windows);
     verify_expected_test_binaries(&binaries, windows_dual_lane).map_err(std::io::Error::other)?;
     if !windows_dual_lane {
@@ -766,32 +756,36 @@ mod tests {
         .expect("write warning fixture manifest");
         fs::create_dir(fixture.path().join("src"))
             .expect("create warning fixture source directory");
+        // Exercise a warn-by-default Clippy lint (`clippy::needless_return`) to prove
+        // single-pass `RUSTC_WORKSPACE_WRAPPER=clippy-driver` + `CLIPPY_ARGS=-Dwarnings`
+        // enforces Clippy warnings as errors during `cargo test --no-run`.
         fs::write(
             fixture.path().join("src").join("lib.rs"),
-            "fn lint_probe() { let unused_probe = 1; }\n",
+            "pub fn lint_probe(value: i32) -> i32 { return value + 1; }\n",
         )
         .expect("write warning fixture source");
 
+        let clippy_driver = super::clippy_driver_path().expect("resolve clippy-driver");
         let cargo = PathBuf::from("cargo");
         let warning_status = Command::new(cargo)
-            .arg("clippy")
+            .arg("test")
             .arg("--manifest-path")
             .arg(fixture.path().join("Cargo.toml"))
             .arg("--target-dir")
             .arg(fixture.path().join("target"))
+            .arg("--no-run")
             .arg("--config")
             .arg("build.rustflags=[]")
-            .arg("--")
-            .arg("-D")
-            .arg("warnings")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("RUSTC_WORKSPACE_WRAPPER", &clippy_driver)
+            .env("CLIPPY_ARGS", super::ci_clippy_args())
             .env("CARGO_HOME", fixture.path())
             .status()
             .expect("run warning fixture");
         assert!(
             !warning_status.success(),
-            "warning fixture must fail under -D warnings"
+            "warning fixture must fail under single-pass clippy-driver -Dwarnings"
         );
     }
 
@@ -809,16 +803,20 @@ mod tests {
                 .any(|line| line.trim_start().starts_with("rustflags")),
             "repository rustflags must not cap Clippy warnings"
         );
-        let clippy = commands
-            .iter()
-            .find(|command| command.first().is_some_and(|arg| arg == "clippy"))
-            .expect("CI owns a Clippy command");
-        assert!(clippy.contains(&"--no-deps".to_owned()));
-        assert!(clippy.contains(&"--exclude".to_owned()));
-        assert!(clippy.contains(&"git2".to_owned()));
-        assert!(clippy.contains(&"-D".to_owned()));
-        assert!(clippy.contains(&"warnings".to_owned()));
-        assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
+        assert_eq!(commands, vec![vec!["fmt", "--all", "--", "--check"]]);
+        assert_eq!(super::ci_clippy_args(), "-Dwarnings");
+        assert!(
+            super::clippy_driver_path()
+                .expect("clippy-driver must be installed")
+                .is_file(),
+            "clippy-driver executable must exist"
+        );
+        let git2_manifest = fs::read_to_string(root.join("vendor").join("git2").join("Cargo.toml"))
+            .expect("read vendored git2 Cargo.toml");
+        assert!(
+            git2_manifest.contains("[lints.clippy]"),
+            "vendored git2 must opt out of workspace Clippy gating for single-pass builds"
+        );
         assert_eq!(
             super::ci_build_test_args(),
             ["--lib", "--bins", "--test", "integration"]
