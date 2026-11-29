@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRuntimeStateStore } from "../src/automation/runtimeState.ts";
 import {
   DEFAULT_SETTINGS,
   normalizePersistedData,
@@ -84,5 +85,27 @@ test(
       },
     });
     assert.equal(current.automation.lastSyncSuccess, 200);
+  },
+);
+
+test(
+  "runtime state store reads valid timestamps and ignores blank or malformed values",
+  () => {
+    const entries = new Map<string, string>();
+    const store = createRuntimeStateStore({
+      getItem: (key) => entries.get(key) ?? null,
+      setItem: (key, value) => {
+        entries.set(key, value);
+      },
+    });
+
+    store.writeLastSyncSuccess("C:\\vault", 1_700_000_000_000);
+    assert.equal(store.readLastSyncSuccess("C:\\vault"), 1_700_000_000_000);
+    assert.equal(store.readLastSyncSuccess("C:\\other"), undefined);
+
+    for (const invalid of ["", "   ", "-1", "NaN", "not-a-number"]) {
+      entries.set("soda-for-obsidian:lastSyncSuccess:C:\\vault", invalid);
+      assert.equal(store.readLastSyncSuccess("C:\\vault"), undefined);
+    }
   },
 );

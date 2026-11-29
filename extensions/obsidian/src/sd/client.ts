@@ -8,6 +8,7 @@ import type {
   SdClient,
   SdClientOptions,
   SdDiagnostics,
+  SdFailure,
   SdResult,
   StatusSummary,
 } from "./types.ts";
@@ -16,6 +17,14 @@ const REQUIRED_COMMANDS = ["status", "submit", "sync"];
 
 function diagnostics(executable: string, args: string[], raw = ""): SdDiagnostics {
   return { executable, args, rawFirstLine: raw.split(/\r?\n/, 1)[0] ?? "" };
+}
+
+function spawnFailure(display: string, error: Error, detail: string): SdFailure {
+  return {
+    kind: "setup",
+    message: `Cannot start ${display}: ${error.message}. Configure a full path because the host process may not inherit terminal PATH.`,
+    detail: detail.split(/\r?\n/, 1)[0] ?? "",
+  };
 }
 
 export function hasDefaultChangelistWorkToSubmit(
@@ -37,6 +46,13 @@ export function createSdClient(options: SdClientOptions): SdClient {
     const output = await runner(command);
     const detail = output.stdout || output.stderr || output.error?.message || "";
     const meta = diagnostics(resolved.data.display, args, detail);
+    if (output.error) {
+      return {
+        ok: false,
+        failure: spawnFailure(resolved.data.display, output.error, detail),
+        diagnostics: meta,
+      };
+    }
     const parsed = parseEnvelope<T>(output.stdout);
     if (!parsed.ok) {
       return { ok: false, failure: parsed.failure, diagnostics: meta };
@@ -55,7 +71,15 @@ export function createSdClient(options: SdClientOptions): SdClient {
       }
       const args = ["schema", "-s"];
       const output = await runner(commandFor(resolved.data, args, options.cwd));
-      const meta = diagnostics(resolved.data.display, args, output.stdout || output.stderr);
+      const detail = output.stdout || output.stderr || output.error?.message || "";
+      const meta = diagnostics(resolved.data.display, args, detail);
+      if (output.error) {
+        return {
+          ok: false,
+          failure: spawnFailure(resolved.data.display, output.error, detail),
+          diagnostics: meta,
+        };
+      }
       const parsed = parseSchemaSummary(output.stdout);
       if (!parsed.ok) return { ok: false, failure: parsed.failure, diagnostics: meta };
       if (parsed.data.schemaVersion !== 2) {

@@ -5,6 +5,7 @@ export interface RunRequest {
   submit: boolean;
   sync: boolean;
   description: string;
+  force?: boolean;
 }
 
 export interface RunResult {
@@ -18,6 +19,8 @@ interface PipelineOptions {
   client: SdClient;
   pauseState: PauseState;
   request: RunRequest;
+  forceSubmit: boolean;
+  forceSync: boolean;
   measured<T>(name: string, call: () => Promise<SdResult<T>>): Promise<SdResult<T>>;
   isDisposed(): boolean;
 }
@@ -26,19 +29,29 @@ function failed(outcome: string, failure: SdFailure): RunResult {
   return { ok: false, outcome, wouldRun: [], failure };
 }
 
+function clearFailureState(pauseState: PauseState, force: boolean): void {
+  if (force && pauseState.snapshot().source === "failure") {
+    pauseState.resume();
+  }
+  pauseState.clearRetainedFailure();
+}
+
 export async function runPipeline(options: PipelineOptions): Promise<RunResult> {
-  const { client, measured, pauseState, request } = options;
+  const { client, forceSubmit, forceSync, measured, pauseState, request } = options;
   if (options.isDisposed()) {
     return { ok: false, outcome: "disposed", wouldRun: [] };
   }
-  if ((request.submit || request.sync) && pauseState.isPaused()) {
+  const paused = pauseState.isPaused();
+  const runSubmit = request.submit && (!paused || forceSubmit);
+  const runSync = request.sync && (!paused || forceSync);
+  if ((request.submit || request.sync) && !runSubmit && !runSync) {
     return {
       ok: false,
       outcome: request.submit ? "submit paused" : "sync paused",
       wouldRun: [],
     };
   }
-  if (request.submit && !request.description.trim()) {
+  if (runSubmit && !request.description.trim()) {
     const failure = {
       kind: "blocked",
       message: "A non-empty submit description is required.",
@@ -56,11 +69,11 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
 
   const hasWork = status.data.hasWorkToSubmit;
   const wouldRun = [
-    ...(request.submit && hasWork ? ["submit"] : []),
-    ...(request.sync ? ["sync"] : []),
+    ...(runSubmit && hasWork ? ["submit"] : []),
+    ...(runSync ? ["sync"] : []),
   ];
 
-  if (request.submit && hasWork) {
+  if (runSubmit && hasWork) {
     if (options.isDisposed()) {
       return { ok: false, outcome: "disposed", wouldRun: [] };
     }
@@ -73,7 +86,7 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
     }
   }
 
-  if (request.sync) {
+  if (runSync) {
     if (options.isDisposed()) {
       return { ok: false, outcome: "disposed", wouldRun: [] };
     }
@@ -82,13 +95,15 @@ export async function runPipeline(options: PipelineOptions): Promise<RunResult> 
       pauseState.pauseFailure(synced.failure);
       return failed("sync failed", synced.failure);
     }
-    pauseState.clearRetainedFailure();
+    clearFailureState(pauseState, forceSync);
     return { ok: true, outcome: "synced", wouldRun };
   }
-  if (request.submit || request.sync) pauseState.clearRetainedFailure();
+  if (runSubmit) {
+    clearFailureState(pauseState, forceSubmit);
+  }
   return {
     ok: true,
-    outcome: hasWork && request.submit ? "submitted" : "nothing to submit",
+    outcome: hasWork && runSubmit ? "submitted" : "nothing to submit",
     wouldRun,
   };
 }

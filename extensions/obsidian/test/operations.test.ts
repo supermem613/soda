@@ -288,6 +288,82 @@ test("operations coordinator retains failure details through status refresh and 
   assert.equal(cleared.detail, undefined);
 });
 
+test("operations coordinator allows forced manual runs while preserving user pause and clearing failure pause on success", async () => {
+  const userFake = createFakeSdClient({ status: { clean: false, defaultOpened: 1 } });
+  const userCoordinator = createCoordinator({ client: userFake.client });
+  userCoordinator.pause("sync");
+  const forcedWhileUserPaused = await userCoordinator.runOnce({
+    ...request,
+    force: true,
+  });
+  assert.equal(forcedWhileUserPaused.ok, true);
+  assert.deepEqual(userFake.calls, ["status", "submit:dogfood checkpoint", "sync"]);
+  assert.equal(userCoordinator.isPaused("sync"), true);
+  assert.equal(userCoordinator.pauseSnapshot("sync").source, "user");
+
+  const options: {
+    status: { clean: boolean; defaultOpened: number };
+    syncFailure?: { kind: "blocked"; message: string; detail: string };
+  } = {
+    status: { clean: false, defaultOpened: 1 },
+    syncFailure: {
+      kind: "blocked",
+      message: "opened files block sync",
+      detail: "blocked detail",
+    },
+  };
+  const failureFake = createFakeSdClient(options);
+  const failureCoordinator = createCoordinator({ client: failureFake.client });
+  const failed = await failureCoordinator.runOnce(request);
+  assert.equal(failed.ok, false);
+  assert.equal(failureCoordinator.pauseSnapshot("sync").source, "failure");
+
+  options.syncFailure = undefined;
+  const forcedRecovery = await failureCoordinator.runOnce({
+    ...request,
+    force: true,
+  });
+  assert.equal(forcedRecovery.ok, true);
+  assert.equal(failureCoordinator.isPaused("sync"), false);
+  assert.equal(failureCoordinator.pauseSnapshot("sync").reason, undefined);
+});
+
+test("operations coordinator keeps queued automatic sync paused when coalesced with forced submit-only run", async () => {
+  const fake = createFakeSdClient({
+    status: { clean: false, defaultOpened: 1 },
+    holdSubmit: true,
+  });
+  const coordinator = createCoordinator({ client: fake.client });
+  const active = coordinator.runOnce({
+    submit: true,
+    sync: false,
+    description: request.description,
+  });
+  await fake.submitStarted;
+
+  coordinator.pause("sync");
+  const automatic = coordinator.runOnce(request);
+  const forcedSubmit = coordinator.runOnce({
+    submit: true,
+    sync: false,
+    description: request.description,
+    force: true,
+  });
+
+  fake.releaseSubmit();
+  await active;
+  await Promise.all([automatic, forcedSubmit]);
+
+  assert.deepEqual(fake.calls, [
+    "status",
+    "submit:dogfood checkpoint",
+    "status",
+    "submit:dogfood checkpoint",
+  ]);
+  assert.equal(coordinator.isPaused("sync"), true);
+  assert.equal(coordinator.pauseSnapshot("sync").source, "user");
+});
+
 test("operations diagnostics report capability, status, executable, and non-negative durations without thresholds", async () => {
   const fake = createFakeSdClient();
   const report = await createCoordinator({ client: fake.client }).diagnostics();

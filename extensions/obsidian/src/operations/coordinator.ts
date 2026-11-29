@@ -8,13 +8,26 @@ export interface CoordinatorOptions {
   now?: () => number;
 }
 
+interface QueuedRequest extends RunRequest {
+  forceSubmit: boolean;
+  forceSync: boolean;
+}
+
+function toQueued(request: RunRequest): QueuedRequest {
+  return {
+    ...request,
+    forceSubmit: request.force === true && request.submit,
+    forceSync: request.force === true && request.sync,
+  };
+}
+
 export function createCoordinator(options: CoordinatorOptions) {
   const pauseState = new PauseState();
   const now = options.now ?? (() => performance.now());
   const measurements: CallMeasurement[] = [];
   let inFlight: Promise<RunResult> | undefined;
-  let activeRequest: RunRequest | undefined;
-  let pendingRequest: RunRequest | undefined;
+  let activeRequest: QueuedRequest | undefined;
+  let pendingRequest: QueuedRequest | undefined;
   let pendingPromise: Promise<RunResult> | undefined;
   let resolvePending: ((result: RunResult) => void) | undefined;
   let rejectPending: ((error: unknown) => void) | undefined;
@@ -30,31 +43,39 @@ export function createCoordinator(options: CoordinatorOptions) {
     return result;
   }
 
-  function covers(active: RunRequest, incoming: RunRequest): boolean {
+  function covers(active: QueuedRequest, incoming: QueuedRequest): boolean {
     return (!incoming.submit || active.submit) &&
       (!incoming.sync || active.sync) &&
+      (!incoming.forceSubmit || active.forceSubmit) &&
+      (!incoming.forceSync || active.forceSync) &&
       (!incoming.submit || active.description === incoming.description);
   }
 
   function merge(
-    current: RunRequest | undefined,
-    incoming: RunRequest,
-  ): RunRequest {
+    current: QueuedRequest | undefined,
+    incoming: QueuedRequest,
+  ): QueuedRequest {
+    const forceSubmit = (current?.forceSubmit ?? false) || incoming.forceSubmit;
+    const forceSync = (current?.forceSync ?? false) || incoming.forceSync;
     return {
       submit: (current?.submit ?? false) || incoming.submit,
       sync: (current?.sync ?? false) || incoming.sync,
       description: incoming.submit
         ? incoming.description
         : current?.description ?? incoming.description,
+      forceSubmit,
+      forceSync,
     };
   }
 
-  function start(request: RunRequest): Promise<RunResult> {
+  function start(request: QueuedRequest): Promise<RunResult> {
     activeRequest = request;
     const current = runPipeline({
       client: options.client,
       pauseState,
       request,
+      forceSubmit: request.forceSubmit,
+      forceSync: request.forceSync,
       measured,
       isDisposed: () => disposed,
     });
@@ -78,9 +99,10 @@ export function createCoordinator(options: CoordinatorOptions) {
   }
 
   function runOnce(request: RunRequest): Promise<RunResult> {
-    if (!inFlight) return start(request);
-    if (activeRequest && covers(activeRequest, request)) return inFlight;
-    pendingRequest = merge(pendingRequest, request);
+    const queued = toQueued(request);
+    if (!inFlight) return start(queued);
+    if (activeRequest && covers(activeRequest, queued)) return inFlight;
+    pendingRequest = merge(pendingRequest, queued);
     if (!pendingPromise) {
       pendingPromise = new Promise<RunResult>((resolve, reject) => {
         resolvePending = resolve;

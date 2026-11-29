@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as statusUi from "../src/ui/statusView.ts";
-import { formatRelativeDue, StatusView } from "../src/ui/statusView.ts";
+import {
+  formatRelativeDue,
+  StatusView,
+  type StatusActions,
+} from "../src/ui/statusView.ts";
 
 type Kind = "submit" | "sync";
 type Pause = {
@@ -14,6 +18,7 @@ type Status = {
   nextSyncAt?: number;
   outcome?: string;
   pause?: Pause;
+  running?: boolean;
 };
 type PresentedLine = {
   label: string;
@@ -80,7 +85,7 @@ class StubElement {
   textContent = "";
   title = "";
   children: StubElement[] = [];
-  private readonly listeners = new Map<string, (() => void)[]>();
+  private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
 
   constructor(tagName: string) {
     this.tagName = tagName;
@@ -94,14 +99,23 @@ class StubElement {
     this.children.push(child);
   }
 
-  addEventListener(type: string, listener: () => void): void {
+  addEventListener(type: string, listener: (event: unknown) => void): void {
     const listeners = this.listeners.get(type) ?? [];
     listeners.push(listener);
     this.listeners.set(type, listeners);
   }
 
-  dispatch(type: string): void {
-    for (const listener of this.listeners.get(type) ?? []) listener();
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    const listeners = this.listeners.get(type);
+    if (!listeners) return;
+    this.listeners.set(
+      type,
+      listeners.filter((registered) => registered !== listener),
+    );
+  }
+
+  dispatch(type: string, event?: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
   }
 
   remove(): void {}
@@ -198,6 +212,93 @@ test("double-clicking the active countdown pauses the unified sync", () => {
     assert.equal(root.children.length, 1);
     assert.equal(root.children[0]?.textContent, "Soda · sync off");
     assert.equal(root.title, "Sync is ready.");
+  } finally {
+    restoreDocument();
+  }
+});
+
+test("running status presents syncing indicator and periodic refresh updates countdown until disposed", () => {
+  const restoreDocument = installDocument();
+  try {
+    let now = 1_000_000;
+    const intervals = new Map<number, () => void>();
+    let nextId = 1;
+    let cleared = 0;
+
+    assert.deepEqual(presenter()({ nextSyncAt: now, running: true }, now), {
+      label: "Soda · syncing...",
+    });
+
+    const root = new StubElement("root");
+    const actions: StatusActions = {
+      pause: () => {},
+      resume: () => {},
+      retry: () => {},
+      now: () => now,
+      setInterval: (callback) => {
+        const id = nextId++;
+        intervals.set(id, callback);
+        return id;
+      },
+      clearInterval: (handle) => {
+        if (intervals.delete(handle as number)) cleared += 1;
+      },
+    };
+    const view = new StatusView(root as unknown as HTMLElement, actions);
+
+    view.render({ nextSyncAt: now + 3 * 60_000 });
+    const summaryElement = root.children[0];
+    assert.equal(summaryElement?.textContent, "Soda · sync in 3m");
+    assert.equal(intervals.size, 1);
+
+    now += 65_000;
+    for (const tick of intervals.values()) tick();
+    assert.equal(root.children[0], summaryElement);
+    assert.equal(root.children[0]?.textContent, "Soda · sync in 2m");
+
+    view.render({ nextSyncAt: now + 60_000, running: true });
+    assert.equal(root.children[0]?.textContent, "Soda · syncing...");
+    assert.equal(intervals.size, 0);
+
+    view.render({ nextSyncAt: now + 5 * 60_000 });
+    assert.equal(intervals.size, 1);
+    view.dispose();
+    assert.equal(intervals.size, 0);
+    assert.ok(cleared >= 2);
+
+    // Late renders from in-flight runs after disposal must not restart timers.
+    view.render({ nextSyncAt: now + 5 * 60_000 });
+    assert.equal(intervals.size, 0);
+  } finally {
+    restoreDocument();
+  }
+});
+
+test("right-clicking status bar opens context menu once across repeated renders", () => {
+  const restoreDocument = installDocument();
+  try {
+    const root = new StubElement("root");
+    let prevented = 0;
+    const menuEvents: unknown[] = [];
+    const actions: StatusActions = {
+      pause: () => {},
+      resume: () => {},
+      retry: () => {},
+      openMenu: (event) => menuEvents.push(event),
+    };
+    const view = new StatusView(root as unknown as HTMLElement, actions);
+
+    view.render({ nextSyncAt: 1_300_000 });
+    view.render({ nextSyncAt: 1_360_000 });
+    const fakeEvent = {
+      preventDefault: () => {
+        prevented += 1;
+      },
+    };
+    root.dispatch("contextmenu", fakeEvent);
+    assert.equal(prevented, 1);
+    assert.deepEqual(menuEvents, [fakeEvent]);
+    view.dispose();
   } finally {
     restoreDocument();
   }

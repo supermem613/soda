@@ -20,13 +20,17 @@ export function malformedFailure(message: string, raw: string): SdFailure {
 export function classifyEnvelopeFailure(error: unknown, raw: string): SdFailure {
   const text = textFrom(error);
   const lower = text.toLowerCase();
-  const kind = lower.includes("conflict")
-    ? "conflict"
-    : lower.includes("blocked") ||
-        lower.includes("locked") ||
-        lower.includes("staged changes in the git index")
-      ? "blocked"
-      : "unknown";
+  // Match Soda's remote-sync preflight block before generic "conflict" so a
+  // dirty vault note whose path contains "conflict" is not misclassified.
+  const kind = lower.includes("block remote synchronization")
+    ? "blocked"
+    : lower.includes("conflict")
+      ? "conflict"
+      : lower.includes("blocked") ||
+          lower.includes("locked") ||
+          lower.includes("staged changes in the git index")
+        ? "blocked"
+        : "unknown";
   return {
     kind,
     message: pluginMessage(text || "sd command failed."),

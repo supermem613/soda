@@ -19,13 +19,21 @@ after submit succeeds. A clean status is a successful no-op.
 
 The status bar distinguishes the cause and recovery action for sync:
 
-- An active countdown can be double-clicked to pause automatic sync. The
-  resulting `sync paused` line offers `Resume`; a normal countdown does not
-  offer Resume.
+- An active countdown can be double-clicked to pause automatic sync. Right-click
+  the status bar item to open a context menu with `Submit and sync now`,
+  `Submit now`, and `Pause sync` (shown only while automatic sync is active),
+  `Resume sync`, or `Retry sync`. Both `Submit and sync now` and `Submit now`
+  bypass pauses: a user pause survives a forced run, whereas a failure pause
+  clears and resumes automatic sync when a forced run succeeds. `Retry sync`
+  clears the failure pause and immediately runs submit and sync. Pausing
+  automatic sync shows `sync paused` with a `Resume` action; a normal countdown
+  does not offer Resume.
+- While a run is in progress, the status bar displays `Soda · syncing...`.
 - A setup, version, conflict, or blocked failure is shown as
-  `sync blocked: <reason>`. Its full failure text is available on hover, and
+  `sync blocked · <reason>`. Its full failure text is available on hover, and
   the line offers `Retry` rather than Resume.
-- Unknown failures remain visible but do not create a silent retry loop.
+- Unknown failures remain visible in status tooltips and manual command notices
+  without creating a silent retry loop.
 
 A classified failure produces one Notice on the transition into the blocked
 state, not one Notice for every subsequent status refresh. `Run diagnostics`
@@ -43,9 +51,10 @@ Automatic sync defaults to every 5 minutes. Each automatic run first submits
 pending default-changelist work, then syncs. Configure this cadence with
 `syncIntervalMinutes`; `0` disables automatic sync. One completion-based timer
 calculates the next due sync after the current run finishes. The status bar
-shows one countdown to the next sync. The last successful sync timestamp
-persists across Obsidian restarts, so overdue work catches up after the vault
-reopens.
+shows one live countdown to the next sync. The last successful sync timestamp
+persists across Obsidian restarts in machine-local storage outside vault
+`data.json`, so overdue work catches up after the vault reopens without dirtying
+tracked files.
 
 The plugin runs only while Obsidian is open. There is no daemon, and automation
 therefore pauses while Obsidian is closed.

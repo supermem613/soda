@@ -181,6 +181,14 @@ test("sd client shapes submit and sync and classifies actionable failures", asyn
       "//depot/.github/skills/example.md - has staged changes in the git index.",
       "blocked",
     ],
+    [
+      "soda: opened or modified files block remote synchronization: .obsidian/plugins/soda-for-obsidian/data.json",
+      "blocked",
+    ],
+    [
+      "soda: opened or modified files block remote synchronization: notes/conflict-resolution.md",
+      "blocked",
+    ],
     ["mystery", "unknown"],
   ];
   for (const [message, kind] of failureCases) {
@@ -189,4 +197,39 @@ test("sd client shapes submit and sync and classifies actionable failures", asyn
     assert.ok(failure.message.length > 0);
     assert.doesNotMatch(failure.message, /\/\/depot\//);
   }
+});
+
+test("sd client classifies process spawn errors as setup failures", async () => {
+  const spawnError = Object.assign(new Error("spawn sd ENOENT"), {
+    code: "ENOENT",
+  });
+  const failure = expectFailure(
+    await createSdClient({
+      cwd: process.cwd(),
+      platform: "win32",
+      runner: queued({
+        status: null,
+        stdout: "",
+        stderr: "",
+        error: spawnError,
+      }).runner,
+    }).status(),
+  );
+  assert.equal(failure.kind, "setup");
+  assert.match(failure.message, /ENOENT|cannot start|sd/i);
+
+  const capabilityFailure = expectFailure(
+    await createSdClient({
+      cwd: process.cwd(),
+      platform: "win32",
+      runner: queued({
+        status: null,
+        stdout: "",
+        stderr: "",
+        error: spawnError,
+      }).runner,
+    }).checkCapabilities(),
+  );
+  assert.equal(capabilityFailure.kind, "setup");
+  assert.match(capabilityFailure.message, /ENOENT|cannot start|sd/i);
 });
