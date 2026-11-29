@@ -1036,12 +1036,18 @@ mod tests {
         fs::remove_dir_all(root).expect("remove source fixture");
     }
 
+    fn read_repo_fixture(relative_path: &str) -> String {
+        // Read fixture files at test runtime so changes outside `tools/soda-lints/`
+        // do not invalidate Cargo's fingerprint for `soda-lints`.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::read_to_string(root.join(relative_path))
+            .unwrap_or_else(|error| panic!("read repo fixture {relative_path}: {error}"))
+    }
+
     #[test]
     fn production_output_bad_fixture_is_rejected() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/production-output/bad.rs"
-        ))
-        .expect("bad fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/production-output/bad.rs");
+        let diagnostics = lint_source(&source).expect("bad fixture parses");
         assert!(diagnostics
             .iter()
             .any(|diagnostic| { diagnostic.rule == "no-production-output" }));
@@ -1049,19 +1055,15 @@ mod tests {
 
     #[test]
     fn production_output_good_fixture_is_accepted() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/production-output/good.rs"
-        ))
-        .expect("good fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/production-output/good.rs");
+        let diagnostics = lint_source(&source).expect("good fixture parses");
         assert!(diagnostics.is_empty());
     }
 
     #[test]
     fn unchecked_failure_bad_fixture_is_rejected() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/unchecked-failure/bad.rs"
-        ))
-        .expect("bad fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/unchecked-failure/bad.rs");
+        let diagnostics = lint_source(&source).expect("bad fixture parses");
         assert!(diagnostics
             .iter()
             .any(|diagnostic| { diagnostic.rule == "no-unchecked-failure" }));
@@ -1069,10 +1071,8 @@ mod tests {
 
     #[test]
     fn unchecked_failure_good_fixture_is_accepted() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/unchecked-failure/good.rs"
-        ))
-        .expect("good fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/unchecked-failure/good.rs");
+        let diagnostics = lint_source(&source).expect("good fixture parses");
         assert!(diagnostics.is_empty());
     }
 
@@ -1084,10 +1084,8 @@ mod tests {
 
     #[test]
     fn unsafe_code_bad_fixture_is_rejected() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/unsafe-code/bad.rs"
-        ))
-        .expect("bad fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/unsafe-code/bad.rs");
+        let diagnostics = lint_source(&source).expect("bad fixture parses");
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-unsafe-code"));
@@ -1095,19 +1093,15 @@ mod tests {
 
     #[test]
     fn unsafe_code_good_fixture_is_accepted() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/unsafe-code/good.rs"
-        ))
-        .expect("good fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/unsafe-code/good.rs");
+        let diagnostics = lint_source(&source).expect("good fixture parses");
         assert!(diagnostics.is_empty());
     }
 
     #[test]
     fn process_spawn_bad_fixture_is_rejected() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/architecture/process-spawn/bad.rs"
-        ))
-        .expect("bad fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/architecture/process-spawn/bad.rs");
+        let diagnostics = lint_source(&source).expect("bad fixture parses");
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-process-spawn"));
@@ -1115,10 +1109,8 @@ mod tests {
 
     #[test]
     fn process_spawn_good_fixture_is_accepted() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/architecture/process-spawn/good.rs"
-        ))
-        .expect("good fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/architecture/process-spawn/good.rs");
+        let diagnostics = lint_source(&source).expect("good fixture parses");
         assert!(diagnostics.is_empty());
     }
 
@@ -1154,11 +1146,9 @@ mod tests {
 
     #[test]
     fn dedicated_update_process_source_passes_the_process_exception() {
-        let diagnostics = lint_source_at_path(
-            Path::new("src/update_process.rs"),
-            include_str!("../../../src/update_process.rs"),
-        )
-        .expect("update process source parses");
+        let source = read_repo_fixture("src/update_process.rs");
+        let diagnostics = lint_source_at_path(Path::new("src/update_process.rs"), &source)
+            .expect("update process source parses");
         assert!(diagnostics.is_empty());
     }
 
@@ -1235,10 +1225,8 @@ mod tests {
 
     #[test]
     fn environment_config_bad_fixture_is_rejected() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/architecture/environment-config/bad.rs"
-        ))
-        .expect("bad fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/architecture/environment-config/bad.rs");
+        let diagnostics = lint_source(&source).expect("bad fixture parses");
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-environment-config"));
@@ -1246,10 +1234,9 @@ mod tests {
 
     #[test]
     fn environment_config_good_fixture_is_accepted() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/architecture/environment-config/good.rs"
-        ))
-        .expect("good fixture parses");
+        let source =
+            read_repo_fixture("fixtures/anti-slop/architecture/environment-config/good.rs");
+        let diagnostics = lint_source(&source).expect("good fixture parses");
         assert!(diagnostics.is_empty());
     }
 
@@ -1464,10 +1451,8 @@ mod tests {
 
     #[test]
     fn dynamic_boundary_bad_fixture_is_rejected() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/dynamic-boundary/bad.rs"
-        ))
-        .expect("bad fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/dynamic-boundary/bad.rs");
+        let diagnostics = lint_source(&source).expect("bad fixture parses");
         assert!(diagnostics
             .iter()
             .any(|diagnostic| diagnostic.rule == "no-unvalidated-payload"));
@@ -1475,10 +1460,8 @@ mod tests {
 
     #[test]
     fn dynamic_boundary_good_fixture_is_accepted() {
-        let diagnostics = lint_source(include_str!(
-            "../../../fixtures/anti-slop/dynamic-boundary/good.rs"
-        ))
-        .expect("good fixture parses");
+        let source = read_repo_fixture("fixtures/anti-slop/dynamic-boundary/good.rs");
+        let diagnostics = lint_source(&source).expect("good fixture parses");
         assert!(diagnostics.is_empty());
     }
 

@@ -241,6 +241,56 @@ fn ci_build_test_args() -> &'static [&'static str] {
 
 fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
     let cargo = PathBuf::from("cargo");
+    // Run `cargo fmt --check` concurrently with `cargo clippy` because `rustfmt` does not
+    // contend on `target/` and overlaps cleanly while clippy's single-crate frontend runs.
+    let (fmt_commands, other_commands): (Vec<&Vec<String>>, Vec<&Vec<String>>) = commands
+        .iter()
+        .partition(|args| args.first().is_some_and(|arg| arg == "fmt"));
+
+    if !fmt_commands.is_empty() && !other_commands.is_empty() {
+        let (fmt_result, other_result) = std::thread::scope(|scope| {
+            let fmt_handle = scope.spawn(|| -> std::result::Result<(), String> {
+                for args in &fmt_commands {
+                    eprintln!("cargo {}", args.join(" "));
+                    let status = Command::new(&cargo)
+                        .args(*args)
+                        .current_dir(root)
+                        .status()
+                        .map_err(|error| format!("cargo {} failed: {error}", args.join(" ")))?;
+                    if !status.success() {
+                        return Err(format!("cargo {} failed: {status}", args.join(" ")));
+                    }
+                }
+                Ok(())
+            });
+            let mut other_err = None;
+            for args in &other_commands {
+                eprintln!("cargo {}", args.join(" "));
+                match Command::new(&cargo).args(*args).current_dir(root).status() {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => {
+                        other_err = Some(format!("cargo {} failed: {status}", args.join(" ")));
+                        break;
+                    }
+                    Err(error) => {
+                        other_err = Some(format!("cargo {} failed: {error}", args.join(" ")));
+                        break;
+                    }
+                }
+            }
+            let fmt_result = match fmt_handle.join() {
+                Ok(result) => result,
+                Err(_) => Err("cargo fmt thread panicked".to_owned()),
+            };
+            (fmt_result, other_err)
+        });
+        if let Some(error) = other_result {
+            return Err(error.into());
+        }
+        fmt_result.map_err(std::io::Error::other)?;
+        return Ok(());
+    }
+
     for args in commands {
         eprintln!("cargo {}", args.join(" "));
         let status = Command::new(&cargo).args(args).current_dir(root).status()?;

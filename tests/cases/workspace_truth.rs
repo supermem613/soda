@@ -2,7 +2,7 @@ use git2::{IndexAddOption, Oid, Repository, RepositoryInitOptions, Signature};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use uuid::Uuid;
 
 const MAIN_BASE: &[u8] = b"a\nb\nc\n";
@@ -70,19 +70,7 @@ impl Workspace {
     }
 
     fn run_sd(&self, args: &[&str]) -> Output {
-        let config = self.home.join("empty.gitconfig");
-        Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &config)
-            .env("GIT_CONFIG_SYSTEM", &config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()
-            .expect("invoke fixture Soda CLI")
+        crate::support::native_cli::run_in_process_output(&self.root, &self.home, args)
     }
 
     fn ok(&self, args: &[&str]) -> Value {

@@ -6,7 +6,7 @@ use soda_rs::review_providers::{create_review_providers, ReviewProviderOptions};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -101,17 +101,9 @@ impl Fixture {
 
     fn output_from(&self, cwd: &Path, args: &[&str]) -> TestResult<Output> {
         let home = self.base.join("home");
-        Ok(Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(cwd)
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("LOCALAPPDATA", &home)
-            .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", home.join("gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?)
+        Ok(crate::support::native_cli::run_in_process_output(
+            cwd, &home, args,
+        ))
     }
 
     fn cli(&self, args: &[&str]) -> TestResult<Value> {

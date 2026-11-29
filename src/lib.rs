@@ -499,7 +499,7 @@ where
 }
 
 pub fn output_to_stderr(args: &[String]) -> bool {
-    let Ok(args) = preprocess_public_args(args) else {
+    let Ok((args, _)) = preprocess_public_args_inner(args) else {
         return false;
     };
     if args.is_empty()
@@ -613,6 +613,29 @@ where
         Ok(args) => args,
         Err(error) => return public_flag_error(&raw_args, &error, started_at),
     };
+    render_preprocessed_at(repo_root, args, started_at)
+}
+
+/// Runs the CLI command in-process against `repo_root` with a thread-local home directory.
+/// Any `--home <dir>` flag in `args` overrides `home_dir` only for this thread, never the global slot.
+pub fn render_at_with_home<P, H, I, S>(repo_root: P, home_dir: H, args: I) -> CliOutput
+where
+    P: AsRef<Path>,
+    H: AsRef<Path>,
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw_args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let started_at = Instant::now();
+    let (args, explicit_home) = match preprocess_public_args_inner(&raw_args) {
+        Ok(parsed) => parsed,
+        Err(error) => return public_flag_error(&raw_args, &error, started_at),
+    };
+    let effective_home = explicit_home.unwrap_or_else(|| home_dir.as_ref().to_path_buf());
+    let _home_guard = crate::config::ScopedHomeDirGuard::new(effective_home);
     render_preprocessed_at(repo_root, args, started_at)
 }
 
@@ -1220,8 +1243,16 @@ fn optimal_string_alignment_distance(a: &str, b: &str, max_distance: usize) -> u
 }
 
 fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
-    let sidequest_sparse_paths = args.first().is_some_and(|arg| arg == "sidequest");
+    let (remaining, explicit_home) = preprocess_public_args_inner(args)?;
+    if let Some(home) = explicit_home {
+        crate::config::set_explicit_home_dir(Some(home));
+    }
+    Ok(remaining)
+}
+
+fn preprocess_public_args_inner(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>), String> {
     let mut remaining = Vec::with_capacity(args.len());
+    let mut explicit_home = None;
     let mut end_of_options = false;
     let mut index = 0;
     while index < args.len() {
@@ -1231,7 +1262,7 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
             let Some(home) = args.get(index) else {
                 return Err("--home requires a path".to_owned());
             };
-            crate::config::set_explicit_home_dir(Some(PathBuf::from(home)));
+            explicit_home = Some(PathBuf::from(home));
             index += 1;
             continue;
         }
@@ -1246,6 +1277,7 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
             index += 1;
             continue;
         }
+        let sidequest_sparse_paths = remaining.first().is_some_and(|first| first == "sidequest");
         if arg == "-Z" || (arg == "-z" && !sidequest_sparse_paths) {
             index += 1;
             continue;
@@ -1256,7 +1288,7 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
         remaining.push(arg.clone());
         index += 1;
     }
-    Ok(remaining)
+    Ok((remaining, explicit_home))
 }
 
 fn is_public_long_flag(arg: &str) -> bool {

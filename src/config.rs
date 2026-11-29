@@ -555,37 +555,35 @@ pub fn set_explicit_home_dir(home: Option<PathBuf>) {
     }
 }
 
-#[cfg(test)]
 thread_local! {
-    static TEST_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static SCOPED_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
-pub(crate) struct TestHomeDirGuard {
+pub(crate) struct ScopedHomeDirGuard {
     previous: Option<PathBuf>,
 }
 
-#[cfg(test)]
-impl TestHomeDirGuard {
+impl ScopedHomeDirGuard {
     pub(crate) fn new(home: PathBuf) -> Self {
-        let previous = TEST_HOME_DIR.with(|slot| slot.borrow_mut().replace(home));
+        let previous = SCOPED_HOME_DIR.with(|slot| slot.borrow_mut().replace(home));
         Self { previous }
     }
 }
 
-#[cfg(test)]
-impl Drop for TestHomeDirGuard {
+impl Drop for ScopedHomeDirGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
-        TEST_HOME_DIR.with(|slot| {
+        SCOPED_HOME_DIR.with(|slot| {
             *slot.borrow_mut() = previous;
         });
     }
 }
 
+#[cfg(test)]
+pub(crate) type TestHomeDirGuard = ScopedHomeDirGuard;
+
 pub fn platform_home_dir() -> Result<PathBuf, ConfigError> {
-    #[cfg(test)]
-    if let Some(home) = TEST_HOME_DIR.with(|slot| slot.borrow().clone()) {
+    if let Some(home) = SCOPED_HOME_DIR.with(|slot| slot.borrow().clone()) {
         return Ok(home);
     }
     if let Some(home) = EXPLICIT_HOME_DIR

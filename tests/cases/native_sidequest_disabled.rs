@@ -1,7 +1,6 @@
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use git2::{IndexAddOption, Repository, RepositoryInitOptions, Signature};
 use serde_json::Value;
@@ -69,27 +68,12 @@ impl Fixture {
     }
 
     fn output(&self, cwd: &Path, args: &[&str]) -> TestResult<(Option<i32>, Value)> {
-        let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-            .current_dir(cwd)
-            .arg("--home")
-            .arg(&self.home)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("LOCALAPPDATA", &self.home)
-            .env("GIT_CONFIG_GLOBAL", self.home.join("gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", self.home.join("gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?;
-        let value: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-            format!(
-                "invalid json for {args:?}: {error}\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
+        let (code, stdout, stderr) =
+            crate::support::native_cli::run_in_process_cli(cwd, &self.home, args);
+        let value: Value = serde_json::from_str(&stdout).map_err(|error| {
+            format!("invalid json for {args:?}: {error}\nstdout: {stdout}\nstderr: {stderr}")
         })?;
-        Ok((output.status.code(), value))
+        Ok((Some(code), value))
     }
 
     fn cli(&self, cwd: &Path, args: &[&str]) -> TestResult<Value> {

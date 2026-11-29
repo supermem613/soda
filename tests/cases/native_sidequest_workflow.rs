@@ -271,15 +271,11 @@ fn refreshed_sidequest_submits_after_fast_forward_and_merge() {
         if conflict {
             successful(&fixture.child, &["resolve", "origin.txt", "-i"]);
             // Select the fixture home without changing other test threads.
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_sd"))
-                .arg("--home")
-                .arg(&fixture.home)
-                .args(["continue"])
-                .current_dir(&fixture.child)
-                .env("HOME", &fixture.home)
-                .env("USERPROFILE", &fixture.home)
-                .output()
-                .expect("continue the fixture refresh");
+            let output = crate::support::native_cli::run_in_process_output(
+                &fixture.child,
+                &fixture.home,
+                ["continue"],
+            );
             assert!(
                 output.status.success(),
                 "continue refresh: {}{}",

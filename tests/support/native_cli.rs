@@ -128,3 +128,59 @@ pub(crate) fn normalize_version_banners(text: &str) -> String {
     }
     normalized
 }
+
+/// Runs `sd` commands in-process via `soda_rs::render_at_with_home` using the same
+/// stdout/stderr routing as `src/main.rs`. Avoids per-command Windows process spawn
+/// overhead (~30–60ms each) while preserving thread-local `--home` isolation.
+pub(crate) fn run_in_process_cli<I, S>(
+    cwd: &std::path::Path,
+    home: &std::path::Path,
+    args: I,
+) -> (i32, String, String)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let owned: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let write_to_stderr = soda_rs::output_to_stderr(&owned);
+    let output = soda_rs::render_at_with_home(cwd, home, &owned);
+    if write_to_stderr {
+        let mut stderr = output.stdout;
+        stderr.push_str(&output.stderr);
+        (i32::from(output.exit_code), String::new(), stderr)
+    } else {
+        (i32::from(output.exit_code), output.stdout, output.stderr)
+    }
+}
+
+/// Same as `run_in_process_cli`, packaged as `std::process::Output` for fixtures that
+/// share assertion helpers expecting `Output`.
+pub(crate) fn run_in_process_output<I, S>(
+    cwd: &std::path::Path,
+    home: &std::path::Path,
+    args: I,
+) -> std::process::Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let (code, stdout, stderr) = run_in_process_cli(cwd, home, args);
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(code as u32)
+    };
+    #[cfg(unix)]
+    let status = {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw((code & 0xff) << 8)
+    };
+    std::process::Output {
+        status,
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
+    }
+}
