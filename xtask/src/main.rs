@@ -28,9 +28,6 @@ fn run(args: Vec<String>) -> Result<i32> {
     };
     match command.as_str() {
         "ci" if rest.is_empty() => ci(root),
-        "ci-lint" if rest.is_empty() => ci_lint(root),
-        "ci-unit" => ci_unit(root, parse_optional_shard_arg(rest)?),
-        "ci-integration" => ci_integration(root, parse_optional_shard_arg(rest)?),
         "check-catalogs" if rest.is_empty() => {
             let commands = catalogs::check(root)?;
             println!("Validated {commands} native command contracts.");
@@ -58,7 +55,7 @@ fn run(args: Vec<String>) -> Result<i32> {
 
 fn help() {
     println!(
-        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  ci-lint    Run Rust formatting, Clippy, catalogs, test-target guard, and soda-lints\n  ci-unit [--shard <index>/<total>]    Run workspace Rust unit tests\n  ci-integration [--shard <index>/<total>]    Run workspace Rust integration tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
+        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
     );
 }
 
@@ -196,16 +193,16 @@ fn available_cpus() -> usize {
 fn ci_thread_counts(available_cpus: usize) -> (usize, usize) {
     // Measured on 2-CPU Windows (dpk_sidequest, 47 unit tests): 1t=66.0s, 2t=36.9s, 4t=34.2s, 6t=37.7s, 8t=40.3s.
     // Measured on 2-CPU Windows (native_branch_workflows, 18 integration tests): 1t=22.2s, 2t=13.7s, 4t=12.1s, 6t=12.2s.
+    // Measured on 4-CPU pinned Windows (soda-rs --lib --skip review_vdiff, 1,149 tests): 4t=81.51s, 6t=72.07s, 8t=75.45s.
+    // Measured on 22-CPU Windows (soda-rs --lib): 4t=59.2s, 8t=42.1s, 12t=52.8s, 16t=57.5s.
     const MIN_CI_TEST_THREADS: usize = 4;
-    // Measured on soda-rs --lib (22-CPU Windows): 4t=59.2s, 8t=42.1s, 12t=52.8s, 16t=57.5s.
     const MAX_UNIT_TEST_THREADS: usize = 8;
-    // Measured on soda-rs --test integration (excl live): 8t=206.2s; 12t regresses above 200s.
     const MAX_INTEGRATION_TEST_THREADS: usize = 8;
 
     let threads = if available_cpus <= 1 {
         1
     } else {
-        (available_cpus / 2).max(MIN_CI_TEST_THREADS)
+        ((available_cpus * 3) / 2).max(MIN_CI_TEST_THREADS)
     };
     (
         threads.min(MAX_UNIT_TEST_THREADS),
@@ -215,60 +212,6 @@ fn ci_thread_counts(available_cpus: usize) -> (usize, usize) {
 
 fn owned_args(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
-}
-
-fn ci_commands() -> Vec<Vec<String>> {
-    ci_commands_for_cpu_count(available_cpus())
-}
-
-fn ci_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
-    let (unit_threads, integration_threads) = ci_thread_counts(available_cpus);
-    let mut commands: Vec<Vec<String>> = vec![
-        owned_args(&["fmt", "--all", "--", "--check"]),
-        owned_args(&[
-            "clippy",
-            "--no-deps",
-            "--workspace",
-            "--exclude",
-            "git2",
-            "--all-targets",
-            "--all-features",
-            "--",
-            "-D",
-            "warnings",
-        ]),
-        // Build all unit and integration test targets plus bin artifacts (sd, soda-lints) in one
-        // unified workspace graph so feature resolution stays identical and cold-target xtask
-        // process tests find target/debug/sd.exe before unit tests execute.
-        owned_args(&[
-            "test",
-            "--workspace",
-            "--lib",
-            "--bins",
-            "--test",
-            "integration",
-            "--no-run",
-        ]),
-        owned_args(&["test", "--workspace", "--lib", "--bins", "--no-fail-fast"]),
-        owned_args(&[
-            "test",
-            "--workspace",
-            "--test",
-            "integration",
-            "--no-fail-fast",
-        ]),
-    ];
-    commands[3].extend([
-        "--".to_owned(),
-        "--test-threads".to_owned(),
-        unit_threads.to_string(),
-    ]);
-    commands[4].extend([
-        "--".to_owned(),
-        "--test-threads".to_owned(),
-        integration_threads.to_string(),
-    ]);
-    commands
 }
 
 fn ci_lint_commands() -> Vec<Vec<String>> {
@@ -286,44 +229,14 @@ fn ci_lint_commands() -> Vec<Vec<String>> {
             "-D",
             "warnings",
         ]),
-        owned_args(&["build", "--package", "soda-lints", "--bin", "soda-lints"]),
     ]
 }
 
-fn ci_unit_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
-    let (unit_threads, _) = ci_thread_counts(available_cpus);
-    vec![
-        // xtask process tests launch target/debug/sd.exe directly on cold targets.
-        owned_args(&["build", "--package", "soda-rs", "--bin", "sd"]),
-        owned_args(&["test", "--workspace", "--lib", "--bins", "--no-run"]),
-        vec![
-            "test".to_owned(),
-            "--workspace".to_owned(),
-            "--lib".to_owned(),
-            "--bins".to_owned(),
-            "--no-fail-fast".to_owned(),
-            "--".to_owned(),
-            "--test-threads".to_owned(),
-            unit_threads.to_string(),
-        ],
-    ]
-}
-
-fn ci_integration_commands_for_cpu_count(available_cpus: usize) -> Vec<Vec<String>> {
-    let (_, integration_threads) = ci_thread_counts(available_cpus);
-    vec![
-        owned_args(&["test", "--workspace", "--test", "integration", "--no-run"]),
-        vec![
-            "test".to_owned(),
-            "--workspace".to_owned(),
-            "--test".to_owned(),
-            "integration".to_owned(),
-            "--no-fail-fast".to_owned(),
-            "--".to_owned(),
-            "--test-threads".to_owned(),
-            integration_threads.to_string(),
-        ],
-    ]
+fn ci_build_test_args() -> &'static [&'static str] {
+    // Build all unit and integration test targets plus bin artifacts (sd, soda-lints)
+    // in one unified workspace graph so feature resolution stays identical and cold
+    // targets never recompile between lints, unit tests, and integration tests.
+    &["--lib", "--bins", "--test", "integration"]
 }
 
 fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
@@ -378,33 +291,6 @@ fn soda_lints_binary(target_dir: &Path) -> PathBuf {
     })
 }
 
-fn ci(root: &Path) -> Result<i32> {
-    let target_dir = check_test_targets(root)?;
-    catalogs::check(root)?;
-    run_cargo_commands(root, &ci_commands())?;
-    run_soda_lints(root, &target_dir)?;
-    Ok(0)
-}
-
-fn ci_lint(root: &Path) -> Result<i32> {
-    let target_dir = check_test_targets(root)?;
-    catalogs::check(root)?;
-    run_cargo_commands(root, &ci_lint_commands())?;
-    run_soda_lints(root, &target_dir)?;
-    Ok(0)
-}
-
-// Win32 CreateProcessW caps the command line at 32,767 UTF-16 code units.
-// Keep each sharded test-name batch under 16,000 chars so executable path,
-// flags, and future longer test names always stay well below half the limit.
-const MAX_TEST_BATCH_CHARS: usize = 16_000;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ShardSpec {
-    index: usize,
-    total: usize,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CompiledTestBinary {
     package_name: String,
@@ -414,76 +300,146 @@ struct CompiledTestBinary {
     executable: PathBuf,
 }
 
-fn parse_optional_shard_arg(rest: &[String]) -> Result<Option<ShardSpec>> {
-    match rest {
-        [] => Ok(None),
-        [flag, spec] if flag == "--shard" => parse_shard_spec(spec).map(Some),
-        _ => Err(format!(
-            "expected optional `--shard <index>/<total>`, got: {}",
-            rest.join(" ")
-        )
-        .into()),
-    }
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TestInvocation {
+    label: String,
+    executable: PathBuf,
+    manifest_dir: PathBuf,
+    args: Vec<String>,
 }
 
-fn parse_shard_spec(spec: &str) -> Result<ShardSpec> {
-    let Some((index_str, total_str)) = spec.split_once('/') else {
-        return Err(format!("invalid shard `{spec}`: expected `<index>/<total>`").into());
-    };
-    let index: usize = index_str
-        .parse()
-        .map_err(|_| format!("invalid shard index in `{spec}`"))?;
-    let total: usize = total_str
-        .parse()
-        .map_err(|_| format!("invalid shard total in `{spec}`"))?;
-    if total == 0 || index == 0 || index > total {
-        return Err(
-            format!("invalid shard `{spec}`: require 1 <= index <= total and total >= 1").into(),
-        );
-    }
-    Ok(ShardSpec { index, total })
+fn is_integration_test(binary: &CompiledTestBinary) -> bool {
+    binary.target_kinds.iter().any(|kind| kind == "test")
 }
 
-fn parse_terse_test_list(stdout: &str) -> Vec<String> {
-    let mut tests = stdout
-        .lines()
-        .filter_map(|line| line.trim_end().strip_suffix(": test"))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    tests.sort();
-    tests
+fn is_lib_test(binary: &CompiledTestBinary) -> bool {
+    binary.target_kinds.iter().any(|kind| kind == "lib")
 }
 
-fn select_shard_tests(all_tests: &[String], shard: ShardSpec) -> Vec<String> {
-    // Round-robin assignment spreads clustered slow modules (for example
-    // `dpk_sidequest::*` and `tests::*`) evenly across shards instead of
-    // dumping an entire slow alphabetical suffix onto the final shard.
-    all_tests
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| idx % shard.total == shard.index - 1)
-        .map(|(_, name)| name.clone())
-        .collect()
-}
+fn plan_ci_test_lanes(
+    binaries: &[CompiledTestBinary],
+    unit_threads: usize,
+    integration_threads: usize,
+    windows_dual_lane: bool,
+) -> (Vec<TestInvocation>, Vec<TestInvocation>) {
+    let mut gui_lane = Vec::new();
+    let mut fast_non_gui = Vec::new();
+    let mut main_non_gui = Vec::new();
 
-fn batch_test_names(names: &[String], max_chars: usize) -> Vec<Vec<String>> {
-    let mut batches = Vec::new();
-    let mut current = Vec::new();
-    let mut current_chars = 0usize;
-    for name in names {
-        let added = name.len() + 1;
-        if !current.is_empty() && current_chars + added > max_chars {
-            batches.push(current);
-            current = Vec::new();
-            current_chars = 0;
+    for binary in binaries {
+        let threads = if is_integration_test(binary) {
+            integration_threads
+        } else {
+            unit_threads
+        };
+        if windows_dual_lane && binary.package_name == "soda-windows" {
+            // Every soda-windows target serializes on ActiveDesktop::reserve; isolate it
+            // onto the 1-thread desktop lane so it overlaps with CPU/IO non-GUI tests.
+            gui_lane.push(TestInvocation {
+                label: format!("{} ({})", binary.package_name, binary.target_name),
+                executable: binary.executable.clone(),
+                manifest_dir: binary.manifest_dir.clone(),
+                args: owned_args(&["--test-threads", "1"]),
+            });
+            continue;
         }
-        current.push(name.clone());
-        current_chars += added;
+        if windows_dual_lane && binary.package_name == "soda-rs" && is_lib_test(binary) {
+            gui_lane.push(TestInvocation {
+                label: format!(
+                    "{} ({}) [review_vdiff]",
+                    binary.package_name, binary.target_name
+                ),
+                executable: binary.executable.clone(),
+                manifest_dir: binary.manifest_dir.clone(),
+                args: owned_args(&["review_vdiff", "--test-threads", "1"]),
+            });
+            main_non_gui.push(TestInvocation {
+                label: format!("{} ({}) [non-gui]", binary.package_name, binary.target_name),
+                executable: binary.executable.clone(),
+                manifest_dir: binary.manifest_dir.clone(),
+                args: vec![
+                    "--skip".to_owned(),
+                    "review_vdiff".to_owned(),
+                    "--test-threads".to_owned(),
+                    threads.to_string(),
+                ],
+            });
+            continue;
+        }
+        if windows_dual_lane
+            && binary.package_name == "soda-rs"
+            && binary.target_name == "integration"
+            && is_integration_test(binary)
+        {
+            gui_lane.push(TestInvocation {
+                label: format!(
+                    "{} ({}) [review_native_live]",
+                    binary.package_name, binary.target_name
+                ),
+                executable: binary.executable.clone(),
+                manifest_dir: binary.manifest_dir.clone(),
+                args: owned_args(&["review_native_live", "--test-threads", "1"]),
+            });
+            main_non_gui.push(TestInvocation {
+                label: format!("{} ({}) [non-gui]", binary.package_name, binary.target_name),
+                executable: binary.executable.clone(),
+                manifest_dir: binary.manifest_dir.clone(),
+                args: vec![
+                    "--skip".to_owned(),
+                    "review_native_live".to_owned(),
+                    "--test-threads".to_owned(),
+                    threads.to_string(),
+                ],
+            });
+            continue;
+        }
+        let invocation = TestInvocation {
+            label: format!("{} ({})", binary.package_name, binary.target_name),
+            executable: binary.executable.clone(),
+            manifest_dir: binary.manifest_dir.clone(),
+            args: vec!["--test-threads".to_owned(), threads.to_string()],
+        };
+        if binary.package_name == "soda-rs" && (is_lib_test(binary) || is_integration_test(binary))
+        {
+            main_non_gui.push(invocation);
+        } else {
+            fast_non_gui.push(invocation);
+        }
     }
-    if !current.is_empty() {
-        batches.push(current);
+
+    // Run fast auxiliary workspace crates before the long soda-rs suites so
+    // lint, contract, and xtask regressions fail fast.
+    fast_non_gui.extend(main_non_gui);
+    (gui_lane, fast_non_gui)
+}
+
+fn verify_expected_test_binaries(
+    binaries: &[CompiledTestBinary],
+    windows_dual_lane: bool,
+) -> std::result::Result<(), String> {
+    let has_soda_lib = binaries
+        .iter()
+        .any(|b| b.package_name == "soda-rs" && is_lib_test(b));
+    let has_soda_integration = binaries.iter().any(|b| {
+        b.package_name == "soda-rs" && b.target_name == "integration" && is_integration_test(b)
+    });
+    if !has_soda_lib {
+        return Err("expected compiled soda-rs lib test binary".to_owned());
     }
-    batches
+    if !has_soda_integration {
+        return Err("expected compiled soda-rs integration test binary".to_owned());
+    }
+    if windows_dual_lane {
+        let has_windows_integration = binaries.iter().any(|b| {
+            b.package_name == "soda-windows"
+                && b.target_name == "integration"
+                && is_integration_test(b)
+        });
+        if !has_windows_integration {
+            return Err("expected compiled soda-windows integration test binary".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn build_workspace_test_binaries(
@@ -571,143 +527,102 @@ fn package_name_from_package_id(package_id: &str) -> Option<String> {
     package_id.split_whitespace().next().map(str::to_owned)
 }
 
-fn run_test_binary_all(binary: &CompiledTestBinary, threads: usize) -> Result<bool> {
-    eprintln!(
-        "running {} ({}) --test-threads {}",
-        binary.package_name, binary.target_name, threads
-    );
-    let status = Command::new(&binary.executable)
-        .args(["--test-threads", &threads.to_string()])
-        .current_dir(&binary.manifest_dir)
-        .status()?;
-    Ok(status.success())
-}
-
-fn run_test_binary_sharded(
-    binary: &CompiledTestBinary,
-    shard: ShardSpec,
-    threads: usize,
-) -> Result<bool> {
-    let list_output = Command::new(&binary.executable)
-        .args(["--list", "--format", "terse"])
-        .current_dir(&binary.manifest_dir)
-        .output()?;
-    if !list_output.status.success() {
-        return Err(format!(
-            "failed to list tests in {}: {}",
-            binary.executable.display(),
-            list_output.status
-        )
-        .into());
-    }
-    let all_tests = parse_terse_test_list(&String::from_utf8(list_output.stdout)?);
-    if all_tests.is_empty() {
-        return Err(format!("no tests discovered in {}", binary.executable.display()).into());
-    }
-    let selected = select_shard_tests(&all_tests, shard);
-    let batches = batch_test_names(&selected, MAX_TEST_BATCH_CHARS);
-    eprintln!(
-        "shard {}/{}: running {}/{} tests in {} ({}) across {} batch(es) with --test-threads {}",
-        shard.index,
-        shard.total,
-        selected.len(),
-        all_tests.len(),
-        binary.package_name,
-        binary.target_name,
-        batches.len(),
-        threads
-    );
-    let mut all_passed = true;
-    for batch in batches {
-        let status = Command::new(&binary.executable)
-            .arg("--exact")
-            .args(&batch)
-            .args(["--test-threads", &threads.to_string()])
-            .current_dir(&binary.manifest_dir)
-            .status()?;
+fn run_streaming_lane(invocations: &[TestInvocation]) -> std::result::Result<Vec<String>, String> {
+    let mut failures = Vec::new();
+    for invocation in invocations {
+        eprintln!("running {} {}", invocation.label, invocation.args.join(" "));
+        let status = Command::new(&invocation.executable)
+            .args(&invocation.args)
+            .current_dir(&invocation.manifest_dir)
+            .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
+            .status()
+            .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
         if !status.success() {
-            all_passed = false;
+            failures.push(format!("{} ({status})", invocation.label));
         }
     }
-    Ok(all_passed)
+    Ok(failures)
 }
 
-fn ci_unit(root: &Path, shard: Option<ShardSpec>) -> Result<i32> {
-    let cpus = available_cpus();
-    let Some(shard) = shard else {
-        let commands = ci_unit_commands_for_cpu_count(cpus);
-        run_cargo_commands(root, &commands)?;
-        return Ok(0);
-    };
-    let (unit_threads, _) = ci_thread_counts(cpus);
-    // Run non-soda-rs workspace targets on the last shard so shard 1 (which saves
-    // rust-cache in CI) stays off the critical path.
-    let run_auxiliary_targets = shard.index == shard.total;
-    if run_auxiliary_targets {
-        // Build workspace binaries in the same workspace feature graph as `--workspace --lib --bins`
-        // so cold-target xtask process tests find target/debug/sd.exe without double compilation.
-        run_cargo_commands(root, &[owned_args(&["build", "--workspace", "--bins"])])?;
-    }
-    let binaries = build_workspace_test_binaries(root, &["--lib", "--bins"])?;
-    let mut soda_lib_found = false;
-    let mut all_passed = true;
-    for binary in &binaries {
-        let is_soda_lib = binary.package_name == "soda-rs"
-            && binary.target_kinds.iter().any(|kind| kind == "lib");
-        if is_soda_lib {
-            soda_lib_found = true;
-            if !run_test_binary_sharded(binary, shard, unit_threads)? {
-                all_passed = false;
-            }
-        } else if run_auxiliary_targets && !run_test_binary_all(binary, unit_threads)? {
-            all_passed = false;
-        }
-    }
-    if !soda_lib_found {
-        return Err("expected compiled soda-rs lib test binary".into());
-    }
-    if !all_passed {
-        return Err(format!("ci-unit shard {}/{} failed", shard.index, shard.total).into());
-    }
-    Ok(0)
+struct BufferedLaneOutcome {
+    logs: Vec<String>,
+    failures: Vec<String>,
 }
 
-fn ci_integration(root: &Path, shard: Option<ShardSpec>) -> Result<i32> {
-    let cpus = available_cpus();
-    let Some(shard) = shard else {
-        let commands = ci_integration_commands_for_cpu_count(cpus);
-        run_cargo_commands(root, &commands)?;
-        return Ok(0);
-    };
-    let (_, integration_threads) = ci_thread_counts(cpus);
-    // Run non-soda-rs integration targets on the last shard so shard 1 (which saves
-    // rust-cache in CI) stays off the critical path.
-    let run_auxiliary_targets = shard.index == shard.total;
-    let binaries = build_workspace_test_binaries(root, &["--test", "integration"])?;
-    let mut soda_integration_found = false;
-    let mut all_passed = true;
-    for binary in &binaries {
-        let is_soda_integration = binary.package_name == "soda-rs"
-            && binary.target_name == "integration"
-            && binary.target_kinds.iter().any(|kind| kind == "test");
-        if is_soda_integration {
-            soda_integration_found = true;
-            if !run_test_binary_sharded(binary, shard, integration_threads)? {
-                all_passed = false;
-            }
-        } else if run_auxiliary_targets && !run_test_binary_all(binary, integration_threads)? {
-            all_passed = false;
+fn run_buffered_lane(
+    invocations: &[TestInvocation],
+) -> std::result::Result<BufferedLaneOutcome, String> {
+    let mut logs = Vec::with_capacity(invocations.len());
+    let mut failures = Vec::new();
+    for invocation in invocations {
+        let output = Command::new(&invocation.executable)
+            .args(&invocation.args)
+            .current_dir(&invocation.manifest_dir)
+            .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
+            .output()
+            .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
+        let mut combined = String::new();
+        combined.push_str(&format!(
+            "running [gui-lane] {} {}\n",
+            invocation.label,
+            invocation.args.join(" ")
+        ));
+        combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        if !output.stderr.is_empty() {
+            combined.push_str(&String::from_utf8_lossy(&output.stderr));
         }
+        if !output.status.success() {
+            failures.push(format!("{} ({})", invocation.label, output.status));
+        }
+        logs.push(combined);
     }
-    if !soda_integration_found {
-        return Err("expected compiled soda-rs integration test binary".into());
+    Ok(BufferedLaneOutcome { logs, failures })
+}
+
+fn ci(root: &Path) -> Result<i32> {
+    let target_dir = check_test_targets(root)?;
+    catalogs::check(root)?;
+    run_cargo_commands(root, &ci_lint_commands())?;
+    let binaries = build_workspace_test_binaries(root, ci_build_test_args())?;
+    let windows_dual_lane = cfg!(windows);
+    verify_expected_test_binaries(&binaries, windows_dual_lane).map_err(std::io::Error::other)?;
+    run_soda_lints(root, &target_dir)?;
+
+    let (unit_threads, integration_threads) = ci_thread_counts(available_cpus());
+    let (gui_lane, non_gui_lane) = plan_ci_test_lanes(
+        &binaries,
+        unit_threads,
+        integration_threads,
+        windows_dual_lane,
+    );
+
+    let (gui_result, non_gui_result) = std::thread::scope(|scope| {
+        let gui_handle =
+            (!gui_lane.is_empty()).then(|| scope.spawn(|| run_buffered_lane(&gui_lane)));
+        let non_gui_result = run_streaming_lane(&non_gui_lane);
+        let gui_result = match gui_handle {
+            Some(handle) => match handle.join() {
+                Ok(result) => result,
+                Err(_) => Err("gui test lane panicked".to_owned()),
+            },
+            None => Ok(BufferedLaneOutcome {
+                logs: Vec::new(),
+                failures: Vec::new(),
+            }),
+        };
+        (gui_result, non_gui_result)
+    });
+
+    let gui_outcome = gui_result.map_err(std::io::Error::other)?;
+    for log in gui_outcome.logs {
+        eprint!("{log}");
     }
-    if !all_passed {
-        return Err(format!(
-            "ci-integration shard {}/{} failed",
-            shard.index, shard.total
-        )
-        .into());
+    let non_gui_failures = non_gui_result.map_err(std::io::Error::other)?;
+
+    let mut all_failures = non_gui_failures;
+    all_failures.extend(gui_outcome.failures);
+    if !all_failures.is_empty() {
+        return Err(format!("CI test failures: {}", all_failures.join(", ")).into());
     }
     Ok(0)
 }
@@ -760,7 +675,7 @@ mod tests {
 
     #[test]
     fn ci_covers_workspace_and_native_semantic_gate() {
-        let commands = super::ci_commands();
+        let commands = super::ci_lint_commands();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask has a repository parent");
@@ -783,16 +698,8 @@ mod tests {
         assert!(clippy.contains(&"warnings".to_owned()));
         assert_eq!(commands[0], ["fmt", "--all", "--", "--check"]);
         assert_eq!(
-            commands[2],
-            [
-                "test",
-                "--workspace",
-                "--lib",
-                "--bins",
-                "--test",
-                "integration",
-                "--no-run",
-            ]
+            super::ci_build_test_args(),
+            ["--lib", "--bins", "--test", "integration"]
         );
         let lint_commands = super::ci_soda_lints_commands();
         assert_eq!(
@@ -907,41 +814,102 @@ mod tests {
     }
 
     #[test]
-    fn ci_caps_unit_tests_at_measured_thread_floor() {
-        let actual =
-            [1, 2, 3, 4, 15, 16, 32].map(|cpus| super::ci_commands_for_cpu_count(cpus)[3].clone());
-        let expected = ["1", "4", "4", "4", "7", "8", "8"].map(|threads| {
+    fn ci_scales_threads_for_measured_cpu_counts() {
+        let actual = [1, 2, 3, 4, 5, 6, 16, 32].map(super::ci_thread_counts);
+        assert_eq!(
+            actual,
             [
-                "test",
-                "--workspace",
-                "--lib",
-                "--bins",
-                "--no-fail-fast",
-                "--",
-                "--test-threads",
-                threads,
+                (1, 1),
+                (4, 4),
+                (4, 4),
+                (6, 6),
+                (7, 7),
+                (8, 8),
+                (8, 8),
+                (8, 8),
             ]
-        });
-        assert_eq!(actual, expected);
+        );
     }
 
     #[test]
-    fn ci_uses_fixture_thread_cap_for_integration_buckets() {
-        let commands = super::ci_commands_for_cpu_count(32);
-        assert_eq!(commands[3].last().map(String::as_str), Some("8"));
+    fn ci_dual_lane_plan_partitions_gui_and_non_gui_disjointly() {
+        let binaries = vec![
+            super::CompiledTestBinary {
+                package_name: "soda-rs".to_owned(),
+                target_name: "soda_rs".to_owned(),
+                target_kinds: vec!["lib".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo"),
+                executable: PathBuf::from("C:\\repo\\target\\soda_rs.exe"),
+            },
+            super::CompiledTestBinary {
+                package_name: "soda-rs".to_owned(),
+                target_name: "sd".to_owned(),
+                target_kinds: vec!["bin".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo"),
+                executable: PathBuf::from("C:\\repo\\target\\sd_test.exe"),
+            },
+            super::CompiledTestBinary {
+                package_name: "soda-rs".to_owned(),
+                target_name: "integration".to_owned(),
+                target_kinds: vec!["test".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo"),
+                executable: PathBuf::from("C:\\repo\\target\\integration.exe"),
+            },
+            super::CompiledTestBinary {
+                package_name: "soda-windows".to_owned(),
+                target_name: "soda_windows".to_owned(),
+                target_kinds: vec!["lib".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo\\windows"),
+                executable: PathBuf::from("C:\\repo\\target\\soda_windows.exe"),
+            },
+            super::CompiledTestBinary {
+                package_name: "soda-windows".to_owned(),
+                target_name: "integration".to_owned(),
+                target_kinds: vec!["test".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo\\windows"),
+                executable: PathBuf::from("C:\\repo\\target\\windows_integration.exe"),
+            },
+            super::CompiledTestBinary {
+                package_name: "xtask".to_owned(),
+                target_name: "xtask".to_owned(),
+                target_kinds: vec!["bin".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo\\xtask"),
+                executable: PathBuf::from("C:\\repo\\target\\xtask.exe"),
+            },
+        ];
+
         assert_eq!(
-            commands[4],
-            [
-                "test",
-                "--workspace",
-                "--test",
-                "integration",
-                "--no-fail-fast",
-                "--",
-                "--test-threads",
-                "8",
-            ]
+            super::verify_expected_test_binaries(&binaries, true),
+            Ok(())
         );
+
+        let (gui, non_gui) = super::plan_ci_test_lanes(&binaries, 6, 6, true);
+        assert_eq!(gui.len(), 4, "GUI lane must own all 4 desktop targets");
+        assert_eq!(gui[0].args, ["review_vdiff", "--test-threads", "1"]);
+        assert_eq!(gui[1].args, ["review_native_live", "--test-threads", "1"]);
+        assert_eq!(gui[2].args, ["--test-threads", "1"]);
+        assert_eq!(gui[3].args, ["--test-threads", "1"]);
+
+        assert_eq!(
+            non_gui.len(),
+            4,
+            "non-GUI lane must own auxiliary targets plus disjoint soda-rs lib and integration"
+        );
+        // Auxiliary targets run before long soda-rs suites.
+        assert_eq!(non_gui[0].label, "soda-rs (sd)");
+        assert_eq!(non_gui[1].label, "xtask (xtask)");
+        assert_eq!(
+            non_gui[2].args,
+            ["--skip", "review_vdiff", "--test-threads", "6"]
+        );
+        assert_eq!(
+            non_gui[3].args,
+            ["--skip", "review_native_live", "--test-threads", "6"]
+        );
+
+        let (non_win_gui, non_win_all) = super::plan_ci_test_lanes(&binaries, 6, 6, false);
+        assert!(non_win_gui.is_empty());
+        assert_eq!(non_win_all.len(), binaries.len());
     }
 
     #[test]
@@ -965,83 +933,45 @@ mod tests {
     }
 
     #[test]
-    fn ci_split_subcommands_cover_full_ci_gates_and_workflow() {
-        let lint = super::ci_lint_commands();
-        let unit = super::ci_unit_commands_for_cpu_count(16);
-        let integration = super::ci_integration_commands_for_cpu_count(16);
-        let full = super::ci_commands_for_cpu_count(16);
-
-        assert_eq!(lint[0], full[0], "ci-lint must run fmt check");
-        assert_eq!(lint[1], full[1], "ci-lint must run workspace clippy");
-        assert_eq!(
-            lint[2],
-            ["build", "--package", "soda-lints", "--bin", "soda-lints"]
-        );
-        assert_eq!(
-            unit[0],
-            ["build", "--package", "soda-rs", "--bin", "sd"],
-            "ci-unit must build sd binary for cold-target xtask process tests"
-        );
-        assert_eq!(unit[2], full[3], "ci-unit must run workspace unit tests");
-        assert_eq!(
-            integration[1], full[4],
-            "ci-integration must run workspace integration tests"
-        );
-
+    fn ci_workflow_runs_single_windows_job_with_xtask_and_extensions() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask has a repository parent");
         let workflow = fs::read_to_string(root.join(".github").join("workflows").join("ci.yml"))
             .expect("read CI workflow");
-        assert!(
-            workflow.contains("cargo xtask ci-lint"),
-            "CI workflow must run `cargo xtask ci-lint`"
+        let job_headers = workflow
+            .lines()
+            .filter(|line| {
+                line.starts_with("  ")
+                    && !line.starts_with("   ")
+                    && line.trim_end().ends_with(':')
+                    && !line.trim_start().starts_with('#')
+            })
+            .collect::<Vec<_>>();
+        // Top-level indented keys appear under `on:` (push/pull_request), `concurrency:`,
+        // `permissions:`, and `jobs:`. Verify exactly one job exists under `jobs:`.
+        let jobs_section = workflow
+            .split_once("\njobs:")
+            .expect("CI workflow must declare jobs:")
+            .1;
+        let declared_jobs = jobs_section
+            .lines()
+            .filter(|line| {
+                line.starts_with("  ") && !line.starts_with("   ") && line.trim_end().ends_with(':')
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            declared_jobs,
+            vec!["  windows:"],
+            "CI workflow must run as one single billed job, found {declared_jobs:?} (all indented headers: {job_headers:?})"
         );
         assert!(
-            workflow.contains("cargo xtask ci-unit --shard"),
-            "CI workflow must run sharded `cargo xtask ci-unit`"
-        );
-        assert!(
-            workflow.contains("cargo xtask ci-integration --shard"),
-            "CI workflow must run sharded `cargo xtask ci-integration`"
+            workflow.contains("cargo xtask ci"),
+            "CI workflow must run `cargo xtask ci`"
         );
         assert!(
             workflow.contains("extensions/obsidian") && workflow.contains("extensions/vscode"),
             "CI workflow must test both Obsidian and VS Code extensions"
-        );
-    }
-
-    #[test]
-    fn shard_parsing_and_partitioning_cover_every_test_once() {
-        let shard1 = super::parse_shard_spec("1/3").expect("parse shard 1/3");
-        let shard2 = super::parse_shard_spec("2/3").expect("parse shard 2/3");
-        let shard3 = super::parse_shard_spec("3/3").expect("parse shard 3/3");
-        for invalid in ["0/3", "4/3", "1/0", "abc", "1/", "/3", "1/2/3"] {
-            assert!(
-                super::parse_shard_spec(invalid).is_err(),
-                "expected `{invalid}` to be rejected"
-            );
-        }
-
-        let terse = "b::two: test\na::one: test\nc::bench: benchmark\nd::four: test\nc::three: test\n4 tests, 1 benchmark\n";
-        let all = super::parse_terse_test_list(terse);
-        assert_eq!(all, vec!["a::one", "b::two", "c::three", "d::four"]);
-
-        let mut covered = Vec::new();
-        for shard in [shard1, shard2, shard3] {
-            covered.extend(super::select_shard_tests(&all, shard));
-        }
-        covered.sort();
-        assert_eq!(covered, all, "shards must form an exact disjoint partition");
-
-        let batches = super::batch_test_names(&all, 14);
-        assert_eq!(
-            batches,
-            vec![
-                vec!["a::one".to_owned(), "b::two".to_owned()],
-                vec!["c::three".to_owned()],
-                vec!["d::four".to_owned()],
-            ]
         );
     }
 

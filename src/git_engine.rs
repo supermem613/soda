@@ -1077,33 +1077,7 @@ impl GitRepository {
             },
         };
         Self::validate_object_format(object_format)?;
-        let (head, head_name, detached) = match repository.head() {
-            Ok(reference) => {
-                let detached = repository
-                    .head_detached()
-                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-                let name = reference_name(&reference)?;
-                (
-                    reference.target().map(|oid| oid.to_string()),
-                    (!detached).then_some(name),
-                    detached,
-                )
-            }
-            Err(error) if error.code() == ErrorCode::UnbornBranch => {
-                let head_reference = repository
-                    .find_reference("HEAD")
-                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-                (
-                    None,
-                    head_reference
-                        .symbolic_target()
-                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?
-                        .map(str::to_owned),
-                    false,
-                )
-            }
-            Err(error) => return Err(GitRepositoryError::Head(error_details(error))),
-        };
+        let (head, head_name, detached) = Self::read_head_info(&repository)?;
         let info = RepositoryInfo {
             git_dir: repository.path().to_path_buf(),
             common_git_dir: repository.commondir().to_path_buf(),
@@ -1121,8 +1095,53 @@ impl GitRepository {
         })
     }
 
+    fn read_head_info(
+        repository: &Repository,
+    ) -> Result<(Option<String>, Option<String>, bool), GitRepositoryError> {
+        match repository.head() {
+            Ok(reference) => {
+                let detached = repository
+                    .head_detached()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                let name = reference_name(&reference)?;
+                Ok((
+                    reference.target().map(|oid| oid.to_string()),
+                    (!detached).then_some(name),
+                    detached,
+                ))
+            }
+            Err(error) if error.code() == ErrorCode::UnbornBranch => {
+                let head_reference = repository
+                    .find_reference("HEAD")
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                Ok((
+                    None,
+                    head_reference
+                        .symbolic_target()
+                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?
+                        .map(str::to_owned),
+                    false,
+                ))
+            }
+            Err(error) => Err(GitRepositoryError::Head(error_details(error))),
+        }
+    }
+
+    fn refresh_head_info(&mut self) -> Result<(), GitRepositoryError> {
+        let (head, head_name, detached) = Self::read_head_info(&self._repository)?;
+        self.info.head = head;
+        self.info.head_name = head_name;
+        self.info.detached = detached;
+        self.info.state = map_repository_state(self._repository.state());
+        Ok(())
+    }
+
     pub fn info(&self) -> &RepositoryInfo {
         &self.info
+    }
+
+    pub(crate) fn native_repository(&self) -> &Repository {
+        &self._repository
     }
 
     pub fn clone_repository<P: AsRef<Path>>(
@@ -3667,7 +3686,7 @@ impl GitRepository {
     }
 
     pub(crate) fn checkout_form_reader_at(&self, commit: Oid) -> Result<Self, GitRepositoryError> {
-        let reader = Self::discover(&self.info.git_dir)?;
+        let reader = Self::open(&self.info.git_dir)?;
         let tree = reader
             ._repository
             .find_commit(commit)
@@ -5963,6 +5982,16 @@ impl GitRepository {
         target: Oid,
         sparse_paths: Option<&[&str]>,
     ) -> Result<crate::worktree_cow::WorktreeCowReport, GitRepositoryError> {
+        self.worktree_add_detached_cow_with_repository(path, target, sparse_paths)
+            .map(|(report, _)| report)
+    }
+
+    pub(crate) fn worktree_add_detached_cow_with_repository<P: AsRef<Path>>(
+        &self,
+        path: P,
+        target: Oid,
+        sparse_paths: Option<&[&str]>,
+    ) -> Result<(crate::worktree_cow::WorktreeCowReport, Self), GitRepositoryError> {
         let path = path.as_ref();
         let name = validate_worktree_path(path)?;
         let validated_sparse = match sparse_paths {
@@ -5993,13 +6022,11 @@ impl GitRepository {
             })?;
 
         let materialize_result =
-            (|| -> Result<crate::worktree_cow::WorktreeCowReport, GitRepositoryError> {
-                let linked_repository = open_native_repository(path)
-                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                let linked_git = GitRepository::discover(path)?;
-                crate::worktree_cow::materialize_worktree_with_backend(
+            (|| -> Result<(crate::worktree_cow::WorktreeCowReport, Self), GitRepositoryError> {
+                let mut linked_git = GitRepository::discover(path)?;
+                let report = crate::worktree_cow::materialize_worktree_with_backend(
                     &self._repository,
-                    &linked_repository,
+                    linked_git.native_repository(),
                     path,
                     target,
                     validated_sparse.as_deref(),
@@ -6020,7 +6047,10 @@ impl GitRepository {
                             message,
                         })
                     }
-                })
+                })?;
+                // Refresh cached head/detached metadata after materialization detaches HEAD.
+                linked_git.refresh_head_info()?;
+                Ok((report, linked_git))
             })();
 
         drop(worktree);
@@ -9764,15 +9794,9 @@ mod tests {
         let target = repository
             .commit(None, &signature, &signature, "target", &tree, &[&parent])
             .required("commit target");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
         config
-            .set_str(
-                "filter.owned.smudge",
-                &format!("node \"{}\" fail", script.display()),
-            )
+            .set_str("filter.owned.smudge", &format!("{prefix} fail"))
             .required("configure owned driver");
         config
             .set_bool("filter.owned.required", true)
@@ -9803,10 +9827,7 @@ mod tests {
             raw
         );
         config
-            .set_str(
-                "filter.owned.smudge",
-                &format!("node \"{}\" smudge", script.display()),
-            )
+            .set_str("filter.owned.smudge", &format!("{prefix} smudge"))
             .required("configure successful retry");
         sdk.materialize_checkout(target, Path::new("tracked.txt"), Some(target))
             .required("materialize target-source seam");
@@ -13049,17 +13070,11 @@ mod tests {
                 ".gitattributes",
                 &format!("tracked.txt text eol=lf working-tree-encoding={label} filter=owned\n"),
             );
-            let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests")
-                .join("support")
-                .join("checkout_filter_fixture.mjs");
+            let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
             repository
                 .config()
                 .required("config")
-                .set_str(
-                    "filter.owned.smudge",
-                    &format!("node \"{}\" smudge", helper.display()),
-                )
+                .set_str("filter.owned.smudge", &format!("{prefix} smudge"))
                 .required("smudge driver");
             repository
                 .config()

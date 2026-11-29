@@ -13,11 +13,13 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    name: Windows Lint
+  windows:
+    name: Windows CI
     runs-on: windows-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      TEMP: ${{ runner.temp }}
+      TMP: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
       - name: Exclude build and temp paths from Windows Defender
@@ -28,94 +30,65 @@ jobs:
             $paths = @("${{ github.workspace }}", $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Select-Object -Unique
             Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
           }
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-ci-lint
-          workspaces: ". -> target"
-          cache-on-failure: true
-      - name: Run Rust Lint
-        run: cargo xtask ci-lint
-
-  unit:
-    name: Windows Unit (${{ matrix.shard }}/3)
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Exclude build and temp paths from Windows Defender
+      - name: Verify preinstalled Rust toolchain
         shell: pwsh
         run: |
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            $tempLong = (Get-Item $env:TEMP).FullName
-            $paths = @("${{ github.workspace }}", $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Select-Object -Unique
-            Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
-          }
-      - uses: dtolnay/rust-toolchain@stable
+          rustc --version
+          cargo --version
+          if (-not (cargo fmt --version 2>$null)) { rustup component add rustfmt }
+          if (-not (cargo clippy --version 2>$null)) { rustup component add clippy }
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-ci-unit
+          shared-key: windows-ci
           workspaces: ". -> target"
           cache-on-failure: true
-          save-if: ${{ matrix.shard == 1 }}
-      - name: Run Rust Unit Tests
-        run: cargo xtask ci-unit --shard ${{ matrix.shard }}/3
-
-  integration:
-    name: Windows Integration (${{ matrix.shard }}/3)
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Exclude build and temp paths from Windows Defender
-        shell: pwsh
-        run: |
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            $tempLong = (Get-Item $env:TEMP).FullName
-            $paths = @("${{ github.workspace }}", $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Select-Object -Unique
-            Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
-          }
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-ci-integration
-          workspaces: ". -> target"
-          cache-on-failure: true
-          save-if: ${{ matrix.shard == 1 }}
-      - name: Run Rust Integration Tests
-        run: cargo xtask ci-integration --shard ${{ matrix.shard }}/3
-
-  extensions:
-    name: Windows Extensions
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: extensions/vscode/package-lock.json
-      - name: Test and build Obsidian extension
-        working-directory: extensions/obsidian
+      - name: Run native Rust CI
+        run: cargo xtask ci
+      - name: Test and build extensions in parallel
+        shell: pwsh
         run: |
-          npm install --no-package-lock
-          npm test
-          npm run build
-      - name: Test and compile VS Code extension
-        working-directory: extensions/vscode
-        run: |
-          npm ci
-          npm test
-          npm run compile
+          $ErrorActionPreference = "Stop"
+          $workspace = "${{ github.workspace }}"
+          $obsidian = Start-Job -ArgumentList $workspace -ScriptBlock {
+            param($root)
+            $ErrorActionPreference = "Stop"
+            Set-Location (Join-Path $root "extensions/obsidian")
+            npm install --no-package-lock
+            if ($LASTEXITCODE -ne 0) { throw "obsidian npm install failed ($LASTEXITCODE)" }
+            npm test
+            if ($LASTEXITCODE -ne 0) { throw "obsidian npm test failed ($LASTEXITCODE)" }
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw "obsidian npm run build failed ($LASTEXITCODE)" }
+          }
+          $vscode = Start-Job -ArgumentList $workspace -ScriptBlock {
+            param($root)
+            $ErrorActionPreference = "Stop"
+            Set-Location (Join-Path $root "extensions/vscode")
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "vscode npm ci failed ($LASTEXITCODE)" }
+            npm test
+            if ($LASTEXITCODE -ne 0) { throw "vscode npm test failed ($LASTEXITCODE)" }
+            npm run compile
+            if ($LASTEXITCODE -ne 0) { throw "vscode npm run compile failed ($LASTEXITCODE)" }
+          }
+          $jobs = @($obsidian, $vscode)
+          Wait-Job -Job $jobs | Out-Null
+          $failed = $false
+          foreach ($job in $jobs) {
+            try {
+              Receive-Job -Job $job -ErrorAction Stop
+            } catch {
+              [Console]::Error.WriteLine($_)
+              $failed = $true
+            }
+            if ($job.State -ne "Completed") {
+              $failed = $true
+            }
+          }
+          Remove-Job -Job $jobs -Force
+          if ($failed) { exit 1 }

@@ -637,8 +637,15 @@ fn cli_workspace_impl(
     repo_root: impl AsRef<Path>,
     timestamp: impl Into<String>,
 ) -> Result<WorkspaceContext, WorkspaceInitError> {
-    let timestamp = timestamp.into();
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
+    cli_workspace_from_repository(repository, timestamp)
+}
+
+pub(crate) fn cli_workspace_from_repository(
+    repository: GitRepository,
+    timestamp: impl Into<String>,
+) -> Result<WorkspaceContext, WorkspaceInitError> {
+    let timestamp = timestamp.into();
     let repo_root = repository.info().worktree.clone().ok_or_else(|| {
         WorkspaceInitError::Discovery(GitRepositoryError::InvalidInput(GitErrorDetails {
             code: "MissingWorktree".to_owned(),
@@ -907,11 +914,29 @@ pub fn repo_identity(repo_root: impl AsRef<Path>) -> Result<RepoIdentity, Worksp
     })
 }
 
+pub(crate) fn repo_identity_for_repository(
+    repository: &GitRepository,
+) -> Result<RepoIdentity, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
+    read_identity_at(&paths)?.ok_or_else(|| {
+        WorkspaceInitError::StaleWorkspace(StaleWorkspaceError {
+            workspace_dir: PathBuf::new(),
+            missing: REPO_ID_FILE,
+        })
+    })
+}
+
 pub fn ensure_repo_identity(
     repo_root: impl AsRef<Path>,
 ) -> Result<RepoIdentity, WorkspaceInitError> {
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
-    let paths = paths_for_repository(&repository)?;
+    ensure_repo_identity_for_repository(&repository)
+}
+
+pub(crate) fn ensure_repo_identity_for_repository(
+    repository: &GitRepository,
+) -> Result<RepoIdentity, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
     ensure_identity_at(&paths)
 }
 
@@ -933,7 +958,13 @@ pub fn ensure_identity(repo_root: impl AsRef<Path>) -> Result<RepoIdentity, Work
 
 pub fn read_repo_meta(repo_root: impl AsRef<Path>) -> Result<Option<RepoMeta>, WorkspaceInitError> {
     let repository = GitRepository::discover(repo_root).map_err(WorkspaceInitError::Discovery)?;
-    let paths = paths_for_repository(&repository)?;
+    read_repo_meta_for_repository(&repository)
+}
+
+pub(crate) fn read_repo_meta_for_repository(
+    repository: &GitRepository,
+) -> Result<Option<RepoMeta>, WorkspaceInitError> {
+    let paths = paths_for_repository(repository)?;
     read_meta_at(&paths)
 }
 

@@ -14,7 +14,7 @@ use crate::workspace::{
     classify_workspace_file, default_pending_state, normalize_workspace_path,
     normalize_workspace_path_preserving_case,
 };
-use crate::workspace_init::read_repo_meta;
+use crate::workspace_init::read_repo_meta_for_repository;
 use crate::workspace_paths::WorkspacePaths;
 
 #[derive(Debug)]
@@ -151,8 +151,8 @@ fn run_internal(
         StatusError::Failed("repository common git directory has no parent".to_owned())
     })?;
     let workspace = WorkspacePaths::new(workspace_root.join(".sd"));
-    let meta =
-        read_repo_meta(&repo_root).map_err(|error| StatusError::Failed(error.to_string()))?;
+    let meta = read_repo_meta_for_repository(&discovered)
+        .map_err(|error| StatusError::Failed(error.to_string()))?;
     let initialized = meta.is_some();
     let pending = read_pending(&workspace, &worktree)?;
     let state = read_state(&workspace, &worktree);
@@ -189,9 +189,8 @@ fn run_internal(
             }
         }
     }
-    let repository = crate::git_engine::open_native_repository(&repo_root)
-        .map_err(|error| StatusError::Failed(format!("could not open repository: {error}")))?;
-    let native_files = read_native_files(&repository, &discovered, &repo_root, &mut diagnostics)?;
+    let repository = discovered.native_repository();
+    let native_files = read_native_files(repository, &discovered, &repo_root, &mut diagnostics)?;
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name
@@ -211,7 +210,7 @@ fn run_internal(
         .and_then(|entry| entry.remote_branch.as_deref())
         .unwrap_or("");
     let remote_info = read_remote_info(
-        &repository,
+        repository,
         &branch,
         initialized.then_some((remote, remote_branch)),
     )?;

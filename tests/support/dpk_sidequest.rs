@@ -482,16 +482,10 @@ fn public_apply_encodes_preserved_bytes_before_one_smudge() {
         )
         .required("recipient attributes");
         let repository = Repository::open(&fixture.origin).required("recipient repository");
-        let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
         let mut config = repository.config().required("config");
         config
-            .set_str(
-                "filter.owned.smudge",
-                &format!("node \"{}\" smudge", helper.display()),
-            )
+            .set_str("filter.owned.smudge", &format!("{prefix} smudge"))
             .required("smudge driver");
         config
             .set_bool("filter.owned.required", true)
@@ -1585,11 +1579,7 @@ fn deterministic_source_races_are_detected_and_output_race_preserves_the_winner(
 fn configure_preimage_driver(repo: &Repository, root: &Path, case: &str) {
     let empty = root.join("empty.attributes");
     fs::write(&empty, b"").required("owned empty attributes");
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join("checkout_filter_fixture.mjs");
-    let prefix = format!("node \"{}\"", helper.to_string_lossy().replace('\\', "/"));
+    let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
     let mut config = repo.config().required("owned filter configuration");
     config
         .set_str(
@@ -1659,11 +1649,7 @@ fn restore_configured_filter_preimage(case: &str) -> Value {
         .with_checkout(checkout)
         .clone(fixture.origin.to_str().required("origin"), &restored)
         .required("clone configured recipient");
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join("checkout_filter_fixture.mjs");
-    let driver = format!("node \"{}\"", helper.to_string_lossy().replace('\\', "/"));
+    let driver = crate::test_filter_fixture::checkout_filter_command_prefix();
     repo.config()
         .required("pre-existing owned configuration")
         .set_str("filter.owned.process", &format!("{driver} process"))

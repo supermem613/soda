@@ -15,7 +15,7 @@ use crate::path_policy::resolve_filesystem_artifact_path;
 use crate::sidequest_registry::{read_profile_sidequests, SidequestEntry};
 use crate::workspace::normalize_workspace_path;
 use crate::workspace_init::{
-    readonly_workspace, repo_identity, same_repo_identity, WorkspaceContext,
+    readonly_workspace, repo_identity_for_repository, same_repo_identity, WorkspaceContext,
 };
 
 type Result<T> = std::result::Result<T, DpkOpsError>;
@@ -77,7 +77,7 @@ fn selected_entry(
     profile: &Path,
 ) -> Result<SidequestEntry> {
     let registry = read_profile_sidequests(profile).map_err(failed)?;
-    let identity = repo_identity(&caller.repo_root).map_err(failed)?;
+    let identity = repo_identity_for_repository(&caller.repository).map_err(failed)?;
     let entry = if selector == "." {
         let caller_path = path_key(&canonical(&caller.repo_root)?);
         let mut matches = Vec::new();
@@ -157,15 +157,25 @@ fn run_with_check(
             .map_err(failed)
     })?;
     let entry = selected_entry(&caller, selector, &profile)?;
-    let context = readonly_workspace(&entry.path).map_err(failed)?;
-    let origin = readonly_workspace(&entry.repo_root).map_err(failed)?;
-    let identity = repo_identity(&context.repo_root).map_err(failed)?;
-    let origin_identity = repo_identity(&origin.repo_root).map_err(failed)?;
+    let owned_context;
+    let context = if same_path(&caller.repo_root, Path::new(&entry.path)).unwrap_or(false) {
+        &caller
+    } else {
+        owned_context = readonly_workspace(&entry.path).map_err(failed)?;
+        &owned_context
+    };
+    let owned_origin;
+    let origin = if same_path(&caller.repo_root, Path::new(&entry.repo_root)).unwrap_or(false) {
+        &caller
+    } else {
+        owned_origin = readonly_workspace(&entry.repo_root).map_err(failed)?;
+        &owned_origin
+    };
+    let identity = repo_identity_for_repository(&context.repository).map_err(failed)?;
+    let origin_identity = repo_identity_for_repository(&origin.repository).map_err(failed)?;
+    let caller_identity = repo_identity_for_repository(&caller.repository).map_err(failed)?;
     if !same_repo_identity(identity.as_str(), origin_identity.as_str())
-        || !same_repo_identity(
-            identity.as_str(),
-            repo_identity(&caller.repo_root).map_err(failed)?.as_str(),
-        )
+        || !same_repo_identity(identity.as_str(), caller_identity.as_str())
         || context.worktree != entry.wt_name
         || origin.worktree != entry.origin_wt_name
         || !same_path(Path::new(&entry.path), &context.repo_root)?
@@ -193,7 +203,7 @@ fn run_with_check(
             "sidequest path does not match its Git worktree registration",
         ));
     }
-    let output = output_path(caller_root, output, &context)?;
+    let output = output_path(caller_root, output, context)?;
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(failed)?
@@ -202,7 +212,7 @@ fn run_with_check(
     context
         .store
         .with_submit_lock(&seconds.to_string(), |_, _| {
-            let first = capture(&context, &entry, &profile)?;
+            let first = capture(context, &entry, &profile)?;
             let records = records(&first)?;
             let paths: Vec<_> = records
                 .iter()
@@ -233,12 +243,12 @@ fn run_with_check(
             publish(&output, &manifest, || {
                 before_publish()?;
                 let current = selected_entry(&caller, selector, &profile)?;
-                if current != entry || capture(&context, &entry, &profile)? != first {
+                if current != entry || capture(context, &entry, &profile)? != first {
                     return Err(invalid(
                         "sidequest changed during capture; no backup was published",
                     ));
                 }
-                if output_path(caller_root, &output, &context)? != output {
+                if output_path(caller_root, &output, context)? != output {
                     return Err(invalid("backup output directory changed during capture"));
                 }
                 Ok(())
@@ -383,8 +393,8 @@ fn safe_path(root: &Path, path: &str) -> Result<()> {
 }
 
 fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -> Result<Capture> {
-    let engine = GitRepository::discover(&context.repo_root).map_err(failed)?;
-    let repo = crate::git_engine::open_native_repository(&context.repo_root).map_err(failed)?;
+    let engine = &context.repository;
+    let repo = engine.native_repository();
     if repo.state() != git2::RepositoryState::Clean {
         return Err(invalid("sidequest has an unfinished Git operation"));
     }
@@ -421,11 +431,16 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
         ));
     }
     let base = bases[0];
-    let base_tree = tree_entries(&repo, base)?;
-    let head_tree = tree_entries(&repo, head)?;
-    let base_reader = engine.checkout_form_reader_at(base).map_err(failed)?;
-    let head_reader = engine.checkout_form_reader_at(head).map_err(failed)?;
-    let index = repo.index().map_err(failed)?;
+    let base_tree = tree_entries(repo, base)?;
+    let head_tree = tree_entries(repo, head)?;
+    let base_reader = (!base_tree.is_empty())
+        .then(|| engine.checkout_form_reader_at(base))
+        .transpose()
+        .map_err(failed)?;
+    let mut head_reader: Option<GitRepository> = None;
+    let mut index = repo.index().map_err(failed)?;
+    // Reload the index from disk so the second race-check capture observes concurrent staging.
+    index.read(true).map_err(failed)?;
     if index.has_conflicts() {
         return Err(invalid("sidequest index contains unresolved conflicts"));
     }
@@ -466,7 +481,10 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
     for path in candidates {
         safe_path(&context.repo_root, &path)?;
         if let Some(&(oid, mode)) = base_tree.get(&path) {
-            original.insert(path.clone(), commit_image(&base_reader, &path, oid, mode)?);
+            let reader = base_reader
+                .as_ref()
+                .ok_or_else(|| failed("missing base checkout form reader"))?;
+            original.insert(path.clone(), commit_image(reader, &path, oid, mode)?);
         }
         let mode = engine.read_worktree_file_mode(&path).map_err(failed)?;
         let image = match mode {
@@ -499,7 +517,19 @@ fn capture(context: &WorkspaceContext, entry: &SidequestEntry, profile: &Path) -
                     if dirty_attributes && flags & 0x4000 != 0 {
                         return Err(invalid("cannot capture unmaterialized sparse files with pending attribute changes"));
                     }
-                    Some(commit_image(&head_reader, &path, oid, mode)?)
+                    let reader = match (head == base, base_reader.as_ref()) {
+                        (true, Some(reader)) => reader,
+                        _ => {
+                            if head_reader.is_none() {
+                                head_reader =
+                                    Some(engine.checkout_form_reader_at(head).map_err(failed)?);
+                            }
+                            head_reader
+                                .as_ref()
+                                .ok_or_else(|| failed("missing head checkout form reader"))?
+                        }
+                    };
+                    Some(commit_image(reader, &path, oid, mode)?)
                 } else {
                     None
                 }

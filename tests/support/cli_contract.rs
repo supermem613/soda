@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[derive(Deserialize)]
 struct Reference {
@@ -140,6 +140,60 @@ fn normalized_stream(text: &str, schema: bool, paths: &ReferencePaths) -> Value 
     }
 }
 
+fn assert_case(group: &str, case: &Case, fixture: &Fixture) {
+    let home = fixture.0.join("home");
+    let config = home.join("empty.gitconfig");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sd"));
+    command
+        .current_dir(fixture.0.join("repo"))
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_SYSTEM", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let actual = command
+        .args(&case.args)
+        .output()
+        .expect("invoke Rust CLI contract");
+    let actual_paths = ReferencePaths {
+        cwd: fixture.0.join("repo").to_string_lossy().into_owned(),
+        home: home.to_string_lossy().into_owned(),
+    };
+    assert_eq!(
+        actual.status.code(),
+        Some(case.exit_code),
+        "exit code for {:?}",
+        case.args
+    );
+    let stdout = String::from_utf8(actual.stdout).expect("CLI stdout must be UTF-8");
+    let stderr = String::from_utf8(actual.stderr).expect("CLI stderr must be UTF-8");
+    let expected_stdout = native_cli::expected(&case.stdout);
+    let expected_stderr = native_cli::expected(&case.stderr);
+    if group == "help" {
+        let stdout = native_cli::normalize_version_banners(&stdout);
+        let stderr = native_cli::normalize_version_banners(&stderr);
+        let expected_stdout = native_cli::normalize_version_banners(&expected_stdout);
+        let expected_stderr = native_cli::normalize_version_banners(&expected_stderr);
+        assert_eq!(stdout, expected_stdout, "stdout for {:?}", case.args);
+        assert_eq!(stderr, expected_stderr, "stderr for {:?}", case.args);
+    } else {
+        assert_eq!(
+            normalized_stream(&stdout, group == "schema", &actual_paths),
+            normalized_stream(&expected_stdout, group == "schema", &case.paths),
+            "stdout for {:?}",
+            case.args
+        );
+        assert_eq!(
+            normalized_stream(&stderr, false, &actual_paths),
+            normalized_stream(&expected_stderr, false, &case.paths),
+            "stderr for {:?}",
+            case.args
+        );
+    }
+}
+
 pub fn assert_group(group: &str) {
     let reference: Reference = serde_json::from_str(include_str!("../fixtures/cli-reference.json"))
         .expect("parse frozen CLI reference");
@@ -153,65 +207,32 @@ pub fn assert_group(group: &str) {
         "reference must execute the {group} corpus"
     );
     let requires_repo = group != "help";
+    if !requires_repo {
+        // Help subcommands are read-only and need neither a Git repository nor
+        // per-case temporary directories. Running them across 4 workers keeps
+        // the ~60-command corpus from becoming a serial tail straggler without
+        // oversubscribing a 4-vCPU CI runner.
+        const HELP_WORKERS: usize = 4;
+        let fixture = Fixture::new(false);
+        let next = AtomicUsize::new(0);
+        let workers = HELP_WORKERS.min(cases.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(index) else {
+                        break;
+                    };
+                    assert_case(group, case, &fixture);
+                });
+            }
+        });
+        return;
+    }
     for case in cases {
-        let fixture = Fixture::new(requires_repo);
-        let home = fixture.0.join("home");
-        let config = home.join("empty.gitconfig");
-        let make_command = || {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_sd"));
-            command
-                .current_dir(fixture.0.join("repo"))
-                .env("HOME", &home)
-                .env("USERPROFILE", &home)
-                .env("LOCALAPPDATA", &home)
-                .env("GIT_CONFIG_GLOBAL", &config)
-                .env("GIT_CONFIG_SYSTEM", &config)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0");
-            command
-        };
-        if requires_repo {
-            soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
-                .expect("initialize Rust CLI fixture");
-        }
-        let actual = make_command()
-            .args(&case.args)
-            .output()
-            .expect("invoke Rust CLI contract");
-        let actual_paths = ReferencePaths {
-            cwd: fixture.0.join("repo").to_string_lossy().into_owned(),
-            home: home.to_string_lossy().into_owned(),
-        };
-        assert_eq!(
-            actual.status.code(),
-            Some(case.exit_code),
-            "exit code for {:?}",
-            case.args
-        );
-        let stdout = String::from_utf8(actual.stdout).expect("CLI stdout must be UTF-8");
-        let stderr = String::from_utf8(actual.stderr).expect("CLI stderr must be UTF-8");
-        let expected_stdout = native_cli::expected(&case.stdout);
-        let expected_stderr = native_cli::expected(&case.stderr);
-        if group == "help" {
-            let stdout = native_cli::normalize_version_banners(&stdout);
-            let stderr = native_cli::normalize_version_banners(&stderr);
-            let expected_stdout = native_cli::normalize_version_banners(&expected_stdout);
-            let expected_stderr = native_cli::normalize_version_banners(&expected_stderr);
-            assert_eq!(stdout, expected_stdout, "stdout for {:?}", case.args);
-            assert_eq!(stderr, expected_stderr, "stderr for {:?}", case.args);
-        } else {
-            assert_eq!(
-                normalized_stream(&stdout, group == "schema", &actual_paths),
-                normalized_stream(&expected_stdout, group == "schema", &case.paths),
-                "stdout for {:?}",
-                case.args
-            );
-            assert_eq!(
-                normalized_stream(&stderr, false, &actual_paths),
-                normalized_stream(&expected_stderr, false, &case.paths),
-                "stderr for {:?}",
-                case.args
-            );
-        }
+        let fixture = Fixture::new(true);
+        soda_rs::lifecycle::init(&fixture.0.join("repo"), &[])
+            .expect("initialize Rust CLI fixture");
+        assert_case(group, case, &fixture);
     }
 }

@@ -161,13 +161,12 @@ fn render_worktree_diff(
     let entries = discovered
         .diff_commit_to_worktree(head)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let repository = crate::git_engine::open_native_repository(&repo_root)
-        .map_err(|error| DiffError::Failed(format!("could not open repository: {error}")))?;
+    let repository = discovered.native_repository();
     let tree = repository
         .find_commit(head)
         .and_then(|commit| commit.tree())
         .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-    let patches = native_patch_bodies(&repository, &tree)?;
+    let patches = native_patch_bodies(repository, &tree)?;
 
     let mut records = vec![json!({
         "kind": "meta",
@@ -716,13 +715,12 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
         })
         .ok_or_else(|| DiffError::Invalid(format!("no worktree changes for {path}")))?;
 
-    let repository = crate::git_engine::open_native_repository(repo_root)
-        .map_err(|error| DiffError::Failed(format!("could not open repository: {error}")))?;
+    let repository = discovered.native_repository();
     let tree = repository
         .find_commit(head_oid)
         .and_then(|commit| commit.tree())
         .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-    let patches = native_patch_bodies(&repository, &tree)?;
+    let patches = native_patch_bodies(repository, &tree)?;
     let mut file_record = render_file(
         entry,
         record_index,

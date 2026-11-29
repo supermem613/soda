@@ -90,6 +90,10 @@ pub mod workspace_store;
 pub mod worktree_cow;
 
 #[cfg(test)]
+#[path = "../tests/support/filter_fixture.rs"]
+pub(crate) mod test_filter_fixture;
+
+#[cfg(test)]
 #[test]
 fn inspect_git_interlock_reports_healthy_managed_hooks() {
     crate::interlock::tests::inspect_git_interlock_reports_healthy_managed_hooks();
@@ -2543,8 +2547,7 @@ fn canonicalize_submit_paths(
             .collect::<Vec<_>>(),
         None => Vec::new(),
     };
-    let repository = git_engine::open_native_repository(&context.repo_root)
-        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let repository = context.repository.native_repository();
     let mut head_keys = None;
     let mut index_keys = None;
     let mut options = StatusOptions::new();
@@ -2600,7 +2603,7 @@ fn canonicalize_submit_paths(
                         .and_then(|commit| commit.tree())
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let mut keys = BTreeSet::new();
-                    collect_git_tree_path_keys(&repository, &head_tree, &[], &mut keys)
+                    collect_git_tree_path_keys(repository, &head_tree, &[], &mut keys)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     head_keys = Some(keys);
                 }
@@ -3693,8 +3696,7 @@ fn reconcile_auto_discovered_submit_files_forced(
     timestamp: &str,
     forced_paths: &BTreeSet<String>,
 ) -> Result<(), CliCommandError> {
-    let repository = git_engine::open_native_repository(&context.repo_root)
-        .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
+    let repository = context.repository.native_repository();
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
     let statuses = repository.statuses(Some(&mut options)).map_err(|error| {
@@ -5385,8 +5387,7 @@ fn auto_open_for_assign(
     context: &WorkspaceContext,
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
-    let repository = git_engine::open_native_repository(&context.repo_root)
-        .map_err(|error| CliCommandError::Failed(format!("could not open repository: {error}")))?;
+    let repository = context.repository.native_repository();
     let status = repository
         .status_file(Path::new(requested_path))
         .map_err(|error| {

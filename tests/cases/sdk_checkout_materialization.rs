@@ -70,15 +70,12 @@ impl Fixture {
     }
 
     fn driver(&self, name: &str, operation: &str) {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::support::filter_fixture::checkout_filter_command_prefix();
         let mut config = self.repository.config().unwrap();
         config
             .set_str(
                 &format!("filter.{name}.smudge"),
-                &format!("node \"{}\" {operation}", script.display()),
+                &format!("{prefix} {operation}"),
             )
             .unwrap();
         config
@@ -94,16 +91,13 @@ impl Fixture {
     }
 
     fn clean_driver(&self, name: &str, operation: &str) {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
+        let prefix = crate::support::filter_fixture::checkout_filter_command_prefix();
         self.repository
             .config()
             .unwrap()
             .set_str(
                 &format!("filter.{name}.clean"),
-                &format!("node \"{}\" {operation}", script.display()),
+                &format!("{prefix} {operation}"),
             )
             .unwrap();
     }
@@ -548,19 +542,7 @@ fn sdk_adapter_required_clean_admission() {
             )
             .unwrap();
         fixture.driver("admit", "smudge");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("checkout_filter_fixture.mjs");
-        fixture
-            .repository
-            .config()
-            .unwrap()
-            .set_str(
-                "filter.admit.clean",
-                &format!("node \"{}\" fail", script.display()),
-            )
-            .unwrap();
+        fixture.clean_driver("admit", "fail");
         fs::write(fixture.root().join("tracked.txt"), b"WORK:dirty old\n").unwrap();
         let sdk = GitRepository::discover(fixture.root()).unwrap();
         let before = fixture.index_bytes();

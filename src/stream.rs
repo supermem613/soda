@@ -733,8 +733,21 @@ pub fn register_sidequest_stream(
     }
     let context = cli_workspace(repo_root, timestamp.to_owned())
         .map_err(|error| StreamError::Failed(error.to_string()))?;
+    register_sidequest_stream_with_context(&context, name, timestamp)
+}
+
+pub(crate) fn register_sidequest_stream_with_context(
+    context: &WorkspaceContext,
+    name: &str,
+    timestamp: &str,
+) -> Result<String, StreamError> {
+    if name == DEFAULT_STREAM || validate_changelist_name(name).is_err() {
+        return Err(StreamError::Failed(format!(
+            "stream name '{name}' is not valid for a sidequest"
+        )));
+    }
     let paths = WorkspacePaths::new(context.store.workspace_root());
-    let mut loaded = load_state(&paths, &context, timestamp)?;
+    let mut loaded = load_state(&paths, context, timestamp)?;
     if loaded.state.streams.contains_key(name) {
         return Err(StreamError::Failed(format!("stream {name} already exists")));
     }
@@ -763,6 +776,7 @@ pub fn register_sidequest_stream(
     Ok(tip)
 }
 
+#[cfg(test)]
 pub(crate) fn register_sidequest_worktree(
     repo_root: &Path,
     child_root: &Path,
@@ -773,6 +787,15 @@ pub(crate) fn register_sidequest_worktree(
         .map_err(|error| StreamError::Failed(error.to_string()))?;
     let child = GitRepository::discover(child_root)
         .map_err(|error| StreamError::Failed(error.to_string()))?;
+    register_sidequest_worktree_with_context(&context, &child, name, timestamp)
+}
+
+pub(crate) fn register_sidequest_worktree_with_context(
+    context: &WorkspaceContext,
+    child: &GitRepository,
+    name: &str,
+    timestamp: &str,
+) -> Result<(), StreamError> {
     if child.info().common_git_dir != context.repository.info().common_git_dir
         || child.info().git_dir == child.info().common_git_dir
         || !child.info().detached
@@ -782,14 +805,14 @@ pub(crate) fn register_sidequest_worktree(
         ));
     }
     let paths = WorkspacePaths::new(context.store.workspace_root());
-    let mut loaded = load_state(&paths, &context, timestamp)?;
-    let target = named_stream_target(&loaded, &child, name)?;
-    if current_head(&child)? != target {
+    let mut loaded = load_state(&paths, context, timestamp)?;
+    let target = named_stream_target(&loaded, child, name)?;
+    if current_head(child)? != target {
         return Err(StreamError::Failed(format!(
             "sidequest HEAD does not match stream {name}"
         )));
     }
-    let worktree = worktree_name(&child).map_err(|error| StreamError::Failed(error.to_string()))?;
+    let worktree = worktree_name(child).map_err(|error| StreamError::Failed(error.to_string()))?;
     if let Some(current) = loaded.state.current.get(&worktree) {
         if current != DEFAULT_STREAM && current != name {
             return Err(StreamError::Failed(format!(

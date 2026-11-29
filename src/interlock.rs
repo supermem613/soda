@@ -280,7 +280,7 @@ pub(crate) fn ensure_git_interlock_with_repository(
         if inspection.healthy || inspection.developer_disabled {
             return Ok(inspection);
         }
-        install_git_interlock_unlocked(&root)
+        install_git_interlock_unlocked_with_repository(repository, &root)
     })
 }
 
@@ -379,12 +379,20 @@ fn install_git_interlock_unlocked(
     repository_root: &Path,
 ) -> Result<GitInterlockInspection, GitInterlockError> {
     let (repository, root) = open_repository(repository_root)?;
-    let workspace = WorkspacePaths::from_repo_root(&root);
+    install_git_interlock_unlocked_with_repository(&repository, &root)
+}
+
+fn install_git_interlock_unlocked_with_repository(
+    repository: &GitRepository,
+    root: &Path,
+) -> Result<GitInterlockInspection, GitInterlockError> {
+    let workspace = WorkspacePaths::from_repo_root(root);
     let hooks_dir = workspace.git_interlock_hooks_dir();
     preflight_managed_installation_provenance(&workspace)?;
+    let configured_hooks_path = repository.local_config_value("core.hooksPath")?;
     if !workspace.git_interlock_meta_path().exists() {
-        if let Some(configured) = repository.local_config_value("core.hooksPath")? {
-            resolve_adopted_prior_hooks_path(&root, &configured)?;
+        if let Some(configured) = configured_hooks_path.as_deref() {
+            resolve_adopted_prior_hooks_path(root, configured)?;
         }
     }
     fs::create_dir_all(&hooks_dir).map_err(|source| io_error(&hooks_dir, source))?;
@@ -393,18 +401,17 @@ fn install_git_interlock_unlocked(
         write_managed_hook(&hooks_dir, name, &hook_body(blocked_verb, guidance))?;
     }
 
-    let configured_hooks_path = effective_hooks_path(&root)?;
     let managed_path = absolute_path(&hooks_dir)?;
     let managed_config_value = slash_path(&managed_path);
     let is_managed = configured_hooks_path
         .as_deref()
         .filter(|value| !value.trim().is_empty())
-        .is_some_and(|value| paths_equal(&normalize_configured_path(&root, value), &managed_path));
+        .is_some_and(|value| paths_equal(&normalize_configured_path(root, value), &managed_path));
 
     if !is_managed {
         capture_prior_hooks_path(
             &workspace,
-            &root,
+            root,
             configured_hooks_path
                 .as_deref()
                 .filter(|value| !value.trim().is_empty()),
@@ -418,10 +425,10 @@ fn install_git_interlock_unlocked(
         .is_none_or(|value| value.trim().is_empty())
         || !is_managed
     {
-        set_effective_hooks_path(&root, &managed_config_value)?;
+        repository.set_local_config_value("core.hooksPath", &managed_config_value)?;
     }
 
-    inspect_repository(&repository, &root)
+    inspect_repository(repository, root)
 }
 
 fn preflight_managed_installation_provenance(

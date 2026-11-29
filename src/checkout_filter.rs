@@ -82,10 +82,9 @@ impl Driver {
             let quoted = format!("'{}'", pathname.replace('\'', "'\\''"));
             configured.replace("%f", &quoted)
         };
-        let command = owned_process::prepare_command(
-            gix_command::prepare(script).command_may_be_shell_script(),
-            root,
-        )?;
+        let prepared = prepare_direct_filter_command(&script)
+            .unwrap_or_else(|| gix_command::prepare(script).command_may_be_shell_script());
+        let command = owned_process::prepare_command(prepared, root)?;
         if self.process {
             let pathname = pathname.to_owned();
             let input = input.to_vec();
@@ -224,4 +223,181 @@ fn run_v2(
         .close_input()
         .map_err(|error| format!("could not close filter input: {error}"))?;
     Ok(output)
+}
+
+/// Splits a simple filter command into literal argv words only when POSIX shell
+/// execution would perform no expansion, redirection, pipeline, or control flow.
+fn parse_direct_filter_argv(script: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut chars = script.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        match ch {
+            ' ' | '\t' => {
+                chars.next();
+            }
+            '\r' | '\n' => return None,
+            _ => {
+                let mut word = String::new();
+                while let Some(&c) = chars.peek() {
+                    match c {
+                        ' ' | '\t' => break,
+                        '\r' | '\n' => return None,
+                        '\'' => {
+                            chars.next();
+                            let mut closed = false;
+                            for inner in chars.by_ref() {
+                                if inner == '\'' {
+                                    closed = true;
+                                    break;
+                                }
+                                word.push(inner);
+                            }
+                            if !closed {
+                                return None;
+                            }
+                        }
+                        '"' => {
+                            chars.next();
+                            let mut closed = false;
+                            for inner in chars.by_ref() {
+                                match inner {
+                                    '"' => {
+                                        closed = true;
+                                        break;
+                                    }
+                                    '$' | '`' | '\\' | '!' => return None,
+                                    _ => word.push(inner),
+                                }
+                            }
+                            if !closed {
+                                return None;
+                            }
+                        }
+                        '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '\\' | '*' | '?'
+                        | '[' | ']' | '#' | '~' | '=' | '!' | '{' | '}' => return None,
+                        _ => {
+                            chars.next();
+                            word.push(c);
+                        }
+                    }
+                }
+                words.push(word);
+            }
+        }
+    }
+    (!words.is_empty()).then_some(words)
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn is_msys_sensitive_arg(arg: &str) -> bool {
+    if arg.starts_with('/') || arg.starts_with('~') {
+        return true;
+    }
+    // MSYS2 converts attached POSIX path options such as `-I/c/include` and `--dir=/c/x`.
+    if arg.starts_with('-') && arg.contains('/') {
+        return true;
+    }
+    let rest = if is_windows_drive_path(arg) {
+        &arg[3..]
+    } else {
+        arg
+    };
+    rest.contains("=/") || rest.contains(":/") || rest.contains(",/") || rest.contains(";/")
+}
+
+/// Bypasses MSYS2 `sh.exe` on Windows when a filter command directly invokes a
+/// concrete absolute `.exe` path with literal, non-MSYS-sensitive arguments.
+fn prepare_direct_filter_command(script: &str) -> Option<gix_command::Prepare> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let words = parse_direct_filter_argv(script)?;
+    let (program, args) = words.split_first()?;
+    if !is_windows_drive_path(program) || args.iter().any(|arg| is_msys_sensitive_arg(arg)) {
+        return None;
+    }
+    let program_path = Path::new(program);
+    if !program_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        || !program_path.is_file()
+    {
+        return None;
+    }
+    Some(gix_command::prepare(program_path).args(args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_direct_filter_argv, prepare_direct_filter_command};
+
+    #[test]
+    fn parse_direct_filter_argv_accepts_literal_commands_and_quotes() {
+        assert_eq!(
+            parse_direct_filter_argv("C:/tools/filter.exe smudge 'dir/file.txt'"),
+            Some(vec![
+                "C:/tools/filter.exe".to_owned(),
+                "smudge".to_owned(),
+                "dir/file.txt".to_owned(),
+            ])
+        );
+        assert_eq!(
+            parse_direct_filter_argv("\"C:/Program Files/tool.exe\" fail-trace \"C:/a b/t.txt\""),
+            Some(vec![
+                "C:/Program Files/tool.exe".to_owned(),
+                "fail-trace".to_owned(),
+                "C:/a b/t.txt".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_direct_filter_argv_rejects_shell_syntax() {
+        for script in [
+            "",
+            "C:/tools/filter.exe | cat",
+            "FOO=1 C:/tools/filter.exe smudge",
+            "C:/tools/filter.exe $HOME",
+            "\"C:/tools/filter.exe\" \"$HOME\"",
+            "C:/tools/filter.exe 'unclosed",
+            "C:/tools/filter.exe && echo ok",
+        ] {
+            assert_eq!(parse_direct_filter_argv(script), None, "script: {script}");
+        }
+    }
+
+    #[test]
+    fn prepare_direct_filter_command_requires_absolute_existing_exe_and_non_msys_args() {
+        assert!(prepare_direct_filter_command("node filter.mjs smudge").is_none());
+        assert!(prepare_direct_filter_command("C:/missing/filter.exe smudge").is_none());
+        assert!(prepare_direct_filter_command("./filter.exe smudge").is_none());
+        assert!(prepare_direct_filter_command("tools/filter.exe smudge").is_none());
+        if let Ok(current_exe) = std::env::current_exe() {
+            let exe = current_exe.to_string_lossy().replace('\\', "/");
+            if cfg!(windows) {
+                assert!(
+                    prepare_direct_filter_command(&format!("\"{exe}\" smudge 'dir/file.txt'"))
+                        .is_some()
+                );
+                assert!(
+                    prepare_direct_filter_command(&format!("\"{exe}\" '/c/data/a#b'")).is_none()
+                );
+                assert!(
+                    prepare_direct_filter_command(&format!("\"{exe}\" '-I/c/include#x'")).is_none()
+                );
+                assert!(
+                    prepare_direct_filter_command(&format!("\"{exe}\" 'out=/c/data'")).is_none()
+                );
+                assert!(prepare_direct_filter_command(&format!("\"{exe}\" 'a,/c/data'")).is_none());
+                assert!(prepare_direct_filter_command(&format!("\"{exe}\" '~user'")).is_none());
+            }
+        }
+    }
 }
