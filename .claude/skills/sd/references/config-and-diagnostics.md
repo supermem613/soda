@@ -41,7 +41,7 @@ sd config repo-defaults unset -p <match> <key>
 sd config repo-defaults remove -p <match>
 ```
 
-### All 21 configuration keys
+### All 22 configuration keys
 
 | Key | Scope / Default | Meaning |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ sd config repo-defaults remove -p <match>
 | `remote.trace.enabled` | `false` | Enable remote transport tracing |
 | `remote.trace.path` | unset | Output path for remote transport trace logs |
 | `grits.enabled` | Profile-only / `false` | Historical `@supermem613/grits` PAL flag (rejected in workspace scope) |
+| `update.sourceRoot` | Profile-only / unset | Explicit absolute Soda source checkout path for `sd update` outside a checkout (rejected in workspace scope) |
 
 ## Managed hooks and raw-Git interlock (`sd hooks`, `sd dev git-interlock`)
 

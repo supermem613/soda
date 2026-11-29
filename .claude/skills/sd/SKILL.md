@@ -90,7 +90,7 @@ Load the reference that matches the task before running multi-step commands:
 | Read-only history, diffs, blame, viewers | [Inspecting history](references/history-inspection.md) | `status`, `history`, `describe`, `diff` (`-c`/`-i`/`-t`/`-s`/`-p`), `files`, `print`, `filelog` (`-s`/`-l`), `annotate`, `materialize`, `tdiff`, `vdiff` |
 | Command timeline & snapshot undo/redo | [Journal, undo, and redo](references/journal-and-undo.md) | `journal` (`undoable`/`redoable`/detail), `undo`, `redo`, undo retention hygiene |
 | Stale markers, health, archives, hooks | [Recovery cookbook](references/recovery.md) | `recovery` (`scan`/`fix`/`export`/`import`), `doctor [fix]`, `repair`, `hooks`, `report` |
-| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 21 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `--home` |
+| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 22 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `--home` |
 
 ## Authoritative surface discovery
 

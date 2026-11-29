@@ -55,9 +55,10 @@ Effective values resolve in this order:
 built-in defaults < profile < workspace < command-line override
 ```
 
-`grits.enabled` is a profile-only exception. Its built-in default is `false`,
-workspace values do not affect it, and workspace `set` or `unset` operations
-are rejected.
+`grits.enabled` and `update.sourceRoot` are profile-only exceptions. Workspace
+values do not affect them, and workspace `set` or `unset` operations are
+rejected. `grits.enabled` defaults to `false`; `update.sourceRoot` is unset by
+default.
 
 When soda has no value for `user.name`, `user.email`, or `pack.client`, it can
 bootstrap from Git's `user.name`, `user.email`, and legacy `soda.client` keys.
@@ -112,6 +113,7 @@ Known keys:
 | `lifecycleHooks.enabled` | Whether `sd` runs the repo's own lifecycle hooks at a verb boundary: `post-merge` after `sd pull`/`sd sync` fast-forwards and `post-checkout` after `sd stream create <name>`, `sd stream switch <name>`, or deletion of the current named stream moves the worktree. Default: `true`. Set to `false` to disable them for the repo; `-k` skips them for a single command. See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md). |
 | `doctor.indexLockStaleHours` | Minimum last-write age in hours for `sd doctor` to report a stale Git index lock and `sd doctor fix` to remove it before index repair. Default: `24`. Accepts positive whole hours representable in seconds. Workspace overrides profile; `unset` restores the inherited value. Age does not prove that the writer has stopped. A paused writer can resume after removal. |
 | `grits.enabled` | Whether non-config commands load the optional `@supermem613/grits` package and route git argv through its published `git` PAL. Profile-only. Default: `false`. Workspace values are ignored, and workspace mutations are rejected. Unmapped argv or a PAL error writes `soda: grits: …` to stderr immediately and falls back to a real git subprocess, which still writes `soda: git spawn: git …`. `git config --list` and `git ls-files -s` have no PAL slots; soda reads config files and the worktree index in-process instead. |
+| `update.sourceRoot` | Explicit absolute path to the Soda source checkout used by `sd update` when invoked outside a Soda checkout. Profile-only. Unset by default. Workspace values are ignored, and workspace mutations are rejected. When set to an invalid or non-Soda path, `sd update` fails loudly instead of falling back. |
 
 The Grits package and its dogfood scripts belong to the historical TypeScript
 implementation. This Rust workspace does not install that package or provide

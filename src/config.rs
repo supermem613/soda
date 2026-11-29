@@ -40,10 +40,11 @@ pub enum ConfigKey {
     DoctorIndexLockStaleHours,
     RemoteTraceEnabled,
     RemoteTracePath,
+    UpdateSourceRoot,
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
@@ -65,6 +66,7 @@ impl ConfigKey {
         Self::DoctorIndexLockStaleHours,
         Self::RemoteTraceEnabled,
         Self::RemoteTracePath,
+        Self::UpdateSourceRoot,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -90,6 +92,7 @@ impl ConfigKey {
             Self::DoctorIndexLockStaleHours => "doctor.indexLockStaleHours",
             Self::RemoteTraceEnabled => "remote.trace.enabled",
             Self::RemoteTracePath => "remote.trace.path",
+            Self::UpdateSourceRoot => "update.sourceRoot",
         }
     }
 
@@ -98,6 +101,10 @@ impl ConfigKey {
             self,
             Self::PushBlocked | Self::CommitBlocked | Self::SidequestEnabled
         )
+    }
+
+    fn is_profile_only(self) -> bool {
+        matches!(self, Self::GritsEnabled | Self::UpdateSourceRoot)
     }
 }
 
@@ -279,6 +286,8 @@ pub struct ConfigFile {
     pub doctor: Option<DoctorConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateConfig>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -434,6 +443,23 @@ impl RemoteConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateConfig {
+    #[serde(
+        default,
+        rename = "sourceRoot",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_root: Option<String>,
+}
+
+impl UpdateConfig {
+    fn is_empty(&self) -> bool {
+        self.source_root.is_none()
+    }
+}
+
 pub(crate) fn parse_index_lock_stale_age(value: &str) -> Result<std::time::Duration, &'static str> {
     value
         .parse::<u64>()
@@ -482,6 +508,7 @@ impl ConfigFile {
                 self.remote.as_ref()?.trace.as_ref()?.enabled.as_deref()
             }
             ConfigKey::RemoteTracePath => self.remote.as_ref()?.trace.as_ref()?.path.as_deref(),
+            ConfigKey::UpdateSourceRoot => self.update.as_ref()?.source_root.as_deref(),
         }
     }
 }
@@ -765,7 +792,7 @@ impl ConfigResolver {
             None => None,
         };
 
-        if key == ConfigKey::GritsEnabled {
+        if key.is_profile_only() {
             if let Some(profile) = profile.as_ref() {
                 if let Some(value) = profile.value(key) {
                     return Ok(Some(ResolvedConfig {
@@ -1717,7 +1744,8 @@ fn default_value(key: ConfigKey) -> Option<&'static str> {
         | ConfigKey::JournalUndoMaxEntries
         | ConfigKey::JournalUndoMaxBytes
         | ConfigKey::JournalUndoMinEntries
-        | ConfigKey::RemoteTracePath => None,
+        | ConfigKey::RemoteTracePath
+        | ConfigKey::UpdateSourceRoot => None,
     }
 }
 
@@ -1883,6 +1911,13 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                 .and_then(|value| value.trace.as_ref())
                 .and_then(|value| value.path.as_deref()),
         ),
+        (
+            ConfigKey::UpdateSourceRoot,
+            config
+                .update
+                .as_ref()
+                .and_then(|value| value.source_root.as_deref()),
+        ),
     ];
     for (key, value) in fields {
         if let Some(value) = value {
@@ -1900,7 +1935,11 @@ fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(), ConfigEr
                     message: "must not be empty.",
                 });
             }
-            if key == ConfigKey::RemoteTracePath && value.contains('\0') {
+            if matches!(
+                key,
+                ConfigKey::RemoteTracePath | ConfigKey::UpdateSourceRoot
+            ) && value.contains('\0')
+            {
                 return Err(ConfigError::InvalidField {
                     path: path.to_owned(),
                     key: key.as_str(),
@@ -2095,9 +2134,9 @@ fn run_parsed(
             }
             let scope = scope.unwrap_or(ConfigScopeArg::Workspace);
             let key = parse_key(&parsed.operands[0])?;
-            if key == ConfigKey::GritsEnabled && scope != ConfigScopeArg::Profile {
+            if key.is_profile_only() && scope != ConfigScopeArg::Profile {
                 return Err(invalid(
-                    "config key grits.enabled is profile-only.",
+                    &format!("config key {key} is profile-only."),
                     "Pass -p to update ~/.sd/config.json.",
                 ));
             }
@@ -2394,15 +2433,19 @@ fn validate_set(
     if value.trim().is_empty() {
         return Err(invalid(&format!("config key {key} cannot be empty."), ""));
     }
-    if key == ConfigKey::RemoteTracePath && value.contains('\0') {
+    if matches!(
+        key,
+        ConfigKey::RemoteTracePath | ConfigKey::UpdateSourceRoot
+    ) && value.contains('\0')
+    {
         return Err(invalid(
             &format!("config key {key} must not contain NUL bytes."),
             "",
         ));
     }
-    if key == ConfigKey::GritsEnabled && scope != ConfigScopeArg::Profile {
+    if key.is_profile_only() && scope != ConfigScopeArg::Profile {
         return Err(invalid(
-            "config key grits.enabled is profile-only.",
+            &format!("config key {key} is profile-only."),
             "Pass -p to update ~/.sd/config.json.",
         ));
     }
@@ -2447,12 +2490,13 @@ fn list_scope(
             lifecycle_hooks: None,
             doctor: None,
             remote: None,
+            update: None,
         });
     let push = get_scope(resolver, scope, ConfigKey::PushBlocked)?;
     let commit = get_scope(resolver, scope, ConfigKey::CommitBlocked)?;
     Ok(ConfigKey::ALL
         .into_iter()
-        .filter(|key| !(scope == ConfigScopeArg::Workspace && *key == ConfigKey::GritsEnabled))
+        .filter(|key| !(scope == ConfigScopeArg::Workspace && key.is_profile_only()))
         .filter_map(|key| {
             if key == ConfigKey::PushBlocked {
                 return push.clone().map(|entry| entry_json(entry, show_origin));
@@ -2480,7 +2524,7 @@ fn get_scope(
     scope: ConfigScopeArg,
     key: ConfigKey,
 ) -> Result<Option<ResolvedConfig>, ConfigCommandError> {
-    if scope == ConfigScopeArg::Workspace && key == ConfigKey::GritsEnabled {
+    if scope == ConfigScopeArg::Workspace && key.is_profile_only() {
         return Ok(None);
     }
     let path = key_scope_path(resolver, scope, key)?;
@@ -2798,6 +2842,12 @@ fn set_config_value(config: &mut ConfigFile, key: ConfigKey, value: &str) {
                 .get_or_insert_with(RemoteTraceConfig::default)
                 .path = Some(value.to_owned())
         }
+        ConfigKey::UpdateSourceRoot => {
+            config
+                .update
+                .get_or_insert_with(UpdateConfig::default)
+                .source_root = Some(value.to_owned())
+        }
     }
 }
 
@@ -2862,6 +2912,7 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
             .as_mut()
             .and_then(|value| value.trace.as_mut())
             .map(|value| value.path = None),
+        ConfigKey::UpdateSourceRoot => config.update.as_mut().map(|value| value.source_root = None),
     };
     if config.user.as_ref().is_some_and(UserConfig::is_empty) {
         config.user = None;
@@ -2917,6 +2968,9 @@ fn unset_config_value(config: &mut ConfigFile, key: ConfigKey) {
     }
     if config.remote.as_ref().is_some_and(RemoteConfig::is_empty) {
         config.remote = None;
+    }
+    if config.update.as_ref().is_some_and(UpdateConfig::is_empty) {
+        config.update = None;
     }
 }
 
@@ -4227,5 +4281,84 @@ pub(crate) mod tests {
         .required("parse cleaned profile");
         assert!(profile_json["remote"].is_null());
         fs::remove_dir_all(root).required("remove remote trace config test dir");
+    }
+
+    #[test]
+    fn update_source_root_is_profile_only_and_round_trips() {
+        let root = std::env::temp_dir().join(format!(
+            "soda-update-source-root-config-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let home_dir = root.join("home");
+        let workspace_root = root.join("workspace");
+        fs::create_dir_all(&home_dir).required("create home dir");
+        fs::create_dir_all(&workspace_root).required("create workspace dir");
+        let run = |args: &[&str]| {
+            run_with_paths(
+                ConfigPaths {
+                    home_dir: home_dir.clone(),
+                    workspace_root: Some(workspace_root.clone()),
+                    git_root: None,
+                    git_system_path: None,
+                    git_global_path: None,
+                },
+                &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+
+        let source_path = root.join("repos").join("soda");
+        let source_path_str = source_path.to_string_lossy().into_owned();
+
+        let workspace_set = run(&["set", "update.sourceRoot", &source_path_str])
+            .required_err("reject workspace update.sourceRoot set");
+        match workspace_set {
+            ConfigCommandError::Invalid { message, hint } => {
+                assert!(message.contains("update.sourceRoot is profile-only"));
+                assert_eq!(hint, "Pass -p to update ~/.sd/config.json.");
+            }
+            other => panic!("expected profile-only invalid error, got {other:?}"),
+        }
+
+        let workspace_unset = run(&["unset", "update.sourceRoot"])
+            .required_err("reject workspace update.sourceRoot unset");
+        match workspace_unset {
+            ConfigCommandError::Invalid { message, hint } => {
+                assert!(message.contains("update.sourceRoot is profile-only"));
+                assert_eq!(hint, "Pass -p to update ~/.sd/config.json.");
+            }
+            other => panic!("expected profile-only invalid error, got {other:?}"),
+        }
+
+        let nul_err = run(&["set", "-p", "update.sourceRoot", "bad\0path"])
+            .required_err("reject NUL in update.sourceRoot");
+        match nul_err {
+            ConfigCommandError::Invalid { message, .. } => {
+                assert!(message.contains("must not contain NUL bytes"));
+            }
+            other => panic!("expected NUL invalid error, got {other:?}"),
+        }
+
+        run(&["set", "-p", "update.sourceRoot", &source_path_str])
+            .required("set profile update.sourceRoot");
+
+        let resolved = run(&["get", "update.sourceRoot"]).required("get update.sourceRoot");
+        assert_eq!(resolved[0]["value"], source_path_str);
+
+        let workspace_get = run(&["get", "-e", "update.sourceRoot"])
+            .required_err("workspace get treats profile-only key as unset");
+        match workspace_get {
+            ConfigCommandError::Failed(message) => {
+                assert_eq!(message, "config key update.sourceRoot is not set.");
+            }
+            other => panic!("expected unset workspace get error, got {other:?}"),
+        }
+
+        run(&["unset", "-p", "update.sourceRoot"]).required("unset profile update.sourceRoot");
+        let profile_json: Value = serde_json::from_str(
+            &fs::read_to_string(profile_config_path(&home_dir)).required("read cleaned profile"),
+        )
+        .required("parse cleaned profile");
+        assert!(profile_json["update"].is_null());
+        fs::remove_dir_all(root).required("remove update source root config test dir");
     }
 }
