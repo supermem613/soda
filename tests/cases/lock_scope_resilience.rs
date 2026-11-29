@@ -152,10 +152,8 @@ fn init_soda_git_fixture(
     let root = unique_test_dir(label)?;
     let repo_dir = root.join("repo");
     let home_dir = root.join("home");
-    let global_config = home_dir.join("gitconfig");
     fs::create_dir_all(&repo_dir)?;
     fs::create_dir_all(&home_dir)?;
-    fs::write(&global_config, b"")?;
 
     let repository = Repository::init(&repo_dir)?;
     {
@@ -184,7 +182,7 @@ fn init_soda_git_fixture(
     drop(index);
     drop(repository);
 
-    let init = run_sd_cli(&repo_dir, &home_dir, &global_config, &["init"])?;
+    let init = run_sd_cli(&repo_dir, &home_dir, &["init"])?;
     assert_eq!(
         init.get("ok"),
         Some(&Value::Bool(true)),
@@ -196,20 +194,9 @@ fn init_soda_git_fixture(
 fn run_sd_cli(
     repo_dir: &Path,
     home_dir: &Path,
-    global_config: &Path,
     args: &[&str],
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .current_dir(repo_dir)
-        .env("HOME", home_dir)
-        .env("USERPROFILE", home_dir)
-        .env("LOCALAPPDATA", home_dir)
-        .env("GIT_CONFIG_GLOBAL", global_config)
-        .env("GIT_CONFIG_SYSTEM", global_config)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(args)
-        .output()?;
+    let output = crate::support::native_cli::run_in_process_output(repo_dir, home_dir, args);
     let parsed: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
         std::io::Error::other(format!(
             "failed to parse sd {args:?} JSON ({error}); stdout: {}; stderr: {}",
@@ -223,7 +210,6 @@ fn run_sd_cli(
 #[test]
 fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestResult {
     let (root, repo_dir, home_dir) = init_soda_git_fixture("dead-git-index-lock")?;
-    let global_config = home_dir.join("gitconfig");
     let git_dir = repo_dir.join(".git");
     let index_lock = git_dir.join("index.lock");
     let soda_owner_path = git_dir.join("index.lock.soda-owner");
@@ -261,7 +247,7 @@ fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestR
     // immediately without waiting for doctor.indexLockStaleHours.
     fs::write(&index_lock, b"fresh dead soda lock")?;
     fs::write(&soda_owner_path, serde_json::to_vec_pretty(&dead_owner)?)?;
-    let diagnosis = run_sd_cli(&repo_dir, &home_dir, &global_config, &["doctor"])?;
+    let diagnosis = run_sd_cli(&repo_dir, &home_dir, &["doctor"])?;
     let diag_records = diagnosis["data"]
         .as_array()
         .ok_or_else(|| std::io::Error::other("doctor diagnosis missing data array"))?;
@@ -274,7 +260,7 @@ fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestR
         "expected doctor to classify fresh dead Soda lock as dead-soda-index-lock: {diagnosis}"
     );
 
-    let fixed = run_sd_cli(&repo_dir, &home_dir, &global_config, &["doctor", "fix"])?;
+    let fixed = run_sd_cli(&repo_dir, &home_dir, &["doctor", "fix"])?;
     let fix_records = fixed["data"]
         .as_array()
         .ok_or_else(|| std::io::Error::other("doctor fix missing data array"))?;
@@ -303,7 +289,6 @@ fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestR
 #[test]
 fn live_soda_git_index_lock_fails_closed_even_when_older_than_stale_hours() -> TestResult {
     let (root, repo_dir, home_dir) = init_soda_git_fixture("live-git-index-lock")?;
-    let global_config = home_dir.join("gitconfig");
     let git_dir = repo_dir.join(".git");
     let index_lock = git_dir.join("index.lock");
     let soda_owner_path = git_dir.join("index.lock.soda-owner");
@@ -352,7 +337,7 @@ fn live_soda_git_index_lock_fails_closed_even_when_older_than_stale_hours() -> T
     assert!(index_lock.is_file(), "live index.lock must remain intact");
 
     // `sd doctor fix` must refuse to remove a live Soda index.lock even when 25h old.
-    let fixed = run_sd_cli(&repo_dir, &home_dir, &global_config, &["doctor", "fix"])?;
+    let fixed = run_sd_cli(&repo_dir, &home_dir, &["doctor", "fix"])?;
     let records = fixed["data"]
         .as_array()
         .ok_or_else(|| std::io::Error::other("doctor fix missing data array"))?;
@@ -384,7 +369,6 @@ fn live_soda_git_index_lock_fails_closed_even_when_older_than_stale_hours() -> T
 fn foreign_git_index_lock_fails_closed_on_normal_command_and_keeps_age_based_doctor_fix(
 ) -> TestResult {
     let (root, repo_dir, home_dir) = init_soda_git_fixture("foreign-git-index-lock")?;
-    let global_config = home_dir.join("gitconfig");
     let git_dir = repo_dir.join(".git");
     let index_lock = git_dir.join("index.lock");
 
@@ -413,7 +397,7 @@ fn foreign_git_index_lock_fails_closed_on_normal_command_and_keeps_age_based_doc
         .set_times(
             FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60)),
         )?;
-    let fixed = run_sd_cli(&repo_dir, &home_dir, &global_config, &["doctor", "fix"])?;
+    let fixed = run_sd_cli(&repo_dir, &home_dir, &["doctor", "fix"])?;
     let records = fixed["data"]
         .as_array()
         .ok_or_else(|| std::io::Error::other("doctor fix missing data array"))?;

@@ -457,10 +457,17 @@ fn plan_ci_test_lanes(
         }
     }
 
-    // Run fast auxiliary workspace crates before the long soda-rs suites so
-    // lint, contract, and xtask regressions fail fast.
-    fast_non_gui.extend(main_non_gui);
-    (gui_lane, fast_non_gui)
+    if windows_dual_lane {
+        // On Windows, gui_lane finishes ~30s before main_non_gui (soda-rs lib + integration).
+        // Run fast auxiliary workspace crates on gui_lane to take them off the critical path.
+        fast_non_gui.extend(gui_lane);
+        (fast_non_gui, main_non_gui)
+    } else {
+        // Run fast auxiliary workspace crates before the long soda-rs suites so
+        // lint, contract, and xtask regressions fail fast.
+        fast_non_gui.extend(main_non_gui);
+        (gui_lane, fast_non_gui)
+    }
 }
 
 fn verify_expected_test_binaries(
@@ -629,6 +636,19 @@ fn run_buffered_lane(
     Ok(BufferedLaneOutcome { logs, failures })
 }
 
+fn ci_soda_lints_invocations(root: &Path, target_dir: &Path) -> Vec<TestInvocation> {
+    let executable = soda_lints_binary(target_dir);
+    ci_soda_lints_commands()
+        .into_iter()
+        .map(|args| TestInvocation {
+            label: format!("soda-lints {}", args.join(" ")),
+            executable: executable.clone(),
+            manifest_dir: root.to_path_buf(),
+            args,
+        })
+        .collect()
+}
+
 fn ci(root: &Path) -> Result<i32> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
@@ -636,15 +656,22 @@ fn ci(root: &Path) -> Result<i32> {
     let binaries = build_workspace_test_binaries(root, ci_build_test_args())?;
     let windows_dual_lane = cfg!(windows);
     verify_expected_test_binaries(&binaries, windows_dual_lane).map_err(std::io::Error::other)?;
-    run_soda_lints(root, &target_dir)?;
+    if !windows_dual_lane {
+        run_soda_lints(root, &target_dir)?;
+    }
 
     let (unit_threads, integration_threads) = ci_thread_counts(available_cpus());
-    let (gui_lane, non_gui_lane) = plan_ci_test_lanes(
+    let (mut gui_lane, non_gui_lane) = plan_ci_test_lanes(
         &binaries,
         unit_threads,
         integration_threads,
         windows_dual_lane,
     );
+    if windows_dual_lane {
+        let mut with_lints = ci_soda_lints_invocations(root, &target_dir);
+        with_lints.extend(gui_lane);
+        gui_lane = with_lints;
+    }
 
     let (gui_result, non_gui_result) = std::thread::scope(|scope| {
         let gui_handle =
@@ -934,26 +961,29 @@ mod tests {
         );
 
         let (gui, non_gui) = super::plan_ci_test_lanes(&binaries, 6, 6, true);
-        assert_eq!(gui.len(), 4, "GUI lane must own all 4 desktop targets");
-        assert_eq!(gui[0].args, ["review_vdiff", "--test-threads", "1"]);
-        assert_eq!(gui[1].args, ["review_native_live", "--test-threads", "1"]);
-        assert_eq!(gui[2].args, ["--test-threads", "1"]);
-        assert_eq!(gui[3].args, ["--test-threads", "1"]);
+        assert_eq!(
+            gui.len(),
+            6,
+            "Windows GUI lane must own auxiliary crates plus all 4 desktop targets"
+        );
+        assert_eq!(gui[0].label, "soda-rs (sd)");
+        assert_eq!(gui[1].label, "xtask (xtask)");
+        assert_eq!(gui[2].args, ["review_vdiff", "--test-threads", "1"]);
+        assert_eq!(gui[3].args, ["review_native_live", "--test-threads", "1"]);
+        assert_eq!(gui[4].args, ["--test-threads", "1"]);
+        assert_eq!(gui[5].args, ["--test-threads", "1"]);
 
         assert_eq!(
             non_gui.len(),
-            4,
-            "non-GUI lane must own auxiliary targets plus disjoint soda-rs lib and integration"
+            2,
+            "Windows non-GUI lane must own only disjoint soda-rs lib and integration"
         );
-        // Auxiliary targets run before long soda-rs suites.
-        assert_eq!(non_gui[0].label, "soda-rs (sd)");
-        assert_eq!(non_gui[1].label, "xtask (xtask)");
         assert_eq!(
-            non_gui[2].args,
+            non_gui[0].args,
             ["--skip", "review_vdiff", "--test-threads", "6"]
         );
         assert_eq!(
-            non_gui[3].args,
+            non_gui[1].args,
             ["--skip", "review_native_live", "--test-threads", "6"]
         );
 

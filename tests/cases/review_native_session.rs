@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use git2::{Repository, Signature};
 use serde_json::json;
@@ -194,11 +193,8 @@ fn current_stream_inventory_is_ready_before_unselected_commit_bodies() {
 #[test]
 fn plain_vdiff_launch_reports_native_window_not_browser_worker() {
     let (fixture, _) = live_repo();
-    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .args(["vdiff", "-w"])
-        .current_dir(&fixture.0)
-        .output()
-        .expect("run sd vdiff -w");
+    let output =
+        crate::support::native_cli::run_in_process_output(&fixture.0, &fixture.0, ["vdiff", "-w"]);
     assert!(
         output.status.success(),
         "{}",
@@ -218,11 +214,11 @@ fn plain_vdiff_launch_reports_native_window_not_browser_worker() {
 #[test]
 fn vdiff_rejects_static_html_export_with_native_only_guidance() {
     let (fixture, _) = live_repo();
-    let output = Command::new(env!("CARGO_BIN_EXE_sd"))
-        .args(["vdiff", "-o", "review.html"])
-        .current_dir(&fixture.0)
-        .output()
-        .expect("run static vdiff export request");
+    let output = crate::support::native_cli::run_in_process_output(
+        &fixture.0,
+        &fixture.0,
+        ["vdiff", "-o", "review.html"],
+    );
 
     assert_eq!(output.status.code(), Some(1));
     let response: serde_json::Value =

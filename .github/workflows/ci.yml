@@ -22,9 +22,18 @@ jobs:
       CARGO_INCREMENTAL: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Configure fast temp dir, Defender exclusions, and rust-lld
         id: env
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
         run: |
           $fastTemp = "${{ runner.temp }}"
           if ($fastTemp -and (Test-Path $fastTemp)) {
@@ -49,6 +58,38 @@ jobs:
           $bytes = [System.Text.Encoding]::UTF8.GetBytes("$rustcInfo`n$rustflags")
           $hash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($bytes))).Replace("-", "").Substring(0, 16).ToLowerInvariant()
           "rustc-hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          $runExtensions = "true"
+          try {
+            $records = @()
+            $trusted = $false
+            if ($env:EVENT_NAME -eq "pull_request" -and $env:PR_NUMBER) {
+              $out = gh api "repos/$($env:REPO_SLUG)/pulls/$($env:PR_NUMBER)/files" --paginate --jq '.[] | [.filename, (.previous_filename // "")] | @tsv'
+              if ($LASTEXITCODE -eq 0 -and $out) {
+                $records = @($out | Where-Object { $_ })
+                # Fail safe to running extensions on very large PRs (>=300 files).
+                $trusted = $records.Count -gt 0 -and $records.Count -lt 300
+              }
+            } elseif ($env:EVENT_NAME -eq "push" -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -notmatch '^0+$') {
+              $out = gh api "repos/$($env:REPO_SLUG)/compare/$($env:PUSH_BEFORE)...$($env:PUSH_AFTER)" --jq '.files[] | [.filename, (.previous_filename // "")] | @tsv'
+              if ($LASTEXITCODE -eq 0 -and $out) {
+                $records = @($out | Where-Object { $_ })
+                # GitHub compare API truncates at 300 files; fail safe when at cap.
+                $trusted = $records.Count -gt 0 -and $records.Count -lt 300
+              }
+            }
+            if ($trusted) {
+              $changedPaths = @($records | ForEach-Object { $_ -split "`t" } | Where-Object { $_ })
+              $touchesExt = $changedPaths | Where-Object { $_ -like "extensions/*" -or $_ -eq ".github/workflows/ci.yml" }
+              if (-not $touchesExt) {
+                $runExtensions = "false"
+              }
+            }
+          } catch {
+            $runExtensions = "true"
+          }
+          "run-extensions=$runExtensions" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Output "run-extensions=$runExtensions"
       - name: Cache Rust dependencies and unchanged workspace crates
         id: rust-cache
         uses: actions/cache@v4
@@ -90,10 +131,12 @@ jobs:
             windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-
             windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-
       - uses: actions/setup-node@v4
+        if: steps.env.outputs.run-extensions == 'true'
         with:
           node-version: 26
       - name: Cache extension node_modules
         id: ext-cache
+        if: steps.env.outputs.run-extensions == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -105,11 +148,14 @@ jobs:
         env:
           RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
           EXT_CACHE_HIT: ${{ steps.ext-cache.outputs.cache-hit }}
+          RUN_EXTENSIONS: ${{ steps.env.outputs.run-extensions }}
         run: |
+          $extProc = $null
           $extScript = Join-Path $env:TEMP "soda-ci-extensions.cjs"
           $extStdout = Join-Path $env:TEMP "soda-ci-extensions.out"
           $extStderr = Join-Path $env:TEMP "soda-ci-extensions.err"
-          @'
+          if ($env:RUN_EXTENSIONS -eq "true") {
+            @'
           const { spawn } = require("node:child_process");
           const path = require("node:path");
           const root = process.cwd();
@@ -152,18 +198,24 @@ jobs:
             process.exit(failed ? 1 : 0);
           });
           '@ | Set-Content -Path $extScript -Encoding utf8
-          $extProc = Start-Process -FilePath "node" -ArgumentList @($extScript) -NoNewWindow -PassThru -RedirectStandardOutput $extStdout -RedirectStandardError $extStderr
+            $extProc = Start-Process -FilePath "node" -ArgumentList @($extScript) -NoNewWindow -PassThru -RedirectStandardOutput $extStdout -RedirectStandardError $extStderr
+          } else {
+            Write-Output "Skipping extension checks (no files changed under extensions/ or .github/workflows/ci.yml)"
+          }
           if ($env:RUST_CACHE_HIT -eq "true" -and (Test-Path "target\debug\xtask.exe")) {
             & .\target\debug\xtask.exe ci
           } else {
             cargo xtask ci
           }
           $rustCode = $LASTEXITCODE
-          $extProc.WaitForExit()
-          $extCode = $extProc.ExitCode
-          if (Test-Path $extStdout) { Get-Content -Path $extStdout -Raw | Write-Host -NoNewline }
-          if (Test-Path $extStderr) { Get-Content -Path $extStderr -Raw | Write-Host -NoNewline }
-          Remove-Item $extScript, $extStdout, $extStderr -Force -ErrorAction SilentlyContinue
+          $extCode = 0
+          if ($null -ne $extProc) {
+            $extProc.WaitForExit()
+            $extCode = $extProc.ExitCode
+            if (Test-Path $extStdout) { Get-Content -Path $extStdout -Raw | Write-Host -NoNewline }
+            if (Test-Path $extStderr) { Get-Content -Path $extStderr -Raw | Write-Host -NoNewline }
+            Remove-Item $extScript, $extStdout, $extStderr -Force -ErrorAction SilentlyContinue
+          }
           if ($rustCode -ne 0) { exit $rustCode }
           if ($extCode -ne 0) { exit $extCode }
       - name: Prune incremental cache to soda-rs targets
