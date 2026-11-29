@@ -16,10 +16,10 @@ jobs:
   windows:
     name: Windows CI
     runs-on: windows-latest
-    timeout-minutes: 9
+    timeout-minutes: 8
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Configure fast temp dir, Defender exclusions, and rust-lld
@@ -79,6 +79,14 @@ jobs:
               Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp }
             }
           }
+      - name: Restore soda-rs incremental cache
+        id: rust-incr-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/debug/incremental
+          key: windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'tools/**', 'ui-contract/**', 'xtask/**') }}
+          restore-keys: |
+            windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -92,6 +100,21 @@ jobs:
           key: windows-ext-nm-${{ hashFiles('extensions/obsidian/package.json', 'extensions/vscode/package-lock.json') }}
       - name: Run native Rust CI
         run: cargo xtask ci
+      - name: Prune incremental cache to soda-rs targets
+        if: steps.rust-incr-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if (Test-Path "target\debug\incremental") {
+            Get-ChildItem "target\debug\incremental" -Directory | Where-Object {
+              $_.Name -notmatch '^(soda_rs|integration|sd)-'
+            } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Save soda-rs incremental cache
+        if: steps.rust-incr-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/debug/incremental
+          key: windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'tools/**', 'ui-contract/**', 'xtask/**') }}
       - name: Trim volatile soda-rs build outputs before cache save
         if: steps.rust-cache.outputs.cache-hit != 'true'
         shell: pwsh
