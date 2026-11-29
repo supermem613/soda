@@ -95,19 +95,6 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Optimize a tiny set of cached leaf crates used heavily in DPK compression/hashing
-# and AST linting (`soda-lints`). Compiled once into the workspace cache.
-[profile.dev.package.crc32fast]
-opt-level = 2
-
-[profile.dev.package.flate2]
-opt-level = 2
-
-[profile.dev.package.sha1]
-opt-level = 2
-
-[profile.dev.package.sha2]
-opt-level = 2
-
+# Optimize `soda-lints` (leaf binary with no downstream dependents) so CI AST linting runs in ~3s.
 [profile.dev.package.soda-lints]
 opt-level = 2
