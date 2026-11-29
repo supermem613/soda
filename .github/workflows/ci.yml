@@ -55,43 +55,41 @@ jobs:
       - name: Test and build extensions in parallel
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = "${{ github.workspace }}"
-          $obsidian = Start-Job -ArgumentList $workspace -ScriptBlock {
-            param($root)
-            $ErrorActionPreference = "Stop"
-            Set-Location (Join-Path $root "extensions/obsidian")
-            npm install --no-package-lock
-            if ($LASTEXITCODE -ne 0) { throw "obsidian npm install failed ($LASTEXITCODE)" }
-            npm test
-            if ($LASTEXITCODE -ne 0) { throw "obsidian npm test failed ($LASTEXITCODE)" }
-            npm run build
-            if ($LASTEXITCODE -ne 0) { throw "obsidian npm run build failed ($LASTEXITCODE)" }
-          }
-          $vscode = Start-Job -ArgumentList $workspace -ScriptBlock {
-            param($root)
-            $ErrorActionPreference = "Stop"
-            Set-Location (Join-Path $root "extensions/vscode")
-            npm ci
-            if ($LASTEXITCODE -ne 0) { throw "vscode npm ci failed ($LASTEXITCODE)" }
-            npm test
-            if ($LASTEXITCODE -ne 0) { throw "vscode npm test failed ($LASTEXITCODE)" }
-            npm run compile
-            if ($LASTEXITCODE -ne 0) { throw "vscode npm run compile failed ($LASTEXITCODE)" }
-          }
-          $jobs = @($obsidian, $vscode)
-          Wait-Job -Job $jobs | Out-Null
-          $failed = $false
-          foreach ($job in $jobs) {
-            try {
-              Receive-Job -Job $job -ErrorAction Stop
-            } catch {
-              [Console]::Error.WriteLine($_)
-              $failed = $true
+          @'
+          const { spawn } = require("node:child_process");
+          const path = require("node:path");
+          const root = process.cwd();
+          const tasks = [
+            {
+              name: "obsidian",
+              cwd: path.join(root, "extensions/obsidian"),
+              cmd: "npm install --no-package-lock --no-audit --no-fund && npm test && npm run build",
+            },
+            {
+              name: "vscode",
+              cwd: path.join(root, "extensions/vscode"),
+              cmd: "npm ci --no-audit --no-fund && npm test && npm run compile",
+            },
+          ];
+          Promise.all(
+            tasks.map(
+              (task) =>
+                new Promise((resolve) => {
+                  const chunks = [];
+                  const child = spawn(task.cmd, { cwd: task.cwd, shell: true });
+                  child.stdout.on("data", (d) => chunks.push(d));
+                  child.stderr.on("data", (d) => chunks.push(d));
+                  child.on("close", (code) =>
+                    resolve({ name: task.name, code: code ?? 1, output: Buffer.concat(chunks).toString("utf8") })
+                  );
+                })
+            )
+          ).then((results) => {
+            let failed = false;
+            for (const r of results) {
+              process.stdout.write(`\n=== ${r.name} (exit ${r.code}) ===\n${r.output}\n`);
+              if (r.code !== 0) failed = true;
             }
-            if ($job.State -ne "Completed") {
-              $failed = $true
-            }
-          }
-          Remove-Job -Job $jobs -Force
-          if ($failed) { exit 1 }
+            process.exit(failed ? 1 : 0);
+          });
+          '@ | node -
