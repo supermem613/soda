@@ -13,6 +13,9 @@ mod dialogs;
 mod diff_layout;
 
 #[cfg(windows)]
+mod find_in_file;
+
+#[cfg(windows)]
 mod inline_comments;
 
 #[cfg(windows)]

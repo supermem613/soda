@@ -114,6 +114,14 @@ mod shell {
     pub(super) const REVIEWED: usize = 89;
     pub(super) const RESET_POSITION: usize = 90;
     pub(super) const PANE_BUTTON_TOOLTIP: usize = 91;
+    pub(super) const FIND_IN_FILE: usize = 92;
+    pub(super) const FIND_NEXT: usize = 93;
+    pub(super) const FIND_PREVIOUS: usize = 94;
+    pub(super) const FIND_CLOSE: usize = 95;
+    pub(super) const FIND_CASE: usize = 96;
+    pub(super) const FIND_FIELD: usize = 97;
+    pub(super) const FIND_INPUT: usize = 98;
+    pub(super) const FIND_STATUS: usize = 99;
     pub(super) const SPLITTER_WIDTH: f32 = 5.0;
 
     // The approved HTML sketch is the visual contract for both native themes.
@@ -494,6 +502,9 @@ mod shell {
             &[
                 (super::COPY_COMMAND, "&Copy\tCtrl+C"),
                 (super::SELECT_ALL_COMMAND, "Select &All\tCtrl+A"),
+                (FIND_IN_FILE, "Find in &file...\tCtrl+F"),
+                (FIND_NEXT, "Find &next\tF3"),
+                (FIND_PREVIOUS, "Find pre&vious\tShift+F3"),
                 (FIND, "&Find file\tCtrl+P"),
             ],
         ),
@@ -572,6 +583,14 @@ mod shell {
         pub clear_search: HWND,
         pub source: HWND,
         pub source_caption: HWND,
+        pub find_field: HWND,
+        pub find_input: HWND,
+        pub find_status: HWND,
+        pub find_case: HWND,
+        pub find_prev: HWND,
+        pub find_next: HWND,
+        pub find_close: HWND,
+        pub find_input_prev_proc: std::cell::Cell<isize>,
         pub(super) mono_font: std::cell::RefCell<Option<super::ControlFont>>,
         tree_images: std::cell::RefCell<Option<TreeImages>>,
         pub(super) style_fonts: std::cell::RefCell<Vec<super::ControlFont>>,
@@ -661,22 +680,101 @@ mod shell {
                     Some(LPARAM(w!("Find file... (Ctrl+P)").0 as isize)),
                 );
             }
+            let source = child(
+                w!("STATIC"),
+                w!("Read-only snapshot"),
+                SOURCE_LABEL,
+                WINDOW_STYLE::default(),
+            )?;
+            let source_caption = child(
+                w!("STATIC"),
+                w!("Change"),
+                SOURCE_CAPTION,
+                WINDOW_STYLE(0x0200),
+            )?;
+            let hidden_child = |class, title, id, style| unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    class,
+                    title,
+                    WS_CHILD | style,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(frame),
+                    Some(HMENU(id as *mut std::ffi::c_void)),
+                    Some(instance),
+                    None,
+                )
+            };
+            let find_field = hidden_child(
+                w!("STATIC"),
+                w!(""),
+                FIND_FIELD,
+                // SS_OWNERDRAW | SS_NOTIFY are omitted from these bindings.
+                WINDOW_STYLE(0x010d) | WS_CLIPSIBLINGS,
+            )?;
+            let find_input = hidden_child(
+                w!("EDIT"),
+                w!(""),
+                FIND_INPUT,
+                WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            )?;
+            let find_status = hidden_child(
+                w!("STATIC"),
+                w!(""),
+                FIND_STATUS,
+                // SS_RIGHT | SS_CENTERIMAGE.
+                WINDOW_STYLE(0x0202),
+            )?;
+            let find_case = hidden_child(
+                w!("BUTTON"),
+                w!("Match case"),
+                FIND_CASE,
+                WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            )?;
+            let find_prev = hidden_child(
+                w!("BUTTON"),
+                w!("Previous match"),
+                FIND_PREVIOUS,
+                WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            )?;
+            let find_next = hidden_child(
+                w!("BUTTON"),
+                w!("Next match"),
+                FIND_NEXT,
+                WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            )?;
+            let find_close = hidden_child(
+                w!("BUTTON"),
+                w!("Close find"),
+                FIND_CLOSE,
+                WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            )?;
+            // SAFETY: The owned EDIT copies the static cue text during this call.
+            unsafe {
+                SendMessageW(
+                    find_input,
+                    EM_SETCUEBANNER,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(w!("Find in file... (Ctrl+F)").0 as isize)),
+                );
+            }
             Ok(Self {
                 search,
                 search_field,
                 clear_search,
-                source: child(
-                    w!("STATIC"),
-                    w!("Read-only snapshot"),
-                    SOURCE_LABEL,
-                    WINDOW_STYLE::default(),
-                )?,
-                source_caption: child(
-                    w!("STATIC"),
-                    w!("Change"),
-                    SOURCE_CAPTION,
-                    WINDOW_STYLE(0x0200),
-                )?,
+                source,
+                source_caption,
+                find_field,
+                find_input,
+                find_status,
+                find_case,
+                find_prev,
+                find_next,
+                find_close,
+                find_input_prev_proc: std::cell::Cell::new(0),
                 mono_font: std::cell::RefCell::new(None),
                 tree_images: std::cell::RefCell::new(None),
                 style_fonts: std::cell::RefCell::new(Vec::new()),
@@ -710,13 +808,20 @@ mod shell {
             }
         }
 
-        pub fn controls(&self) -> [HWND; 5] {
+        pub fn controls(&self) -> [HWND; 12] {
             [
                 self.search,
                 self.search_field,
                 self.clear_search,
                 self.source,
                 self.source_caption,
+                self.find_field,
+                self.find_input,
+                self.find_status,
+                self.find_case,
+                self.find_prev,
+                self.find_next,
+                self.find_close,
             ]
         }
 
@@ -2395,8 +2500,16 @@ mod shell {
         let command = match wparam {
             0x4c if ctrl && shift && !alt => THEME,
             0x52 if ctrl && shift && !alt => RESET_POSITION,
+            0x46 if ctrl && !alt && !shift => FIND_IN_FILE,
             0x50 if ctrl => FIND,
             0xdc if ctrl => super::SPLIT_COMMAND,
+            key if key == VK_F3.0 as usize && !ctrl && !alt => {
+                if shift {
+                    FIND_PREVIOUS
+                } else {
+                    FIND_NEXT
+                }
+            }
             key if key == VK_F5.0 as usize => REFRESH,
             key if key == VK_F7.0 as usize => {
                 if shift {
@@ -3286,6 +3399,8 @@ struct State {
     all_lines: Cell<bool>,
     ignore_whitespace: Cell<bool>,
     show_whitespace: Cell<bool>,
+    find: RefCell<crate::find_in_file::FindState>,
+    suppress_find_input_change: Cell<bool>,
     reviewed: RefCell<crate::reviewed::ReviewedTracker>,
     original_rows: RefCell<Vec<Vec<soda_ui_contract::DisplayRow>>>,
     pending_focus: RefCell<Option<(String, String)>>,
@@ -3838,6 +3953,52 @@ impl State {
             .lock()
             .map_err(|e| invalid_text(e.to_string()))?
             .selection;
+        let find_state = self.find.borrow();
+        let show_find = find_state.open && !find_state.matches.is_empty();
+        let (find_match_fill, find_active_fill, find_active_stroke) =
+            if self.theme.get() == shell::Theme::Dark {
+                (
+                    D2D1_COLOR_F {
+                        r: 0.78,
+                        g: 0.56,
+                        b: 0.14,
+                        a: 0.34,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.96,
+                        g: 0.68,
+                        b: 0.16,
+                        a: 0.58,
+                    },
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 0.82,
+                        b: 0.34,
+                        a: 0.95,
+                    },
+                )
+            } else {
+                (
+                    D2D1_COLOR_F {
+                        r: 0.96,
+                        g: 0.80,
+                        b: 0.20,
+                        a: 0.42,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.98,
+                        g: 0.58,
+                        b: 0.10,
+                        a: 0.55,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.80,
+                        g: 0.40,
+                        b: 0.04,
+                        a: 0.95,
+                    },
+                )
+            };
         let mut range: Option<(usize, usize)> = None;
         // SAFETY: The cache and its effects belong to this live STA render target.
         // No accessibility snapshot lock spans a native layout or drawing call.
@@ -4113,6 +4274,7 @@ impl State {
                     }
                     RowPaintKind::Source {
                         kind,
+                        row_index,
                         column_x,
                         column_width,
                         gutters,
@@ -4202,6 +4364,39 @@ impl State {
                                     && rectangle.top < rectangle.bottom
                                 {
                                     target.FillRectangle(&rectangle, &brush);
+                                }
+                            }
+                        }
+                        if show_find {
+                            for &match_index in find_state.row_match_indices(*row_index) {
+                                let matched = &find_state.matches[match_index];
+                                if !matched.applies_to(*row_index, run.side) {
+                                    continue;
+                                }
+                                let active = find_state.active == Some(match_index);
+                                let doc_start = run.start + run.body + matched.body_start;
+                                let doc_end = run.start + run.body + matched.body_end;
+                                for hit in run.rectangles(doc_start, doc_end)? {
+                                    let rectangle = D2D_RECT_F {
+                                        left: hit.left.max(run.x),
+                                        right: (hit.left + hit.width).min(run.x + run.width),
+                                        top: (hit.top - offset).max(0.0),
+                                        bottom: (hit.top + hit.height - offset).min(height),
+                                    };
+                                    if rectangle.left < rectangle.right
+                                        && rectangle.top < rectangle.bottom
+                                    {
+                                        brush.SetColor(if active {
+                                            &find_active_fill
+                                        } else {
+                                            &find_match_fill
+                                        });
+                                        target.FillRectangle(&rectangle, &brush);
+                                        if active {
+                                            brush.SetColor(&find_active_stroke);
+                                            target.DrawRectangle(&rectangle, &brush, 1.5, None);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4306,6 +4501,33 @@ impl State {
             );
             if overview.document_height > 0.0 {
                 let track = overview.bottom - overview.top;
+                if show_find {
+                    brush.SetColor(&find_active_stroke);
+                    let mut last_y: Option<i32> = None;
+                    for row in &paint.rows {
+                        let RowPaintKind::Source { row_index, .. } = row.kind else {
+                            continue;
+                        };
+                        if find_state.row_match_indices(row_index).is_empty() {
+                            continue;
+                        }
+                        let y = overview.top + track * row.top / overview.document_height;
+                        let bucket = y.round() as i32;
+                        if last_y == Some(bucket) {
+                            continue;
+                        }
+                        last_y = Some(bucket);
+                        target.FillRectangle(
+                            &D2D_RECT_F {
+                                left: overview.left + 1.0,
+                                right: overview.left + diff_layout::OVERVIEW_WIDTH - 1.0,
+                                top: y.max(overview.top),
+                                bottom: (y + 3.0).min(overview.bottom),
+                            },
+                            &brush,
+                        );
+                    }
+                }
                 let top = overview.top + track * offset / overview.document_height;
                 let bottom = (top + track * height / overview.document_height).min(overview.bottom);
                 brush.SetColor(&native_color(palette.accent));
@@ -4358,6 +4580,11 @@ impl Drop for State {
         }
         // SAFETY: The boxed owner clears its own window pointers before fields drop, including on unwinding.
         unsafe {
+            let prev_find_proc = self.chrome.find_input_prev_proc.replace(0);
+            if prev_find_proc != 0 && IsWindow(Some(self.chrome.find_input)).as_bool() {
+                SetWindowLongPtrW(self.chrome.find_input, GWLP_WNDPROC, prev_find_proc);
+                SetWindowLongPtrW(self.chrome.find_input, GWLP_USERDATA, 0);
+            }
             for hwnd in [self.frame, self.pane] {
                 if IsWindow(Some(hwnd)).as_bool() {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -4370,8 +4597,17 @@ impl Drop for State {
         // SAFETY: Reset owned still-live children before their old HFONT is deleted.
         unsafe {
             self.chrome.detach_tree_icons(self.tree);
-            for hwnd in [self.tree, self.toolbar] {
-                if IsWindow(Some(hwnd)).as_bool() {
+            for hwnd in [
+                self.tree,
+                self.toolbar,
+                self.chrome.find_input,
+                self.chrome.find_status,
+                self.chrome.find_case,
+                self.chrome.find_prev,
+                self.chrome.find_next,
+                self.chrome.find_close,
+            ] {
+                if !hwnd.is_invalid() && IsWindow(Some(hwnd)).as_bool() {
                     SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(0)), Some(LPARAM(0)));
                 }
             }
@@ -4979,6 +5215,8 @@ impl State {
                 (self.toolbar, 11, 400),
                 (self.action_label, 11, 400),
                 (self.chrome.source_caption, 11, 400),
+                (self.chrome.find_status, 11, 400),
+                (self.chrome.find_case, 11, 600),
             ] {
                 if control.is_invalid() {
                     continue;
@@ -6684,7 +6922,105 @@ impl State {
             );
             self.layout_search_actions()?;
             let tree_top = sidebar_top + source_height + toolbar_height + gap;
-            let pane_top = content_top;
+            let pane_left = tree_width + separator;
+            let pane_width = (rect.right - pane_left).max(0);
+            let find_open = self.find.borrow().open && !self.chrome.find_field.is_invalid();
+            let find_bar_height = if find_open {
+                (36.0 * scale).round() as i32
+            } else {
+                0
+            };
+            if !self.chrome.find_field.is_invalid() {
+                let show = if find_open { SW_SHOW } else { SW_HIDE };
+                for control in [
+                    self.chrome.find_field,
+                    self.chrome.find_input,
+                    self.chrome.find_status,
+                    self.chrome.find_case,
+                    self.chrome.find_prev,
+                    self.chrome.find_next,
+                    self.chrome.find_close,
+                ] {
+                    let _ = ShowWindow(control, show);
+                }
+                if find_open {
+                    let pad = (8.0 * scale).round() as i32;
+                    let btn_gap = (4.0 * scale).round() as i32;
+                    let ctrl_h = (26.0 * scale).round() as i32;
+                    let ctrl_top = content_top + ((find_bar_height - 1) - ctrl_h) / 2;
+                    let close_w = (26.0 * scale).round() as i32;
+                    let nav_w = (26.0 * scale).round() as i32;
+                    let case_w = (30.0 * scale).round() as i32;
+                    let status_w = (78.0 * scale).round() as i32;
+                    let close_left = (rect.right - pad - close_w).max(pane_left + pad);
+                    let next_left = (close_left - btn_gap - nav_w).max(pane_left + pad);
+                    let prev_left = (next_left - btn_gap - nav_w).max(pane_left + pad);
+                    let case_left = (prev_left - btn_gap - case_w).max(pane_left + pad);
+                    let status_left = (case_left - btn_gap - status_w).max(pane_left + pad);
+                    let field_left = pane_left + pad;
+                    let field_max_w = (status_left - pad - field_left).max(0);
+                    let field_w = field_max_w.min((360.0 * scale).round() as i32);
+
+                    SetWindowPos(
+                        self.chrome.find_field,
+                        None,
+                        field_left,
+                        ctrl_top,
+                        field_w,
+                        ctrl_h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+                    )?;
+                    let _ = InvalidateRect(Some(self.chrome.find_field), None, false);
+
+                    let find_text_h = metrics.tmHeight.min((ctrl_h - edge * 2).max(0));
+                    SetWindowPos(
+                        self.chrome.find_input,
+                        Some(HWND_TOP),
+                        field_left + left_margin,
+                        ctrl_top + ctrl_h - edge - find_text_h,
+                        (field_w - left_margin - right_margin).max(0),
+                        find_text_h,
+                        SWP_NOACTIVATE,
+                    )?;
+                    SendMessageW(
+                        self.chrome.find_input,
+                        windows::Win32::UI::Controls::EM_SETMARGINS,
+                        Some(WPARAM(
+                            (windows::Win32::UI::WindowsAndMessaging::EC_LEFTMARGIN
+                                | windows::Win32::UI::WindowsAndMessaging::EC_RIGHTMARGIN)
+                                as usize,
+                        )),
+                        Some(LPARAM(0)),
+                    );
+
+                    for (control, left, width) in [
+                        (self.chrome.find_status, status_left, status_w),
+                        (self.chrome.find_case, case_left, case_w),
+                        (self.chrome.find_prev, prev_left, nav_w),
+                        (self.chrome.find_next, next_left, nav_w),
+                        (self.chrome.find_close, close_left, close_w),
+                    ] {
+                        SetWindowPos(
+                            control,
+                            None,
+                            left,
+                            ctrl_top,
+                            width,
+                            ctrl_h,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
+                        )?;
+                        let _ = InvalidateRect(Some(control), None, false);
+                    }
+                    let bar_dirty = RECT {
+                        left: pane_left,
+                        top: content_top,
+                        right: rect.right,
+                        bottom: content_top + find_bar_height,
+                    };
+                    let _ = InvalidateRect(Some(frame), Some(&bar_dirty), true);
+                }
+            }
+            let pane_top = content_top + find_bar_height;
             MoveWindow(
                 self.tree,
                 0,
@@ -6695,9 +7031,9 @@ impl State {
             )?;
             MoveWindow(
                 self.pane,
-                tree_width + separator,
+                pane_left,
                 pane_top,
-                (rect.right - tree_width - separator).max(0),
+                pane_width,
                 (rect.bottom - pane_top).max(0),
                 true,
             )?;
@@ -7036,6 +7372,366 @@ impl State {
             )?;
         }
         self.publish_command_state()
+    }
+
+    fn install_find_input_subclass(&self) {
+        if self.chrome.find_input.is_invalid() {
+            return;
+        }
+        // SAFETY: Frame GWLP_USERDATA already points to this live State, and Drop restores
+        // the original WNDPROC before GWLP_USERDATA is cleared.
+        unsafe {
+            SetWindowLongPtrW(self.chrome.find_input, GWLP_USERDATA, self.frame.0 as isize);
+            let prev = SetWindowLongPtrW(
+                self.chrome.find_input,
+                GWLP_WNDPROC,
+                find_edit_subclass_proc as *const () as isize,
+            );
+            self.chrome.find_input_prev_proc.set(prev);
+        }
+    }
+
+    fn is_find_control(&self, hwnd: HWND) -> bool {
+        !hwnd.is_invalid()
+            && [
+                self.chrome.find_field,
+                self.chrome.find_input,
+                self.chrome.find_status,
+                self.chrome.find_case,
+                self.chrome.find_prev,
+                self.chrome.find_next,
+                self.chrome.find_close,
+            ]
+            .contains(&hwnd)
+    }
+
+    fn handle_find_escape(&self, message: &MSG) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+        if message.message == WM_KEYDOWN
+            && message.wParam.0 as u16 == VK_ESCAPE.0
+            && self.find.borrow().open
+            && self.is_find_control(message.hwnd)
+        {
+            // SAFETY: The publishing STA dispatches to its own live frame.
+            unsafe {
+                SendMessageW(
+                    self.frame,
+                    WM_COMMAND,
+                    Some(WPARAM(shell::FIND_CLOSE)),
+                    Some(LPARAM(0)),
+                );
+            }
+            return true;
+        }
+        false
+    }
+
+    fn selected_single_line_for_find(&self) -> windows::core::Result<Option<String>> {
+        let selected = self
+            .visible
+            .lock()
+            .map_err(|e| invalid_text(e.to_string()))?
+            .selection;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        if selected.whole_source {
+            return Ok(None);
+        }
+        let runs = self.layouts.borrow();
+        let mut text = String::new();
+        for run in runs
+            .iter()
+            .filter(|r| r.selectable && r.side == selected.side)
+        {
+            let bounds = run.body_bounds();
+            let start = selected.start.max(bounds.start);
+            let end = selected.end.min(bounds.end);
+            if start < end {
+                if !text.is_empty() {
+                    return Ok(None);
+                }
+                text.push_str(&run.text.text()[start - run.start..end - run.start]);
+                if end == bounds.end && selected.end > end {
+                    return Ok(None);
+                }
+            }
+        }
+        if text.is_empty() || text.contains(['\r', '\n']) {
+            return Ok(None);
+        }
+        Ok(Some(text))
+    }
+
+    fn first_visible_row_index(&self) -> Option<usize> {
+        let paint = self.measured_paint.borrow();
+        let paint = paint.as_ref()?;
+        let offset = self.scroll_y.get() as f32 * 96.0 / self.dpi_y.get() as f32;
+        let first = paint.rows.partition_point(|row| row.bottom <= offset);
+        paint.rows[first..].iter().find_map(|row| match row.kind {
+            RowPaintKind::Source { row_index, .. } => Some(row_index),
+            _ => None,
+        })
+    }
+
+    fn sync_find_controls(&self) -> windows::core::Result<()> {
+        if self.chrome.find_field.is_invalid() {
+            return Ok(());
+        }
+        let (status, has_matches) = {
+            let find = self.find.borrow();
+            (find.status_text(), !find.matches.is_empty())
+        };
+        let wide: Vec<u16> = status.encode_utf16().chain([0]).collect();
+        // SAFETY: All find controls are owned by this frame on this STA.
+        unsafe {
+            SetWindowTextW(self.chrome.find_status, PCWSTR(wide.as_ptr()))?;
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                self.chrome.find_prev,
+                has_matches,
+            );
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                self.chrome.find_next,
+                has_matches,
+            );
+            for control in [
+                self.chrome.find_status,
+                self.chrome.find_case,
+                self.chrome.find_prev,
+                self.chrome.find_next,
+            ] {
+                let _ = InvalidateRect(Some(control), None, false);
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_find_matches_for_presentation(&self) -> windows::core::Result<()> {
+        if !self.find.borrow().open {
+            return Ok(());
+        }
+        let first_visible = self.first_visible_row_index();
+        let files = self.files.borrow();
+        let file = files.get(self.selected.get());
+        self.find
+            .borrow_mut()
+            .recompute(file, self.split.get(), first_visible);
+        drop(files);
+        self.sync_find_controls()
+    }
+
+    fn open_find_bar(&self) -> windows::core::Result<()> {
+        let was_open = self.find.borrow().open;
+        let focus_in_find = if self.chrome.find_input.is_invalid() {
+            false
+        } else {
+            // SAFETY: Querying focus on this STA thread.
+            unsafe {
+                windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == self.chrome.find_input
+            }
+        };
+        let seeded = if !focus_in_find {
+            self.selected_single_line_for_find()?
+        } else {
+            None
+        };
+        {
+            let mut find = self.find.borrow_mut();
+            find.open = true;
+            if let Some(ref seed) = seeded {
+                find.query = seed.clone();
+            }
+        }
+        if let Some(seed) = seeded {
+            if !self.chrome.find_input.is_invalid() {
+                let wide: Vec<u16> = seed.encode_utf16().chain([0]).collect();
+                self.suppress_find_input_change.set(true);
+                // SAFETY: Owned EDIT control copies the UTF-16 buffer synchronously.
+                let set_result =
+                    unsafe { SetWindowTextW(self.chrome.find_input, PCWSTR(wide.as_ptr())) };
+                self.suppress_find_input_change.set(false);
+                set_result?;
+            }
+        }
+        if !was_open {
+            self.resize(self.frame)?;
+        }
+        if !self.chrome.find_input.is_invalid() {
+            // SAFETY: Owned EDIT control on this STA.
+            unsafe {
+                let _ = SetFocus(Some(self.chrome.find_input));
+                SendMessageW(
+                    self.chrome.find_input,
+                    windows::Win32::UI::Controls::EM_SETSEL,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(-1)),
+                );
+                let _ = InvalidateRect(Some(self.chrome.find_field), None, false);
+            }
+        }
+        self.recompute_find(true)
+    }
+
+    fn close_find_bar(&self) -> windows::core::Result<()> {
+        if !self.find.borrow().open {
+            return Ok(());
+        }
+        self.find.borrow_mut().open = false;
+        self.resize(self.frame)?;
+        // SAFETY: Owned pane on this STA.
+        unsafe {
+            let _ = SetFocus(Some(self.pane));
+            InvalidateRect(Some(self.pane), None, false).ok()?;
+        }
+        self.publish_command_state()
+    }
+
+    fn on_find_query_changed(&self) -> windows::core::Result<()> {
+        if self.suppress_find_input_change.get() || self.chrome.find_input.is_invalid() {
+            return Ok(());
+        }
+        let query = self.action_edit_text(self.chrome.find_input)?;
+        self.find.borrow_mut().query = query;
+        self.recompute_find(true)
+    }
+
+    fn toggle_find_case(&self) -> windows::core::Result<()> {
+        {
+            let mut find = self.find.borrow_mut();
+            find.case_sensitive = !find.case_sensitive;
+        }
+        self.recompute_find(true)
+    }
+
+    fn recompute_find(&self, jump_to_match: bool) -> windows::core::Result<()> {
+        let first_visible = self.first_visible_row_index();
+        {
+            let files = self.files.borrow();
+            let file = files.get(self.selected.get());
+            self.find
+                .borrow_mut()
+                .recompute(file, self.split.get(), first_visible);
+        }
+        self.sync_find_controls()?;
+        if jump_to_match && self.find.borrow().active_match().is_some() {
+            self.jump_to_active_find_match()?;
+        } else {
+            // SAFETY: Owned pane on this STA.
+            unsafe {
+                InvalidateRect(Some(self.pane), None, false).ok()?;
+            }
+        }
+        self.publish_command_state()
+    }
+
+    fn navigate_find(&self, forward: bool) -> windows::core::Result<()> {
+        let (is_open, has_query) = {
+            let find = self.find.borrow();
+            (find.open, !find.query.is_empty())
+        };
+        if !has_query {
+            return self.open_find_bar();
+        }
+        if !is_open {
+            self.find.borrow_mut().open = true;
+            self.resize(self.frame)?;
+            self.sync_find_matches_for_presentation()?;
+        }
+        if self.find.borrow_mut().step(forward).is_some() {
+            self.sync_find_controls()?;
+            self.jump_to_active_find_match()?;
+        } else {
+            self.sync_find_controls()?;
+        }
+        self.publish_command_state()
+    }
+
+    fn jump_to_active_find_match(&self) -> windows::core::Result<()> {
+        let Some(matched) = self.find.borrow().active_match().copied() else {
+            return Ok(());
+        };
+        if self.measured_paint.borrow().is_none() {
+            self.draw_rows()?;
+        }
+        let find_row_bounds = || -> windows::core::Result<Option<(f32, f32, usize)>> {
+            let snapshot = self
+                .visible
+                .lock()
+                .map_err(|error| invalid_text(error.to_string()))?;
+            let found = snapshot
+                .rows
+                .iter()
+                .find(|row| {
+                    row.file == self.selected.get()
+                        && row.row_index == matched.row_index
+                        && (row.side == matched.side || matched.mirror_context)
+                })
+                .map(|row| (row.top, snapshot.pixels_per_dip, row.start));
+            Ok(found)
+        };
+        let mut target = find_row_bounds()?;
+        if target.is_none() {
+            let row_count = self
+                .files
+                .borrow()
+                .get(self.selected.get())
+                .map_or(0, |file| file.rows.len());
+            if matched.row_index < row_count {
+                let mut folds = self.folds.borrow_mut();
+                if !folds
+                    .expanded
+                    .iter()
+                    .any(|range| range.contains(&matched.row_index))
+                {
+                    folds.expanded.push(
+                        matched
+                            .row_index
+                            .saturating_sub(diff_layout::CONTEXT_RADIUS)
+                            ..matched
+                                .row_index
+                                .saturating_add(diff_layout::CONTEXT_RADIUS + 1)
+                                .min(row_count),
+                    );
+                }
+            }
+            self.replace_presentation()?;
+            self.draw_rows()?;
+            target = find_row_bounds()?;
+        }
+        if let Some((row_top_dips, pixels_per_dip, row_start)) = target {
+            let (match_top_dips, match_bottom_dips) = {
+                let runs = self.layouts.borrow();
+                runs.iter()
+                    .find(|run| run.start == row_start)
+                    .and_then(|run| {
+                        let doc_start = run.start + run.body + matched.body_start;
+                        let doc_end = run.start + run.body + matched.body_end;
+                        run.rectangles(doc_start, doc_end).ok().and_then(|hits| {
+                            let first = hits.first()?;
+                            let last = hits.last()?;
+                            Some((first.top, last.top + last.height))
+                        })
+                    })
+                    .unwrap_or((row_top_dips, row_top_dips + 20.0))
+            };
+            let top_px = (match_top_dips * pixels_per_dip).floor() as i32;
+            let bottom_px = (match_bottom_dips * pixels_per_dip).ceil() as i32;
+            let scroll = self.scroll_y.get();
+            let page = self.page_height.get();
+            if page <= 0 || top_px < scroll || bottom_px > scroll + page {
+                let desired = if page > 0 {
+                    (top_px - page / 3).max(0)
+                } else {
+                    top_px.max(0)
+                };
+                self.set_scroll(desired)?;
+            }
+        }
+        // SAFETY: Owned pane on this STA.
+        unsafe {
+            InvalidateRect(Some(self.pane), None, false).ok()?;
+        }
+        Ok(())
     }
 
     fn change_targets(&self) -> windows::core::Result<ChangeTargets> {
@@ -7636,6 +8332,11 @@ impl State {
                 (HISTORY_SOURCE_CONTROL, self.source_combo),
                 (shell::SEARCH, self.chrome.search),
                 (shell::CLEAR_SEARCH, self.chrome.clear_search),
+                (shell::FIND_INPUT, self.chrome.find_input),
+                (shell::FIND_CASE, self.chrome.find_case),
+                (shell::FIND_PREVIOUS, self.chrome.find_prev),
+                (shell::FIND_NEXT, self.chrome.find_next),
+                (shell::FIND_CLOSE, self.chrome.find_close),
                 (shell::PANE_BUTTON_TOOLTIP, self.pane),
                 (APPLY_ACTION_COMMAND, self.action_apply),
                 (CANCEL_ACTION_COMMAND, self.action_cancel),
@@ -7789,6 +8490,11 @@ impl State {
             HISTORY_SOURCE_CONTROL => "Choose the changelist, commit, or merge source to compare.",
             shell::SEARCH => "Filter the file list by path (Ctrl+P).",
             shell::CLEAR_SEARCH => "Clear the file filter.",
+            shell::FIND_INPUT => "Find text in the selected file (Ctrl+F).",
+            shell::FIND_CASE => "Match exact letter case (Alt+C).",
+            shell::FIND_PREVIOUS => "Go to the previous match (Shift+F3).",
+            shell::FIND_NEXT => "Go to the next match (F3).",
+            shell::FIND_CLOSE => "Close the find bar (Esc).",
             shell::PANE_BUTTON_TOOLTIP => {
                 return Ok(self.pane_tooltip_text.borrow().clone().unwrap_or_default());
             }
@@ -8042,6 +8748,7 @@ impl State {
             }
             InvalidateRect(Some(self.pane), None, false).ok()?;
         }
+        self.sync_find_matches_for_presentation()?;
         self.publish_command_state()?;
         if self.live.is_none() {
             return Ok(());
@@ -9057,6 +9764,14 @@ mod source_label_tests {
         }
         assert!(seen.insert(super::shell::SEARCH_FIELD));
         assert!(seen.insert(super::shell::CLEAR_SEARCH));
+        assert!(seen.insert(super::shell::FIND_IN_FILE));
+        assert!(seen.insert(super::shell::FIND_NEXT));
+        assert!(seen.insert(super::shell::FIND_PREVIOUS));
+        assert!(seen.insert(super::shell::FIND_CLOSE));
+        assert!(seen.insert(super::shell::FIND_CASE));
+        assert!(seen.insert(super::shell::FIND_FIELD));
+        assert!(seen.insert(super::shell::FIND_INPUT));
+        assert!(seen.insert(super::shell::FIND_STATUS));
     }
 
     #[test]
@@ -9665,6 +10380,15 @@ impl State {
             (NEXT_FILE_COMMAND, next_file),
             (COPY_COMMAND, flags.copy),
             (SELECT_ALL_COMMAND, flags.select_all),
+            (shell::FIND_IN_FILE, has_source),
+            (
+                shell::FIND_NEXT,
+                has_source && !self.find.borrow().matches.is_empty(),
+            ),
+            (
+                shell::FIND_PREVIOUS,
+                has_source && !self.find.borrow().matches.is_empty(),
+            ),
             (SPLIT_COMMAND, flags.split),
             (PREVIOUS_CHANGE_COMMAND, previous_change.is_some()),
             (NEXT_CHANGE_COMMAND, next_change.is_some()),
@@ -12509,6 +13233,78 @@ unsafe extern "system" fn inline_edit_subclass_proc(
     }
 }
 
+unsafe extern "system" fn find_edit_subclass_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT};
+    let frame = HWND(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut c_void);
+    if message == WM_KEYDOWN {
+        let vk = wparam.0 as u16;
+        if vk == VK_ESCAPE.0 {
+            if !frame.is_invalid() {
+                SendMessageW(
+                    frame,
+                    WM_COMMAND,
+                    Some(WPARAM(shell::FIND_CLOSE)),
+                    Some(LPARAM(0)),
+                );
+            }
+            return LRESULT(0);
+        }
+        if vk == VK_RETURN.0 {
+            if !frame.is_invalid() {
+                let command = if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                    shell::FIND_PREVIOUS
+                } else {
+                    shell::FIND_NEXT
+                };
+                SendMessageW(frame, WM_COMMAND, Some(WPARAM(command)), Some(LPARAM(0)));
+            }
+            return LRESULT(0);
+        }
+    }
+    if message == WM_SYSKEYDOWN
+        && wparam.0 == 0x43
+        && GetKeyState(VK_MENU.0 as i32) < 0
+        && GetKeyState(VK_CONTROL.0 as i32) >= 0
+    {
+        if !frame.is_invalid() {
+            SendMessageW(
+                frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_CASE)),
+                Some(LPARAM(0)),
+            );
+        }
+        return LRESULT(0);
+    }
+    if message == WM_CHAR && matches!(wparam.0, 0x0d | 0x0a | 0x1b) {
+        return LRESULT(0);
+    }
+    if message == WM_SYSCHAR && matches!(wparam.0, 0x43 | 0x63) {
+        return LRESULT(0);
+    }
+    let prev = if !frame.is_invalid() {
+        let ptr = GetWindowLongPtrW(frame, GWLP_USERDATA) as *const State;
+        if !ptr.is_null() {
+            (*ptr).chrome.find_input_prev_proc.get()
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    if prev != 0 {
+        let orig: WNDPROC = std::mem::transmute(prev);
+        CallWindowProcW(orig, hwnd, message, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+}
+
 unsafe extern "system" fn procedure(
     hwnd: HWND,
     message: u32,
@@ -12707,6 +13503,31 @@ unsafe extern "system" fn procedure(
                                 },
                                 palette.border,
                             );
+                            if state.find.borrow().open && !state.chrome.find_field.is_invalid() {
+                                let mut pane_rect = RECT::default();
+                                if GetWindowRect(state.pane, &mut pane_rect).is_ok() {
+                                    let mut pane_origin = windows::Win32::Foundation::POINT {
+                                        x: pane_rect.left,
+                                        y: pane_rect.top,
+                                    };
+                                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
+                                        state.frame,
+                                        &mut pane_origin,
+                                    );
+                                    if pane_origin.y > bottom.y {
+                                        shell::fill(
+                                            dc,
+                                            &RECT {
+                                                left: edge + separator - 1,
+                                                top: pane_origin.y - 1,
+                                                right: rect.right,
+                                                bottom: pane_origin.y,
+                                            },
+                                            palette.border,
+                                        );
+                                    }
+                                }
+                            }
                             let mut status = RECT::default();
                             if GetWindowRect(state.action_label, &mut status).is_ok()
                                 && state.action_draft.borrow().is_none()
@@ -12741,6 +13562,8 @@ unsafe extern "system" fn procedure(
                     let control = HWND(lparam.0 as *mut _);
                     if message == WM_CTLCOLOREDIT
                         && (control == state.chrome.search
+                            || (!state.chrome.find_input.is_invalid()
+                                && control == state.chrome.find_input)
                             || (!state.review.inline_edit.is_invalid()
                                 && control == state.review.inline_edit))
                     {
@@ -12770,6 +13593,16 @@ unsafe extern "system" fn procedure(
                             dc,
                             state.theme.get().palette().muted,
                         );
+                    } else if !state.chrome.find_status.is_invalid()
+                        && control == state.chrome.find_status
+                    {
+                        let find = state.find.borrow();
+                        let color = if !find.query.is_empty() && find.matches.is_empty() {
+                            shell::rgb(220, 96, 96)
+                        } else {
+                            state.theme.get().palette().muted
+                        };
+                        windows::Win32::Graphics::Gdi::SetTextColor(dc, color);
                     }
                     return LRESULT(brush);
                 }
@@ -12805,7 +13638,10 @@ unsafe extern "system" fn procedure(
                         );
                         return LRESULT(1);
                     }
-                    if item.hwndItem == state.chrome.search_field {
+                    if item.hwndItem == state.chrome.search_field
+                        || (!state.chrome.find_field.is_invalid()
+                            && item.hwndItem == state.chrome.find_field)
+                    {
                         use windows::Win32::Graphics::Gdi::*;
                         let palette = state.theme.get().palette();
                         let scale = state.dpi_x.get() as f32 / 96.0;
@@ -12813,7 +13649,17 @@ unsafe extern "system" fn procedure(
                         let brush = SelectObject(item.hDC, GetStockObject(DC_BRUSH));
                         let pen = SelectObject(item.hDC, GetStockObject(DC_PEN));
                         SetDCBrushColor(item.hDC, palette.background);
-                        SetDCPenColor(item.hDC, palette.border);
+                        let focused = item.hwndItem == state.chrome.find_field
+                            && windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
+                                == state.chrome.find_input;
+                        SetDCPenColor(
+                            item.hDC,
+                            if focused {
+                                palette.accent
+                            } else {
+                                palette.border
+                            },
+                        );
                         let radius = (6.0 * scale).round() as i32;
                         let _ = RoundRect(
                             item.hDC,
@@ -12838,6 +13684,107 @@ unsafe extern "system" fn procedure(
                             state.theme.get(),
                             state.dpi_y.get(),
                         );
+                        return LRESULT(1);
+                    }
+                    if !state.chrome.find_case.is_invalid()
+                        && [
+                            state.chrome.find_case,
+                            state.chrome.find_prev,
+                            state.chrome.find_next,
+                            state.chrome.find_close,
+                        ]
+                        .contains(&item.hwndItem)
+                    {
+                        use windows::Win32::Graphics::Gdi::*;
+                        let palette = state.theme.get().palette();
+                        let scale = state.dpi_x.get() as f32 / 96.0;
+                        let pressed =
+                            (item.itemState.0 & windows::Win32::UI::Controls::ODS_SELECTED.0) != 0;
+                        let disabled =
+                            (item.itemState.0 & windows::Win32::UI::Controls::ODS_DISABLED.0) != 0;
+                        let focused =
+                            (item.itemState.0 & windows::Win32::UI::Controls::ODS_FOCUS.0) != 0;
+                        let active_toggle = item.hwndItem == state.chrome.find_case
+                            && state.find.borrow().case_sensitive;
+                        let bg = if active_toggle || pressed {
+                            palette.selected
+                        } else {
+                            palette.surface
+                        };
+                        let border_color = if active_toggle {
+                            palette.accent
+                        } else if focused || pressed {
+                            palette.border
+                        } else {
+                            palette.surface
+                        };
+                        shell::fill(item.hDC, &item.rcItem, palette.surface);
+                        let brush = SelectObject(item.hDC, GetStockObject(DC_BRUSH));
+                        let pen = SelectObject(item.hDC, GetStockObject(DC_PEN));
+                        SetDCBrushColor(item.hDC, bg);
+                        SetDCPenColor(item.hDC, border_color);
+                        let radius = (4.0 * scale).round() as i32;
+                        let _ = RoundRect(
+                            item.hDC,
+                            item.rcItem.left,
+                            item.rcItem.top,
+                            item.rcItem.right,
+                            item.rcItem.bottom,
+                            radius,
+                            radius,
+                        );
+                        SelectObject(item.hDC, brush);
+                        SelectObject(item.hDC, pen);
+                        let fg = if disabled {
+                            palette.muted
+                        } else if active_toggle {
+                            palette.accent
+                        } else {
+                            palette.foreground
+                        };
+                        if item.hwndItem == state.chrome.find_case {
+                            let font = HFONT(
+                                SendMessageW(item.hwndItem, WM_GETFONT, None, None).0 as *mut _,
+                            );
+                            let previous = SelectObject(item.hDC, font.into());
+                            SetBkMode(item.hDC, TRANSPARENT);
+                            SetTextColor(item.hDC, fg);
+                            let mut bounds = item.rcItem;
+                            let mut label: Vec<u16> = "Aa".encode_utf16().collect();
+                            DrawTextW(
+                                item.hDC,
+                                &mut label,
+                                &mut bounds,
+                                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+                            );
+                            SelectObject(item.hDC, previous);
+                        } else {
+                            let cx = (item.rcItem.left + item.rcItem.right) / 2;
+                            let cy = (item.rcItem.top + item.rcItem.bottom) / 2;
+                            let half = (4.0 * scale).round() as i32;
+                            let stroke = (1.5 * scale).round().max(1.0) as i32;
+                            let glyph_pen = CreatePen(PS_SOLID, stroke, fg);
+                            let old_pen = SelectObject(item.hDC, glyph_pen.into());
+                            if item.hwndItem == state.chrome.find_prev {
+                                let _ = MoveToEx(item.hDC, cx - half, cy + half / 2, None);
+                                let _ = LineTo(item.hDC, cx, cy - half / 2);
+                                let _ = LineTo(item.hDC, cx + half, cy + half / 2);
+                            } else if item.hwndItem == state.chrome.find_next {
+                                let _ = MoveToEx(item.hDC, cx - half, cy - half / 2, None);
+                                let _ = LineTo(item.hDC, cx, cy + half / 2);
+                                let _ = LineTo(item.hDC, cx + half, cy - half / 2);
+                            } else {
+                                let _ = MoveToEx(item.hDC, cx - half, cy - half, None);
+                                let _ = LineTo(item.hDC, cx + half + 1, cy + half + 1);
+                                let _ = MoveToEx(item.hDC, cx + half, cy - half, None);
+                                let _ = LineTo(item.hDC, cx - half - 1, cy + half + 1);
+                            }
+                            SelectObject(item.hDC, old_pen);
+                            let _ = DeleteObject(glyph_pen.into());
+                        }
+                        if focused {
+                            let _ = DrawFocusRect(item.hDC, &item.rcItem);
+                        }
                         return LRESULT(1);
                     }
                     if item.hwndItem == state.chrome.clear_search {
@@ -13172,6 +14119,19 @@ unsafe extern "system" fn procedure(
                         }
                     }
                     WM_KEYDOWN if hwnd == state.pane => {
+                        if wparam.0 as u16
+                            == windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0
+                            && state.find.borrow().open
+                        {
+                            return match state.close_find_bar() {
+                                Ok(()) => LRESULT(0),
+                                Err(error) => {
+                                    *state.error.borrow_mut() = Some(error.to_string());
+                                    PostQuitMessage(1);
+                                    LRESULT(0)
+                                }
+                            };
+                        }
                         if matches!(wparam.0 as u16, 0x09 | 0x0d | 0x20) {
                             return match state.fold_key(wparam.0 as u16) {
                                 Ok(()) => LRESULT(0),
@@ -13230,7 +14190,7 @@ unsafe extern "system" fn procedure(
                     }
                     WM_COMMAND if wparam.0 & 0xffff == shell::HELP => {
                         let result = MessageBoxW(Some(state.frame),
-                            w!("Ctrl+P  Find file\nCtrl+C  Copy source\nCtrl+A  Select all source\nCtrl+\\  Unified / Split\nF7 / Shift+F7  Next / previous change\nAlt+Down / Alt+Up  Next / previous file\nAlt+Right / Alt+Left  Next / previous history source\nF5  Refresh\nCtrl+Shift+L  Light / dark theme\nCtrl+Shift+R  Reset window position\nEnter  Expand focused context\nEsc  Cancel"),
+                            w!("Ctrl+F  Find in file\nF3 / Shift+F3  Find next / previous match\nCtrl+P  Find file\nCtrl+C  Copy source\nCtrl+A  Select all source\nCtrl+\\  Unified / Split\nF7 / Shift+F7  Next / previous change\nAlt+Down / Alt+Up  Next / previous file\nAlt+Right / Alt+Left  Next / previous history source\nF5  Refresh\nCtrl+Shift+L  Light / dark theme\nCtrl+Shift+R  Reset window position\nEnter  Expand focused context\nEsc  Cancel / close find"),
                             w!("sd vdiff - Keyboard shortcuts"), MB_OK | MB_ICONINFORMATION);
                         if result.0 == 0 {
                             Err(windows::core::Error::from_thread())
@@ -13331,6 +14291,36 @@ unsafe extern "system" fn procedure(
                         if matches!(wparam.0 & 0xffff, shell::FIND | shell::SEARCH_FIELD) =>
                     {
                         let _ = SetFocus(Some(state.chrome.search));
+                        Ok(())
+                    }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND_IN_FILE => state.open_find_bar(),
+                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND_FIELD => {
+                        if !state.chrome.find_input.is_invalid() {
+                            let _ = SetFocus(Some(state.chrome.find_input));
+                        }
+                        Ok(())
+                    }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND_CLOSE => state.close_find_bar(),
+                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND_CASE => state.toggle_find_case(),
+                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND_NEXT => {
+                        state.navigate_find(true)
+                    }
+                    WM_COMMAND if wparam.0 & 0xffff == shell::FIND_PREVIOUS => {
+                        state.navigate_find(false)
+                    }
+                    WM_COMMAND
+                        if wparam.0 & 0xffff == shell::FIND_INPUT
+                            && (wparam.0 >> 16) as u32 == EN_CHANGE =>
+                    {
+                        state.on_find_query_changed()
+                    }
+                    WM_COMMAND
+                        if wparam.0 & 0xffff == shell::FIND_INPUT
+                            && matches!((wparam.0 >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) =>
+                    {
+                        if !state.chrome.find_field.is_invalid() {
+                            let _ = InvalidateRect(Some(state.chrome.find_field), None, false);
+                        }
                         Ok(())
                     }
                     WM_COMMAND if wparam.0 & 0xffff == shell::IGNORE_WHITESPACE => {
@@ -14437,6 +15427,8 @@ fn run_inner(
             all_lines: Cell::new(false),
             ignore_whitespace: Cell::new(false),
             show_whitespace: Cell::new(false),
+            find: RefCell::new(crate::find_in_file::FindState::default()),
+            suppress_find_input_change: Cell::new(false),
             reviewed: RefCell::new(crate::reviewed::ReviewedTracker::default()),
             original_rows: RefCell::new(Vec::new()),
 
@@ -14542,6 +15534,7 @@ fn run_inner(
         let pointer = &*state as *const State as isize;
         SetWindowLongPtrW(frame.0, GWLP_USERDATA, pointer);
         SetWindowLongPtrW(pane, GWLP_USERDATA, pointer);
+        state.install_find_input_subclass();
         let outcome = (|| -> Result<(), String> {
             state
                 .install_tooltips(cleanup.clone())
@@ -14632,7 +15625,9 @@ fn run_inner(
                             }
                             continue;
                         }
-                        if shell::shortcut(&message, state.frame) {
+                        if state.handle_find_escape(&message)
+                            || shell::shortcut(&message, state.frame)
+                        {
                             continue;
                         }
                         let _ = TranslateMessage(&message);
@@ -14670,7 +15665,7 @@ fn run_inner(
                     }
                     continue;
                 }
-                if shell::shortcut(&message, state.frame) {
+                if state.handle_find_escape(&message) || shell::shortcut(&message, state.frame) {
                     continue;
                 }
                 let _ = TranslateMessage(&message);
@@ -15404,6 +16399,8 @@ mod tests {
                 all_lines: Cell::new(true),
                 ignore_whitespace: Cell::new(false),
                 show_whitespace: Cell::new(false),
+                find: RefCell::new(crate::find_in_file::FindState::default()),
+                suppress_find_input_change: Cell::new(false),
                 reviewed: RefCell::new(crate::reviewed::ReviewedTracker::default()),
                 original_rows: RefCell::new(Vec::new()),
 
@@ -16469,6 +17466,433 @@ mod tests {
             shell::shortcut_command(WM_KEYDOWN, 0x52, true, false, false),
             None
         );
+    }
+
+    #[test]
+    fn ctrl_f_and_f3_map_to_in_file_find_shortcuts() {
+        let f3 = windows::Win32::UI::Input::KeyboardAndMouse::VK_F3.0 as usize;
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, 0x46, true, false, false),
+            Some(shell::FIND_IN_FILE)
+        );
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, 0x46, true, false, true),
+            None
+        );
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, 0x46, true, true, false),
+            None
+        );
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, f3, false, false, false),
+            Some(shell::FIND_NEXT)
+        );
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, f3, false, false, true),
+            Some(shell::FIND_PREVIOUS)
+        );
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, f3, true, false, false),
+            None
+        );
+        assert_eq!(
+            shell::shortcut_command(WM_KEYDOWN, f3, false, true, false),
+            None
+        );
+    }
+
+    fn attach_find_bar_controls(fixture: &mut RecoveryFixture) -> windows::core::Result<()> {
+        let frame = fixture.state.frame;
+        // SAFETY: Temporarily detach GWLP_USERDATA while mutating `fixture.state` so no
+        // Win32 callback can alias `&mut State`, then restore the pointer before subclassing.
+        unsafe {
+            let saved_userdata = GetWindowLongPtrW(frame, GWLP_USERDATA);
+            SetWindowLongPtrW(frame, GWLP_USERDATA, 0);
+            let instance = GetModuleHandleW(None)?.into();
+            let hidden_child = |class, title, id: usize, style| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    class,
+                    title,
+                    WS_CHILD | style,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(frame),
+                    Some(HMENU(id as *mut c_void)),
+                    Some(instance),
+                    None,
+                )
+            };
+            let result = (|| -> windows::core::Result<()> {
+                let state = &mut fixture.state;
+                state.chrome.find_field = hidden_child(
+                    w!("STATIC"),
+                    w!(""),
+                    shell::FIND_FIELD,
+                    WINDOW_STYLE(0x010d) | WS_CLIPSIBLINGS,
+                )?;
+                state.chrome.find_input = hidden_child(
+                    w!("EDIT"),
+                    w!(""),
+                    shell::FIND_INPUT,
+                    WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                )?;
+                state.chrome.find_status = hidden_child(
+                    w!("STATIC"),
+                    w!(""),
+                    shell::FIND_STATUS,
+                    WINDOW_STYLE(0x0202),
+                )?;
+                state.chrome.find_case = hidden_child(
+                    w!("BUTTON"),
+                    w!("Match case"),
+                    shell::FIND_CASE,
+                    WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                )?;
+                state.chrome.find_prev = hidden_child(
+                    w!("BUTTON"),
+                    w!("Previous match"),
+                    shell::FIND_PREVIOUS,
+                    WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                )?;
+                state.chrome.find_next = hidden_child(
+                    w!("BUTTON"),
+                    w!("Next match"),
+                    shell::FIND_NEXT,
+                    WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                )?;
+                state.chrome.find_close = hidden_child(
+                    w!("BUTTON"),
+                    w!("Close find bar"),
+                    shell::FIND_CLOSE,
+                    WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+                )?;
+                Ok(())
+            })();
+            SetWindowLongPtrW(frame, GWLP_USERDATA, saved_userdata);
+            result?;
+        }
+        fixture.state.install_find_input_subclass();
+        Ok(())
+    }
+
+    #[test]
+    fn find_in_file_opens_searches_navigates_expands_folds_and_closes() -> windows::core::Result<()>
+    {
+        let mut fixture = status_closure_fixture(w!("SodaHiddenFindInFile"))?;
+        attach_find_bar_controls(&mut fixture)?;
+        let state = &fixture.state;
+
+        let mut old_text = String::new();
+        let mut new_text = String::new();
+        let mut rows = Vec::new();
+        let mut old_off = 0usize;
+        let mut new_off = 0usize;
+        for i in 0..40usize {
+            let line = if i == 10 {
+                "hidden NEEDLE inside fold\n".to_owned()
+            } else {
+                format!("context line {i}\n")
+            };
+            let o_span = soda_ui_contract::SourceLine {
+                number: i + 1,
+                start: soda_ui_contract::Utf8Offset(old_off),
+                end: soda_ui_contract::Utf8Offset(old_off + line.len()),
+            };
+            let n_span = soda_ui_contract::SourceLine {
+                number: i + 1,
+                start: soda_ui_contract::Utf8Offset(new_off),
+                end: soda_ui_contract::Utf8Offset(new_off + line.len()),
+            };
+            old_text.push_str(&line);
+            new_text.push_str(&line);
+            old_off += line.len();
+            new_off += line.len();
+            rows.push(soda_ui_contract::DisplayRow {
+                kind: RowKind::Context,
+                old: Some(o_span),
+                new: Some(n_span),
+            });
+        }
+        let del_line = "old needle line\n";
+        let ins_line = "new needle line\n";
+        let del_span = soda_ui_contract::SourceLine {
+            number: 41,
+            start: soda_ui_contract::Utf8Offset(old_off),
+            end: soda_ui_contract::Utf8Offset(old_off + del_line.len()),
+        };
+        old_text.push_str(del_line);
+        let ins_span = soda_ui_contract::SourceLine {
+            number: 41,
+            start: soda_ui_contract::Utf8Offset(new_off),
+            end: soda_ui_contract::Utf8Offset(new_off + ins_line.len()),
+        };
+        new_text.push_str(ins_line);
+        new_off += ins_line.len();
+        rows.push(soda_ui_contract::DisplayRow {
+            kind: RowKind::Delete,
+            old: Some(del_span),
+            new: None,
+        });
+        rows.push(soda_ui_contract::DisplayRow {
+            kind: RowKind::Insert,
+            old: None,
+            new: Some(ins_span),
+        });
+        // Add enough trailing inserted lines so the vertical scrollbar is already present
+        // before opening the find bar; opening it is then a pure height-only resize.
+        for extra in 0..30usize {
+            let line = format!("trailing line {extra}\n");
+            let span = soda_ui_contract::SourceLine {
+                number: 42 + extra,
+                start: soda_ui_contract::Utf8Offset(new_off),
+                end: soda_ui_contract::Utf8Offset(new_off + line.len()),
+            };
+            new_off += line.len();
+            new_text.push_str(&line);
+            rows.push(soda_ui_contract::DisplayRow {
+                kind: RowKind::Insert,
+                old: None,
+                new: Some(span),
+            });
+        }
+
+        *state.files.borrow_mut() = vec![TextFile {
+            path: "src/search.rs".to_owned(),
+            status: Some(soda_ui_contract::FileStatus::Modified),
+            notice: None,
+            old: TextSnapshot::new(old_text),
+            new: TextSnapshot::new(new_text),
+            rows,
+        }];
+        state.selected.set(0);
+        state.all_lines.set(false);
+        state.split.set(true);
+        state.resize(state.frame)?;
+        state.draw_rows()?;
+        state.draw_rows()?;
+
+        let mut closed_pane = RECT::default();
+        unsafe { GetWindowRect(state.pane, &mut closed_pane)? };
+        let projections_before_open = state.render_work.get().source_projections;
+        let tokens_before_open = state.render_work.get().tokenizations;
+
+        // Open find bar via WM_COMMAND (Ctrl+F).
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_IN_FILE)),
+                None,
+            );
+        }
+        assert!(state.find.borrow().open);
+        let mut open_pane = RECT::default();
+        unsafe { GetWindowRect(state.pane, &mut open_pane)? };
+        assert!(
+            open_pane.top > closed_pane.top,
+            "docked find bar must shift the diff pane down without overlapping line 1"
+        );
+        // Height-only resize on open must hit the MeasuredPaint cache (no document re-measurement or re-tokenization).
+        state.draw_rows()?;
+        assert_eq!(
+            state.render_work.get().source_projections,
+            projections_before_open
+        );
+        assert_eq!(state.render_work.get().tokenizations, tokens_before_open);
+
+        // Type query into find_input; EN_CHANGE picks the first match at/after the visible viewport (row 40 -> "2 of 3").
+        let needle: Vec<u16> = "needle".encode_utf16().chain([0]).collect();
+        unsafe {
+            SetWindowTextW(state.chrome.find_input, PCWSTR(needle.as_ptr()))?;
+        }
+        assert_eq!(state.find.borrow().matches.len(), 3);
+        assert_eq!(state.action_edit_text(state.chrome.find_status)?, "2 of 3");
+
+        // Next steps to row 41 ("3 of 3"), then wraps to folded row 10 ("1 of 3") and expands its fold.
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_NEXT)),
+                None,
+            );
+        }
+        assert_eq!(state.action_edit_text(state.chrome.find_status)?, "3 of 3");
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_NEXT)),
+                None,
+            );
+        }
+        assert_eq!(state.action_edit_text(state.chrome.find_status)?, "1 of 3");
+        // Row 10 was folded; navigating to it must expand its fold so it is presented in visible.rows.
+        assert!(
+            state
+                .visible
+                .lock()
+                .unwrap()
+                .rows
+                .iter()
+                .any(|row| row.row_index == 10),
+            "jumping to a match inside a collapsed context fold must expand that fold"
+        );
+        // Previous wraps back to "3 of 3".
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_PREVIOUS)),
+                None,
+            );
+        }
+        assert_eq!(state.action_edit_text(state.chrome.find_status)?, "3 of 3");
+
+        // Toggle Match Case: excludes uppercase "NEEDLE" on row 20, leaving 2 matches.
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_CASE)),
+                None,
+            );
+        }
+        assert!(state.find.borrow().case_sensitive);
+        assert_eq!(state.find.borrow().matches.len(), 2);
+
+        // Close find bar via FIND_CLOSE (Esc) and verify pane restores its original top.
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_CLOSE)),
+                None,
+            );
+        }
+        assert!(!state.find.borrow().open);
+        let mut reopened_closed_pane = RECT::default();
+        unsafe { GetWindowRect(state.pane, &mut reopened_closed_pane)? };
+        assert_eq!(reopened_closed_pane.top, closed_pane.top);
+        Ok(())
+    }
+
+    #[test]
+    fn find_in_file_seeds_from_single_line_selection_and_updates_on_file_switch(
+    ) -> windows::core::Result<()> {
+        let mut fixture = status_closure_fixture(w!("SodaHiddenFindSeed"))?;
+        attach_find_bar_controls(&mut fixture)?;
+        let state = &fixture.state;
+
+        let first = whitespace_file("", "alpha beta\n");
+        let second = whitespace_file("", "gamma beta beta\n");
+        *state.files.borrow_mut() = vec![first, second];
+        state.selected.set(0);
+        state.all_lines.set(true);
+        state.split.set(false);
+        state.resize(state.frame)?;
+        state.draw_rows()?;
+
+        let (start, end, side) = {
+            let runs = state.layouts.borrow();
+            let run = runs.iter().find(|r| r.selectable).unwrap();
+            let body = run.body_bounds();
+            // Select "beta" inside "alpha beta".
+            (body.start + 6, body.start + 10, run.side)
+        };
+        state.visible.lock().unwrap().selection = Some(Selection {
+            start,
+            end,
+            side,
+            whole_source: false,
+        });
+
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_IN_FILE)),
+                None,
+            );
+        }
+        assert_eq!(state.action_edit_text(state.chrome.find_input)?, "beta");
+        assert_eq!(state.action_edit_text(state.chrome.find_status)?, "1 of 1");
+
+        // Switch to the second file and re-present; find matches must recompute for file 2.
+        state.selected.set(1);
+        state.replace_presentation()?;
+        assert_eq!(state.find.borrow().matches.len(), 2);
+        assert_eq!(state.action_edit_text(state.chrome.find_status)?, "1 of 2");
+        Ok(())
+    }
+
+    #[test]
+    fn find_in_file_paints_match_and_active_highlights_to_d2d_dib() -> windows::core::Result<()> {
+        let mut fixture = status_closure_fixture(w!("SodaFindPixels"))?;
+        attach_find_bar_controls(&mut fixture)?;
+        let state = &fixture.state;
+        *state.files.borrow_mut() = vec![whitespace_file(
+            "first token\nsecond token\n",
+            "first token\nsecond token\n",
+        )];
+        state.selected.set(0);
+        state.all_lines.set(true);
+        state.split.set(false);
+        state.visible.lock().unwrap().selection = None;
+        state.resize(state.frame)?;
+        state.draw_rows()?;
+        let plain = software_pixels(state)?;
+
+        // Open find without resizing frame height differences into the pixel buffer check:
+        // compare after setting find open with empty query vs non-empty query.
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_IN_FILE)),
+                None,
+            );
+        }
+        let empty_open = software_pixels(state)?;
+        let query: Vec<u16> = "token".encode_utf16().chain([0]).collect();
+        unsafe {
+            SetWindowTextW(state.chrome.find_input, PCWSTR(query.as_ptr()))?;
+        }
+        let first_active = software_pixels(state)?;
+        assert_ne!(
+            first_active, empty_open,
+            "active and inactive find highlights must paint visible highlight pixels"
+        );
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_NEXT)),
+                None,
+            );
+        }
+        let second_active = software_pixels(state)?;
+        assert_ne!(
+            second_active, first_active,
+            "stepping to the next match must move the active highlight"
+        );
+        unsafe {
+            SendMessageW(
+                state.frame,
+                WM_COMMAND,
+                Some(WPARAM(shell::FIND_CLOSE)),
+                None,
+            );
+        }
+        assert_eq!(
+            software_pixels(state)?,
+            plain,
+            "closing find bar must restore original unhighlighted pixels"
+        );
+        Ok(())
     }
 
     #[test]

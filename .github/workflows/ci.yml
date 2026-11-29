@@ -17,8 +17,7 @@ jobs:
   windows:
     name: Windows CI
     runs-on: windows-latest
-    # Normal push/PR runs stay under the tight timeout cap; manual workflow_dispatch runs get 10m to prime caches after Cargo.lock or workspace crate changes.
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 10 || 5 }}
+    timeout-minutes: 10
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "1"

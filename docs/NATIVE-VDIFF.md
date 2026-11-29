@@ -449,6 +449,10 @@ use MIT-licensed Octicons. `windows/assets/README.md` records provenance
 and the optional SVG-to-ICO conversion. Normal builds need no image converter.
 Copy, Select all, blame, review and supported mutation commands
 remain in those groups and use the existing source/selection ownership guards.
+Ctrl+F opens the docked in-file find bar (F3 / Enter steps to the next match,
+Shift+F3 / Shift+Enter steps to the previous match with wrap-around, Alt+C
+toggles exact case matching, and Esc closes the find bar; matches inside
+collapsed context folds automatically expand when navigated to).
 Ctrl+P focuses file search, Ctrl+Shift+L changes theme, Ctrl+backslash switches
 split/unified, Ctrl+Shift+R resets window position, F5 refreshes the bound source, F7/Shift+F7 moves between changes,
 Alt+Up/Down moves between files and Alt+Left/Right selects adjacent advertised

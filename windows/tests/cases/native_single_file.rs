@@ -292,6 +292,11 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
         ),
         (60, "Filter the file list by path (Ctrl+P)."),
         (88, "Clear the file filter."),
+        (98, "Find text in the selected file (Ctrl+F)."),
+        (96, "Match exact letter case (Alt+C)."),
+        (94, "Go to the previous match (Shift+F3)."),
+        (93, "Go to the next match (F3)."),
+        (95, "Close the find bar (Esc)."),
         (10, "Move the selected file to the target changelist."),
         (
             11,
