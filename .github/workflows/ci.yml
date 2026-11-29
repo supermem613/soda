@@ -84,6 +84,57 @@ jobs:
           $hash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($bytes))).Replace("-", "").Substring(0, 16).ToLowerInvariant()
           "rustc-hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+          function Get-NormalizedTreeHash([string[]]$Paths) {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $entries = New-Object System.Collections.Generic.List[string]
+            foreach ($p in $Paths) {
+              if (Test-Path $p -PathType Leaf) {
+                $entries.Add((Resolve-Path $p).Path)
+              } elseif (Test-Path $p -PathType Container) {
+                Get-ChildItem $p -Recurse -File | ForEach-Object { $entries.Add($_.FullName) }
+              }
+            }
+            $root = (Get-Location).Path
+            $sorted = $entries | Sort-Object -Unique
+            $sb = New-Object System.Text.StringBuilder
+            foreach ($file in $sorted) {
+              $rel = $file.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+              if ($rel -eq "Cargo.toml" -or $rel -eq "Cargo.lock") {
+                # Strip only the root soda-rs package version so release bumps do not
+                # invalidate or clean the 6 unchanged workspace crates.
+                $raw = (Get-Content -Raw -Path $file) -replace "`r`n", "`n"
+                if ($rel -eq "Cargo.toml") {
+                  $raw = [regex]::Replace($raw, '(?ms)(\A\[package\][^\[]*?^version\s*=\s*")[^"]+(")', '${1}0.0.0${2}', 1)
+                } else {
+                  $raw = [regex]::Replace($raw, '(?m)(^\[\[package\]\]\nname = "soda-rs"\nversion = ")[^"]+(")', '${1}0.0.0${2}', 1)
+                }
+                $fh = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($raw)))).Replace("-", "")
+              } else {
+                $fh = (Get-FileHash -Algorithm SHA256 -Path $file).Hash
+              }
+              [void]$sb.Append("$rel=$fh`n")
+            }
+            $treeBytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
+            ([System.BitConverter]::ToString($sha.ComputeHash($treeBytes))).Replace("-", "").ToLowerInvariant()
+          }
+
+          $crateHashes = [ordered]@{
+            "manifest"    = Get-NormalizedTreeHash @("Cargo.toml", "Cargo.lock", ".cargo\config.toml")
+            "vendor\git2" = Get-NormalizedTreeHash @("vendor\git2")
+            "windows"     = Get-NormalizedTreeHash @("windows")
+            "tools"       = Get-NormalizedTreeHash @("tools")
+            "ui-contract" = Get-NormalizedTreeHash @("ui-contract")
+            "xtask"       = Get-NormalizedTreeHash @("xtask")
+          }
+          $hashDir = if ($fastTemp -and (Test-Path $fastTemp)) { $fastTemp } else { $env:TEMP }
+          $crateHashes | ConvertTo-Json | Set-Content -Path (Join-Path $hashDir "soda-crate-hashes.json") -Encoding utf8
+          $depsPayload = ($crateHashes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "`n"
+          $depsHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($depsPayload)))).Replace("-", "").ToLowerInvariant()
+          $incrPayload = @("manifest", "vendor\git2", "windows", "ui-contract") | ForEach-Object { "$_=$($crateHashes[$_])" }
+          $incrDepsHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes(($incrPayload -join "`n"))))).Replace("-", "").ToLowerInvariant()
+          "deps-hash=$depsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "incr-deps-hash=$incrDepsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
           $runExtensions = "true"
           try {
             if ($null -ne $ghProc) {
@@ -109,9 +160,9 @@ jobs:
           }
           "run-extensions=$runExtensions" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Output "run-extensions=$runExtensions"
-      - name: Cache Rust dependencies and unchanged workspace crates
+      - name: Restore Rust dependencies and unchanged workspace crates
         id: rust-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             target/debug
@@ -119,36 +170,16 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/registry/src
-          key: windows-rust-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'tools/**', 'ui-contract/**', 'xtask/**') }}
+          key: windows-rust-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
           restore-keys: |
+            windows-rust-v3-${{ steps.env.outputs.rustc-hash }}-
             windows-rust-v2-${{ steps.env.outputs.rustc-hash }}-
-            windows-rust-v1-${{ steps.env.outputs.rustc-hash }}-
       - name: Prepare cached workspace timestamps
+        id: prep-cache
         shell: pwsh
         env:
           RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: |
-          function Get-TreeHash([string[]]$Paths) {
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            $entries = New-Object System.Collections.Generic.List[string]
-            foreach ($p in $Paths) {
-              if (Test-Path $p -PathType Leaf) {
-                $entries.Add((Resolve-Path $p).Path)
-              } elseif (Test-Path $p -PathType Container) {
-                Get-ChildItem $p -Recurse -File | ForEach-Object { $entries.Add($_.FullName) }
-              }
-            }
-            $root = (Get-Location).Path
-            $sorted = $entries | Sort-Object -Unique
-            $sb = New-Object System.Text.StringBuilder
-            foreach ($file in $sorted) {
-              $rel = $file.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
-              $fh = (Get-FileHash -Algorithm SHA256 -Path $file).Hash
-              [void]$sb.Append("$rel=$fh`n")
-            }
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
-            ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
-          }
           $stamp = [datetime]::SpecifyKind([datetime]"2020-01-01T00:00:00", [System.DateTimeKind]::Utc)
           $manifestFiles = @("Cargo.toml", "Cargo.lock", ".cargo\config.toml")
           $groups = [ordered]@{
@@ -158,6 +189,7 @@ jobs:
             "ui-contract" = @("soda-ui-contract", "soda-windows", "soda-rs")
             "xtask"       = @("xtask")
           }
+          $xtaskCleaned = $false
           if ($env:RUST_CACHE_HIT -eq "true") {
             foreach ($f in $manifestFiles) {
               if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = $stamp }
@@ -168,10 +200,7 @@ jobs:
               }
             }
           } else {
-            $current = [ordered]@{ "manifest" = Get-TreeHash $manifestFiles }
-            foreach ($dir in $groups.Keys) {
-              $current[$dir] = Get-TreeHash @($dir)
-            }
+            $current = Get-Content -Raw (Join-Path $env:TEMP "soda-crate-hashes.json") | ConvertFrom-Json -AsHashtable
             if (Test-Path "target\debug") {
               $hashFile = "target\debug\.soda-crate-hashes.json"
               $prev = $null
@@ -194,11 +223,13 @@ jobs:
                   }
                 }
                 if ($toClean.Count -gt 0) {
+                  $xtaskCleaned = $toClean.Contains("xtask")
                   $cleanArgs = @("clean")
                   foreach ($pkg in $toClean) { $cleanArgs += @("-p", $pkg) }
                   & cargo @cleanArgs
                 }
               } else {
+                $xtaskCleaned = $true
                 cargo clean -p soda-rs -p git2 -p soda-windows -p soda-lints -p xtask -p soda-ui-contract -p soda-native-test-support
                 foreach ($f in $manifestFiles) {
                   if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = $stamp }
@@ -210,17 +241,18 @@ jobs:
                 }
               }
             }
-            $current | ConvertTo-Json | Set-Content -Path (Join-Path $env:TEMP "soda-crate-hashes.json") -Encoding utf8
           }
+          $useCachedXtask = (-not $xtaskCleaned) -and (Test-Path "target\debug\xtask.exe")
+          "use-cached-xtask=$($useCachedXtask.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - name: Restore soda-rs incremental cache
         id: rust-incr-cache
         uses: actions/cache/restore@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'ui-contract/**') }}
+          key: windows-rust-incr-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
           restore-keys: |
+            windows-rust-incr-v3-${{ steps.env.outputs.rustc-hash }}-
             windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-
-            windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-
       - uses: actions/setup-node@v4
         if: steps.env.outputs.run-extensions == 'true'
         with:
@@ -235,12 +267,14 @@ jobs:
             extensions/vscode/node_modules
           key: windows-ext-nm-${{ hashFiles('extensions/obsidian/package.json', 'extensions/vscode/package-lock.json') }}
       - name: Run native Rust CI and extensions in parallel
+        id: ci-run
         shell: pwsh
         env:
-          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+          USE_CACHED_XTASK: ${{ steps.prep-cache.outputs.use-cached-xtask }}
           EXT_CACHE_HIT: ${{ steps.ext-cache.outputs.cache-hit }}
           RUN_EXTENSIONS: ${{ steps.env.outputs.run-extensions }}
         run: |
+          $ciStartUtc = [DateTime]::UtcNow.AddSeconds(-2)
           $extProc = $null
           $extScript = Join-Path $env:TEMP "soda-ci-extensions.cjs"
           $extStdout = Join-Path $env:TEMP "soda-ci-extensions.out"
@@ -293,12 +327,19 @@ jobs:
           } else {
             Write-Output "Skipping extension checks (no files changed under extensions/ or .github/workflows/ci.yml)"
           }
-          if ($env:RUST_CACHE_HIT -eq "true" -and (Test-Path "target\debug\xtask.exe")) {
+          if ($env:USE_CACHED_XTASK -eq "true" -and (Test-Path "target\debug\xtask.exe")) {
             & .\target\debug\xtask.exe ci
           } else {
             cargo xtask ci
           }
           $rustCode = $LASTEXITCODE
+          $rustCompiled = ($rustCode -eq 0) -or (
+            (Test-Path "target\debug\xtask.exe") -and
+            @(Get-ChildItem "target\debug" -Recurse -Filter "integration-*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $ciStartUtc }).Count -gt 0 -and
+            @(Get-ChildItem "target\debug" -Recurse -Filter "soda_windows-*.exe" -ErrorAction SilentlyContinue).Count -gt 0 -and
+            @(Get-ChildItem "target\debug" -Recurse -Filter "soda_lints-*.exe" -ErrorAction SilentlyContinue).Count -gt 0
+          )
+          "rust-compiled=$($rustCompiled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           $extCode = 0
           if ($null -ne $extProc) {
             $extProc.WaitForExit()
@@ -310,7 +351,7 @@ jobs:
           if ($rustCode -ne 0) { exit $rustCode }
           if ($extCode -ne 0) { exit $extCode }
       - name: Prune incremental cache to soda-rs targets
-        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           if (Test-Path "target\debug\incremental") {
@@ -319,13 +360,13 @@ jobs:
             } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           }
       - name: Save soda-rs incremental cache
-        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'ui-contract/**') }}
+          key: windows-rust-incr-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
       - name: Trim volatile soda-rs build outputs before cache save
-        if: steps.rust-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           cargo clean -p soda-rs
@@ -338,3 +379,14 @@ jobs:
             Copy-Item $pendingHashes "target\debug\.soda-crate-hashes.json" -Force
             Remove-Item $pendingHashes -Force -ErrorAction SilentlyContinue
           }
+      - name: Save Rust dependencies and unchanged workspace crates
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/debug
+            target/soda-test-fixtures
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+          key: windows-rust-v3-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}

@@ -1623,6 +1623,71 @@ mod shell {
         }
     }
 
+    // Populates a toolbar control with the canonical TOOLBAR button list.
+    // Every button receives an owned string-pool index from TB_ADDSTRINGW so
+    // later TB_SETBUTTONINFOW(TBIF_TEXT) updates never index an empty comctl32
+    // string pool and corrupt the process heap.
+    pub(super) unsafe fn populate_toolbar(
+        toolbar: HWND,
+        live_offline: bool,
+    ) -> windows::core::Result<()> {
+        // SAFETY: This STA owns the toolbar. Synchronous messages copy the
+        // stack-owned strings and button structs before returning.
+        unsafe {
+            SendMessageW(
+                toolbar,
+                TB_BUTTONSTRUCTSIZE,
+                Some(WPARAM(std::mem::size_of::<TBBUTTON>())),
+                None,
+            );
+            for &(command, text) in TOOLBAR {
+                let text = if command == LIVE && live_offline {
+                    "Offline"
+                } else {
+                    text
+                };
+                let text: Vec<u16> = text.encode_utf16().chain([0, 0]).collect();
+                let string = SendMessageW(
+                    toolbar,
+                    TB_ADDSTRINGW,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(text.as_ptr() as isize)),
+                )
+                .0;
+                if string < 0 {
+                    return Err(super::invalid_text(
+                        "native toolbar string allocation failed",
+                    ));
+                }
+                let button = TBBUTTON {
+                    iBitmap: I_IMAGENONE,
+                    idCommand: command as i32,
+                    fsState: TBSTATE_ENABLED as u8,
+                    fsStyle: if command == 0 || command == FLEX_SPACE {
+                        BTNS_SEP as u8
+                    } else {
+                        (BTNS_SHOWTEXT | BTNS_AUTOSIZE) as u8
+                    },
+                    iString: string,
+                    ..Default::default()
+                };
+                if SendMessageW(
+                    toolbar,
+                    TB_ADDBUTTONSW,
+                    Some(WPARAM(1)),
+                    Some(LPARAM((&button as *const TBBUTTON) as isize)),
+                )
+                .0 == 0
+                {
+                    return Err(super::invalid_text(
+                        "native toolbar button allocation failed",
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
     pub(super) unsafe fn layout_toolbar(
         toolbar: HWND,
         position: &str,
@@ -15313,57 +15378,7 @@ fn run_inner(
         shell::menus(menu, &mut chrome, cleanup.clone())?;
         SetMenu(frame.0, Some(menu))?;
         detached_menu.0.take();
-        {
-            use windows::Win32::UI::Controls::*;
-            SendMessageW(
-                toolbar,
-                TB_BUTTONSTRUCTSIZE,
-                Some(WPARAM(std::mem::size_of::<TBBUTTON>())),
-                None,
-            );
-            for &(command, text) in shell::TOOLBAR {
-                // A zero instance means an owned double-NUL string list. The
-                // control copies it into its own string pool synchronously.
-                let text = if command == shell::LIVE && live.is_none() {
-                    "Offline"
-                } else {
-                    text
-                };
-                let text: Vec<u16> = text.encode_utf16().chain([0, 0]).collect();
-                let string = SendMessageW(
-                    toolbar,
-                    TB_ADDSTRINGW,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(text.as_ptr() as isize)),
-                )
-                .0;
-                if string < 0 {
-                    return Err(invalid_text("native toolbar string allocation failed"));
-                }
-                let button = TBBUTTON {
-                    iBitmap: I_IMAGENONE,
-                    idCommand: command as i32,
-                    fsState: TBSTATE_ENABLED as u8,
-                    fsStyle: if command == 0 || command == shell::FLEX_SPACE {
-                        BTNS_SEP as u8
-                    } else {
-                        (BTNS_SHOWTEXT | BTNS_AUTOSIZE) as u8
-                    },
-                    iString: string,
-                    ..Default::default()
-                };
-                if SendMessageW(
-                    toolbar,
-                    TB_ADDBUTTONSW,
-                    Some(WPARAM(1)),
-                    Some(LPARAM((&button as *const TBBUTTON) as isize)),
-                )
-                .0 == 0
-                {
-                    return Err(invalid_text("native toolbar button allocation failed"));
-                }
-            }
-        }
+        shell::populate_toolbar(toolbar, live.is_none())?;
         let tree_items = Vec::new();
         let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let format = write.CreateTextFormat(
@@ -16891,38 +16906,7 @@ mod tests {
                     0
                 );
             }
-            for &(command, label) in shell::TOOLBAR {
-                let label: Vec<_> = label.encode_utf16().chain([0, 0]).collect();
-                let string = SendMessageW(
-                    state.toolbar,
-                    TB_ADDSTRINGW,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(label.as_ptr() as isize)),
-                )
-                .0;
-                let button = TBBUTTON {
-                    iBitmap: I_IMAGENONE,
-                    idCommand: command as i32,
-                    fsState: TBSTATE_ENABLED as u8,
-                    fsStyle: if command == 0 || command == shell::FLEX_SPACE {
-                        BTNS_SEP as u8
-                    } else {
-                        (BTNS_SHOWTEXT | BTNS_AUTOSIZE) as u8
-                    },
-                    iString: string,
-                    ..Default::default()
-                };
-                assert_ne!(
-                    SendMessageW(
-                        state.toolbar,
-                        TB_ADDBUTTONSW,
-                        Some(WPARAM(1)),
-                        Some(LPARAM(&button as *const TBBUTTON as isize))
-                    )
-                    .0,
-                    0
-                );
-            }
+            shell::populate_toolbar(state.toolbar, false)?;
             let mut client = RECT::default();
             let mut outer = RECT::default();
             GetClientRect(state.frame, &mut client)?;
@@ -18122,32 +18106,7 @@ mod tests {
                 None,
                 None,
             )?;
-            SendMessageW(
-                state.toolbar,
-                TB_BUTTONSTRUCTSIZE,
-                Some(WPARAM(std::mem::size_of::<TBBUTTON>())),
-                None,
-            );
-            let buttons: Vec<TBBUTTON> = shell::TOOLBAR
-                .iter()
-                .filter(|(id, _)| *id != 0)
-                .map(|(id, _)| TBBUTTON {
-                    idCommand: *id as i32,
-                    fsState: TBSTATE_ENABLED as u8,
-                    fsStyle: BTNS_BUTTON as u8,
-                    ..Default::default()
-                })
-                .collect();
-            if SendMessageW(
-                state.toolbar,
-                TB_ADDBUTTONSW,
-                Some(WPARAM(buttons.len())),
-                Some(LPARAM(buttons.as_ptr() as isize)),
-            )
-            .0 == 0
-            {
-                return Err(invalid_text("hidden cache fixture toolbar setup failed"));
-            }
+            shell::populate_toolbar(state.toolbar, false)?;
         }
         Ok(fixture)
     }
@@ -18206,6 +18165,61 @@ mod tests {
             state.visible_text().contains("29 unchanged lines"),
             "Changes must expose the actual omitted-context count, not silently drop source rows"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cached_scroll_hidden_fixture_populates_canonical_toolbar_string_pool(
+    ) -> windows::core::Result<()> {
+        let fixture = cached_scroll_hidden_fixture(w!("SodaHiddenToolbarPool"))?;
+        let toolbar = fixture.state.toolbar;
+        // SAFETY: The test STA owns the child toolbar for the duration of these synchronous queries.
+        unsafe {
+            use windows::Win32::UI::Controls::{
+                TBBUTTONINFOW, TBIF_TEXT, TB_BUTTONCOUNT, TB_GETBUTTONTEXTW, TB_SETBUTTONINFOW,
+            };
+            let count = SendMessageW(toolbar, TB_BUTTONCOUNT, None, None).0 as usize;
+            assert_eq!(count, shell::TOOLBAR.len());
+            for &(command, expected) in shell::TOOLBAR {
+                if command == 0 || command == shell::FLEX_SPACE {
+                    continue;
+                }
+                let len = SendMessageW(toolbar, TB_GETBUTTONTEXTW, Some(WPARAM(command)), None).0;
+                assert!(
+                    len >= 0,
+                    "toolbar button {command} must have an allocated comctl32 string-pool entry"
+                );
+                let mut buffer = vec![0u16; len as usize + 1];
+                let copied = SendMessageW(
+                    toolbar,
+                    TB_GETBUTTONTEXTW,
+                    Some(WPARAM(command)),
+                    Some(LPARAM(buffer.as_mut_ptr() as isize)),
+                )
+                .0;
+                assert_eq!(copied, len);
+                assert_eq!(String::from_utf16_lossy(&buffer[..len as usize]), expected);
+            }
+            for text in ["1 / 1", "2 / 14", "12 / 120"] {
+                let mut wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+                let info = TBBUTTONINFOW {
+                    cbSize: std::mem::size_of::<TBBUTTONINFOW>() as u32,
+                    dwMask: TBIF_TEXT,
+                    pszText: windows::core::PWSTR(wide.as_mut_ptr()),
+                    ..Default::default()
+                };
+                assert_ne!(
+                    SendMessageW(
+                        toolbar,
+                        TB_SETBUTTONINFOW,
+                        Some(WPARAM(shell::CHANGE_POSITION)),
+                        Some(LPARAM(&info as *const _ as isize)),
+                    )
+                    .0,
+                    0
+                );
+            }
+        }
         Ok(())
     }
 
@@ -19742,32 +19756,7 @@ mod tests {
                 None,
                 None,
             )?;
-            SendMessageW(
-                state.toolbar,
-                TB_BUTTONSTRUCTSIZE,
-                Some(WPARAM(std::mem::size_of::<TBBUTTON>())),
-                None,
-            );
-            let buttons: Vec<TBBUTTON> = shell::TOOLBAR
-                .iter()
-                .filter(|(id, _)| *id != 0)
-                .map(|(id, _)| TBBUTTON {
-                    idCommand: *id as i32,
-                    fsState: TBSTATE_ENABLED as u8,
-                    fsStyle: BTNS_BUTTON as u8,
-                    ..Default::default()
-                })
-                .collect();
-            assert_ne!(
-                SendMessageW(
-                    state.toolbar,
-                    TB_ADDBUTTONSW,
-                    Some(WPARAM(buttons.len())),
-                    Some(LPARAM(buttons.as_ptr() as isize))
-                )
-                .0,
-                0
-            );
+            shell::populate_toolbar(state.toolbar, false)?;
         }
         state.files.borrow_mut()[1].rows[69].kind = RowKind::Insert;
         state.replace_presentation()?;
