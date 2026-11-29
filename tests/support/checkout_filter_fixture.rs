@@ -113,15 +113,23 @@ fn run_process() -> io::Result<()> {
     Ok(())
 }
 
+fn drain_stdin() {
+    // Drain stdin to EOF before exiting with a failure status so fast native
+    // exits do not race the parent's stdin pipe writer into a BrokenPipe error.
+    let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let operation = args.get(1).map(String::as_str).unwrap_or("");
     match operation {
         "fail" => {
+            drain_stdin();
             let _ = io::stderr().write_all(b"owned required filter failed");
             ExitCode::from(23)
         }
         "fail-trace" => {
+            drain_stdin();
             if let Some(trace_path) = args.get(2) {
                 if let Err(error) = std::fs::write(trace_path, b"required clean invoked\n") {
                     let _ = writeln!(io::stderr(), "failed to write trace: {error}");
@@ -141,6 +149,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "smudge-refuse" => {
+            drain_stdin();
             let _ = io::stderr().write_all(b"owned smudge refusal");
             ExitCode::from(1)
         }
