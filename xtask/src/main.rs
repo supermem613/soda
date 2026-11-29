@@ -443,14 +443,22 @@ fn plan_ci_test_lanes(
             });
             continue;
         }
+        let is_main_soda = binary.package_name == "soda-rs"
+            && (is_lib_test(binary) || is_integration_test(binary));
+        // On Windows dual-lane, auxiliary crates overlap the 4-thread soda-rs lane;
+        // keep them at 1 thread to avoid 8-thread contention on 2-vCPU runners.
+        let invocation_threads = if windows_dual_lane && !is_main_soda {
+            1
+        } else {
+            threads
+        };
         let invocation = TestInvocation {
             label: format!("{} ({})", binary.package_name, binary.target_name),
             executable: binary.executable.clone(),
             manifest_dir: binary.manifest_dir.clone(),
-            args: vec!["--test-threads".to_owned(), threads.to_string()],
+            args: vec!["--test-threads".to_owned(), invocation_threads.to_string()],
         };
-        if binary.package_name == "soda-rs" && (is_lib_test(binary) || is_integration_test(binary))
-        {
+        if is_main_soda {
             main_non_gui.push(invocation);
         } else {
             fast_non_gui.push(invocation);
@@ -967,7 +975,9 @@ mod tests {
             "Windows GUI lane must own auxiliary crates plus all 4 desktop targets"
         );
         assert_eq!(gui[0].label, "soda-rs (sd)");
+        assert_eq!(gui[0].args, ["--test-threads", "1"]);
         assert_eq!(gui[1].label, "xtask (xtask)");
+        assert_eq!(gui[1].args, ["--test-threads", "1"]);
         assert_eq!(gui[2].args, ["review_vdiff", "--test-threads", "1"]);
         assert_eq!(gui[3].args, ["review_native_live", "--test-threads", "1"]);
         assert_eq!(gui[4].args, ["--test-threads", "1"]);

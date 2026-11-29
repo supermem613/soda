@@ -40,6 +40,30 @@ jobs:
             "TEMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "TMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
+
+          # Run GitHub changed-files query concurrently with Defender exclusions (~4s overlap).
+          $ghProc = $null
+          try {
+            $ghArgs = $null
+            if ($env:EVENT_NAME -eq "pull_request" -and $env:PR_NUMBER) {
+              $ghArgs = @("api", "repos/$($env:REPO_SLUG)/pulls/$($env:PR_NUMBER)/files", "--paginate", "--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv')
+            } elseif ($env:EVENT_NAME -eq "push" -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -notmatch '^0+$') {
+              $ghArgs = @("api", "repos/$($env:REPO_SLUG)/compare/$($env:PUSH_BEFORE)...$($env:PUSH_AFTER)", "--jq", '.files[] | [.filename, (.previous_filename // "")] | @tsv')
+            }
+            if ($ghArgs) {
+              $psi = [System.Diagnostics.ProcessStartInfo]::new("gh")
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              foreach ($a in $ghArgs) { [void]$psi.ArgumentList.Add($a) }
+              $ghProc = [System.Diagnostics.Process]::Start($psi)
+              $ghOutTask = $ghProc.StandardOutput.ReadToEndAsync()
+              $ghErrTask = $ghProc.StandardError.ReadToEndAsync()
+            }
+          } catch {
+            $ghProc = $null
+          }
+
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             $tempLong = (Get-Item $env:TEMP).FullName
             $paths = @("${{ github.workspace }}", $fastTemp, $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ } | Select-Object -Unique
@@ -61,32 +85,26 @@ jobs:
 
           $runExtensions = "true"
           try {
-            $records = @()
-            $trusted = $false
-            if ($env:EVENT_NAME -eq "pull_request" -and $env:PR_NUMBER) {
-              $out = gh api "repos/$($env:REPO_SLUG)/pulls/$($env:PR_NUMBER)/files" --paginate --jq '.[] | [.filename, (.previous_filename // "")] | @tsv'
-              if ($LASTEXITCODE -eq 0 -and $out) {
-                $records = @($out | Where-Object { $_ })
-                # Fail safe to running extensions on very large PRs (>=300 files).
-                $trusted = $records.Count -gt 0 -and $records.Count -lt 300
-              }
-            } elseif ($env:EVENT_NAME -eq "push" -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -notmatch '^0+$') {
-              $out = gh api "repos/$($env:REPO_SLUG)/compare/$($env:PUSH_BEFORE)...$($env:PUSH_AFTER)" --jq '.files[] | [.filename, (.previous_filename // "")] | @tsv'
-              if ($LASTEXITCODE -eq 0 -and $out) {
-                $records = @($out | Where-Object { $_ })
-                # GitHub compare API truncates at 300 files; fail safe when at cap.
-                $trusted = $records.Count -gt 0 -and $records.Count -lt 300
-              }
-            }
-            if ($trusted) {
-              $changedPaths = @($records | ForEach-Object { $_ -split "`t" } | Where-Object { $_ })
-              $touchesExt = $changedPaths | Where-Object { $_ -like "extensions/*" -or $_ -eq ".github/workflows/ci.yml" }
-              if (-not $touchesExt) {
-                $runExtensions = "false"
+            if ($null -ne $ghProc) {
+              $ghProc.WaitForExit()
+              $ghOut = $ghOutTask.GetAwaiter().GetResult()
+              [void]$ghErrTask.GetAwaiter().GetResult()
+              if ($ghProc.ExitCode -eq 0 -and $ghOut) {
+                $records = @($ghOut -split "`r?`n" | Where-Object { $_ })
+                # GitHub compare API caps at 300 files; fail safe for both PR and push at >=300.
+                if ($records.Count -gt 0 -and $records.Count -lt 300) {
+                  $changedPaths = @($records | ForEach-Object { $_ -split "`t" } | Where-Object { $_ })
+                  $touchesExt = $changedPaths | Where-Object { $_ -like "extensions/*" -or $_ -eq ".github/workflows/ci.yml" }
+                  if (-not $touchesExt) {
+                    $runExtensions = "false"
+                  }
+                }
               }
             }
           } catch {
             $runExtensions = "true"
+          } finally {
+            if ($null -ne $ghProc) { $ghProc.Dispose() }
           }
           "run-extensions=$runExtensions" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Output "run-extensions=$runExtensions"
@@ -109,24 +127,96 @@ jobs:
         env:
           RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
         run: |
-          if ($env:RUST_CACHE_HIT -ne "true" -and (Test-Path "target\debug")) {
-            cargo clean -p soda-rs -p git2 -p soda-windows -p soda-lints -p xtask -p soda-ui-contract -p soda-native-test-support
+          function Get-TreeHash([string[]]$Paths) {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $entries = New-Object System.Collections.Generic.List[string]
+            foreach ($p in $Paths) {
+              if (Test-Path $p -PathType Leaf) {
+                $entries.Add((Resolve-Path $p).Path)
+              } elseif (Test-Path $p -PathType Container) {
+                Get-ChildItem $p -Recurse -File | ForEach-Object { $entries.Add($_.FullName) }
+              }
+            }
+            $root = (Get-Location).Path
+            $sorted = $entries | Sort-Object -Unique
+            $sb = New-Object System.Text.StringBuilder
+            foreach ($file in $sorted) {
+              $rel = $file.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+              $fh = (Get-FileHash -Algorithm SHA256 -Path $file).Hash
+              [void]$sb.Append("$rel=$fh`n")
+            }
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($sb.ToString())
+            ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
           }
           $stamp = [datetime]::SpecifyKind([datetime]"2020-01-01T00:00:00", [System.DateTimeKind]::Utc)
-          foreach ($f in @("Cargo.toml", "Cargo.lock", ".cargo\config.toml")) {
-            if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = $stamp }
+          $manifestFiles = @("Cargo.toml", "Cargo.lock", ".cargo\config.toml")
+          $groups = [ordered]@{
+            "vendor\git2" = @("git2", "soda-rs")
+            "windows"     = @("soda-windows", "soda-native-test-support", "soda-rs")
+            "tools"       = @("soda-lints")
+            "ui-contract" = @("soda-ui-contract", "soda-windows", "soda-rs")
+            "xtask"       = @("xtask")
           }
-          foreach ($dir in @("vendor\git2", "windows", "tools", "ui-contract", "xtask")) {
-            if (Test-Path $dir) {
-              Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp }
+          if ($env:RUST_CACHE_HIT -eq "true") {
+            foreach ($f in $manifestFiles) {
+              if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = $stamp }
             }
+            foreach ($dir in $groups.Keys) {
+              if (Test-Path $dir) {
+                Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp }
+              }
+            }
+          } else {
+            $current = [ordered]@{ "manifest" = Get-TreeHash $manifestFiles }
+            foreach ($dir in $groups.Keys) {
+              $current[$dir] = Get-TreeHash @($dir)
+            }
+            if (Test-Path "target\debug") {
+              $hashFile = "target\debug\.soda-crate-hashes.json"
+              $prev = $null
+              if (Test-Path $hashFile) {
+                try { $prev = Get-Content -Raw $hashFile | ConvertFrom-Json -AsHashtable } catch { $prev = $null }
+              }
+              if ($prev -and $prev["manifest"] -eq $current["manifest"]) {
+                foreach ($f in $manifestFiles) {
+                  if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = $stamp }
+                }
+                $toClean = New-Object System.Collections.Generic.HashSet[string]
+                foreach ($dir in $groups.Keys) {
+                  if ($prev[$dir] -eq $current[$dir]) {
+                    if (Test-Path $dir) {
+                      Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp }
+                    }
+                  } else {
+                    Write-Output "Crate group changed ($dir): cleaning $($groups[$dir] -join ', ')"
+                    foreach ($pkg in $groups[$dir]) { [void]$toClean.Add($pkg) }
+                  }
+                }
+                if ($toClean.Count -gt 0) {
+                  $cleanArgs = @("clean")
+                  foreach ($pkg in $toClean) { $cleanArgs += @("-p", $pkg) }
+                  & cargo @cleanArgs
+                }
+              } else {
+                cargo clean -p soda-rs -p git2 -p soda-windows -p soda-lints -p xtask -p soda-ui-contract -p soda-native-test-support
+                foreach ($f in $manifestFiles) {
+                  if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = $stamp }
+                }
+                foreach ($dir in $groups.Keys) {
+                  if (Test-Path $dir) {
+                    Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $stamp }
+                  }
+                }
+              }
+            }
+            $current | ConvertTo-Json | Set-Content -Path (Join-Path $env:TEMP "soda-crate-hashes.json") -Encoding utf8
           }
       - name: Restore soda-rs incremental cache
         id: rust-incr-cache
         uses: actions/cache/restore@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'tools/**', 'ui-contract/**', 'xtask/**') }}
+          key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'ui-contract/**') }}
           restore-keys: |
             windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-
             windows-rust-incr-v1-${{ steps.env.outputs.rustc-hash }}-
@@ -219,7 +309,7 @@ jobs:
           if ($rustCode -ne 0) { exit $rustCode }
           if ($extCode -ne 0) { exit $extCode }
       - name: Prune incremental cache to soda-rs targets
-        if: steps.rust-incr-cache.outputs.cache-hit != 'true'
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           if (Test-Path "target\debug\incremental") {
@@ -228,11 +318,11 @@ jobs:
             } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           }
       - name: Save soda-rs incremental cache
-        if: steps.rust-incr-cache.outputs.cache-hit != 'true'
+        if: steps.rust-cache.outputs.cache-hit == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: target/debug/incremental
-          key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'tools/**', 'ui-contract/**', 'xtask/**') }}
+          key: windows-rust-incr-v2-${{ steps.env.outputs.rustc-hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'vendor/git2/**', 'windows/**', 'ui-contract/**') }}
       - name: Trim volatile soda-rs build outputs before cache save
         if: steps.rust-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -242,3 +332,8 @@ jobs:
             Remove-Item "target\debug\incremental" -Recurse -Force -ErrorAction SilentlyContinue
           }
           Get-ChildItem "target\debug" -Recurse -Filter "*.pdb" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          $pendingHashes = Join-Path $env:TEMP "soda-crate-hashes.json"
+          if ((Test-Path $pendingHashes) -and (Test-Path "target\debug")) {
+            Copy-Item $pendingHashes "target\debug\.soda-crate-hashes.json" -Force
+            Remove-Item $pendingHashes -Force -ErrorAction SilentlyContinue
+          }
