@@ -965,6 +965,14 @@ mod tests {
             vec!["  windows:"],
             "CI workflow must run as one single billed job, found {declared_jobs:?} (all indented headers: {job_headers:?})"
         );
+        let before_steps = jobs_section
+            .split_once("\n    steps:")
+            .expect("CI job must declare steps:")
+            .0;
+        assert!(
+            !before_steps.contains("runner."),
+            "GitHub Actions disallows `runner.*` context in job-level env before steps:"
+        );
         assert!(
             workflow.contains("cargo xtask ci"),
             "CI workflow must run `cargo xtask ci`"

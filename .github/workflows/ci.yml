@@ -18,16 +18,19 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
-      - name: Exclude build and temp paths from Windows Defender
+      - name: Configure fast temp dir and Windows Defender exclusions
         shell: pwsh
         run: |
+          $fastTemp = "${{ runner.temp }}"
+          if ($fastTemp -and (Test-Path $fastTemp)) {
+            "TEMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "TMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
           if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
             $tempLong = (Get-Item $env:TEMP).FullName
-            $paths = @("${{ github.workspace }}", $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Select-Object -Unique
+            $paths = @("${{ github.workspace }}", $fastTemp, $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ } | Select-Object -Unique
             Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
           }
       - name: Verify preinstalled Rust toolchain
