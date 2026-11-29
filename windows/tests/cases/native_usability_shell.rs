@@ -318,7 +318,7 @@ fn visible_file_selection_retains_tree_items_viewport_and_collapsed_folders() {
                             break;
                         }
                     }
-                    wait_for(|| text(GetDlgItem(Some(frame), 61).unwrap()).contains("file_041.rs"));
+                    wait_for(|| text(GetDlgItem(Some(frame), 14).unwrap()).contains("file_041.rs"));
                     let after_top = SendMessageW(
                         tree,
                         TVM_GETNEXTITEM,
@@ -492,7 +492,7 @@ fn captured_visible_selection_keeps_the_exact_sidebar_viewport() {
                 Some(WPARAM(TVGN_CARET as usize)),
                 Some(LPARAM(leaves[41])),
             );
-            assert!(text(GetDlgItem(Some(frame), 61).unwrap()).contains("file_041.rs"));
+            assert!(text(GetDlgItem(Some(frame), 14).unwrap()).contains("file_041.rs"));
             assert_eq!(
                 SendMessageW(
                     tree,
@@ -810,8 +810,24 @@ fn theme_button_paints_the_bundled_sun_image_at_native_dpi() {
             )
             .unwrap();
             DrawIconEx(expected, 0, 0, icon, size, size, 0, None, DI_NORMAL).unwrap();
-            // The approved theme control is 26 DIPs high. Its icon box precedes the label.
-            let left = rect.left + (((26 * dpi + 48) / 96) as i32 - size) / 2;
+            let mut refresh_rect = RECT::default();
+            assert_ne!(
+                SendMessageW(
+                    toolbar,
+                    TB_GETRECT,
+                    Some(WPARAM(66)),
+                    Some(LPARAM(&mut refresh_rect as *mut _ as isize)),
+                )
+                .0,
+                0
+            );
+            assert_eq!(
+                rect.right - rect.left,
+                refresh_rect.right - refresh_rect.left,
+                "theme button must use icon-only width"
+            );
+            // The icon-only theme button centers its sun icon inside the button bounds.
+            let left = (rect.left + rect.right - size) / 2;
             let top = (rect.top + rect.bottom - size) / 2;
             for y in 0..size {
                 for x in 0..size {

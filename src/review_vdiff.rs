@@ -614,6 +614,117 @@ fn publish_native_ready_then_discover_history(
 }
 
 #[cfg(windows)]
+const VDIFF_WINDOW_STATE_VERSION: u32 = 1;
+
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredVdiffWindowPlacement {
+    version: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    maximized: bool,
+}
+
+#[cfg(windows)]
+fn vdiff_window_placement_path() -> Result<std::path::PathBuf, String> {
+    crate::config::platform_home_dir()
+        .map(|home| home.join(".sd").join("vdiff-window.json"))
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn load_vdiff_window_placement_from_path(
+    path: &Path,
+) -> Result<Option<soda_windows::WindowPlacement>, String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "cannot read vdiff window placement {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    let stored: StoredVdiffWindowPlacement = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid vdiff window placement {}: {error}", path.display()))?;
+    if stored.version != VDIFF_WINDOW_STATE_VERSION {
+        return Err(format!(
+            "unsupported vdiff window placement version {} in {}",
+            stored.version,
+            path.display()
+        ));
+    }
+    if stored.width <= 0 || stored.height <= 0 {
+        return Err(format!(
+            "invalid vdiff window dimensions {}x{} in {}",
+            stored.width,
+            stored.height,
+            path.display()
+        ));
+    }
+    Ok(Some(soda_windows::WindowPlacement {
+        x: stored.x,
+        y: stored.y,
+        width: stored.width,
+        height: stored.height,
+        maximized: stored.maximized,
+    }))
+}
+
+#[cfg(windows)]
+fn save_vdiff_window_placement_to_path(
+    path: &Path,
+    placement: soda_windows::WindowPlacement,
+) -> Result<(), String> {
+    if placement.width <= 0 || placement.height <= 0 {
+        return Err(format!(
+            "refusing to save non-positive vdiff window dimensions {}x{}",
+            placement.width, placement.height
+        ));
+    }
+    let stored = StoredVdiffWindowPlacement {
+        version: VDIFF_WINDOW_STATE_VERSION,
+        x: placement.x,
+        y: placement.y,
+        width: placement.width,
+        height: placement.height,
+        maximized: placement.maximized,
+    };
+    crate::sidecar::write_json_atomic(path, &stored).map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn native_window_placement_persistence(
+    ready_path: &Path,
+) -> Option<soda_windows::WindowPlacementPersistence> {
+    let path = match vdiff_window_placement_path() {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = append_native_diagnostic(
+                ready_path,
+                &format!("native vdiff window placement disabled: {error}"),
+            );
+            return None;
+        }
+    };
+    let initial = match load_vdiff_window_placement_from_path(&path) {
+        Ok(placement) => placement,
+        Err(error) => {
+            let _ = append_native_diagnostic(ready_path, &error);
+            None
+        }
+    };
+    Some(soda_windows::WindowPlacementPersistence {
+        initial,
+        on_save: Box::new(move |placement| save_vdiff_window_placement_to_path(&path, placement)),
+    })
+}
+
+#[cfg(windows)]
 fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
     let ready_path = native_ready_path()?;
     let log_path = ready_path.with_extension("log");
@@ -626,6 +737,9 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate sd executable: {error}"))?;
     let mut command = windows_spawn::Command::new(executable);
+    if let Some(home) = crate::config::explicit_home_dir() {
+        command.arg("--home").arg(home);
+    }
     command
         .arg("vdiff")
         .arg("--__native-vdiff-worker")
@@ -678,6 +792,9 @@ fn spawn_native_captured_worker(
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate sd executable: {error}"))?;
     let mut command = windows_spawn::Command::new(executable);
+    if let Some(home) = crate::config::explicit_home_dir() {
+        command.arg("--home").arg(home);
+    }
     command
         .arg("vdiff")
         .arg("--__native-vdiff-worker")
@@ -712,6 +829,7 @@ pub fn run_native_vdiff_worker(
     ready_path: &Path,
     capture_path: Option<&Path>,
 ) -> Result<(), String> {
+    let placement = native_window_placement_persistence(ready_path);
     if let Some(capture_path) = capture_path {
         let bytes = fs::read(capture_path).map_err(|error| error.to_string())?;
         let records: Vec<Value> =
@@ -736,11 +854,12 @@ pub fn run_native_vdiff_worker(
             })
             .collect::<Vec<_>>();
         let diagnostic_ready_path = ready_path.to_path_buf();
-        let result = soda_windows::run_captured(
+        let result = soda_windows::run_captured_with_placement(
             files,
             identities,
             || write_native_ready(ready_path, None, 1, "captured"),
             move |error| append_native_diagnostic(&diagnostic_ready_path, error),
+            placement,
         )
         .map_err(|error| error.to_string());
         return result;
@@ -782,7 +901,7 @@ pub fn run_native_vdiff_worker(
         inventory_revision: initial_adopt.inventory_revision,
     };
     let diagnostic_ready_path = ready_path.to_path_buf();
-    let result = soda_windows::run_live_sources_with_repository(
+    let result = soda_windows::run_live_sources_with_options(
         files,
         generation,
         || {
@@ -794,7 +913,10 @@ pub fn run_native_vdiff_worker(
         move |error| append_native_diagnostic(&diagnostic_ready_path, error),
         runtime,
         Some(&worker),
-        repository,
+        soda_windows::LiveWindowOptions {
+            repository,
+            placement,
+        },
     )
     .map_err(|error| error.to_string());
     let _ = shutdown.send(SourceLiveCommand::Shutdown);

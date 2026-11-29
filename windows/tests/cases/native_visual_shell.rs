@@ -445,7 +445,13 @@ fn reference_source_scrollbar_uses_the_same_native_dark_theme_as_the_tree() {
                     bounds.right - bounds.left,
                     bounds.bottom - bounds.top,
                     PW_RENDERFULLCONTENT,
-                    |dc| GetPixel(dc, client.right + width / 2, client.bottom * 3 / 4),
+                    |dc| {
+                        GetPixel(
+                            dc,
+                            client.right + width / 2,
+                            (client.bottom - width - 2).max(0),
+                        )
+                    },
                 )
             };
             assert_eq!(
@@ -461,8 +467,7 @@ fn reference_source_scrollbar_uses_the_same_native_dark_theme_as_the_tree() {
 }
 
 #[test]
-fn reference_column_title_starts_in_the_header_inset() {
-    use windows::Win32::Graphics::Gdi::*;
+fn compact_layout_omits_header_and_column_bars() {
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows::run(
         vec![fixture("src/alpha.rs")],
@@ -470,49 +475,31 @@ fn reference_column_title_starts_in_the_header_inset() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
-            let columns = GetDlgItem(Some(frame), 80).map_err(|e| e.to_string())?;
-            RedrawWindow(
-                Some(frame),
-                None,
-                None,
-                RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
-            )
-            .ok()
-            .map_err(|e| e.to_string())?;
-            let mut bounds = windows::Win32::Foundation::RECT::default();
-            GetClientRect(columns, &mut bounds).map_err(|e| e.to_string())?;
-            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(columns);
-            let screen = GetDC(Some(columns));
-            let memory = CreateCompatibleDC(Some(screen));
-            let bitmap = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
-            let previous = SelectObject(memory, bitmap.into());
-            let _ = SendMessageW(
-                columns,
-                WM_PRINTCLIENT,
-                Some(WPARAM(memory.0 as usize)),
-                Some(LPARAM(PRF_CLIENT as isize)),
-            );
-            let ink = (((12 * dpi + 48) / 96) as i32..((31 * dpi + 48) / 96) as i32)
-                .flat_map(|x| (0..bounds.bottom - 1).map(move |y| (x, y)))
-                .filter(|&(x, y)| GetPixel(memory, x, y).0 != 0x00221e1b)
-                .count();
-            let right_edge_start = (bounds.right - ((72 * dpi + 48) / 96) as i32).max(0);
-            let non_surface: Vec<_> = (right_edge_start..bounds.right)
-                .flat_map(|x| (0..bounds.bottom - 1).map(move |y| (x, y, GetPixel(memory, x, y).0)))
-                .filter(|&(_, _, pixel)| pixel != 0x00221e1b)
-                .take(5)
-                .collect();
-            SelectObject(memory, previous);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(memory);
-            ReleaseDC(Some(columns), screen);
+            let toolbar = find_child(frame, w!("ToolbarWindow32"));
+            let pane = find_child(frame, w!("SodaNativeDiffPane"));
+            let mut origin = windows::Win32::Foundation::POINT::default();
+            windows::Win32::Graphics::Gdi::ClientToScreen(frame, &mut origin)
+                .ok()
+                .map_err(|e| e.to_string())?;
+            let mut toolbar_rect = windows::Win32::Foundation::RECT::default();
+            let mut pane_rect = windows::Win32::Foundation::RECT::default();
+            GetWindowRect(toolbar, &mut toolbar_rect).map_err(|e| e.to_string())?;
+            GetWindowRect(pane, &mut pane_rect).map_err(|e| e.to_string())?;
             assert!(
-                ink > 0,
-                "the Base label starts 12 DIP into the pane, not after the overview"
+                GetDlgItem(Some(frame), 61).is_err(),
+                "top file-name bar must be removed"
             );
             assert!(
-                non_surface.is_empty(),
-                "the right edge of the columns bar must stay uniform surface fill without old/new labels: bounds={bounds:?}, non_surface={non_surface:#x?}"
+                GetDlgItem(Some(frame), 80).is_err(),
+                "Base / Working copy column header bar must be removed"
+            );
+            assert_eq!(
+                toolbar_rect.top, origin.y,
+                "toolbar must sit directly at the top of the frame client area"
+            );
+            assert_eq!(
+                pane_rect.top, toolbar_rect.bottom,
+                "diff pane must start directly below the toolbar"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -743,24 +730,24 @@ fn approved_layout_aligns_headers_above_compact_toolbar() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
-            let mut header = windows::Win32::Foundation::RECT::default();
             let mut source = windows::Win32::Foundation::RECT::default();
             let mut toolbar = windows::Win32::Foundation::RECT::default();
+            let mut pane = windows::Win32::Foundation::RECT::default();
             let mut tree = windows::Win32::Foundation::RECT::default();
             let mut status = windows::Win32::Foundation::RECT::default();
-            GetWindowRect(GetDlgItem(Some(frame), 61).unwrap(), &mut header)
-                .map_err(|e| e.to_string())?;
             GetWindowRect(GetDlgItem(Some(frame), 81).unwrap(), &mut source)
                 .map_err(|e| e.to_string())?;
             GetWindowRect(find_child(frame, w!("ToolbarWindow32")), &mut toolbar)
+                .map_err(|e| e.to_string())?;
+            GetWindowRect(find_child(frame, w!("SodaNativeDiffPane")), &mut pane)
                 .map_err(|e| e.to_string())?;
             GetWindowRect(find_child(frame, w!("SysTreeView32")), &mut tree)
                 .map_err(|e| e.to_string())?;
             GetWindowRect(GetDlgItem(Some(frame), 14).unwrap(), &mut status)
                 .map_err(|e| e.to_string())?;
             assert!(
-                header.bottom == toolbar.top && source.top < header.bottom,
-                "sidebar source row starts in the top band beside the file header: header={header:?}, source={source:?}, toolbar={toolbar:?}"
+                pane.top == toolbar.bottom && source.top < toolbar.bottom,
+                "sidebar source row starts in the top band beside the toolbar and diff pane starts below toolbar: source={source:?}, toolbar={toolbar:?}, pane={pane:?}"
             );
             assert_eq!(
                 tree.bottom, status.top,
@@ -1630,21 +1617,66 @@ fn reference_search_constrains_native_edit_within_the_fixed_field() {
 
 #[test]
 fn reference_footer_exposes_real_file_source_and_change_line() {
+    use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let mut file = fixture("src/alpha.rs");
+    file.rows.push(DisplayRow {
+        kind: RowKind::Delete,
+        old: Some(SourceLine {
+            number: 51,
+            start: Utf8Offset(0),
+            end: Utf8Offset(5),
+        }),
+        new: None,
+    });
     soda_windows::run(
-        vec![fixture("src/alpha.rs")],
+        vec![file],
         || unsafe {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
             let status = GetDlgItem(Some(frame), 14).map_err(|e| e.to_string())?;
+            RedrawWindow(Some(status), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
+                .ok()
+                .map_err(|e| e.to_string())?;
             let mut text = vec![0; GetWindowTextLengthW(status) as usize + 1];
             let length = GetWindowTextW(status, &mut text);
             assert_eq!(
                 String::from_utf16_lossy(&text[..length as usize])
                     .lines()
                     .last(),
-                Some("1 file | Read-only snapshot | src/alpha.rs | Ln 25 | UTF-8")
+                Some("1 file | Read-only snapshot | src/alpha.rs +1 -1 | Ln 25 | UTF-8")
+            );
+            let mut bounds = windows::Win32::Foundation::RECT::default();
+            GetClientRect(status, &mut bounds).map_err(|e| e.to_string())?;
+            let (insert_pixels, delete_pixels) = with_printed_window(
+                status,
+                bounds.right,
+                bounds.bottom,
+                PW_RENDERFULLCONTENT,
+                |dc| {
+                    let mut insert = 0usize;
+                    let mut delete = 0usize;
+                    for y in 1..bounds.bottom {
+                        for x in 0..bounds.right {
+                            let pixel = GetPixel(dc, x, y).0;
+                            let r = (pixel & 0xff) as i32;
+                            let g = ((pixel >> 8) & 0xff) as i32;
+                            let b = ((pixel >> 16) & 0xff) as i32;
+                            if r > 140 && g > 120 && r - b > 45 && g - b > 35 {
+                                insert += 1;
+                            }
+                            if r > 140 && r - g > 35 && r - b > 30 && (g - b).abs() < 25 {
+                                delete += 1;
+                            }
+                        }
+                    }
+                    (insert, delete)
+                },
+            )?;
+            assert!(
+                insert_pixels > 0 && delete_pixels > 0,
+                "bottom status bar must paint colored +X and -Y counts: insert_pixels={insert_pixels}, delete_pixels={delete_pixels}"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -2064,7 +2096,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
             let mut mismatches = Vec::new();
             {
                 let (command, label, background, foreground) =
-                    (73, "Light mode", 0x0022_1e1b, 0x00e8_e4e1);
+                    (79, "1 of 1", 0x0022_1e1b, 0x00e8_e4e1);
                 let mut bounds = RECT::default();
                 assert_ne!(
                     SendMessageW(
@@ -2106,7 +2138,6 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
                 let mut text = bounds;
                 text.top += ((text.bottom - text.top - height) / 2).max(0);
                 text.bottom = (text.top + height).min(bounds.bottom);
-                text.left += text.bottom - text.top;
                 SetDCBrushColor(expected, COLORREF(background));
                 FillRect(expected, &bounds, HBRUSH(GetStockObject(DC_BRUSH).0));
                 let old_font = SelectObject(expected, HGDIOBJ(font.0 as *mut _));
@@ -2142,7 +2173,7 @@ fn toolbar_labels_render_with_the_assigned_ui_font() {
                 DeleteDC(expected).ok().map_err(|e| e.to_string())?;
             }
             ReleaseDC(Some(toolbar), screen);
-            assert_eq!(mismatches, [("Light mode", 0)]);
+            assert_eq!(mismatches, [("1 of 1", 0)]);
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
@@ -2165,8 +2196,8 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
             let mut fonts = Vec::new();
             for control in [
                 find_child(frame, w!("ToolbarWindow32")),
-                GetDlgItem(Some(frame), 61).map_err(|e| e.to_string())?,
-                GetDlgItem(Some(frame), 80).map_err(|e| e.to_string())?,
+                GetDlgItem(Some(frame), 14).map_err(|e| e.to_string())?,
+                GetDlgItem(Some(frame), 82).map_err(|e| e.to_string())?,
             ] {
                 let font = SendMessageW(control, WM_GETFONT, None, None);
                 let mut metrics = LOGFONTW::default();
@@ -2180,12 +2211,11 @@ fn approved_chrome_uses_the_sketch_font_sizes_and_weights() {
                 );
                 fonts.push((metrics.lfHeight, metrics.lfWeight));
             }
-            // The approved CSS uses 11px controls and a 12px semibold filename.
             assert_eq!(
                 fonts,
                 [
                     (-((11 * dpi + 48) / 96), 400),
-                    (-((12 * dpi + 48) / 96), 600),
+                    (-((11 * dpi + 48) / 96), 400),
                     (-((11 * dpi + 48) / 96), 400),
                 ]
             );
@@ -2552,12 +2582,12 @@ fn native_shell_has_grouped_dropdowns_and_searchable_hierarchy() {
                 Some(WPARAM(TVGN_CARET as usize)),
                 Some(LPARAM(leaf.0)),
             );
-            let header = GetDlgItem(Some(frame), 61).map_err(|e| e.to_string())?;
+            let status = GetDlgItem(Some(frame), 14).map_err(|e| e.to_string())?;
             let mut text = [0; 256];
-            let n = GetWindowTextW(header, &mut text);
+            let n = GetWindowTextW(status, &mut text);
             if !String::from_utf16_lossy(&text[..n as usize]).contains("tests/beta.rs") {
                 return Err(
-                    "Selecting filtered beta.rs must update the selected-file header".into(),
+                    "Selecting filtered beta.rs must update the selected-file status bar".into(),
                 );
             }
             SetWindowTextW(search, w!("")).map_err(|e| e.to_string())?;
@@ -3103,7 +3133,7 @@ fn native_shell_narrow_primary_and_overflow_controls_are_inside_the_client() {
 }
 
 #[test]
-fn native_shell_root_file_header_renders_and_retains_its_name() {
+fn native_shell_root_file_status_renders_and_retains_its_name() {
     use windows::Win32::Graphics::Gdi::*;
     let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
     soda_windows::run(
@@ -3112,15 +3142,17 @@ fn native_shell_root_file_header_renders_and_retains_its_name() {
             let mut frame = HWND::default();
             EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
                 .map_err(|e| e.to_string())?;
-            let header = GetDlgItem(Some(frame), 61).map_err(|e| e.to_string())?;
-            RedrawWindow(Some(header), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
+            let status = GetDlgItem(Some(frame), 14).map_err(|e| e.to_string())?;
+            RedrawWindow(Some(status), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
                 .ok()
                 .map_err(|e| e.to_string())?;
-            let mut text = [0; 128];
-            let count = GetWindowTextW(header, &mut text);
+            let mut text = [0; 256];
+            let count = GetWindowTextW(status, &mut text);
             assert_eq!(
-                String::from_utf16_lossy(&text[..count as usize]),
-                "alpha.rs\nRead-only diff"
+                String::from_utf16_lossy(&text[..count as usize])
+                    .lines()
+                    .last(),
+                Some("1 file | Read-only snapshot | alpha.rs +1 -0 | Ln 25 | UTF-8")
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
@@ -3221,18 +3253,292 @@ fn native_shell_clearing_search_restores_real_file_navigation() {
                 "clearing search must re-enable the now-visible previous file"
             );
             SendMessageW(frame, WM_COMMAND, Some(WPARAM(2)), None);
-            let mut text = [0; 128];
+            let mut text = [0; 256];
             let count = GetWindowTextW(
-                GetDlgItem(Some(frame), 61).map_err(|e| e.to_string())?,
+                GetDlgItem(Some(frame), 14).map_err(|e| e.to_string())?,
                 &mut text,
             );
-            assert_eq!(
-                String::from_utf16_lossy(&text[..count as usize]),
-                "src/alpha.rs\nRead-only diff"
+            assert!(
+                String::from_utf16_lossy(&text[..count as usize]).contains("src/alpha.rs +1 -0"),
+                "clearing search and navigating back must select src/alpha.rs in the status bar"
             );
             PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
         },
         |_| Ok(()),
     )
     .unwrap();
+}
+
+#[test]
+fn search_field_widening_leaves_no_stale_border_artifacts() {
+    use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    soda_windows::run(
+        vec![fixture("src/alpha.rs")],
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let search_field = GetDlgItem(Some(frame), 87).map_err(|e| e.to_string())?;
+            let search_edit = GetDlgItem(Some(frame), 60).map_err(|e| e.to_string())?;
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            GetWindowRect(frame, &mut rect).map_err(|e| e.to_string())?;
+            for width in [960, 1180, 1360] {
+                MoveWindow(frame, rect.left, rect.top, width, 760, true)
+                    .map_err(|e| e.to_string())?;
+                let _ = UpdateWindow(frame);
+                let _ = UpdateWindow(search_field);
+                let _ = UpdateWindow(search_edit);
+            }
+            let mut field_rect = windows::Win32::Foundation::RECT::default();
+            let mut edit_rect = windows::Win32::Foundation::RECT::default();
+            GetWindowRect(search_field, &mut field_rect).map_err(|e| e.to_string())?;
+            GetWindowRect(search_edit, &mut edit_rect).map_err(|e| e.to_string())?;
+            let width = field_rect.right - field_rect.left;
+            let height = field_rect.bottom - field_rect.top;
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(search_field) as f32 / 96.0;
+            let icon_right = (28.0 * dpi).round() as i32;
+            let border_margin = (8.0 * dpi).round() as i32;
+            let top_strip_y = ((edit_rect.top - field_rect.top) / 2).clamp(2, height - 3);
+            let screen = GetDC(Some(search_field));
+            let stray: Vec<(i32, u32)> = (icon_right..(width - border_margin).max(icon_right))
+                .filter_map(|x| {
+                    let pixel = GetPixel(screen, x, top_strip_y).0;
+                    // Dark background is RGB(22, 25, 29) -> COLORREF 0x001d1916.
+                    (pixel != 0x001d_1916).then_some((x, pixel))
+                })
+                .take(10)
+                .collect();
+            ReleaseDC(Some(search_field), screen);
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())?;
+            assert!(
+                stray.is_empty(),
+                "widening search_field left stale border pixels at y={top_strip_y}: {stray:#x?}"
+            );
+            Ok(())
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn reviewed_button_is_checkbox_only_and_sidebar_autofits_filenames() {
+    use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let measure_tree_width = |path: &str| -> (i32, i32, i32, i32, bool) {
+        let mut out = (0, 0, 0, 0, false);
+        soda_windows::run(
+            vec![fixture(path)],
+            || unsafe {
+                let mut frame = HWND::default();
+                EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                    .map_err(|e| e.to_string())?;
+                let toolbar = find_child(frame, w!("ToolbarWindow32"));
+                let tree = find_child(frame, WC_TREEVIEWW);
+                let mut refresh_rect = windows::Win32::Foundation::RECT::default();
+                let mut reviewed_rect = windows::Win32::Foundation::RECT::default();
+                SendMessageW(
+                    toolbar,
+                    TB_GETRECT,
+                    Some(WPARAM(66)),
+                    Some(LPARAM(&mut refresh_rect as *mut _ as isize)),
+                );
+                SendMessageW(
+                    toolbar,
+                    TB_GETRECT,
+                    Some(WPARAM(89)),
+                    Some(LPARAM(&mut reviewed_rect as *mut _ as isize)),
+                );
+                SendMessageW(frame, WM_COMMAND, Some(WPARAM(89)), None);
+                RedrawWindow(Some(toolbar), None, None, RDW_INVALIDATE | RDW_UPDATENOW)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
+                let mut tb_client = windows::Win32::Foundation::RECT::default();
+                GetClientRect(toolbar, &mut tb_client).map_err(|e| e.to_string())?;
+                let has_green_box = with_printed_window(
+                    toolbar,
+                    tb_client.right,
+                    tb_client.bottom,
+                    PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                    |dc| {
+                        let cx = (reviewed_rect.left + reviewed_rect.right) / 2;
+                        let cy = (reviewed_rect.top + reviewed_rect.bottom) / 2;
+                        (-6..=6).any(|dx| {
+                            (-6..=6).any(|dy| GetPixel(dc, cx + dx, cy + dy).0 == 0x0050_b93f)
+                        })
+                    },
+                )?;
+                let mut frame_client = windows::Win32::Foundation::RECT::default();
+                let mut tree_rect = windows::Win32::Foundation::RECT::default();
+                GetClientRect(frame, &mut frame_client).map_err(|e| e.to_string())?;
+                GetClientRect(tree, &mut tree_rect).map_err(|e| e.to_string())?;
+                out = (
+                    tree_rect.right - tree_rect.left,
+                    frame_client.right - frame_client.left,
+                    refresh_rect.right - refresh_rect.left,
+                    reviewed_rect.right - reviewed_rect.left,
+                    has_green_box,
+                );
+                PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        out
+    };
+    let (short_tree, _, refresh_w, reviewed_w, has_green) = measure_tree_width("src/a.rs");
+    assert_eq!(
+        reviewed_w, refresh_w,
+        "Reviewed checkbox button must use icon-only square width without text label"
+    );
+    assert!(
+        has_green,
+        "Marked Reviewed checkbox button must render its centered green checkbox"
+    );
+    let (long_tree, long_frame, _, _, _) = measure_tree_width(
+        "windows/tests/cases/very_long_descriptive_filename_for_autofit_check.rs",
+    );
+    assert!(
+        long_tree > short_tree,
+        "sidebar must autofit wider for longer nested filenames: long={long_tree}, short={short_tree}"
+    );
+    let (huge_tree, huge_frame, _, _, _) =
+        measure_tree_width(&format!("windows/tests/cases/{}.rs", "x".repeat(120)));
+    assert!(
+        huge_tree <= (huge_frame as f32 * 0.45).round() as i32 + 2,
+        "sidebar autofit must remain bounded to 45% of frame width: tree={huge_tree}, frame={huge_frame}"
+    );
+    assert!(
+        long_tree <= (long_frame as f32 * 0.45).round() as i32 + 2,
+        "long filename autofit must stay bounded: tree={long_tree}, frame={long_frame}"
+    );
+}
+
+#[test]
+fn refresh_restores_change_counter_after_same_file_reload() {
+    use soda_ui_contract::ViewerAdopt;
+    use soda_windows::{SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt};
+    use std::collections::VecDeque;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    let (commands, received) = mpsc::channel();
+    let pending = Arc::new(Mutex::new(VecDeque::new()));
+    let alpha = ("src/alpha.rs".to_owned(), "default".to_owned());
+    let runtime = SourceRuntime {
+        generation: 1,
+        commands,
+        pending: pending.clone(),
+        active_file_identity: Some(alpha.clone()),
+        file_identities: vec![alpha.clone()],
+        sources: Vec::new(),
+        source_identity: SourceIdentity::WorkingSet,
+        bound_oid: None,
+        binding_revision: 1,
+        inventory_revision: 1,
+    };
+    let mut observer = None;
+    let queue_check = pending.clone();
+    soda_windows::run_live_sources(
+        vec![fixture("src/alpha.rs")],
+        1,
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let toolbar = find_child(frame, w!("ToolbarWindow32"));
+            let _ = windows::Win32::Graphics::Gdi::UpdateWindow(frame);
+            SendMessageW(frame, WM_COMMAND, Some(WPARAM(66)), None);
+            assert!(matches!(
+                received.try_recv().unwrap(),
+                SourceLiveCommand::Refresh
+            ));
+            let loading_adopt = SourceViewerAdopt {
+                actions_enabled: false,
+                navigation_row: None,
+                merge_files: Vec::new(),
+                merge_transaction: None,
+                inline_notes: Default::default(),
+                adopt: ViewerAdopt {
+                    generation: 2,
+                    loading: true,
+                    error: None,
+                    files: vec![fixture("src/alpha.rs")],
+                    selected: 0,
+                    destination_line: None,
+                    navigation_command_id: None,
+                    active_file_identity: Some(alpha.clone()),
+                    file_identities: vec![alpha.clone()],
+                },
+                sources: Vec::new(),
+                source_identity: SourceIdentity::WorkingSet,
+                bound_oid: None,
+                pending_oid: None,
+                binding_revision: 1,
+                inventory_revision: 1,
+            };
+            let loaded_adopt = SourceViewerAdopt {
+                adopt: ViewerAdopt {
+                    generation: 3,
+                    loading: false,
+                    ..loading_adopt.adopt.clone()
+                },
+                binding_revision: 2,
+                inventory_revision: 2,
+                ..loading_adopt.clone()
+            };
+            {
+                let mut queue = pending.lock().unwrap();
+                queue.push_back(loading_adopt);
+                queue.push_back(loaded_adopt);
+            }
+            let ui_thread = soda_windows::current_ui_thread();
+            soda_windows::wake_ui_thread(ui_thread)?;
+            let handle = frame.0 as usize;
+            let toolbar_handle = toolbar.0 as usize;
+            observer = Some(std::thread::spawn(move || {
+                let frame = HWND(handle as *mut _);
+                let toolbar = HWND(toolbar_handle as *mut _);
+                let proof = std::panic::catch_unwind(|| {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while !queue_check.lock().unwrap().is_empty() && Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    let mut observed = String::new();
+                    while Instant::now() < deadline {
+                        let mut text = [0u16; 64];
+                        let len = SendMessageW(
+                            toolbar,
+                            TB_GETBUTTONTEXTW,
+                            Some(WPARAM(79)),
+                            Some(LPARAM(text.as_mut_ptr() as isize)),
+                        )
+                        .0;
+                        observed = if len <= 0 {
+                            String::new()
+                        } else {
+                            String::from_utf16_lossy(&text[..len as usize])
+                        };
+                        if observed == "1 of 1" {
+                            break;
+                        }
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(
+                        observed, "1 of 1",
+                        "Refresh on the same file must restore the toolbar change count instead of sticking at 0 of 0"
+                    );
+                });
+                let _ = PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0));
+                proof.unwrap();
+            }));
+            Ok(())
+        },
+        |_| Ok(()),
+        runtime,
+    )
+    .unwrap();
+    observer.unwrap().join().unwrap();
 }

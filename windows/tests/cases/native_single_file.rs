@@ -117,8 +117,9 @@ fn view_menu_exposes_the_retained_display_controls() {
             "Show whitespace".to_owned(),
             "Split / Unified\tCtrl+\\".to_owned(),
             "Switch theme\tCtrl+Shift+L".to_owned(),
+            "Reset position\tCtrl+Shift+R".to_owned(),
         ]),
-        "the selected-file viewer keeps the context, column, and theme controls"
+        "the selected-file viewer keeps the context, column, theme, and position controls"
     );
     assert_eq!(
         checked,
@@ -290,6 +291,7 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
             "Choose the changelist, commit, or merge source to compare.",
         ),
         (60, "Filter the file list by path (Ctrl+P)."),
+        (88, "Clear the file filter."),
         (10, "Move the selected file to the target changelist."),
         (
             11,
@@ -394,14 +396,69 @@ fn native_controls_tooltips_explain_every_button_and_selector() {
                             );
                             String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap()])
                         };
+                        let native_toolbar_tip = |command: i32, expected: &str| -> Result<String, String> {
+                            let tips = HWND(
+                                SendMessageW(
+                                    toolbar,
+                                    windows::Win32::UI::Controls::TB_GETTOOLTIPS,
+                                    None,
+                                    None,
+                                )
+                                .0 as *mut std::ffi::c_void,
+                            );
+                            if tips.is_invalid() {
+                                return Err("toolbar tooltip window is missing".to_owned());
+                            }
+                            let style = GetWindowLongW(tips, GWL_STYLE) as u32;
+                            assert_ne!(
+                                style & windows::Win32::UI::Controls::TTS_ALWAYSTIP,
+                                0,
+                                "toolbar tooltip must set TTS_ALWAYSTIP"
+                            );
+                            assert_ne!(
+                                style & windows::Win32::UI::Controls::TTS_NOPREFIX,
+                                0,
+                                "toolbar tooltip must set TTS_NOPREFIX"
+                            );
+                            let mut text = vec![0u16; expected.encode_utf16().count() + 32];
+                            let mut info = TTTOOLINFOW {
+                                cbSize: std::mem::offset_of!(TTTOOLINFOW, lpReserved) as u32,
+                                hwnd: toolbar,
+                                uId: command as usize,
+                                lpszText: PWSTR(text.as_mut_ptr()),
+                                ..Default::default()
+                            };
+                            SendMessageW(
+                                tips,
+                                TTM_GETTEXTW,
+                                Some(WPARAM(text.len())),
+                                Some(LPARAM(&mut info as *mut _ as isize)),
+                            );
+                            let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
+                            Ok(String::from_utf16_lossy(&text[..end]))
+                        };
                         for (command, expected) in toolbar_tips {
                             observed.push(toolbar_tip(command, expected));
+                            let actual = native_toolbar_tip(command, expected)?;
+                            assert_eq!(
+                                actual, expected,
+                                "real ToolbarWindow32 tooltip for button {command} must resolve"
+                            );
                         }
                         for (command, expected) in control_tips {
                             observed.push(read_control_tooltip(frame, command, expected)?);
                         }
                         SendMessageW(frame, WM_COMMAND, Some(WPARAM(73)), None);
                         observed.push(toolbar_tip(73, "Switch to dark theme (Ctrl+Shift+L)."));
+                        SendMessageW(frame, WM_COMMAND, Some(WPARAM(89)), None);
+                        let reviewed_tip = native_toolbar_tip(
+                            89,
+                            "Unmark the selected file as reviewed for its displayed content and diff options.",
+                        )?;
+                        assert_eq!(
+                            reviewed_tip,
+                            "Unmark the selected file as reviewed for its displayed content and diff options."
+                        );
                         let status = "Source error: the provider could not read first.rs in the current revision.\nAction refused: the source changed. Refresh the review before you try this action again.";
                         let wide: Vec<_> = status.encode_utf16().chain([0]).collect();
                         SetWindowTextW(

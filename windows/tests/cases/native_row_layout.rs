@@ -59,7 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Initial shell admission measured under 0.8s in isolation and over 10s under 16-thread load.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(60);
 
-struct OwnedViewer(HANDLE);
+struct OwnedViewer(HANDLE, std::path::PathBuf);
 struct ThreadDpi(DPI_AWARENESS_CONTEXT);
 
 impl Drop for ThreadDpi {
@@ -79,6 +79,7 @@ impl Drop for OwnedViewer {
             }
             CloseHandle(self.0).expect("close owned viewer handle");
         }
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
@@ -184,7 +185,18 @@ fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
         .parent()
         .expect("Rust workspace");
     let executable = rust.join("target").join("debug").join("sd.exe");
+    let home = std::env::temp_dir().join(format!(
+        "soda-row-layout-home-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).expect("create isolated test home");
     let mut child = Command::new(&executable)
+        .arg("--home")
+        .arg(&home)
         .args(["vdiff", "-p"])
         .arg(fixture)
         .current_dir(std::env::temp_dir())
@@ -202,6 +214,7 @@ fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
                 let run = child
                     .wait_with_output()
                     .expect("collect timed-out launcher");
+                let _ = std::fs::remove_dir_all(&home);
                 panic!(
                     "native row launcher timed out after 60 seconds: status={:?} stdout={} stderr={}",
                     run.status,
@@ -221,8 +234,10 @@ fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
     let pid = receipt["data"][0]["viewerPid"]
         .as_u64()
         .expect("native process receipt") as u32;
-    let process =
-        OwnedViewer(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)? });
+    let process = OwnedViewer(
+        unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)? },
+        home,
+    );
     let found = until(|| find_viewer(pid)).expect("native diff pane");
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::WM_NULL;

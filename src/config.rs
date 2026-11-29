@@ -555,6 +555,14 @@ pub fn set_explicit_home_dir(home: Option<PathBuf>) {
     }
 }
 
+pub fn explicit_home_dir() -> Option<PathBuf> {
+    EXPLICIT_HOME_DIR
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };

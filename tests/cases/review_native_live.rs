@@ -184,7 +184,17 @@ fn candidate_executable() -> Option<PathBuf> {
 }
 
 fn public_sd() -> Command {
-    Command::new(candidate_executable().unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_sd"))))
+    static ISOLATED_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let home = ISOLATED_HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("soda-native-live-home-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create isolated live test home");
+        dir
+    });
+    let mut command = Command::new(
+        candidate_executable().unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_sd"))),
+    );
+    command.arg("--home").arg(home);
+    command
 }
 
 fn fixture_worktree(root: &Path) -> String {

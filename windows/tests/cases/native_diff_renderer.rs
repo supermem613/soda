@@ -282,6 +282,8 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
             for (mode, command) in [("unified", 64), ("split", 65)] {
                 let label = format!("{theme}-{width}-{mode}");
                 let launch = std::process::Command::new(&executable)
+                    .arg("--home")
+                    .arg(&directory)
                     .args(["vdiff", "-p"])
                     .arg(&fixture)
                     .current_dir(&directory)
@@ -357,7 +359,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     SendMessageW(pane, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
                     let control_deadline = Instant::now() + Duration::from_secs(10);
                     loop {
-                        let controls = [(14, "status"), (60, "search"), (61, "header")];
+                        let controls = [(14, "status"), (60, "search")];
                         let missing: Vec<_> = controls
                             .into_iter()
                             .filter(|(id, _)| match GetDlgItem(Some(viewer.frame), *id) {
@@ -420,8 +422,6 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     for (name, id) in [
                         ("status", 14),
                         ("search", 60),
-                        ("header", 61),
-                        ("columns", 80),
                         ("source", 81),
                         ("caption", 82),
                     ] {

@@ -48,28 +48,29 @@ check does not fix or accept any of these findings.
 
 ### Layout and themes
 
-The native viewer uses the approved layout: a file header above a
-compact toolbar, separate Base / Working copy labels, a left overview lane,
-line-number and change-marker gutters, and amber/red change fills. The file
-header shows the directory, filename and addition/deletion totals.
+The native viewer uses a compact layout: a toolbar at the top beside the
+sidebar source row, a left overview lane, line-number and change-marker
+gutters, amber/red change fills, and a bottom status bar that shows the
+selected file name with colored addition/deletion totals (`+X -Y`).
 
 The folder tree keeps its hierarchy, filter and native navigation, with file,
 folder and changelist icons. The source row shows the native dropdown when
 more than one real source is available. A single source uses a plain label.
-The viewer starts in dark mode. The Light mode / Dark mode button changes the
+The viewer starts in dark mode. The icon-only theme toggle button changes the
 palette and icons without changing the current source, selection or viewport.
 
 ### File display
 
 The pane displays the selected file. The sidebar, file navigation and change
-navigation select the file. Scrolling keeps that selection. The header and file
-actions use the selected path and changelist. Changes / All lines and
+navigation select the file. Scrolling keeps that selection. The status bar and
+file actions use the selected path and changelist. Changes / All lines and
 Split / Unified control the selected file's presentation.
 
-Refresh is available on the toolbar and through F5 for a live review. It reloads
-all files in the bound changelist, including files that are not selected, and
-updates changelist membership. The pane keeps the selected file. Captured
-offline reviews show Refresh disabled.
+Refresh is available on the toolbar and through F5 for a live review. While
+refreshing, the Refresh button pulses inside its own fill, border and icon. It
+reloads all files in the bound changelist, including files that are not
+selected, and updates changelist membership. The pane keeps the selected file.
+Captured offline reviews show Refresh disabled.
 
 Refresh is the first toolbar button. Changes / All lines and Split / Unified use
 icons with named tooltips. Their menu labels and keyboard controls stay the same.
@@ -95,8 +96,9 @@ retarget file actions or complete a newer navigation request. Provider failures
 remain explicit notices. File actions and review commands require fresh
 selected-file context. Drafts and pending actions keep their original owner.
 
-Every toolbar button, source selector, action/review button and selector has an
-action tooltip. Tooltips include shortcuts where available. Status uses one
+Every toolbar button (including the checkbox-only Reviewed button), source
+selector, action/review button, selector, and inline comment gutter/card button
+has an action tooltip. Tooltips include shortcuts where available. Status uses one
 stable row measured from the native control font and DPI, not from notice
 length. Hover over it to read the complete current notices and errors. The full
 text also remains accessible. Notice changes do not resize the diff or sidebar.
@@ -268,6 +270,8 @@ reconstructing it from drawn labels. Its public proof extends the same single
 clipboard-owning case; the original eighteen drag/highlight/copy checks remain.
 
 The six-DIP sidebar separator supports native pointer capture and drag.
+Before manual dragging (and after **View -> Reset position**), the sidebar
+auto-fits its width to the visible file tree labels up to 45% of the frame width.
 User width is retained in DIPs across resizing and DPI changes; source/view
 identity and selection do not change during the drag. Native chrome heights
 scale from the reference-matched 38-DIP toolbar, including its native border
@@ -431,12 +435,19 @@ and the optional SVG-to-ICO conversion. Normal builds need no image converter.
 Copy, Select all, blame, review and supported mutation commands
 remain in those groups and use the existing source/selection ownership guards.
 Ctrl+P focuses file search, Ctrl+Shift+L changes theme, Ctrl+backslash switches
-split/unified, F5 refreshes the bound source, F7/Shift+F7 moves between changes,
+split/unified, Ctrl+Shift+R resets window position, F5 refreshes the bound source, F7/Shift+F7 moves between changes,
 Alt+Up/Down moves between files and Alt+Left/Right selects adjacent advertised
 history sources. History arrows do not implement a separate browser-style
 visited-source stack. Refresh and source navigation use the same availability
 check for menu, toolbar and shortcut dispatch. They remain disabled while a
 source is loading and become available again after an accepted ready snapshot.
+
+The viewer remembers its screen position, size, and maximized state across runs
+in `~/.sd/vdiff-window.json` (respecting `--home`). On startup it validates the
+saved frame against the nearest monitor work area so windows from disconnected
+or rearranged displays stay visible on screen. `View -> Reset position` and
+`Ctrl+Shift+R` restore the window to its default centered bounds on the primary
+monitor work area and persist that reset immediately.
 
 The sidebar shows repository/source identity, the existing live source selector
 when available, search, visible/total file count and a hierarchy grouped by

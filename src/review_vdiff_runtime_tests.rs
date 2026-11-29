@@ -1,7 +1,8 @@
 #[cfg(all(test, windows))]
 mod tests {
     use super::super::{
-        native_source_adopt, publish_native_ready_then_discover_history,
+        load_vdiff_window_placement_from_path, native_source_adopt,
+        publish_native_ready_then_discover_history, save_vdiff_window_placement_to_path,
         spawn_native_source_runtime, write_native_ready,
     };
     use crate::review_native_session::NativeReviewSession;
@@ -964,5 +965,56 @@ mod tests {
             date.len() >= 10 && date.contains('-'),
             "expected ISO date string, got {date}"
         );
+    }
+
+    #[test]
+    fn vdiff_window_placement_round_trips_and_rejects_corrupt_or_invalid_files() {
+        let root = std::env::temp_dir().join(format!("soda-vdiff-placement-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).required("create placement test root");
+        let path = root.join(".sd").join("vdiff-window.json");
+
+        assert_eq!(
+            load_vdiff_window_placement_from_path(&path).required("missing file returns None"),
+            None
+        );
+
+        let expected = soda_windows::WindowPlacement {
+            x: -1200,
+            y: 80,
+            width: 1120,
+            height: 780,
+            maximized: true,
+        };
+        save_vdiff_window_placement_to_path(&path, expected).required("save placement");
+        assert_eq!(
+            load_vdiff_window_placement_from_path(&path).required("reload saved placement"),
+            Some(expected)
+        );
+
+        fs::write(&path, "{not json").required("write corrupt json");
+        assert!(load_vdiff_window_placement_from_path(&path).is_err());
+
+        fs::write(
+            &path,
+            r#"{"version":99,"x":0,"y":0,"width":800,"height":600,"maximized":false}"#,
+        )
+        .required("write unsupported version");
+        assert!(load_vdiff_window_placement_from_path(&path).is_err());
+
+        fs::write(
+            &path,
+            r#"{"version":1,"x":0,"y":0,"width":0,"height":600,"maximized":false}"#,
+        )
+        .required("write invalid width");
+        assert!(load_vdiff_window_placement_from_path(&path).is_err());
+
+        fs::write(
+            &path,
+            r#"{"version":1,"x":0,"y":0,"width":800,"height":600,"maximized":false,"extra":true}"#,
+        )
+        .required("write unknown field");
+        assert!(load_vdiff_window_placement_from_path(&path).is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
