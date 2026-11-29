@@ -1338,11 +1338,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn owned_process_probe() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("owned_process_probe.cjs")
+    fn process_probe() -> &'static Path {
+        crate::test_filter_fixture::process_probe_binary()
     }
 
     #[test]
@@ -1405,11 +1402,8 @@ mod tests {
     }
 
     fn owned_prepared_command(mode: &str) -> Result<Command, Box<dyn std::error::Error>> {
-        let mut command = Command::try_from(
-            gix_command::prepare("node")
-                .arg(owned_process_probe())
-                .arg(mode),
-        )?;
+        let mut command =
+            Command::try_from(gix_command::prepare(process_probe()).arg("owned").arg(mode))?;
         command.current_dir(env!("CARGO_MANIFEST_DIR"));
         Ok(command)
     }
@@ -1486,12 +1480,11 @@ mod tests {
     #[test]
     fn owned_prepared_reaps_descendant_with_piped_input() -> Result<(), Box<dyn std::error::Error>>
     {
-        let probe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("sidequest_runtime_probe.cjs");
-        let mut command =
-            Command::try_from(gix_command::prepare("node").arg(probe).arg("descendant"))?;
+        let mut command = Command::try_from(
+            gix_command::prepare(process_probe())
+                .arg("sidequest")
+                .arg("descendant"),
+        )?;
         command.current_dir(env!("CARGO_MANIFEST_DIR"));
         let result = run_prepared(command, Some(Vec::new()), DEFAULT_TIMEOUT);
         assert_eq!(
@@ -1559,13 +1552,9 @@ mod tests {
             "soda-owned-interactive-{}.jsonl",
             uuid::Uuid::new_v4()
         ));
-        let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("support")
-            .join("filter_contract_probe.mjs");
         let mut command = Command::try_from(
-            gix_command::prepare("node")
-                .arg(helper)
+            gix_command::prepare(process_probe())
+                .arg("filter-contract")
                 .arg(format!("--receipt={}", receipt.to_string_lossy()))
                 .arg("process")
                 .arg("success"),
@@ -1661,13 +1650,9 @@ mod tests {
     fn owned_interactive_protocol_failure_reaps_ready_descendant(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let helper = root
-            .join("tests")
-            .join("support")
-            .join("checkout_sdk_probe.mjs");
         let mut command = Command::try_from(
-            gix_command::prepare("node")
-                .arg(helper)
+            gix_command::prepare(process_probe())
+                .arg("checkout-sdk")
                 .arg(&root)
                 .arg("badhello-descendant"),
         )?;

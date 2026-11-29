@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-const FIXTURE_SOURCE: &[u8] = include_bytes!("checkout_filter_fixture.rs");
+const CHECKOUT_FILTER_SOURCE: &[u8] = include_bytes!("checkout_filter_fixture.rs");
+const PROCESS_PROBE_SOURCE: &[u8] = include_bytes!("process_probe_fixture.rs");
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -27,16 +28,16 @@ fn format_git_command_path(path: &Path) -> String {
     }
 }
 
-fn compile_fixture_binary() -> PathBuf {
-    // Store the compiled helper inside the repository-owned target directory so
+fn compile_fixture_binary(name: &str, source_file: &str, source_bytes: &[u8]) -> PathBuf {
+    // Store compiled helpers inside the repository-owned target directory so
     // tests never trust executables in a shared system temp directory.
     let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join("soda-test-fixtures");
     fs::create_dir_all(&cache_dir).expect("create test fixture binary cache dir");
-    let hash = fnv1a64(FIXTURE_SOURCE);
+    let hash = fnv1a64(source_bytes);
     let exe_suffix = std::env::consts::EXE_SUFFIX;
-    let final_path = cache_dir.join(format!("checkout-filter-fixture-{hash:016x}{exe_suffix}"));
+    let final_path = cache_dir.join(format!("{name}-{hash:016x}{exe_suffix}"));
     if final_path.is_file() {
         return final_path;
     }
@@ -44,15 +45,13 @@ fn compile_fixture_binary() -> PathBuf {
     let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("support")
-        .join("checkout_filter_fixture.rs");
+        .join(source_file);
     let pid = std::process::id();
     let tid = format!("{:?}", std::thread::current().id())
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric())
         .collect::<String>();
-    let staging_path = cache_dir.join(format!(
-        "checkout-filter-fixture-{hash:016x}-{pid}-{tid}.tmp{exe_suffix}"
-    ));
+    let staging_path = cache_dir.join(format!("{name}-{hash:016x}-{pid}-{tid}.tmp{exe_suffix}"));
     let output = Command::new("rustc")
         .arg("--edition=2021")
         .arg("-O")
@@ -62,10 +61,10 @@ fn compile_fixture_binary() -> PathBuf {
         .arg(&staging_path)
         .arg(&source_path)
         .output()
-        .expect("spawn rustc for checkout_filter_fixture");
+        .unwrap_or_else(|error| panic!("spawn rustc for {source_file}: {error}"));
     assert!(
         output.status.success(),
-        "failed to compile checkout_filter_fixture.rs: {}",
+        "failed to compile {source_file}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -73,7 +72,7 @@ fn compile_fixture_binary() -> PathBuf {
         let _ = fs::remove_file(&staging_path);
         assert!(
             final_path.is_file(),
-            "failed to install compiled checkout_filter_fixture binary: {rename_error}"
+            "failed to install compiled {source_file} binary: {rename_error}"
         );
     }
     final_path
@@ -82,7 +81,24 @@ fn compile_fixture_binary() -> PathBuf {
 pub(crate) fn checkout_filter_command_prefix() -> &'static str {
     static PREFIX: OnceLock<String> = OnceLock::new();
     PREFIX.get_or_init(|| {
-        let binary = compile_fixture_binary();
+        let binary = compile_fixture_binary(
+            "checkout-filter-fixture",
+            "checkout_filter_fixture.rs",
+            CHECKOUT_FILTER_SOURCE,
+        );
         format_git_command_path(&binary)
     })
+}
+
+pub(crate) fn process_probe_binary() -> &'static Path {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY
+        .get_or_init(|| {
+            compile_fixture_binary(
+                "process-probe-fixture",
+                "process_probe_fixture.rs",
+                PROCESS_PROBE_SOURCE,
+            )
+        })
+        .as_path()
 }

@@ -684,6 +684,9 @@ fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
     let native_vdiff_worker_path = Path::new("src").join("review_vdiff.rs");
     let hook_protocol_path = Path::new("src").join("hook_protocol.rs");
     let git_engine_path = Path::new("src").join("git_engine.rs");
+    let process_probe_fixture_path = Path::new("tests")
+        .join("support")
+        .join("process_probe_fixture.rs");
     let mut visitor = LintVisitor {
         allow_process_spawn: path.ends_with(update_process_path)
             || path.ends_with(owned_process_path)
@@ -695,7 +698,11 @@ fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
             .replace('\\', "/")
             .contains("windows/src/"),
         allow_platform_environment: false,
-        external_environment_keys: &[],
+        external_environment_keys: if path.ends_with(&process_probe_fixture_path) {
+            &["SODA_PROCESS_PROBE", "SODA_PROCESS_REMOVE"]
+        } else {
+            &[]
+        },
         ..LintVisitor::default()
     };
     visitor.visit_file(syntax);

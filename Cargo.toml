@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "sd"
 path = "src/main.rs"
+test = false
 
 [[test]]
 name = "integration"
@@ -93,3 +94,4 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+opt-level = 2

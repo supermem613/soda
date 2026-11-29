@@ -1,4 +1,5 @@
 use crate::disposable_fixture::{json_contains_canonical_path, CommandRecord, DisposableFixture};
+use crate::support::filter_fixture::process_probe_binary;
 use git2::{Repository, Signature, Time};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -11,38 +12,6 @@ use uuid::Uuid;
 
 const SIDEQUEST_NAME: &str = "proc";
 const MANAGERS: [&str; 4] = ["npm", "pnpm", "yarn", "rush"];
-
-// Small fake package-manager helper written per fixture so tests stay self-contained
-// and never invoke real network package managers.
-const FAKE_HELPER: &str = r#"const fs = require('node:fs');
-const args = process.argv.slice(2);
-let manager = '';
-let logPath = '';
-let configPath = '';
-let forwarded = [];
-for (let i = 0; i < args.length; i += 1) {
-  if (args[i] === '--') {
-    forwarded = args.slice(i + 1);
-    break;
-  }
-  if (args[i] === '--manager') manager = args[++i] || '';
-  else if (args[i] === '--log') logPath = args[++i] || '';
-  else if (args[i] === '--config') configPath = args[++i] || '';
-}
-const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-const record = {
-  manager,
-  argv: forwarded,
-  cwd: process.cwd(),
-  exitCode: Number(cfg.exitCode || 0),
-  stdout: String(cfg.stdout || ''),
-  stderr: String(cfg.stderr || ''),
-};
-fs.appendFileSync(logPath, JSON.stringify(record) + '\n');
-if (record.stdout) process.stdout.write(record.stdout);
-if (record.stderr) process.stderr.write(record.stderr);
-process.exit(record.exitCode);
-"#;
 
 #[derive(Clone, Copy)]
 struct BootstrapSpec {
@@ -92,33 +61,6 @@ struct FixtureTools {
     config: PathBuf,
     log: PathBuf,
     path_value: String,
-}
-
-fn resolve_node() -> &'static Path {
-    static NODE: OnceLock<PathBuf> = OnceLock::new();
-    NODE.get_or_init(|| {
-        let output = Command::new("node")
-            .args(["-p", "process.execPath"])
-            .output()
-            .expect("resolve Node executable");
-        assert!(output.status.success(), "Node executable is required");
-        let raw = String::from_utf8(output.stdout).expect("UTF-8 node path");
-        let candidate = PathBuf::from(raw.trim());
-        let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
-        #[cfg(windows)]
-        let canonical = {
-            let text = canonical.to_str().expect("UTF-8 node path");
-            if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-                PathBuf::from(format!(r"\\{unc}"))
-            } else if let Some(local) = text.strip_prefix(r"\\?\") {
-                PathBuf::from(local)
-            } else {
-                canonical
-            }
-        };
-        canonical
-    })
-    .as_path()
 }
 
 fn resolve_git_directory() -> PathBuf {
@@ -193,15 +135,11 @@ impl FixtureTools {
         let root = fixture.cwd.parent().expect("fixture parent");
         let bin = root.join(format!("fake-pm-{}", Uuid::new_v4()));
         fs::create_dir(&bin).expect("create fake bin");
-        let helper = root.join("sidequest-process-fake.cjs");
         let config = root.join("sidequest-process-config.json");
         let log = root.join("sidequest-process-log.jsonl");
-        fs::write(&helper, FAKE_HELPER).expect("write fake helper");
         fs::write(&log, "").expect("create fake log");
         write_fake_config(&config, exit_code, stdout, stderr);
-        let node = resolve_node();
-        let node_text = node.to_str().expect("UTF-8 node");
-        let helper_text = helper.to_str().expect("UTF-8 helper");
+        let probe_text = process_probe_binary().to_str().expect("UTF-8 probe binary");
         let config_text = config.to_str().expect("UTF-8 config");
         let log_text = log.to_str().expect("UTF-8 log");
         for manager in MANAGERS {
@@ -209,7 +147,7 @@ impl FixtureTools {
             {
                 let wrapper = bin.join(format!("{manager}.cmd"));
                 let contents = format!(
-                    "@echo off\r\n\"{node_text}\" \"{helper_text}\" --manager {manager} --log \"{log_text}\" --config \"{config_text}\" -- %*\r\nexit /b %ERRORLEVEL%\r\n"
+                    "@echo off\r\n\"{probe_text}\" fake-pm --manager {manager} --log \"{log_text}\" --config \"{config_text}\" -- %*\r\nexit /b %ERRORLEVEL%\r\n"
                 );
                 fs::write(&wrapper, contents).expect("write fake cmd wrapper");
             }
@@ -218,9 +156,8 @@ impl FixtureTools {
                 use std::os::unix::fs::PermissionsExt;
                 let wrapper = bin.join(manager);
                 let contents = format!(
-                    "#!/bin/sh\nexec {} {} --manager {} --log {} --config {} -- \"$@\"\n",
-                    shell_quote(node_text),
-                    shell_quote(helper_text),
+                    "#!/bin/sh\nexec {} fake-pm --manager {} --log {} --config {} -- \"$@\"\n",
+                    shell_quote(probe_text),
                     manager,
                     shell_quote(log_text),
                     shell_quote(config_text),
