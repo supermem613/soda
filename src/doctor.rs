@@ -7,7 +7,7 @@ use git2::Oid;
 use serde_json::{Map, Value};
 
 use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
-use crate::git_engine::GitRepository;
+use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::interlock;
 use crate::reconcile;
 use crate::sidecar::{self, PendingState};
@@ -448,6 +448,27 @@ fn error_check(name: &'static str, error: impl ToString) -> Check {
             Some("inspection-error"),
             &detail,
             "manual action required",
+            None,
+        ),
+    )
+}
+
+fn repository_error_check(name: &'static str, error: GitRepositoryError) -> Check {
+    let Some(action) = error.recovery_hint() else {
+        return error_check(name, error);
+    };
+    let detail = error.to_string();
+    Check::issue(
+        name,
+        detail.clone(),
+        action.clone(),
+        CheckRecord::new(
+            "issue",
+            name,
+            false,
+            Some("inspection-error"),
+            &detail,
+            &action,
             None,
         ),
     )
@@ -1712,11 +1733,14 @@ fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
     };
     let identity = match workspace_init::read_repo_identity(repo_root) {
         Ok(identity) => identity.map(|identity| identity.to_string()),
+        Err(workspace_init::WorkspaceInitError::Discovery(error)) => {
+            return repository_error_check("sidequest-integrity", error);
+        }
         Err(error) => return error_check("sidequest-integrity", error),
     };
     let origin = match GitRepository::discover(repo_root) {
         Ok(repository) => repository,
-        Err(error) => return error_check("sidequest-integrity", error),
+        Err(error) => return repository_error_check("sidequest-integrity", error),
     };
     let records: Vec<_> = registry
         .sidequests
@@ -3937,6 +3961,28 @@ mod tests {
     use git2::{Repository, Signature};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn repository_owner_rejection_reports_scoped_trust_recovery_action() {
+        // Recorded native error: POR root-cause-soda-repository-owner-discovery.
+        let error =
+            crate::git_engine::GitRepositoryError::Discover(crate::git_engine::GitErrorDetails {
+                code: "Owner".to_owned(),
+                message:
+                    "repository path 'C:/Users/marcusm/repos/eidos' is not owned by current user"
+                        .to_owned(),
+            });
+        let check = repository_error_check("sidequest-integrity", error);
+        let action = check.records[0]["action"]
+            .as_str()
+            .required("doctor recovery action");
+        let recovery = "If you trust this repository, add 'C:/Users/marcusm/repos/eidos' to safe.directory in your global Git configuration";
+
+        assert!(
+            action.contains(recovery),
+            "doctor action must explain explicit, repository-scoped trust recovery: {action}"
+        );
+    }
 
     static NEXT_TEST_REPO: AtomicU64 = AtomicU64::new(0);
 

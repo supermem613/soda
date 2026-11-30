@@ -756,16 +756,11 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     let staging_read_only = match staging_is_read_only(&args) {
         Ok(read_only) => read_only,
         Err(error) => {
-            return CliOutput {
-                stdout: error_envelope(
-                    args.first().map_or("", String::as_str),
-                    &format!("soda: {error}"),
-                    Some("Run `sd doctor` to inspect the index."),
-                    started_at.elapsed().as_millis(),
-                ),
-                stderr: String::new(),
-                exit_code: COMMAND_ERROR_EXIT_CODE,
-            };
+            return staged_index_error_output(
+                args.first().map_or("", String::as_str),
+                &error,
+                started_at,
+            );
         }
     };
     let staging_managed = manages_staged_index(&args, staging_read_only);
@@ -779,16 +774,11 @@ fn render_preprocessed_at<P: AsRef<Path>>(
                 None,
             ),
             Err(error) => {
-                return CliOutput {
-                    stdout: error_envelope(
-                        args.first().map_or("", String::as_str),
-                        &format!("soda: {error}"),
-                        Some("Run `sd doctor` to inspect the index."),
-                        started_at.elapsed().as_millis(),
-                    ),
-                    stderr: String::new(),
-                    exit_code: COMMAND_ERROR_EXIT_CODE,
-                };
+                return staged_index_error_output(
+                    args.first().map_or("", String::as_str),
+                    &error,
+                    started_at,
+                );
             }
         }
     } else {
@@ -1062,6 +1052,28 @@ fn render_preprocessed_at<P: AsRef<Path>>(
         output.stderr.push('\n');
     }
     output
+}
+
+fn staged_index_error_output(
+    command: &str,
+    error: &GitRepositoryError,
+    started_at: Instant,
+) -> CliOutput {
+    let recovery_hint = error.recovery_hint();
+    CliOutput {
+        stdout: error_envelope(
+            command,
+            &format!("soda: {error}"),
+            Some(
+                recovery_hint
+                    .as_deref()
+                    .unwrap_or("Run `sd doctor` to inspect the index."),
+            ),
+            started_at.elapsed().as_millis(),
+        ),
+        stderr: String::new(),
+        exit_code: COMMAND_ERROR_EXIT_CODE,
+    }
 }
 
 fn staging_is_read_only(args: &[String]) -> Result<bool, crate::git_engine::GitRepositoryError> {
@@ -6729,6 +6741,43 @@ mod tests {
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn repository_owner_rejection_guides_startup_recovery() {
+        let error =
+            crate::git_engine::GitRepositoryError::Discover(crate::git_engine::GitErrorDetails {
+                code: "Owner".to_owned(),
+                message:
+                    "repository path 'C:/Users/marcusm/repos/eidos' is not owned by current user"
+                        .to_owned(),
+            });
+        let hints = ["init", "uninit"].map(|command| {
+            let output = super::staged_index_error_output(command, &error, Instant::now());
+            let envelope: Value =
+                serde_json::from_str(&output.stdout).required("startup error envelope");
+            envelope["hint"]
+                .as_str()
+                .required("startup hint")
+                .to_owned()
+        });
+        let recovery = "Verify the repository owner. If you trust this repository, add 'C:/Users/marcusm/repos/eidos' to safe.directory in your global Git configuration only after confirming it is the worktree root or the Git directory of a bare repository. If the reported path is Git metadata, use the worktree root instead. Then retry.";
+
+        assert_eq!(hints, [recovery.to_owned(), recovery.to_owned()]);
+    }
+
+    #[test]
+    fn staged_index_failure_preserves_existing_non_owner_hint() {
+        let error =
+            crate::git_engine::GitRepositoryError::Discover(crate::git_engine::GitErrorDetails {
+                code: "NotFound".to_owned(),
+                message: "not a Git repository".to_owned(),
+            });
+        let output = super::staged_index_error_output("init", &error, Instant::now());
+        let envelope: Value =
+            serde_json::from_str(&output.stdout).required("startup error envelope");
+
+        assert_eq!(envelope["hint"], "Run `sd doctor` to inspect the index.");
+    }
 
     struct TestRepository {
         path: PathBuf,
