@@ -151,6 +151,133 @@ fn envelope(output: &Output) -> Value {
     })
 }
 
+fn seed_retired_guard(fixture: &DoctorRepo) -> PathBuf {
+    let guard = fixture.main.join(".sd").join("unsubmit-guard");
+    let admission = guard.join("admission");
+    let readers = guard.join("readers");
+    let worktree = guard.join("worktrees").join("main");
+    let another_worktree = guard.join("worktrees").join("topic");
+    // The reported legacy tree contains these directories and zero-byte lock sentinels.
+    for directory in [&admission, &readers, &worktree, &another_worktree] {
+        fs::create_dir_all(directory).expect("seed retired guard directory");
+    }
+    for directory in [&guard, &admission, &worktree, &another_worktree] {
+        fs::write(directory.join(".lock"), []).expect("seed retired guard sentinel");
+    }
+    guard
+}
+
+#[test]
+fn doctor_fix_repairs_retired_unsubmit_guard_sentinels() {
+    let fixture = DoctorRepo::new();
+    let guard = seed_retired_guard(&fixture);
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let repaired = envelope(&output);
+    let records = repaired["data"].as_array().expect("doctor repair records");
+    assert!(
+        records.iter().any(|record| {
+            record["name"] == "repo-sd-structure"
+                && record["recordType"] == "fix"
+                && record["ok"] == true
+                && record["path"] == json!(guard)
+        }),
+        "doctor fix must report successful repair of the observed retired guard: {repaired}"
+    );
+    let backup = records
+        .iter()
+        .find_map(|record| record["backupPath"].as_str())
+        .map(PathBuf::from)
+        .expect("retired guard repair must identify its backup");
+    for relative in [
+        PathBuf::new(),
+        PathBuf::from("admission"),
+        PathBuf::from("worktrees").join("main"),
+        PathBuf::from("worktrees").join("topic"),
+    ] {
+        assert_eq!(
+            fs::read(backup.join(relative).join(".lock")).expect("read preserved sentinel"),
+            Vec::<u8>::new()
+        );
+    }
+    assert!(backup.join("readers").is_dir());
+    require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+}
+
+#[test]
+fn doctor_fix_preserves_busy_retired_guard_until_owner_releases_it() {
+    let fixture = DoctorRepo::new();
+    let guard = seed_retired_guard(&fixture);
+    let sentinel = guard.join("admission").join(".lock");
+    let owner = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&sentinel)
+        .expect("open legacy owner sentinel");
+    owner.try_lock().expect("hold live legacy owner lock");
+
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let response = envelope(&output);
+    assert!(
+        output.status.code() == Some(1)
+            && response["data"]
+                .as_array()
+                .expect("doctor records")
+                .iter()
+                .any(|record| {
+                    record["path"] == json!(guard)
+                        && record["detail"]
+                            .as_str()
+                            .is_some_and(|detail| detail.contains("busy"))
+                })
+            && fs::metadata(&sentinel)
+                .expect("inspect retained live sentinel")
+                .len()
+                == 0,
+        "doctor must report the live lease and retain its sentinel: {response}"
+    );
+    drop(owner);
+    assert_eq!(
+        fs::read(&sentinel).expect("read retained sentinel after owner release"),
+        Vec::<u8>::new()
+    );
+    require_ok(fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+}
+
+#[test]
+fn doctor_fix_preserves_unrecognized_retired_guard_payload() {
+    for relative in [
+        PathBuf::from("payload.json"),
+        PathBuf::from("readers").join("active.json"),
+        PathBuf::from("worktrees").join("main").join(".lock.owner"),
+    ] {
+        let fixture = DoctorRepo::new();
+        let guard = seed_retired_guard(&fixture);
+        let payload = guard.join(relative);
+        let bytes = b"preserve legacy evidence";
+        fs::write(&payload, bytes).expect("seed unrecognized legacy payload");
+
+        let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+        let response = envelope(&output);
+        assert!(
+            output.status.code() == Some(1)
+                && response["data"]
+                    .as_array()
+                    .expect("doctor records")
+                    .iter()
+                    .any(|record| {
+                        record["path"] == json!(guard)
+                            && record["detail"]
+                                .as_str()
+                                .is_some_and(|detail| detail.contains("unrecognized"))
+                    })
+                && fs::read(&payload).expect("read retained legacy payload") == bytes,
+            "doctor must identify and preserve unrecognized legacy data: {response}"
+        );
+    }
+}
+
 #[test]
 fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
     let fixture = DoctorRepo::new();
