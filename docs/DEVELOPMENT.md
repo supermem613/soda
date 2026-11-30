@@ -31,14 +31,13 @@ Cargo installs `sd.exe` into `%USERPROFILE%\.cargo\bin` (or the configured Cargo
 
 ### Self-updating with `sd update`
 
-`sd update` locates the Soda source checkout in this order:
+`sd update` never probes the current working directory. It locates the Soda source checkout in this order:
 
-1. The launch directory, when it is inside a `soda-rs` checkout.
-2. Profile config `update.sourceRoot` in `~/.sd/config.json` (`sd config set -p update.sourceRoot <path>`). If configured but invalid, `sd update` fails loudly instead of falling back.
+1. Profile config `update.sourceRoot` in `~/.sd/config.json` (`sd config set -p update.sourceRoot <path>`). If configured but invalid, `sd update` fails loudly instead of falling back.
+2. The build checkout path embedded into local `sd` binaries at compile time (omitted on CI builds and skipped cleanly if moved or deleted).
 3. The running executable directory (for example `target/release/sd.exe` inside a checkout).
-4. The build checkout path embedded into local `sd` binaries at compile time (omitted on CI builds and skipped cleanly if moved or deleted).
 
-It syncs the resolved source checkout and runs `cargo install --path . --locked --bin sd --force`. Reinstalling from a moved checkout refreshes the embedded build path automatically. On Windows, it releases the running executable's file lock first while keeping a runnable copy. Success reports `synced`, `built`, and `installed` as `true`.
+If none of these resolves a valid `soda-rs` checkout, `sd update` fails loudly and points to `sd config set -p update.sourceRoot <path>`. It syncs the resolved source checkout, re-verifies the checkout root and `soda-rs` package identity before building, and runs `cargo install --path . --locked --bin sd --force`. Reinstalling from a moved checkout refreshes the embedded build path automatically. On Windows, it releases the running executable's file lock first while keeping a runnable copy, and verifies the installed binary after build. Success reports `synced`, `built`, and `installed` as `true`.
 
 ## Native maintenance commands
 
