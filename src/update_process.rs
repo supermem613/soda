@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -45,6 +47,13 @@ impl UpdateRunner for SystemUpdateRunner {
                 )
             })?;
         if output.status.success() {
+            #[cfg(windows)]
+            if invocation.stage == crate::update::UpdateStage::Build {
+                let executable = std::env::current_exe().map_err(|error| {
+                    format!("could not locate the installed executable after build: {error}")
+                })?;
+                verify_installed_executable(&executable)?;
+            }
             return Ok(());
         }
         let detail = process_failure_detail(&output.stdout, &output.stderr);
@@ -53,6 +62,23 @@ impl UpdateRunner for SystemUpdateRunner {
             None => Err(format!("terminated without an exit code: {detail}")),
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn verify_installed_executable(executable: &Path) -> Result<(), String> {
+    let metadata = std::fs::metadata(executable).map_err(|error| {
+        format!(
+            "installed Soda executable is missing at {}: {error}",
+            executable.display()
+        )
+    })?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(format!(
+            "installed Soda executable at {} is empty or not a regular file",
+            executable.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -210,5 +236,29 @@ mod tests {
             process_failure_detail(b"compiler output", b"cargo error"),
             "stdout: compiler output; stderr: cargo error"
         );
+    }
+
+    #[test]
+    fn verify_installed_executable_rejects_missing_and_empty_files() {
+        use super::verify_installed_executable;
+        use crate::test_support::Required;
+        use std::fs;
+
+        let root =
+            std::env::temp_dir().join(format!("soda-update-verify-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).required("create verify fixture directory");
+
+        let missing = root.join("missing.exe");
+        assert!(verify_installed_executable(&missing).is_err());
+
+        let empty = root.join("empty.exe");
+        fs::write(&empty, b"").required("write empty executable");
+        assert!(verify_installed_executable(&empty).is_err());
+
+        let valid = root.join("sd.exe");
+        fs::write(&valid, b"binary-bytes").required("write non-empty executable");
+        assert_eq!(verify_installed_executable(&valid), Ok(()));
+
+        fs::remove_dir_all(&root).required("remove verify fixture directory");
     }
 }

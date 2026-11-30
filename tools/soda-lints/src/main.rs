@@ -42,6 +42,8 @@ struct LintVisitor {
     allow_unsafe_code: bool,
     allow_platform_environment: bool,
     external_environment_keys: &'static [&'static str],
+    allowed_legacy_long_cli_flags: &'static [&'static str],
+    in_test: bool,
     in_input_type: bool,
     in_borrowed_type: bool,
     in_draw_tree_file: bool,
@@ -125,6 +127,130 @@ impl LintVisitor {
             &mut self.environment_function_aliases,
         );
     }
+    fn check_long_cli_flag(&mut self, value: &str, span: proc_macro2::Span) {
+        if self.in_test || !is_long_cli_flag_literal(value) {
+            return;
+        }
+        if matches!(value, "--help" | "--home")
+            || self.allowed_legacy_long_cli_flags.contains(&value)
+        {
+            return;
+        }
+        self.diagnostics.push(diagnostic(
+            "no-long-cli-flags",
+            "public CLI switches must use single-letter -<letter> flags",
+            span,
+        ));
+    }
+
+    fn check_compared_cli_flag_expr(&mut self, expr: &syn::Expr) {
+        match expr {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(lit),
+                ..
+            }) => self.check_long_cli_flag(&lit.value(), lit.span()),
+            syn::Expr::Reference(reference) => self.check_compared_cli_flag_expr(&reference.expr),
+            syn::Expr::Paren(paren) => self.check_compared_cli_flag_expr(&paren.expr),
+            syn::Expr::Group(group) => self.check_compared_cli_flag_expr(&group.expr),
+            syn::Expr::Array(array) => {
+                for element in &array.elems {
+                    self.check_compared_cli_flag_expr(element);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_matches_macro_patterns(&mut self, tokens: proc_macro2::TokenStream) {
+        let mut saw_comma = false;
+        for token in tokens {
+            if !saw_comma {
+                if matches!(&token, proc_macro2::TokenTree::Punct(p) if p.as_char() == ',') {
+                    saw_comma = true;
+                }
+                continue;
+            }
+            if matches!(&token, proc_macro2::TokenTree::Ident(ident) if ident == "if") {
+                break;
+            }
+            self.check_pattern_token_tree(token);
+        }
+    }
+
+    fn check_pattern_token_tree(&mut self, token: proc_macro2::TokenTree) {
+        match token {
+            proc_macro2::TokenTree::Literal(literal) => {
+                if let Ok(lit_str) = syn::parse2::<syn::LitStr>(proc_macro2::TokenStream::from(
+                    proc_macro2::TokenTree::Literal(literal),
+                )) {
+                    self.check_long_cli_flag(&lit_str.value(), lit_str.span());
+                }
+            }
+            proc_macro2::TokenTree::Group(group) => {
+                for nested in group.stream() {
+                    self.check_pattern_token_tree(nested);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_long_cli_flag_literal(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("--") else {
+        return false;
+    };
+    let Some(first) = rest.chars().next() else {
+        return false;
+    };
+    // Internal worker flags use `--__*`, and diff headers use `---`; only `--<alpha>...` switches are checked here.
+    first.is_ascii_alphabetic() && !value.chars().any(char::is_whitespace)
+}
+
+fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
+    // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public
+    // boundary by `preprocess_public_args_inner`. Remove entries as slice-08 retires them; do not add new ones.
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    if normalized.ends_with("src/lib.rs") {
+        &["--if-match", "--undoable", "--redoable"]
+    } else if normalized.ends_with("src/diff.rs") {
+        &["--changelist", "--stream", "--from-dpk", "--from", "--to"]
+    } else if normalized.ends_with("src/dpk_ops.rs") {
+        &[
+            "--output",
+            "--from-diff",
+            "--inspect",
+            "--verify",
+            "--force",
+            "--dry-run",
+            "--changelist",
+            "--description",
+            "--record",
+        ]
+    } else if normalized.ends_with("src/merge.rs") {
+        &["--continue", "--abort", "--force"]
+    } else if normalized.ends_with("src/remote_sync.rs") {
+        &["--fetch-only"]
+    } else if normalized.ends_with("src/repair.rs") {
+        &["--preview", "--publish"]
+    } else if normalized.ends_with("src/schema.rs") {
+        &["--summary"]
+    } else if normalized.ends_with("src/sidequest_start.rs") {
+        &["--from-stream"]
+    } else if normalized.ends_with("src/status.rs") {
+        &["--summary"]
+    } else if normalized.ends_with("src/stream_ops.rs") {
+        &[
+            "--dry-run",
+            "--force",
+            "--description",
+            "--base",
+            "--threshold",
+            "--ignored",
+        ]
+    } else {
+        &[]
+    }
 }
 
 fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span) -> Diagnostic {
@@ -139,12 +265,17 @@ fn diagnostic(rule: &'static str, message: &'static str, span: proc_macro2::Span
 
 impl<'ast> Visit<'ast> for LintVisitor {
     fn visit_file(&mut self, node: &'ast syn::File) {
+        let previous_in_test = self.in_test;
+        self.in_test = previous_in_test || test_sleep::test_attributes(&node.attrs);
         self.enter_module_scope(&node.items);
         visit::visit_file(self, node);
         self.pop_alias_scope();
+        self.in_test = previous_in_test;
     }
 
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        let previous_in_test = self.in_test;
+        self.in_test = previous_in_test || test_sleep::test_attributes(&node.attrs);
         if let Some((_, items)) = &node.content {
             self.enter_module_scope(items);
             visit::visit_item_mod(self, node);
@@ -158,13 +289,36 @@ impl<'ast> Visit<'ast> for LintVisitor {
             visit::visit_item_mod(self, node);
             self.pop_alias_scope();
         }
+        self.in_test = previous_in_test;
     }
 
     fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        let previous_in_test = self.in_test;
         let previous = self.in_draw_tree_file;
+        self.in_test = previous_in_test || test_sleep::test_attributes(&node.attrs);
         self.in_draw_tree_file = node.sig.ident == "draw_tree_file";
         visit::visit_item_fn(self, node);
         self.in_draw_tree_file = previous;
+        self.in_test = previous_in_test;
+    }
+
+    fn visit_pat(&mut self, node: &'ast syn::Pat) {
+        if !self.in_test {
+            if let syn::Pat::Lit(pat_lit) = node {
+                if let syn::Lit::Str(lit) = &pat_lit.lit {
+                    self.check_long_cli_flag(&lit.value(), lit.span());
+                }
+            }
+        }
+        visit::visit_pat(self, node);
+    }
+
+    fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+        if !self.in_test && matches!(node.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
+            self.check_compared_cli_flag_expr(&node.left);
+            self.check_compared_cli_flag_expr(&node.right);
+        }
+        visit::visit_expr_binary(self, node);
     }
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
@@ -348,6 +502,9 @@ impl<'ast> Visit<'ast> for LintVisitor {
                     "return structured output instead of writing directly to stdout or stderr",
                     node.span(),
                 ));
+            }
+            if !self.in_test && name == "matches" {
+                self.check_matches_macro_patterns(node.tokens.clone());
             }
         }
         visit::visit_macro(self, node);
@@ -679,6 +836,14 @@ fn lint_source(source: &str) -> Result<Vec<Diagnostic>, String> {
 }
 
 fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
+    lint_syntax_at_path_with_test_context(path, syntax, false)
+}
+
+fn lint_syntax_at_path_with_test_context(
+    path: &Path,
+    syntax: &syn::File,
+    inherited_test: bool,
+) -> Vec<Diagnostic> {
     let update_process_path = Path::new("src").join("update_process.rs");
     let owned_process_path = Path::new("src").join("owned_process.rs");
     let native_vdiff_worker_path = Path::new("src").join("review_vdiff.rs");
@@ -703,6 +868,8 @@ fn lint_syntax_at_path(path: &Path, syntax: &syn::File) -> Vec<Diagnostic> {
         } else {
             &[]
         },
+        allowed_legacy_long_cli_flags: legacy_long_cli_flags_for_path(path),
+        in_test: inherited_test || path.components().any(|part| part.as_os_str() == "tests"),
         ..LintVisitor::default()
     };
     visitor.visit_file(syntax);

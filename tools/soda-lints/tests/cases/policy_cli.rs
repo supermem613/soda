@@ -24,8 +24,21 @@ impl Fixture {
     }
 
     fn assert_findings_in(&self, paths: &[&str], expected: &[(&str, usize, usize, &str)]) {
+        self.assert_command_findings("check-policy", paths, expected);
+    }
+
+    fn assert_ci_findings(&self, expected: &[(&str, usize, usize, &str)]) {
+        self.assert_command_findings("check-ci", &["src", "tests"], expected);
+    }
+
+    fn assert_command_findings(
+        &self,
+        command: &str,
+        paths: &[&str],
+        expected: &[(&str, usize, usize, &str)],
+    ) {
         let output = Command::new(env!("CARGO_BIN_EXE_soda-lints"))
-            .arg("check-policy")
+            .arg(command)
             .args(paths)
             .current_dir(&self.0)
             .output()
@@ -294,4 +307,30 @@ fn style_public_exports_are_explicit_without_banning_private_globs() {
 fn style_implementations_omit_only_redundant_unit_return_types() {
     Fixture::new("fn complete() -> () {}\nfn value() -> usize { 1 }\ntrait Contract { fn complete() -> (); }")
         .assert_findings(&[("src/lib.rs",1,1,"no-explicit-unit-return")]);
+}
+
+#[test]
+fn ci_rejects_long_cli_flag_matches_outside_closed_exceptions() {
+    let source = concat!(
+        "fn parse(arg: &str) {\n",
+        "    match arg {\n",
+        "        \"--from\" => {}\n",
+        "        \"--help\" | \"--home\" | \"--\" | \"--__worker\" | \"-f\" => {}\n",
+        "        _ => {}\n",
+        "    }\n",
+        "    if arg == \"--bad-flag\" {}\n",
+        "    let _ = matches!(arg, \"-s\" | \"--bad-macro\");\n",
+        "}\n",
+        "#[cfg(test)]\n",
+        "mod tests {\n",
+        "    fn ok(arg: &str) {\n",
+        "        if arg == \"--test-only\" {}\n",
+        "    }\n",
+        "}\n",
+    );
+    Fixture::new(source).assert_ci_findings(&[
+        ("src/lib.rs", 3, 9, "no-long-cli-flags"),
+        ("src/lib.rs", 7, 15, "no-long-cli-flags"),
+        ("src/lib.rs", 8, 34, "no-long-cli-flags"),
+    ]);
 }

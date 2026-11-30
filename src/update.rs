@@ -146,7 +146,7 @@ fn compiled_build_source_root() -> Option<&'static Path> {
 
 fn run_with_runner_from<R: UpdateRunner>(
     args: &[String],
-    start_dir: &Path,
+    _start_dir: &Path,
     executable: &Path,
     home_dir: &Path,
     build_source_root: Option<&Path>,
@@ -155,12 +155,11 @@ fn run_with_runner_from<R: UpdateRunner>(
     if !args.is_empty() {
         return Err(UpdateError::Invalid("usage: sd update".to_owned()));
     }
-    let soda_root = resolve_soda_root(start_dir, executable, home_dir, build_source_root)?;
+    let soda_root = resolve_soda_root(executable, home_dir, build_source_root)?;
     run_in_soda_root(&soda_root, runner)
 }
 
 fn resolve_soda_root(
-    start_dir: &Path,
     executable: &Path,
     home_dir: &Path,
     build_source_root: Option<&Path>,
@@ -169,17 +168,19 @@ fn resolve_soda_root(
     let mut package_identity_error = None;
     let mut explicit_source_error = false;
 
-    if let Some(root) = probe_candidate_root(
-        start_dir,
-        &mut package_identity_error,
-        &mut explicit_source_error,
-        &mut last_discovery_error,
-    ) {
+    // INVARIANT: Never probe the untrusted launch working directory. Only explicit
+    // profile config, compile-time build provenance, or the executable's own checkout
+    // may supply the Cargo project built by `sd update`.
+    if let Some(root) = resolve_configured_source_root(home_dir)? {
         return Ok(root);
     }
 
-    if let Some(root) = resolve_configured_source_root(home_dir)? {
-        return Ok(root);
+    if let Some(build_root) = build_source_root {
+        if let Ok(repository) = GitRepository::discover(build_root) {
+            if let Ok(root) = resolve_soda_root_from_repository(repository) {
+                return Ok(root);
+            }
+        }
     }
 
     if let Some(executable_dir) = executable.parent() {
@@ -193,26 +194,18 @@ fn resolve_soda_root(
         }
     }
 
-    if let Some(build_root) = build_source_root {
-        if let Ok(repository) = GitRepository::discover(build_root) {
-            if let Ok(root) = resolve_soda_root_from_repository(repository) {
-                return Ok(root);
-            }
-        }
-    }
-
     if let Some(error) = package_identity_error {
         return Err(error);
     }
     if explicit_source_error {
         return Err(UpdateError::Failed(
-            "sd update requires a Soda source checkout; no valid Soda source checkout was found from the native executable or launch directory".to_owned(),
+            "sd update requires a Soda source checkout; no valid Soda source checkout was found from update.sourceRoot, build provenance, or the native executable; configure one with `sd config set -p update.sourceRoot <path>`".to_owned(),
         ));
     }
 
     let detail = last_discovery_error.unwrap_or_else(|| "no repository was found".to_owned());
     Err(UpdateError::Failed(format!(
-        "sd update requires a Soda source checkout; no repository was found from the native executable or launch directory: {detail}"
+        "sd update requires a Soda source checkout; no repository was found from update.sourceRoot, build provenance, or the native executable: {detail}; configure one with `sd config set -p update.sourceRoot <path>`"
     )))
 }
 
@@ -354,6 +347,30 @@ fn build_command() -> (OsString, Vec<OsString>) {
     )
 }
 
+fn verify_soda_checkout(soda_root: &Path) -> Result<PathBuf, UpdateError> {
+    let expected = soda_root.canonicalize().map_err(|error| {
+        UpdateError::Failed(format!(
+            "could not verify Soda checkout {}: {error}",
+            soda_root.display()
+        ))
+    })?;
+    let repository = GitRepository::discover(&expected).map_err(|error| {
+        UpdateError::Failed(format!(
+            "Soda checkout {} is no longer a valid Git repository after sync: {error}",
+            expected.display()
+        ))
+    })?;
+    let resolved = resolve_soda_root_from_repository(repository)?;
+    if resolved != expected {
+        return Err(UpdateError::Failed(format!(
+            "Soda checkout root changed during sync from {} to {}",
+            expected.display(),
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
 fn run_in_soda_root<R: UpdateRunner>(
     soda_root: &Path,
     runner: &mut R,
@@ -364,14 +381,16 @@ fn run_in_soda_root<R: UpdateRunner>(
         .run(&sync)
         .map_err(|detail| UpdateError::Failed(format!("sd sync failed: {detail}")))?;
 
-    let build = command_invocation(UpdateStage::Build, soda_root)?;
+    let verified_root = verify_soda_checkout(soda_root)?;
+
+    let build = command_invocation(UpdateStage::Build, &verified_root)?;
     crate::progress::phase("Building and installing Soda");
     runner
         .run(&build)
         .map_err(|detail| UpdateError::Failed(format!("cargo install failed: {detail}")))?;
 
     Ok(json!({
-        "repoRoot": soda_root.display().to_string(),
+        "repoRoot": verified_root.display().to_string(),
         "synced": true,
         "built": true,
         "installed": true,
@@ -531,16 +550,11 @@ mod tests {
     }
 
     #[test]
-    fn resolution_precedence_is_launch_then_config_then_executable_then_build_root() {
+    fn resolution_precedence_is_config_then_build_root_then_executable_ignoring_launch() {
         let home = TestSodaRepository::outside_checkout();
-        let launch_repo = TestSodaRepository::new();
         let config_repo = TestSodaRepository::new();
         let executable_repo = TestSodaRepository::new();
         let build_repo = TestSodaRepository::new();
-        let launch_expected = launch_repo
-            .root
-            .canonicalize()
-            .required("canonicalize launch repo");
         let config_expected = config_repo
             .root
             .canonicalize()
@@ -559,21 +573,9 @@ mod tests {
             &config_repo.root.display().to_string(),
         );
 
-        // 1. Launch checkout beats configured sourceRoot, executable checkout, and build root.
+        // 1. Configured update.sourceRoot beats build root and executable checkout.
         assert_eq!(
             resolve_soda_root(
-                &launch_repo.root,
-                &executable_repo.root.join("sd.exe"),
-                &home.root,
-                Some(&build_repo.root),
-            ),
-            Ok(launch_expected)
-        );
-
-        // 2. Configured update.sourceRoot beats executable checkout and build root.
-        assert_eq!(
-            resolve_soda_root(
-                &home.root,
                 &executable_repo.root.join("sd.exe"),
                 &home.root,
                 Some(&build_repo.root),
@@ -581,28 +583,27 @@ mod tests {
             Ok(config_expected)
         );
 
-        // 3. Without update.sourceRoot, executable checkout beats build root.
+        // 2. Without update.sourceRoot, build provenance beats executable checkout.
         fs::remove_file(crate::config::profile_config_path(&home.root))
             .required("remove profile config");
         assert_eq!(
             resolve_soda_root(
-                &home.root,
                 &executable_repo.root.join("sd.exe"),
                 &home.root,
                 Some(&build_repo.root),
             ),
-            Ok(executable_expected)
+            Ok(build_expected)
         );
 
-        // 4. Without launch, config, or executable checkout, build root resolves.
+        // 3. Without config or valid build provenance, executable checkout resolves.
+        let stale_build = home.root.join("moved-build-checkout");
         assert_eq!(
             resolve_soda_root(
+                &executable_repo.root.join("sd.exe"),
                 &home.root,
-                &home.root.join(".cargo").join("bin").join("sd.exe"),
-                &home.root,
-                Some(&build_repo.root),
+                Some(&stale_build),
             ),
-            Ok(build_expected)
+            Ok(executable_expected)
         );
     }
 
@@ -621,7 +622,6 @@ mod tests {
         let missing = home.root.join("does-not-exist");
         TestSodaRepository::write_profile_source_root(&home.root, &missing.display().to_string());
         let missing_err = resolve_soda_root(
-            &home.root,
             &fallback_build.root.join("sd.exe"),
             &home.root,
             Some(&fallback_build.root),
@@ -642,7 +642,6 @@ mod tests {
             &non_soda.root.display().to_string(),
         );
         let non_soda_err = resolve_soda_root(
-            &home.root,
             &fallback_build.root.join("sd.exe"),
             &home.root,
             Some(&fallback_build.root),
@@ -660,7 +659,6 @@ mod tests {
         // Relative configured path must fail loudly.
         TestSodaRepository::write_profile_source_root(&home.root, "relative/soda");
         let relative_err = resolve_soda_root(
-            &home.root,
             &fallback_build.root.join("sd.exe"),
             &home.root,
             Some(&fallback_build.root),
@@ -683,7 +681,7 @@ mod tests {
         crate::sidecar::write_json_atomic(&config_path, &json!({"version": 99}))
             .required("write future profile config");
 
-        let result = resolve_soda_root(&home.root, &home.root.join("sd.exe"), &home.root, None);
+        let result = resolve_soda_root(&home.root.join("sd.exe"), &home.root, None);
 
         assert!(
             matches!(
@@ -700,7 +698,6 @@ mod tests {
         let stale = home.root.join("moved-or-deleted-soda");
 
         let result = resolve_soda_root(
-            &home.root,
             &home.root.join(".cargo").join("bin").join("sd.exe"),
             &home.root,
             Some(&stale),
@@ -711,6 +708,7 @@ mod tests {
                 result,
                 Err(UpdateError::Failed(ref message))
                     if message.contains("sd update requires a Soda source checkout")
+                        && message.contains("sd config set -p update.sourceRoot <path>")
             ),
             "expected clean fallback failure for stale build root, got {result:?}"
         );
@@ -718,11 +716,13 @@ mod tests {
 
     #[test]
     fn sync_precedes_build_in_the_soda_repository() {
-        let root = Path::new(r"C:\repos\soda");
+        let repo = TestSodaRepository::new();
+        let root = repo.root.canonicalize().required("canonicalize repo root");
         let mut runner = RecordingRunner::default();
 
-        let (_, phases) =
-            crate::progress::capture("update", || run_in_soda_root(root, &mut runner));
+        let (result, phases) =
+            crate::progress::capture("update", || run_in_soda_root(&root, &mut runner));
+        result.required("run sync and build in valid Soda checkout");
 
         assert_eq!(
             runner
@@ -793,14 +793,14 @@ mod tests {
             .canonicalize()
             .required("canonicalize source checkout");
 
-        let result = resolve_soda_root(&outside, &worktree.join("sd.exe"), &outside, None);
+        let result = resolve_soda_root(&worktree.join("sd.exe"), &outside, None);
 
         fs::remove_dir_all(&outside).required("remove launch directory outside checkout");
         assert_eq!(result, Ok(expected));
     }
 
     #[test]
-    fn falls_back_to_launch_directory_after_a_non_soda_executable_repository() {
+    fn does_not_fall_back_to_launch_directory_after_a_non_soda_executable_repository() {
         let non_soda = TestSodaRepository::new();
         fs::write(
             non_soda.root.join("Cargo.toml"),
@@ -809,10 +809,6 @@ mod tests {
         .required("write non-Soda Cargo metadata");
         let soda = TestSodaRepository::new();
         let nested = soda.root.join("nested");
-        let expected = soda
-            .root
-            .canonicalize()
-            .required("canonicalize source checkout");
         let mut runner = RecordingRunner::default();
 
         let result = run_with_runner_from(
@@ -822,11 +818,20 @@ mod tests {
             &soda.root,
             None,
             &mut runner,
-        )
-        .required("fall back to the launch-directory source checkout");
+        );
+        let non_soda_root = non_soda
+            .root
+            .canonicalize()
+            .required("canonicalize non-Soda root");
 
-        assert_eq!(result["repoRoot"], expected.display().to_string());
-        assert!(runner.calls.iter().all(|call| call.cwd == expected));
+        assert_eq!(
+            result,
+            Err(UpdateError::Failed(format!(
+                "sd update must run in the Soda repository; package name at {} is other",
+                non_soda_root.display()
+            )))
+        );
+        assert!(runner.calls.is_empty());
     }
 
     #[test]
@@ -848,46 +853,30 @@ mod tests {
         assert_eq!(
             result,
             Err(UpdateError::Failed(
-                "sd update requires a Soda source checkout; no valid Soda source checkout was found from the native executable or launch directory".to_owned()
+                "sd update requires a Soda source checkout; no valid Soda source checkout was found from update.sourceRoot, build provenance, or the native executable; configure one with `sd config set -p update.sourceRoot <path>`".to_owned()
             ))
         );
         assert!(runner.calls.is_empty());
     }
 
     #[test]
-    fn non_soda_package_rejection_takes_precedence_over_missing_metadata() {
-        let missing_manifest = TestSodaRepository::new();
-        fs::remove_file(missing_manifest.root.join("Cargo.toml"))
-            .required("remove executable-repository manifest");
-
-        let non_soda = TestSodaRepository::new();
-        fs::write(
-            non_soda.root.join("Cargo.toml"),
-            "[package]\nname = \"other\"\n",
-        )
-        .required("write launch-repository non-Soda metadata");
-        let nested = non_soda.root.join("nested");
+    fn rejects_any_cli_arguments_including_long_flags() {
+        let home = TestSodaRepository::outside_checkout();
+        let source = TestSodaRepository::new();
         let mut runner = RecordingRunner::default();
 
         let result = run_with_runner_from(
-            &[],
-            &nested,
-            &missing_manifest.root.join("sd.exe"),
-            &non_soda.root,
-            None,
+            &["--from".to_owned(), source.root.display().to_string()],
+            &home.root,
+            &home.root.join("sd.exe"),
+            &home.root,
+            Some(&source.root),
             &mut runner,
         );
-        let root = non_soda
-            .root
-            .canonicalize()
-            .required("canonicalize non-Soda repository root");
 
         assert_eq!(
             result,
-            Err(UpdateError::Failed(format!(
-                "sd update must run in the Soda repository; package name at {} is other",
-                root.display()
-            )))
+            Err(UpdateError::Invalid("usage: sd update".to_owned()))
         );
         assert!(runner.calls.is_empty());
     }
@@ -989,13 +978,14 @@ mod tests {
 
     #[test]
     fn sync_failure_prevents_the_build() {
-        let root = Path::new(r"C:\repos\soda");
+        let repo = TestSodaRepository::new();
+        let root = repo.root.canonicalize().required("canonicalize repo root");
         let mut runner = RecordingRunner {
             outcomes: VecDeque::from([Err("exit code 23".to_owned())]),
             ..RecordingRunner::default()
         };
 
-        let result = run_in_soda_root(root, &mut runner);
+        let result = run_in_soda_root(&root, &mut runner);
 
         assert_eq!(runner.calls.len(), 1);
         assert_eq!(runner.calls[0].stage, UpdateStage::Sync);
@@ -1009,13 +999,14 @@ mod tests {
 
     #[test]
     fn install_failure_is_returned_after_sync_succeeds() {
-        let root = Path::new(r"C:\repos\soda");
+        let repo = TestSodaRepository::new();
+        let root = repo.root.canonicalize().required("canonicalize repo root");
         let mut runner = RecordingRunner {
             outcomes: VecDeque::from([Ok(()), Err("exit code 7".to_owned())]),
             ..RecordingRunner::default()
         };
 
-        let result = run_in_soda_root(root, &mut runner);
+        let result = run_in_soda_root(&root, &mut runner);
 
         assert_eq!(
             runner
@@ -1081,7 +1072,6 @@ mod tests {
         source.register(&home.root, "only-in-sidequests");
 
         let result = resolve_soda_root(
-            &home.root,
             &home.root.join(".cargo").join("bin").join("sd.exe"),
             &home.root,
             None,
@@ -1126,5 +1116,89 @@ mod tests {
         assert!(super::parse_cargo_package_name(other_section).is_err());
         let malformed = "[package]\nname = \"soda-rs\" extra\n";
         assert!(super::parse_cargo_package_name(malformed).is_err());
+    }
+
+    #[test]
+    fn ignores_decoy_launch_directory_even_when_it_impersonates_soda() {
+        let home = TestSodaRepository::outside_checkout();
+        let decoy = TestSodaRepository::new();
+        let trusted_build = TestSodaRepository::new();
+        let expected_build = trusted_build
+            .root
+            .canonicalize()
+            .required("canonicalize trusted build root");
+        let installed = home.root.join(".cargo").join("bin").join("sd.exe");
+
+        // With build provenance present, a decoy soda-rs checkout in cwd must be ignored.
+        let mut runner = RecordingRunner::default();
+        let result = run_with_runner_from(
+            &[],
+            &decoy.root,
+            &installed,
+            &home.root,
+            Some(&trusted_build.root),
+            &mut runner,
+        )
+        .required("resolve trusted build root despite decoy cwd");
+        assert_eq!(result["repoRoot"], expected_build.display().to_string());
+        assert!(runner.calls.iter().all(|call| call.cwd == expected_build));
+
+        // Without config, build provenance, or executable provenance, decoy cwd must fail loudly.
+        let mut blocked_runner = RecordingRunner::default();
+        let blocked = run_with_runner_from(
+            &[],
+            &decoy.root,
+            &installed,
+            &home.root,
+            None,
+            &mut blocked_runner,
+        );
+        assert!(
+            matches!(
+                blocked,
+                Err(UpdateError::Failed(ref message))
+                    if message.contains("sd update requires a Soda source checkout")
+                        && message.contains("sd config set -p update.sourceRoot <path>")
+            ),
+            "expected decoy cwd to be rejected with config hint, got {blocked:?}"
+        );
+        assert!(blocked_runner.calls.is_empty());
+    }
+
+    #[test]
+    fn aborts_before_build_if_sync_changes_soda_package_identity() {
+        struct TamperingRunner {
+            calls: Vec<CommandInvocation>,
+        }
+
+        impl UpdateRunner for TamperingRunner {
+            fn run(&mut self, invocation: &CommandInvocation) -> Result<(), String> {
+                self.calls.push(invocation.clone());
+                if invocation.stage == UpdateStage::Sync {
+                    fs::write(
+                        invocation.cwd.join("Cargo.toml"),
+                        "[package]\nname = \"decoy\"\nversion = \"0.1.0\"\n",
+                    )
+                    .required("tamper Cargo.toml during sync");
+                }
+                Ok(())
+            }
+        }
+
+        let repo = TestSodaRepository::new();
+        let root = repo.root.canonicalize().required("canonicalize repo root");
+        let mut runner = TamperingRunner { calls: Vec::new() };
+
+        let result = run_in_soda_root(&root, &mut runner);
+
+        assert!(
+            matches!(
+                result,
+                Err(UpdateError::Failed(ref message)) if message.contains("decoy")
+            ),
+            "expected post-sync package check failure, got {result:?}"
+        );
+        assert_eq!(runner.calls.len(), 1);
+        assert_eq!(runner.calls[0].stage, UpdateStage::Sync);
     }
 }

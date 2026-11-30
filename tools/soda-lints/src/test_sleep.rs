@@ -964,7 +964,11 @@ fn collect_findings_with_mode(
                     if mode == CollectMode::Ci {
                         diagnostics.extend(super::filter_ci_lint_diagnostics(
                             &normalized,
-                            super::lint_syntax_at_path(&parsed.path, &parsed.syntax),
+                            super::lint_syntax_at_path_with_test_context(
+                                &parsed.path,
+                                &parsed.syntax,
+                                inherited_test,
+                            ),
                         ));
                     } else if all_rules {
                         diagnostics.extend(crate::rust_style::lint(
