@@ -647,11 +647,16 @@ fn signature_matches(segment: &ChangeSegment, assignment: &ChunkAssignment) -> b
     }
 }
 
-fn resolve_owners(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ResolvedChunkOwner {
+    Assigned(String),
+    Unresolved,
+}
+
+pub fn resolve_chunk_owners(
     segments: &[DiffSegment],
     assignments: &[ChunkAssignment],
-    fallback_cl: &str,
-) -> Vec<String> {
+) -> Vec<ResolvedChunkOwner> {
     let change_segments: Vec<ChangeSegment> = segments
         .iter()
         .filter_map(|segment| match segment {
@@ -721,7 +726,24 @@ fn resolve_owners(
 
     owners
         .into_iter()
-        .map(|owner| owner.unwrap_or_else(|| fallback_cl.to_owned()))
+        .map(|owner| match owner {
+            Some(cl) => ResolvedChunkOwner::Assigned(cl),
+            None => ResolvedChunkOwner::Unresolved,
+        })
+        .collect()
+}
+
+fn resolve_owners(
+    segments: &[DiffSegment],
+    assignments: &[ChunkAssignment],
+    fallback_cl: &str,
+) -> Vec<String> {
+    resolve_chunk_owners(segments, assignments)
+        .into_iter()
+        .map(|owner| match owner {
+            ResolvedChunkOwner::Assigned(cl) => cl,
+            ResolvedChunkOwner::Unresolved => fallback_cl.to_owned(),
+        })
         .collect()
 }
 
@@ -996,6 +1018,69 @@ pub fn materialize_excluding_ownership(
 ) -> Vec<u8> {
     let regions = resolve_regions(head, work, assignments, fallback_cl);
     materialize_excluding_cl_blob(&regions, cl)
+}
+
+/// Reverts only chunks provably owned by `cl` and refuses when unmatched chunks
+/// could be misattributed across changelists.
+pub fn materialize_excluding_changelist_strict(
+    head: &[u8],
+    work: &[u8],
+    assignments: &[ChunkAssignment],
+    cl: &str,
+    default_cl: &str,
+) -> Result<Vec<u8>, usize> {
+    let segments = align_lines(head, work);
+    let owners = resolve_chunk_owners(&segments, assignments);
+    let unresolved_chunks = owners
+        .iter()
+        .filter(|owner| matches!(owner, ResolvedChunkOwner::Unresolved))
+        .count();
+    let unmatched = unresolved_assignments(head, work, assignments);
+
+    if unresolved_chunks > 0 {
+        if cl == default_cl {
+            if unmatched
+                .iter()
+                .any(|assignment| assignment.cl != default_cl)
+            {
+                return Err(unresolved_chunks);
+            }
+        } else {
+            let target_has_matched_chunk = owners.iter().any(
+                |owner| matches!(owner, ResolvedChunkOwner::Assigned(assigned) if assigned == cl),
+            );
+            let target_has_unmatched_assignment =
+                unmatched.iter().any(|assignment| assignment.cl == cl);
+            if target_has_unmatched_assignment || !target_has_matched_chunk {
+                return Err(unresolved_chunks);
+            }
+        }
+    }
+
+    let mut change_index = 0;
+    let regions: Vec<Region> = segments
+        .into_iter()
+        .map(|segment| match segment {
+            DiffSegment::Common { lines, .. } => Region::Keep { lines },
+            DiffSegment::Change {
+                head_lines,
+                new_lines,
+                ..
+            } => {
+                let owner = match &owners[change_index] {
+                    ResolvedChunkOwner::Assigned(assigned) => assigned.clone(),
+                    ResolvedChunkOwner::Unresolved => default_cl.to_owned(),
+                };
+                change_index += 1;
+                Region::Edit {
+                    cl: owner,
+                    head_lines,
+                    new_lines,
+                }
+            }
+        })
+        .collect();
+    Ok(materialize_excluding_cl_blob(&regions, cl))
 }
 
 pub fn change_segments(head: &[u8], work: &[u8]) -> Vec<ChangeSegment> {

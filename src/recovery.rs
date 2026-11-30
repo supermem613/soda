@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -647,8 +648,111 @@ pub(crate) fn backup_force_pull(
     Ok(output)
 }
 
-fn restore_force_pull(repo_root: &Path, manifest: &Value) -> Result<(), RecoveryError> {
-    if manifest["version"] != 1 {
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateExportManifest {
+    kind: String,
+    version: u64,
+    #[serde(rename = "exportedAt")]
+    _exported_at: String,
+    #[serde(rename = "repoRoot")]
+    _repo_root: PathBuf,
+    worktree: String,
+    #[serde(default, rename = "head")]
+    _head: Option<String>,
+    #[serde(default, rename = "ref")]
+    _reference: Option<String>,
+    #[serde(rename = "workspaceFiles")]
+    _workspace_files: usize,
+    #[serde(rename = "worktreeFiles")]
+    _worktree_files: usize,
+    #[serde(rename = "sidequests")]
+    _sidequests: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForcePullManifest {
+    kind: String,
+    version: u64,
+    #[serde(rename = "repoRoot")]
+    repo_root: PathBuf,
+    worktree: String,
+    stream: String,
+    #[serde(rename = "headRef")]
+    head_ref: String,
+    #[serde(rename = "stashRef")]
+    stash_ref: String,
+    #[serde(rename = "replacementTip")]
+    replacement_tip: String,
+    #[serde(rename = "stashMessage")]
+    stash_message: String,
+    #[serde(rename = "hadChanges")]
+    had_changes: bool,
+}
+
+enum RecoveryManifest {
+    StateExport(StateExportManifest),
+    ForcePull(ForcePullManifest),
+}
+
+fn decode_recovery_manifest(bytes: &[u8]) -> Result<RecoveryManifest, RecoveryError> {
+    let raw: Value = serde_json::from_slice(bytes)
+        .map_err(|error| RecoveryError::Failed(format!("invalid recovery manifest: {error}")))?;
+    let kind = raw
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RecoveryError::Failed("recovery manifest is missing kind".to_owned()))?;
+    match kind {
+        "soda-state-export" => {
+            let manifest: StateExportManifest = serde_json::from_value(raw).map_err(|error| {
+                RecoveryError::Failed(format!("invalid state-export recovery manifest: {error}"))
+            })?;
+            if manifest.version != 1 {
+                return Err(RecoveryError::Failed(format!(
+                    "unsupported state-export recovery manifest version {}",
+                    manifest.version
+                )));
+            }
+            if manifest.worktree.trim().is_empty() {
+                return Err(RecoveryError::Failed(
+                    "state-export recovery manifest is missing worktree".to_owned(),
+                ));
+            }
+            let _ = &manifest.kind;
+            Ok(RecoveryManifest::StateExport(manifest))
+        }
+        "soda-force-pull" => {
+            let manifest: ForcePullManifest = serde_json::from_value(raw).map_err(|error| {
+                RecoveryError::Failed(format!("invalid force-pull recovery manifest: {error}"))
+            })?;
+            if manifest.version != 1 {
+                return Err(RecoveryError::Failed(
+                    "unsupported force-pull backup version".to_owned(),
+                ));
+            }
+            let _ = &manifest.kind;
+            Ok(RecoveryManifest::ForcePull(manifest))
+        }
+        other => Err(RecoveryError::Failed(format!(
+            "unsupported recovery manifest kind '{other}'"
+        ))),
+    }
+}
+
+struct PreparedForcePull {
+    context: crate::workspace_init::WorkspaceContext,
+    reference: String,
+    current: Oid,
+    head: Oid,
+    stash: Option<Oid>,
+}
+
+fn preflight_force_pull(
+    repo_root: &Path,
+    manifest: &ForcePullManifest,
+) -> Result<PreparedForcePull, RecoveryError> {
+    if manifest.version != 1 {
         return Err(RecoveryError::Failed(
             "unsupported force-pull backup version".to_owned(),
         ));
@@ -657,14 +761,13 @@ fn restore_force_pull(repo_root: &Path, manifest: &Value) -> Result<(), Recovery
     let context =
         crate::workspace_init::cli_workspace_for_transaction_recovery(repo_root, timestamp.clone())
             .map_err(|error| RecoveryError::Failed(error.to_string()))?;
-    if manifest["repoRoot"] != json!(context.repo_root) || manifest["worktree"] != context.worktree
-    {
+    if manifest.repo_root != context.repo_root || manifest.worktree != context.worktree {
         return Err(RecoveryError::Failed(
             "force-pull backup belongs to a different repository or worktree".to_owned(),
         ));
     }
     let repository = &context.repository;
-    if manifest["stream"]
+    if manifest.stream
         != crate::stream::current_stream_name(&context, &timestamp)
             .map_err(|error| RecoveryError::Failed(error.to_string()))?
     {
@@ -690,30 +793,19 @@ fn restore_force_pull(repo_root: &Path, manifest: &Value) -> Result<(), Recovery
             "save current local changes before importing a force-pull backup".to_owned(),
         ));
     }
-    let head_ref = manifest["headRef"].as_str().ok_or_else(|| {
-        RecoveryError::Failed("force-pull backup is missing its recovery head".to_owned())
-    })?;
-    let stash_ref = manifest["stashRef"].as_str().ok_or_else(|| {
-        RecoveryError::Failed("force-pull backup is missing its recovery stash".to_owned())
-    })?;
     let head = repository
-        .resolve_reference(head_ref)
+        .resolve_reference(&manifest.head_ref)
         .map_err(failed_git)?
         .target
         .ok_or_else(|| RecoveryError::Failed("invalid recovery head".to_owned()))?;
-    let stash = match repository.resolve_reference(stash_ref) {
+    let stash = match repository.resolve_reference(&manifest.stash_ref) {
         Ok(reference) => reference.target,
-        Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => {
-            let message = manifest["stashMessage"].as_str().ok_or_else(|| {
-                RecoveryError::Failed("force-pull backup is missing its stash identity".to_owned())
-            })?;
-            repository
-                .find_recovery_stash(message)
-                .map_err(failed_git)?
-        }
+        Err(GitRepositoryError::Reference(details)) if details.code == "NotFound" => repository
+            .find_recovery_stash(&manifest.stash_message)
+            .map_err(failed_git)?,
         Err(error) => return Err(failed_git(error)),
     };
-    if manifest["hadChanges"] == true && stash.is_none() {
+    if manifest.had_changes && stash.is_none() {
         return Err(RecoveryError::Failed(
             "force-pull recovery stash is missing; keep the backup and inspect refs/stash"
                 .to_owned(),
@@ -722,28 +814,41 @@ fn restore_force_pull(repo_root: &Path, manifest: &Value) -> Result<(), Recovery
     let target = crate::stream::submit_target(&context, &timestamp)
         .map_err(|error| RecoveryError::Failed(error.to_string()))?;
     let current = repository.head_commit().map_err(failed_git)?;
-    let replacement = manifest["replacementTip"].as_str().ok_or_else(|| {
-        RecoveryError::Failed("force-pull backup is missing its replacement tip".to_owned())
-    })?;
-    let replacement = Oid::from_str(replacement)
+    let replacement = Oid::from_str(&manifest.replacement_tip)
         .map_err(|error| RecoveryError::Failed(format!("invalid replacement tip: {error}")))?;
     if current != head && current != replacement {
         return Err(RecoveryError::Failed(
             "save later commits before importing this force-pull backup".to_owned(),
         ));
     }
+    Ok(PreparedForcePull {
+        context,
+        reference: target.reference,
+        current,
+        head,
+        stash,
+    })
+}
+
+fn apply_force_pull(prepared: PreparedForcePull) -> Result<(), RecoveryError> {
+    let repository = &prepared.context.repository;
     repository
         .checkout_reference_cas(
-            &target.reference,
-            current,
-            head,
+            &prepared.reference,
+            prepared.current,
+            prepared.head,
             repository.info().head_name.is_some(),
         )
         .map_err(failed_git)?;
-    if let Some(stash) = stash {
+    if let Some(stash) = prepared.stash {
         repository.apply_recovery_stash(stash).map_err(failed_git)?;
     }
     Ok(())
+}
+
+enum PlannedImportWrite {
+    RawFile { destination: PathBuf, data: Vec<u8> },
+    MergedStreams { destination: PathBuf, value: Value },
 }
 
 fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> {
@@ -775,50 +880,112 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
     let manifest_bytes = entries.get("manifest.json").ok_or_else(|| {
         RecoveryError::Failed("soda: recovery archive is missing manifest.json.".to_owned())
     })?;
-    let manifest: Value = serde_json::from_slice(manifest_bytes)
-        .map_err(|error| RecoveryError::Failed(format!("invalid recovery manifest: {error}")))?;
-    let force_pull = manifest["kind"] == "soda-force-pull";
-    if force_pull {
-        restore_force_pull(repo_root, &manifest)?;
-    }
+    let manifest = decode_recovery_manifest(manifest_bytes)?;
+    let (_, paths, actual_worktree, actual_repo_root) = workspace_context(repo_root)?;
 
-    let (_, paths, worktree, actual_repo_root) = workspace_context(repo_root)?;
-    let mut workspace_files = 0;
-    let mut worktree_files = 0;
+    let (force_pull_stream, prepared_force_pull) = match &manifest {
+        RecoveryManifest::StateExport(state_manifest) => {
+            if state_manifest.worktree != actual_worktree {
+                return Err(RecoveryError::Failed(format!(
+                    "soda: recovery archive targets worktree '{}', but current worktree is '{}'.",
+                    state_manifest.worktree, actual_worktree
+                )));
+            }
+            (None, None)
+        }
+        RecoveryManifest::ForcePull(force_manifest) => {
+            let prepared = preflight_force_pull(repo_root, force_manifest)?;
+            (Some(force_manifest.stream.as_str()), Some(prepared))
+        }
+    };
+
+    // Preflight-validate every entry path and payload before touching HEAD or writing any file.
+    let mut planned_writes = Vec::new();
+    let mut workspace_files = 0usize;
+    let mut worktree_files = 0usize;
+    let mut parsed_sidequests = None;
+
     for (name, data) in &entries {
+        if name == "manifest.json" {
+            continue;
+        }
+        if name == "sidequests.json" {
+            let text = std::str::from_utf8(data).map_err(|error| {
+                RecoveryError::Failed(format!("soda: invalid sidequests.json: {error}"))
+            })?;
+            let imported = crate::sidequest_registry::parse_registry(input, text)
+                .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+            parsed_sidequests = Some(imported);
+            continue;
+        }
         if let Some(relative) = name.strip_prefix("workspace/") {
             let relative = safe_archive_path(relative)?;
             let destination = paths.root().join(relative);
-            if force_pull && destination == paths.streams_path() {
-                let saved: Value = serde_json::from_slice(data)
+            if let Some(stream) = force_pull_stream {
+                if destination == paths.streams_path() {
+                    let saved: Value = serde_json::from_slice(data)
+                        .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+                    let mut current: Value = serde_json::from_slice(
+                        &fs::read(&destination)
+                            .map_err(|error| failed_read(&destination, error))?,
+                    )
                     .map_err(|error| RecoveryError::Failed(error.to_string()))?;
-                let mut current: Value = serde_json::from_slice(
-                    &fs::read(&destination).map_err(|error| failed_read(&destination, error))?,
-                )
-                .map_err(|error| RecoveryError::Failed(error.to_string()))?;
-                let stream = manifest["stream"].as_str().ok_or_else(|| {
-                    RecoveryError::Failed("force-pull backup is missing its stream".to_owned())
-                })?;
-                current["streams"][stream] = saved["streams"][stream].clone();
-                sidecar::write_json_atomic(&destination, &current)
-                    .map_err(|error| RecoveryError::Failed(error.to_string()))?;
-            } else {
-                write_imported_file(&destination, data)?;
+                    let saved_stream = saved
+                        .get("streams")
+                        .and_then(|streams| streams.get(stream))
+                        .cloned()
+                        .ok_or_else(|| {
+                            RecoveryError::Failed(format!(
+                                "force-pull backup streams.json is missing stream '{stream}'"
+                            ))
+                        })?;
+                    current["streams"][stream] = saved_stream;
+                    planned_writes.push(PlannedImportWrite::MergedStreams {
+                        destination,
+                        value: current,
+                    });
+                    workspace_files += 1;
+                    continue;
+                }
             }
+            planned_writes.push(PlannedImportWrite::RawFile {
+                destination,
+                data: data.clone(),
+            });
             workspace_files += 1;
         } else if let Some(relative) = name.strip_prefix("worktree/") {
             let relative = safe_archive_path(relative)?;
             let destination = actual_repo_root.join(relative);
-            write_imported_file(&destination, data)?;
+            planned_writes.push(PlannedImportWrite::RawFile {
+                destination,
+                data: data.clone(),
+            });
             worktree_files += 1;
+        } else {
+            return Err(RecoveryError::Failed(format!(
+                "soda: unsupported recovery archive entry '{name}'."
+            )));
         }
     }
-    let sidequest_count = if let Some(data) = entries.get("sidequests.json") {
-        let text = std::str::from_utf8(data).map_err(|error| {
-            RecoveryError::Failed(format!("soda: invalid sidequests.json: {error}"))
-        })?;
-        let mut imported = crate::sidequest_registry::parse_registry(input, text)
-            .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
+
+    let force_pull = prepared_force_pull.is_some();
+    if let Some(prepared) = prepared_force_pull {
+        apply_force_pull(prepared)?;
+    }
+
+    for write in planned_writes {
+        match write {
+            PlannedImportWrite::RawFile { destination, data } => {
+                write_imported_file(&destination, &data)?;
+            }
+            PlannedImportWrite::MergedStreams { destination, value } => {
+                sidecar::write_json_atomic(&destination, &value)
+                    .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+            }
+        }
+    }
+
+    let sidequest_count = if let Some(mut imported) = parsed_sidequests {
         let count = imported.sidequests.len();
         if count > 0 {
             let main_repo_root = paths.root().parent().ok_or_else(|| {
@@ -838,7 +1005,7 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
     } else {
         0
     };
-    let _ = worktree;
+
     let mut result = json!({
         "workspaceFiles": workspace_files,
         "worktreeFiles": worktree_files,
@@ -851,10 +1018,40 @@ fn import_state(repo_root: &Path, input: &Path) -> Result<Value, RecoveryError> 
 }
 
 fn write_imported_file(path: &Path, data: &[u8]) -> Result<(), RecoveryError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| failed_write(parent, error))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| failed_write(parent, error))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("imported");
+    let mut temp_path = parent.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+    let mut file = loop {
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+        {
+            Ok(file) => break file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                temp_path = parent.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+            }
+            Err(error) => return Err(failed_write(path, error)),
+        }
+    };
+    if let Err(error) = file.write_all(data).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(failed_write(path, error));
     }
-    fs::write(path, data).map_err(|error| failed_write(path, error))
+    drop(file);
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(failed_write(path, error));
+    }
+    Ok(())
 }
 
 fn safe_archive_path(relative: &str) -> Result<&str, RecoveryError> {
@@ -863,8 +1060,11 @@ fn safe_archive_path(relative: &str) -> Result<&str, RecoveryError> {
         || relative.starts_with('/')
         || relative.starts_with('\\')
         || Path::new(relative).is_absolute()
-        || relative.split('/').any(|part| part == "..")
-        || relative.split('\\').any(|part| part == "..")
+        || relative.split('/').any(|part| part == ".." || part == ".")
+        || relative.split('\\').any(|part| part == ".." || part == ".")
+        || Path::new(relative)
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err(RecoveryError::Failed(format!(
             "soda: unsafe state archive path {relative:?}."
@@ -1175,5 +1375,123 @@ mod tests {
 
         remove_repository(&source);
         remove_repository(&destination);
+    }
+
+    #[test]
+    fn recovery_import_rejects_malformed_later_entry_and_wrong_worktree_without_mutating_disk() {
+        let dest = test_repository("import-preflight");
+        let paths = WorkspacePaths::from_repo_root(&dest);
+        sidecar::write_pending(
+            &paths.pending_path("main"),
+            &default_pending_state("import-preflight"),
+        )
+        .required("seed pending before import");
+        let tracked_before = fs::read(dest.join("tracked.txt")).required("read tracked before");
+        let pending_before = fs::read(paths.pending_path("main")).required("read pending before");
+
+        // Case 1: valid earlier worktree + workspace entries followed by a malformed later path.
+        let malformed_archive = dest.join("malformed-later.zip");
+        let valid_manifest = serde_json::to_vec_pretty(&json!({
+            "kind": "soda-state-export",
+            "version": 1,
+            "exportedAt": "1",
+            "repoRoot": dest,
+            "worktree": "main",
+            "head": null,
+            "ref": "refs/heads/main",
+            "workspaceFiles": 1,
+            "worktreeFiles": 1,
+            "sidequests": 0,
+        }))
+        .required("serialize valid manifest");
+        write_archive(
+            &malformed_archive,
+            &[
+                ("manifest.json".to_owned(), valid_manifest, false),
+                (
+                    "worktree/tracked.txt".to_owned(),
+                    b"corrupted by partial import\n".to_vec(),
+                    true,
+                ),
+                (
+                    "workspace/worktrees/main/pending.json".to_owned(),
+                    b"{\"mutated\":true}\n".to_vec(),
+                    true,
+                ),
+                (
+                    "worktree/../escape.txt".to_owned(),
+                    b"escape payload\n".to_vec(),
+                    true,
+                ),
+            ],
+        )
+        .required("write malformed-later archive");
+
+        let import_malformed = vec![
+            "import".to_owned(),
+            "-i".to_owned(),
+            malformed_archive.to_string_lossy().into_owned(),
+        ];
+        let error = run(&import_malformed, &dest)
+            .required_err("archive with malformed later entry must fail");
+        assert!(matches!(error, RecoveryError::Failed(_)));
+        assert_eq!(
+            fs::read(dest.join("tracked.txt")).required("read tracked after malformed import"),
+            tracked_before,
+            "malformed later entry must not leave partial worktree writes on disk"
+        );
+        assert_eq!(
+            fs::read(paths.pending_path("main")).required("read pending after malformed import"),
+            pending_before,
+            "malformed later entry must not leave partial workspace writes on disk"
+        );
+
+        // Case 2: archive exported from a different worktree must be rejected before writing.
+        let wrong_worktree_archive = dest.join("wrong-worktree.zip");
+        let wrong_manifest = serde_json::to_vec_pretty(&json!({
+            "kind": "soda-state-export",
+            "version": 1,
+            "exportedAt": "1",
+            "repoRoot": dest,
+            "worktree": "sidequest-other",
+            "head": null,
+            "ref": "refs/heads/sidequest-other",
+            "workspaceFiles": 0,
+            "worktreeFiles": 1,
+            "sidequests": 0,
+        }))
+        .required("serialize wrong-worktree manifest");
+        write_archive(
+            &wrong_worktree_archive,
+            &[
+                ("manifest.json".to_owned(), wrong_manifest, false),
+                (
+                    "worktree/tracked.txt".to_owned(),
+                    b"wrong worktree overwrite\n".to_vec(),
+                    true,
+                ),
+            ],
+        )
+        .required("write wrong-worktree archive");
+
+        let import_wrong = vec![
+            "import".to_owned(),
+            "-i".to_owned(),
+            wrong_worktree_archive.to_string_lossy().into_owned(),
+        ];
+        let error = run(&import_wrong, &dest)
+            .required_err("archive targeting a different worktree must fail");
+        assert!(matches!(error, RecoveryError::Failed(_)));
+        assert_eq!(
+            fs::read(dest.join("tracked.txt")).required("read tracked after wrong-worktree import"),
+            tracked_before
+        );
+        assert_eq!(
+            fs::read(paths.pending_path("main"))
+                .required("read pending after wrong-worktree import"),
+            pending_before
+        );
+
+        remove_repository(&dest);
     }
 }

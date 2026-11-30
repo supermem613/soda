@@ -1578,8 +1578,12 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
         .common_git_dir
         .join("info")
         .join("exclude");
-    let contents = fs::read_to_string(&exclude).unwrap_or_default();
-    if contents.lines().any(|line| line.trim() == "/.sd/") {
+    let contents = match fs::read(&exclude) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return error_check("workspace-fs-parity", error),
+    };
+    if bytes_contain_exclude_rule(&contents, b"/.sd/") {
         return Check::ok(
             "workspace-fs-parity",
             "workspace exclude and visibility are healthy",
@@ -1587,11 +1591,11 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
     }
     if fix {
         let mut next = contents;
-        if !next.is_empty() && !next.ends_with('\n') {
-            next.push('\n');
+        if !next.is_empty() && !next.ends_with(b"\n") {
+            next.push(b'\n');
         }
-        next.push_str("/.sd/\n");
-        match fs::write(&exclude, next) {
+        next.extend_from_slice(b"/.sd/\n");
+        match write_bytes_atomic(&exclude, &next) {
             Ok(()) => Check {
                 name: "workspace-fs-parity",
                 ok: true,
@@ -1624,6 +1628,58 @@ fn workspace_fs_parity_check(repo_root: &Path, fix: bool) -> Check {
             ),
         )
     }
+}
+
+fn bytes_contain_exclude_rule(bytes: &[u8], rule: &[u8]) -> bool {
+    bytes.split(|&byte| byte == b'\n').any(|line| {
+        let start = line
+            .iter()
+            .position(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\x0c' | b'\x0b'))
+            .unwrap_or(line.len());
+        let end = line
+            .iter()
+            .rposition(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\x0c' | b'\x0b'))
+            .map_or(start, |index| index + 1);
+        &line[start..end] == rule
+    })
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let mut temp_path = parent.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+    let mut file = loop {
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp_path)
+        {
+            Ok(file) => break file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                temp_path = parent.join(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn profile_store_path(repo_root: &Path) -> Result<PathBuf, String> {
@@ -4996,5 +5052,33 @@ mod tests {
             b"keep\n"
         );
         fs::remove_dir_all(root).required("remove unreadable ledger fixture");
+    }
+
+    #[test]
+    fn workspace_fs_parity_fix_preserves_non_utf8_exclude_bytes_and_surfaces_io_error() {
+        let (root, _) = initialized_worktree_ledger_test("exclude-non-utf8");
+        let exclude = root.join(".git").join("info").join("exclude");
+        let original = b"# local \xff\xfe exclude\n*.tmp";
+        fs::write(&exclude, original).required("write non-utf8 exclude");
+
+        let check = workspace_fs_parity_check(&root, true);
+        assert!(check.ok, "{}", check.detail);
+        let after = fs::read(&exclude).required("read exclude after fix");
+        assert_eq!(
+            after, b"# local \xff\xfe exclude\n*.tmp\n/.sd/\n",
+            "doctor fix must preserve non-UTF-8 bytes verbatim when appending /.sd/"
+        );
+
+        // Non-NotFound I/O error (e.g., exclude path is a directory) must fail loudly.
+        fs::remove_file(&exclude).required("remove exclude file");
+        fs::create_dir(&exclude).required("replace exclude with directory to trigger I/O error");
+        let err_check = workspace_fs_parity_check(&root, true);
+        assert!(
+            !err_check.ok,
+            "non-NotFound I/O error on .git/info/exclude must be surfaced instead of ignored"
+        );
+        assert!(exclude.is_dir());
+
+        fs::remove_dir_all(root).required("remove exclude-non-utf8 fixture");
     }
 }
