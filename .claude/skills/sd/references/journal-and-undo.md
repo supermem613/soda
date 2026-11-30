@@ -44,7 +44,8 @@ sd redo <eventId>                         # re-apply the undone operation
 Coverage and boundaries:
 
 - Captured local operations with snapshot undo/redo include `submit`, `assign`,
-  `move`, `stream`, `shelf`, `change`, `revert`, `reword`, `chunk`, and `rewind`.
+  `move`, `remove`, `stream`, `shelf`, `change`, `revert`, `reword`, `chunk`,
+  and `rewind`.
 - Read-only commands (including `sd status`, `sd diff`, `sd tdiff`, `sd vdiff`)
   preserve redo history and never enter the undo stack.
 - `sd unsubmit` is a typed recovery exception (uses its own versioned
