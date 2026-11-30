@@ -10,6 +10,7 @@ sd conflicts -c                         # include per-chunk IDs, sides, and prev
 sd resolve <path> -u|-i|-b              # resolve whole file by role
 sd resolve <path> -c <id> -u|-i|-b      # resolve one chunk by role
 sd resolve <path> -c <id> -a <ref>      # resolve one chunk by ref
+sd resolve <dependent-path>             # accept reviewed edits in another merge-touched file
 sd continue                             # finalize the active transaction
 ```
 
@@ -47,6 +48,10 @@ Always prefer role flags over positional side names:
 Only `current`, `incoming`, and `base` are resolvable roles. `-a <ref>` resolves
 a conflict by explicit ref (whole file or with `-c <id>` for a single chunk).
 `sd resolve` takes one concrete repository file path (no globs or `...`).
+Bare `sd resolve <path>` can also accept a reviewed non-conflict file touched by
+the active merge. Continuation commits accepted merge edits and retains unrelated
+staged and working edits uncommitted. Dependent acceptance upgrades merge
+transaction metadata to version 3, which older executables reject.
 
 ## Related workflows
 

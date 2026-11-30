@@ -2218,6 +2218,7 @@ fn merge_remote_locked(
             .iter()
             .map(|conflict| conflict.path.clone())
             .collect(),
+        resolution_paths: Vec::new(),
         target_ref: target.target_ref.clone(),
         source_stream: Some(remote_ref.clone()),
         touched_paths: result.touched_paths.clone(),

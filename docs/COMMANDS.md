@@ -91,8 +91,8 @@ Conflicts are stored as structured records rather than aborting a rebase into a 
 | Command | Summary |
 | --- | --- |
 | `sd conflicts` | List carried conflicts recorded by a stream pull or merge. |
-| `sd resolve <path> <-u|-i|-b>` | Clear a carried conflict after reconciling the file. |
-| `sd continue` | Continue the active conflict transaction once all conflicts are resolved. |
+| `sd resolve <path> [-u|-i|-b]` | Accept an edited conflict file, select a conflict side, or accept an edited dependent file touched by the active merge. |
+| `sd continue` | Continue the resolved transaction while retaining unrelated staged and working edits uncommitted. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd merge <stream>` | Merge a local stream into the current stream. |
 | `sd merge abort` | Abort an in-flight merge and restore pre-merge state. |

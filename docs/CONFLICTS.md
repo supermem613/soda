@@ -141,21 +141,23 @@ another process's lock. After the owning Git writer releases `index.lock`
 naturally, run `sd continue` again. Recovery is only for remote-pull/local-branch
 state with no carried conflict records and no unresolved index stages, and only
 when `HEAD == target`, the two parents are exactly the ordered recorded current
-and incoming commits, and the existing commit tree equals the retained resolved
-index tree. index evidence is required; do not stage, reset, or use
+and incoming commits, and the existing commit tree equals the recorded partial
+tree with the accepted resolution paths from the retained index. Unrelated staged
+entries are excluded from this proof and remain pending. Index evidence is required; do not stage, reset, or use
 `sd doctor fix` to force acceptance.
 
 This retry takes the normal index lock, completes index metadata and local branch
-attachment without rewriting worktree paths, preserves later tracked and
+attachment without replacing unrelated index entries or rewriting worktree paths, preserves later tracked and
 untracked edits (including formerly conflicted paths), clears stale state, reports
 the original completed commit, makes no second commit, and does not push. A later
 `sd continue` after success reports no merge in progress. Evidence that does not
 match is rejected and preserves the transaction. `sd abort` remains unchanged and
 fails closed if the target moved.
 
-`sd resolve` takes one concrete conflicted repo file. It rejects selector syntax
+`sd resolve` takes one concrete conflicted repo file or a reviewed file touched
+by the active merge. It rejects selector syntax
 such as `.`, `...`, `dir/...`, `*`, and `?` because each resolution decision is
-recorded against a single conflict path.
+recorded against a single file path.
 
 Use `sd abort` instead of `sd continue` when the transaction should be discarded.
 Abort restores the active worktree to its pre-transaction content and clears the
@@ -228,6 +230,21 @@ sd resolve src/file.ts
 
 Bare resolve refuses while marker text remains, so marker text is not silently
 committed as a resolution.
+
+If the resolution needs edits in a non-conflict file touched by the active merge,
+edit that file and run `sd resolve <file>` to accept it too. Continuation includes
+the original conflict files and these explicitly accepted dependent files.
+Other staged and working edits stay uncommitted. Continuation does not check out
+the merge over those working edits.
+
+Dependent acceptance uses version 3 merge transaction metadata. Older executables
+reject this version instead of silently omitting the accepted files. Use the same
+or a newer executable to continue or abort. An interrupted clean transaction with
+ambiguous index edits requires explicit review through `sd resolve <file>` before
+continuation can proceed.
+
+Dependent acceptance supports regular files and deletions. Unsupported Git
+modes, links and directories are rejected without accepting or deleting them.
 
 ## Resolving one chunk
 
