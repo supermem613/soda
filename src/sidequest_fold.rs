@@ -418,11 +418,22 @@ fn restore_origin_git_interlock(origin_path: &Path) -> Result<(), SidequestFoldE
             "could not restore origin workspace metadata before sidequest cleanup: {error}"
         ))
     })?;
-    crate::interlock::install_git_interlock(origin_path).map_err(|error| {
-        SidequestFoldError::InvalidInput(format!(
-            "could not restore origin git interlock before sidequest cleanup: {error}"
-        ))
-    })?;
+    crate::interlock::legacy_hooks_dir(origin_path)
+        .and_then(|hooks| {
+            let origin_hooks = crate::workspace_paths::WorkspacePaths::from_repo_root(origin_path)
+                .git_interlock_hooks_dir();
+            // Shared protection may belong to the sidequest being pruned.
+            if hooks.is_some_and(|path| crate::interlock::paths_equal(&path, &origin_hooks)) {
+                Ok(())
+            } else {
+                crate::interlock::install_git_interlock(origin_path).map(|_| ())
+            }
+        })
+        .map_err(|error| {
+            SidequestFoldError::InvalidInput(format!(
+                "could not restore origin git interlock before sidequest cleanup: {error}"
+            ))
+        })?;
     Ok(())
 }
 
