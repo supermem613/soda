@@ -418,15 +418,12 @@ fn restore_origin_git_interlock(origin_path: &Path) -> Result<(), SidequestFoldE
             "could not restore origin workspace metadata before sidequest cleanup: {error}"
         ))
     })?;
-    crate::interlock::legacy_hooks_dir(origin_path)
-        .and_then(|hooks| {
-            let origin_hooks = crate::workspace_paths::WorkspacePaths::from_repo_root(origin_path)
-                .git_interlock_hooks_dir();
-            // Shared protection may belong to the sidequest being pruned.
-            if hooks.is_some_and(|path| crate::interlock::paths_equal(&path, &origin_hooks)) {
-                Ok(())
+    crate::interlock::inspect_git_interlock(origin_path)
+        .and_then(|inspection| {
+            if inspection.healthy && inspection.is_managed {
+                Ok(inspection)
             } else {
-                crate::interlock::install_git_interlock(origin_path).map(|_| ())
+                crate::interlock::install_git_interlock(origin_path)
             }
         })
         .map_err(|error| {
@@ -1552,6 +1549,97 @@ mod tests {
         assert_eq!(fixture.origin_head(), before_head);
         assert!(read_global_sidequests(&fixture.home)?.sidequests.is_empty());
         assert!(!fixture.sidequest.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn finish_reuses_healthy_origin_owned_hooks_without_provenance(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for merge in [true, false] {
+            let fixture = Fixture::new(if merge { "legacy-merge" } else { "legacy-noop" })?;
+            if merge {
+                let tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
+                fixture.set_stream_tip(tip);
+            }
+            let installed = crate::interlock::install_git_interlock(&fixture.repo)?;
+            fs::remove_file(
+                crate::workspace_paths::WorkspacePaths::from_repo_root(&fixture.repo)
+                    .git_interlock_meta_path(),
+            )?;
+            let before = crate::interlock::inspect_git_interlock(&fixture.repo)?;
+            let result = run(
+                &args("finish", &fixture.name),
+                Some(&fixture.repo),
+                &fixture.home,
+            );
+
+            assert_eq!(
+                result
+                    .map(|value| value[0]["status"].clone())
+                    .map_err(|error| error.to_string()),
+                Ok(json!("finished")),
+                "installed={installed:?}; before={before:?}",
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn finish_keeps_legacy_policy_when_repair_or_relocation_needs_provenance(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for inherited in [false, true] {
+            let fixture = Fixture::new(if inherited {
+                "shared-legacy"
+            } else {
+                "stale-legacy"
+            })?;
+            let tip = child_commit(&fixture.repo, fixture.base, "side.txt", "side\n");
+            fixture.set_stream_tip(tip);
+            let owner = if inherited {
+                &fixture.sidequest
+            } else {
+                &fixture.repo
+            };
+            crate::workspace_init::initialize(owner, "legacy-policy")?;
+            let installed = crate::interlock::install_git_interlock(owner)?;
+            fs::remove_file(
+                crate::workspace_paths::WorkspacePaths::from_repo_root(owner)
+                    .git_interlock_meta_path(),
+            )?;
+            if inherited {
+                fs::remove_file(installed.hooks_dir.join("prior.path"))?;
+                fs::remove_file(
+                    crate::workspace_paths::WorkspacePaths::from_repo_root(&fixture.repo)
+                        .git_interlock_meta_path(),
+                )?;
+                let inspection = crate::interlock::inspect_git_interlock(&fixture.repo)?;
+                assert_eq!((inspection.healthy, inspection.is_managed), (true, false));
+            } else {
+                fs::write(installed.hooks_dir.join("pre-push"), b"stale\n")?;
+            }
+            let before_head = fixture.origin_head();
+            let before_config = fs::read(fixture.repo.join(".git").join("config"))?;
+
+            let error = run(
+                &args("finish", &fixture.name),
+                Some(&fixture.repo),
+                &fixture.home,
+            )
+            .expect_err("repair or relocation still requires original provenance");
+
+            assert!(error.to_string().starts_with(
+                "could not restore origin git interlock before sidequest cleanup: missing Git interlock provenance"
+            ), "{error}");
+            assert_eq!(fixture.origin_head(), before_head);
+            assert_eq!(
+                fs::read(fixture.repo.join(".git").join("config"))?,
+                before_config
+            );
+            assert_eq!(
+                read_global_sidequests(&fixture.home)?.sidequests[&fixture.name].state,
+                "active"
+            );
+        }
         Ok(())
     }
 

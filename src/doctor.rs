@@ -7,7 +7,7 @@ use git2::Oid;
 use serde_json::{Map, Value};
 
 use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
-use crate::git_engine::GitRepository;
+use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::interlock;
 use crate::reconcile;
 use crate::sidecar::{self, PendingState};
@@ -448,6 +448,27 @@ fn error_check(name: &'static str, error: impl ToString) -> Check {
             Some("inspection-error"),
             &detail,
             "manual action required",
+            None,
+        ),
+    )
+}
+
+fn repository_error_check(name: &'static str, error: GitRepositoryError) -> Check {
+    let Some(action) = error.recovery_hint() else {
+        return error_check(name, error);
+    };
+    let detail = error.to_string();
+    Check::issue(
+        name,
+        detail.clone(),
+        action.clone(),
+        CheckRecord::new(
+            "issue",
+            name,
+            false,
+            Some("inspection-error"),
+            &detail,
+            &action,
             None,
         ),
     )
@@ -935,67 +956,57 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("unknown");
-        if fix && name == "unsubmit-guard" {
-            match archive_retired_unsubmit_guard(&path, root) {
-                Ok(backup) => {
-                    let mut repaired = fixed_record(
-                        "repo-sd-structure",
-                        Some("unexpected-entry"),
-                        "archived retired unsubmit guard",
-                        "archived",
-                        Some(&path),
-                        "archived",
-                    );
-                    if let Some(object) = repaired.as_object_mut() {
-                        object.insert(
-                            "backupPath".to_owned(),
-                            Value::String(backup.to_string_lossy().into_owned()),
-                        );
-                    }
-                    records.push(repaired);
-                }
-                Err(error) => {
-                    retained += 1;
-                    records.push(record(
-                        "issue",
-                        "repo-sd-structure",
-                        false,
-                        Some("unexpected-entry"),
-                        &format!("retained retired unsubmit guard: {error}"),
-                        "inspect retained legacy state before retrying sd doctor fix",
-                        Some(&path),
-                    ));
-                }
+        let removal = fix.then(|| {
+            if name == ".lock" || name.ends_with(".lock") || name.ends_with(".lock.owner") {
+                return fs::remove_dir(&path);
             }
-            continue;
-        }
-        let removed = fix
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && fs::remove_dir(&path).is_ok();
-        if fix && removed {
-            records.push(fixed_record(
-                "repo-sd-structure",
-                Some("unexpected-entry"),
-                &format!("removed safe stray entry {name}"),
-                "removed",
-                Some(&path),
-                "removed",
-            ));
-        } else {
-            retained += 1;
-            records.push(record(
-                "issue",
-                "repo-sd-structure",
-                false,
-                Some("unexpected-entry"),
-                &format!("unexpected entry {name} in the repo sd workspace"),
-                if fix {
-                    "manual action required"
+            entry.file_type().and_then(|kind| {
+                let is_directory = kind.is_dir();
+                #[cfg(windows)]
+                let is_directory = {
+                    use std::os::windows::fs::FileTypeExt;
+                    is_directory || kind.is_symlink_dir()
+                };
+                if is_directory {
+                    fs::remove_dir_all(&path)
                 } else {
-                    "run sd doctor fix"
-                },
-                Some(&path),
-            ));
+                    fs::remove_file(&path)
+                }
+            })
+        });
+        match removal {
+            Some(Ok(())) => {
+                records.push(fixed_record(
+                    "repo-sd-structure",
+                    Some("unexpected-entry"),
+                    &format!("removed unexpected entry {name}"),
+                    "removed",
+                    Some(&path),
+                    "removed",
+                ));
+            }
+            removal => {
+                let detail = match removal {
+                    Some(Err(error)) => {
+                        format!("could not remove unexpected entry {name}: {error}")
+                    }
+                    _ => format!("unexpected entry {name} in the repo sd workspace"),
+                };
+                retained += 1;
+                records.push(record(
+                    "issue",
+                    "repo-sd-structure",
+                    false,
+                    Some("unexpected-entry"),
+                    &detail,
+                    if fix {
+                        "manual action required"
+                    } else {
+                        "run sd doctor fix"
+                    },
+                    Some(&path),
+                ));
+            }
         }
     }
     Check {
@@ -1009,142 +1020,9 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
         } else {
             format!("{} repo sd structure issue(s)", records.len())
         },
-        hint: Some("remove retained paths manually after checking their ownership".to_owned()),
+        hint: Some("resolve removal errors and rerun sd doctor fix".to_owned()),
         records,
     }
-}
-
-#[derive(Clone, Copy)]
-enum RetiredGuardDirectory {
-    Root,
-    Lease,
-    Readers,
-    Worktrees,
-}
-
-#[derive(Default, Eq, PartialEq)]
-struct RetiredGuardLayout {
-    resources: Vec<crate::locks::LockResource>,
-    directories: Vec<PathBuf>,
-}
-
-fn retired_guard_layout(path: &Path) -> Result<RetiredGuardLayout, String> {
-    let mut layout = RetiredGuardLayout::default();
-    collect_retired_guard_layout(path, RetiredGuardDirectory::Root, &mut layout)?;
-    layout.resources.sort();
-    Ok(layout)
-}
-
-fn collect_retired_guard_layout(
-    path: &Path,
-    kind: RetiredGuardDirectory,
-    layout: &mut RetiredGuardLayout,
-) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.file_type().is_dir() {
-        return Err(format!("unsafe retired guard directory {}", path.display()));
-    }
-    layout.directories.push(path.to_path_buf());
-    let mut entries = fs::read_dir(path)
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let child = entry.path();
-        let name = entry.file_name();
-        let file_type = entry.file_type().map_err(|error| error.to_string())?;
-        if file_type.is_file()
-            && name == ".lock"
-            && matches!(
-                kind,
-                RetiredGuardDirectory::Root | RetiredGuardDirectory::Lease
-            )
-            && entry.metadata().map_err(|error| error.to_string())?.len() == 0
-        {
-            layout
-                .resources
-                .push(crate::locks::LockResource::directory(path));
-            continue;
-        }
-        let child_kind = if file_type.is_dir() {
-            match (kind, name.to_str()) {
-                (RetiredGuardDirectory::Root, Some("admission")) => {
-                    Some(RetiredGuardDirectory::Lease)
-                }
-                (RetiredGuardDirectory::Root, Some("readers")) => {
-                    Some(RetiredGuardDirectory::Readers)
-                }
-                (RetiredGuardDirectory::Root, Some("worktrees")) => {
-                    Some(RetiredGuardDirectory::Worktrees)
-                }
-                (RetiredGuardDirectory::Worktrees, _) => Some(RetiredGuardDirectory::Lease),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let Some(child_kind) = child_kind else {
-            return Err(format!(
-                "unrecognized retired guard entry {}",
-                child.display()
-            ));
-        };
-        collect_retired_guard_layout(&child, child_kind, layout)?;
-    }
-    Ok(())
-}
-
-fn archive_retired_unsubmit_guard(path: &Path, workspace: &Path) -> Result<PathBuf, String> {
-    let layout = retired_guard_layout(path)?;
-    let canonical_root = fs::canonicalize(path).map_err(|error| error.to_string())?;
-    let _leases = layout
-        .resources
-        .iter()
-        .map(crate::locks::lock_existing_resource)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("legacy guard lease is busy or inaccessible: {error}"))?;
-    if retired_guard_layout(path)? != layout {
-        return Err("retired guard changed while acquiring its leases".to_owned());
-    }
-    let recovery = workspace.join("recovery");
-    match fs::create_dir(&recovery) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    if !fs::symlink_metadata(&recovery)
-        .map_err(|error| error.to_string())?
-        .file_type()
-        .is_dir()
-    {
-        return Err(format!("unsafe recovery directory {}", recovery.display()));
-    }
-    let backup = recovery.join(format!("unsubmit-guard-{}", uuid::Uuid::new_v4()));
-    let incomplete = |error| {
-        format!(
-            "retirement incomplete; preserved backup at {}: {error}",
-            backup.display()
-        )
-    };
-    for directory in &layout.directories {
-        let relative = directory
-            .strip_prefix(path)
-            .map_err(|error| error.to_string())?;
-        fs::create_dir_all(backup.join(relative)).map_err(incomplete)?;
-    }
-    // Windows permits moving each locked file, but not a directory with open children.
-    for resource in &layout.resources {
-        let relative = resource
-            .lock_file()
-            .strip_prefix(&canonical_root)
-            .map_err(|error| error.to_string())?;
-        fs::rename(resource.lock_file(), backup.join(relative)).map_err(incomplete)?;
-    }
-    for directory in layout.directories.iter().rev() {
-        fs::remove_dir(directory).map_err(incomplete)?;
-    }
-    Ok(backup)
 }
 
 fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
@@ -1879,11 +1757,14 @@ fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
     };
     let identity = match workspace_init::read_repo_identity(repo_root) {
         Ok(identity) => identity.map(|identity| identity.to_string()),
+        Err(workspace_init::WorkspaceInitError::Discovery(error)) => {
+            return repository_error_check("sidequest-integrity", error);
+        }
         Err(error) => return error_check("sidequest-integrity", error),
     };
     let origin = match GitRepository::discover(repo_root) {
         Ok(repository) => repository,
-        Err(error) => return error_check("sidequest-integrity", error),
+        Err(error) => return repository_error_check("sidequest-integrity", error),
     };
     let records: Vec<_> = registry
         .sidequests
@@ -4105,6 +3986,28 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[test]
+    fn repository_owner_rejection_reports_scoped_trust_recovery_action() {
+        // Recorded native error: POR root-cause-soda-repository-owner-discovery.
+        let error =
+            crate::git_engine::GitRepositoryError::Discover(crate::git_engine::GitErrorDetails {
+                code: "Owner".to_owned(),
+                message:
+                    "repository path 'C:/Users/marcusm/repos/eidos' is not owned by current user"
+                        .to_owned(),
+            });
+        let check = repository_error_check("sidequest-integrity", error);
+        let action = check.records[0]["action"]
+            .as_str()
+            .required("doctor recovery action");
+        let recovery = "If you trust this repository, add 'C:/Users/marcusm/repos/eidos' to safe.directory in your global Git configuration";
+
+        assert!(
+            action.contains(recovery),
+            "doctor action must explain explicit, repository-scoped trust recovery: {action}"
+        );
+    }
+
     static NEXT_TEST_REPO: AtomicU64 = AtomicU64::new(0);
 
     fn test_repo(label: &str) -> PathBuf {
@@ -4263,15 +4166,30 @@ mod tests {
     }
 
     #[test]
-    fn audit_fix_preserves_unknown_workspace_data() {
+    fn audit_fix_removes_unknown_workspace_entries() {
         let root = test_repo("unknown-data");
         initialize_test_workspace(&root);
-        let path = root.join(".sd").join("important.backup");
-        fs::write(&path, b"irreplaceable user data").required("unknown data");
-        repo_sd_structure_check(&root, true);
+        let paths = [
+            root.join(".sd").join("unknown.backup"),
+            root.join(".sd").join("unknown-directory"),
+        ];
+        fs::write(&paths[0], b"unexpected file").required("unknown file");
+        fs::create_dir_all(paths[1].join("nested")).required("unknown directory");
+        fs::write(paths[1].join("nested").join("data"), b"unexpected data")
+            .required("unknown nested file");
+        let check = repo_sd_structure_check(&root, true);
         assert_eq!(
-            fs::read(path).required("retained data"),
-            b"irreplaceable user data"
+            (
+                paths.iter().all(|path| check.records.iter().any(|record| {
+                    record["recordType"] == "fix"
+                        && record["ok"] == true
+                        && record["path"] == serde_json::json!(path)
+                })),
+                repo_sd_structure_check(&root, false).ok,
+            ),
+            (true, true),
+            "{:?}",
+            check.records
         );
         fs::remove_dir_all(root).required("cleanup");
     }

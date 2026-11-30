@@ -163,11 +163,7 @@ pub const LOCK_MATRIX: &[LockMatrixEntry] = &[
         granularity: "directory",
         protected_state: "explicit target directory",
         lock_artifact: "<dir>/.lock",
-        writers: &[
-            "locks::acquire_lock",
-            "doctor::cleanup_temp_residue",
-            "doctor::archive_retired_unsubmit_guard",
-        ],
+        writers: &["locks::acquire_lock", "doctor::cleanup_temp_residue"],
     },
     LockMatrixEntry {
         scope: LockScopeKind::GitIndex,
@@ -749,37 +745,6 @@ pub fn acquire_resource(
     options: impl Into<LockOptions>,
 ) -> Result<LockGuard, LockError> {
     LockGuard::acquire_resource(resource, options)
-}
-
-// Retirement preserves the sentinel and adds no owner metadata to the archived tree.
-pub(crate) fn lock_existing_resource(resource: &LockResource) -> Result<File, LockError> {
-    let path = resource.lock_file();
-    let contended = || LockError::Contended {
-        lock_dir: path.to_path_buf(),
-        resource: resource.label().to_owned(),
-        owner: read_owner_record(&resource.owner_metadata_path()).map(Box::new),
-    };
-    if is_in_process_lock_held(&canonical_key_text(path)) {
-        return Err(contended());
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|source| LockError::Io {
-            operation: "open existing lock file",
-            path: path.to_path_buf(),
-            source,
-        })?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(contended()),
-        Err(TryLockError::Error(source)) => Err(LockError::Io {
-            operation: "acquire existing OS file lock",
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
 }
 
 pub fn is_resource_locked(resource: &LockResource) -> bool {
