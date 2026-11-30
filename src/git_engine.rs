@@ -4730,6 +4730,34 @@ impl GitRepository {
         Ok(())
     }
 
+    pub(crate) fn ensure_clean_worktree_for_checkout(&self) -> Result<(), GitRepositoryError> {
+        let dirty = self
+            .worktree_status()?
+            .into_iter()
+            .filter(|entry| {
+                !entry.ignored
+                    && entry.path != ".sd"
+                    && !entry.path.starts_with(".sd/")
+                    && !entry.path.starts_with(".sd\\")
+            })
+            .filter(|entry| {
+                entry.conflicted || !entry.staged.is_empty() || !entry.worktree.is_empty()
+            })
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        if dirty.is_empty() {
+            Ok(())
+        } else {
+            Err(GitRepositoryError::Head(GitErrorDetails {
+                code: "DirtyWorktree".to_owned(),
+                message: format!(
+                    "opened or modified files block checkout: {}",
+                    dirty.join(", ")
+                ),
+            }))
+        }
+    }
+
     fn materialize_checkout(
         &self,
         target: Oid,
@@ -4924,6 +4952,37 @@ impl GitRepository {
         metadata_index
             .read_tree(&tree)
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        leaves.sort_by_key(|leaf| match leaf.entry.mode {
+            0o120000 => 1,
+            0o160000 => 2,
+            _ => 0,
+        });
+        struct PreparedCheckoutLeaf {
+            entry: git2::IndexEntry,
+            path: PathBuf,
+            converted: Option<Vec<u8>>,
+            nonregular: bool,
+        }
+        // Pre-stage every blob read and smudge/encoding conversion before mutating
+        // or deleting any live worktree path so filter failures leave the worktree intact.
+        let mut prepared_leaves = Vec::with_capacity(leaves.len());
+        for leaf in leaves {
+            let nonregular = leaf.conversion.is_none();
+            let converted = if let Some(conversion) = leaf.conversion {
+                let blob = native
+                    .find_blob(leaf.entry.id)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                Some(conversion.apply(root, &leaf.path, leaf.entry.id, blob.content())?)
+            } else {
+                None
+            };
+            prepared_leaves.push(PreparedCheckoutLeaf {
+                entry: leaf.entry,
+                path: leaf.path,
+                converted,
+                nonregular,
+            });
+        }
         if let Some(selected) = sparse {
             for entry in original.iter() {
                 let path = materialization_path(&entry)?;
@@ -4938,7 +4997,10 @@ impl GitRepository {
             }
         }
         for path in &deletions {
-            if leaves.iter().any(|leaf| leaf.path.starts_with(path)) {
+            if prepared_leaves
+                .iter()
+                .any(|leaf| leaf.path.starts_with(path))
+            {
                 continue;
             }
             native
@@ -4951,11 +5013,6 @@ impl GitRepository {
         for path in &blockers {
             materialization_remove(&preparation, &empty_tree, root, path)?;
         }
-        leaves.sort_by_key(|leaf| match leaf.entry.mode {
-            0o120000 => 1,
-            0o160000 => 2,
-            _ => 0,
-        });
         let publication_source = if scope.as_os_str().is_empty() {
             &target_index
         } else {
@@ -4969,21 +5026,15 @@ impl GitRepository {
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             }
         }
-        for leaf in leaves {
+        for leaf in prepared_leaves {
             let mut entry = leaf.entry;
             let canonical = entry.id;
-            let nonregular = leaf.conversion.is_none();
-            let converted = if let Some(conversion) = leaf.conversion {
+            let nonregular = leaf.nonregular;
+            if !nonregular {
                 materialization_remove(&preparation, &empty_tree, root, &leaf.path)?;
-                let blob = native
-                    .find_blob(entry.id)
-                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                Some(conversion.apply(root, &leaf.path, entry.id, blob.content())?)
-            } else {
-                None
-            };
+            }
             {
-                if let Some(bytes) = converted {
+                if let Some(bytes) = leaf.converted {
                     entry.id = writer_odb
                         .write(git2::ObjectType::Blob, &bytes)
                         .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
@@ -5149,50 +5200,104 @@ impl GitRepository {
         target: Oid,
         attached: bool,
     ) -> Result<(), GitRepositoryError> {
-        self.with_index_transaction(|| {
-            let mut transaction = self
-                ._repository
-                .transaction()
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            transaction
-                .lock_ref("HEAD")
-                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-            transaction
-                .lock_ref(reference_name)
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            let actual = match self._repository.find_reference(reference_name) {
-                Ok(reference) => Some(reference.target().ok_or_else(|| {
-                    GitRepositoryError::Reference(GitErrorDetails {
-                        code: "InvalidReferenceTarget".to_owned(),
-                        message: format!("{reference_name} must point directly to a commit"),
-                    })
-                })?),
-                Err(error) if error.code() == ErrorCode::NotFound => None,
-                Err(error) => {
-                    return Err(GitRepositoryError::Reference(error_details(error)));
-                }
-            };
-            if actual != expected || self.head_commit()? != expected_head {
-                return Err(GitRepositoryError::Head(GitErrorDetails {
-                    code: "HeadTipMismatch".to_owned(),
-                    message: format!("HEAD or {reference_name} changed before checkout"),
-                }));
-            }
-            self.checkout_clean_admission()?;
-            self.materialize_checkout(target, Path::new(""), Some(target))?;
-            transaction
-                .set_target(reference_name, target, None, "checkout")
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            if attached {
-                transaction.set_symbolic_target("HEAD", reference_name, None, "checkout")
-            } else {
-                transaction.set_target("HEAD", target, None, "checkout")
-            }
+        // Lock references before index.lock (RepoRef < GitIndex) so refs never
+        // advance before index publication succeeds.
+        let mut transaction = self
+            ._repository
+            .transaction()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        transaction
+            .lock_ref("HEAD")
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        transaction
+            .lock_ref(reference_name)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let actual = match self._repository.find_reference(reference_name) {
+            Ok(reference) => Some(reference.target().ok_or_else(|| {
+                GitRepositoryError::Reference(GitErrorDetails {
+                    code: "InvalidReferenceTarget".to_owned(),
+                    message: format!("{reference_name} must point directly to a commit"),
+                })
+            })?),
+            Err(error) if error.code() == ErrorCode::NotFound => None,
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        };
+        if actual != expected || self.head_commit()? != expected_head {
+            return Err(GitRepositoryError::Head(GitErrorDetails {
+                code: "HeadTipMismatch".to_owned(),
+                message: format!("HEAD or {reference_name} changed before checkout"),
+            }));
+        }
+
+        let mut materialized_worktree = false;
+        let index_publish = self.with_index_transaction(|| {
+            self.checkout_clean_admission()?;
+            self.ensure_clean_worktree_for_checkout()?;
+            self.materialize_checkout(target, Path::new(""), Some(target))?;
+            materialized_worktree = true;
+            Ok::<(), GitRepositoryError>(())
+        });
+        if let Err(error) = index_publish {
+            drop(transaction);
+            if materialized_worktree {
+                // Refs and .git/index stayed at expected_head while the worktree moved to target.
+                if let Err(rollback) =
+                    self.materialize_checkout(expected_head, Path::new(""), Some(expected_head))
+                {
+                    return Err(GitRepositoryError::Head(GitErrorDetails {
+                        code: "CheckoutRollbackFailed".to_owned(),
+                        message: format!(
+                            "{error}; worktree rollback to {expected_head} failed: {rollback}"
+                        ),
+                    }));
+                }
+            }
+            return Err(error);
+        }
+
+        transaction
+            .set_target(reference_name, target, None, "checkout")
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if attached {
+            transaction.set_symbolic_target("HEAD", reference_name, None, "checkout")
+        } else {
+            transaction.set_target("HEAD", target, None, "checkout")
+        }
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+
+        #[cfg(test)]
+        let ref_commit = if take_test_fail_ref_commit() {
+            drop(transaction);
+            Err(GitRepositoryError::Reference(GitErrorDetails {
+                code: "InjectedRefCommitFailure".to_owned(),
+                message: "injected ref commit failure".to_owned(),
+            }))
+        } else {
             transaction
                 .commit()
                 .map_err(|error| GitRepositoryError::Reference(error_details(error)))
-        })
+        };
+        #[cfg(not(test))]
+        let ref_commit = transaction
+            .commit()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)));
+
+        if let Err(error) = ref_commit {
+            if let Err(rollback) =
+                self.materialize_checkout(expected_head, Path::new(""), Some(expected_head))
+            {
+                return Err(GitRepositoryError::Head(GitErrorDetails {
+                    code: "CheckoutRollbackFailed".to_owned(),
+                    message: format!(
+                        "{error}; checkout rollback to {expected_head} failed: {rollback}"
+                    ),
+                }));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn unstage_index_paths(
@@ -7650,6 +7755,62 @@ thread_local! {
 thread_local! {
     static TEST_BEFORE_INDEX_LOCK_HOOK:
         RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static TEST_FAIL_INDEX_PUBLISH: RefCell<bool> = const { RefCell::new(false) };
+    static TEST_FAIL_REF_COMMIT: RefCell<bool> = const { RefCell::new(false) };
+}
+
+#[cfg(test)]
+struct TestFailIndexPublishGuard {
+    previous: bool,
+}
+
+#[cfg(test)]
+impl TestFailIndexPublishGuard {
+    fn arm() -> Self {
+        let previous = TEST_FAIL_INDEX_PUBLISH.with(|flag| flag.replace(true));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestFailIndexPublishGuard {
+    fn drop(&mut self) {
+        TEST_FAIL_INDEX_PUBLISH.with(|flag| {
+            flag.replace(self.previous);
+        });
+    }
+}
+
+#[cfg(test)]
+fn take_test_fail_index_publish() -> bool {
+    TEST_FAIL_INDEX_PUBLISH.with(|flag| flag.replace(false))
+}
+
+#[cfg(test)]
+struct TestFailRefCommitGuard {
+    previous: bool,
+}
+
+#[cfg(test)]
+impl TestFailRefCommitGuard {
+    fn arm() -> Self {
+        let previous = TEST_FAIL_REF_COMMIT.with(|flag| flag.replace(true));
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestFailRefCommitGuard {
+    fn drop(&mut self) {
+        TEST_FAIL_REF_COMMIT.with(|flag| {
+            flag.replace(self.previous);
+        });
+    }
+}
+
+#[cfg(test)]
+fn take_test_fail_ref_commit() -> bool {
+    TEST_FAIL_REF_COMMIT.with(|flag| flag.replace(false))
 }
 
 #[cfg(test)]
@@ -8916,6 +9077,10 @@ where
     let publish = write.and_then(|value| {
         if !cleanup_errors.is_empty() {
             return Err(index_input_error("temporary index cleanup failed").into());
+        }
+        #[cfg(test)]
+        if take_test_fail_index_publish() {
+            return Err(index_input_error("injected index publish failure").into());
         }
         std::fs::rename(&lock_path, &index_path)
             .map_err(|error| index_file_error(&index_path, error))?;
@@ -21416,5 +21581,270 @@ mod tests {
             ),
             Ok(_) => panic!("expected App config level to remain NotFound"),
         }
+    }
+
+    #[test]
+    fn checkout_reference_cas_rejects_late_dirty_worktree_under_lock() {
+        let fixture = TestRepository::new("checkout-cas-late-dirty");
+        let repo = Repository::init(fixture.path()).required("init late-dirty repo");
+        let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid")
+            .required("create signature");
+        fs::write(fixture.path().join("tracked.txt"), b"v1\n").required("write v1");
+        let mut idx = repo.index().required("open index");
+        idx.add_path(Path::new("tracked.txt")).required("stage v1");
+        idx.write().required("write index");
+        let t1 = repo
+            .find_tree(idx.write_tree().required("write tree 1"))
+            .required("find tree 1");
+        let c1 = repo
+            .commit(Some("refs/heads/main"), &sig, &sig, "c1", &t1, &[])
+            .required("commit c1");
+        repo.set_head("refs/heads/main").required("set head main");
+
+        let b2 = repo.blob(b"v2\n").required("blob v2");
+        let mut tb = repo.treebuilder(Some(&t1)).required("treebuilder");
+        tb.insert("tracked.txt", b2, 0o100644).required("insert v2");
+        let t2 = repo
+            .find_tree(tb.write().required("write tree 2"))
+            .required("find tree 2");
+        let parent = repo.find_commit(c1).required("find c1");
+        let c2 = repo
+            .commit(None, &sig, &sig, "c2", &t2, &[&parent])
+            .required("commit c2");
+        drop(parent);
+        drop(t2);
+        drop(tb);
+        drop(t1);
+        drop(idx);
+        drop(repo);
+
+        // Simulate late worktree edit arriving before checkout acquires locks.
+        fs::write(
+            fixture.path().join("tracked.txt"),
+            b"uncommitted-local-work\n",
+        )
+        .required("write dirty edit");
+
+        let sdk = GitRepository::discover(fixture.path()).required("discover sdk");
+        let err = sdk
+            .checkout_reference_cas("refs/heads/main", c1, c2, true)
+            .required_err("checkout_reference_cas must reject dirty worktree under lock");
+        assert!(
+            err.to_string().contains("tracked.txt"),
+            "expected dirty path in error, got: {err}"
+        );
+        assert_eq!(sdk.head_commit().required("read head"), c1);
+        assert_eq!(
+            fs::read(fixture.path().join("tracked.txt")).required("read preserved worktree"),
+            b"uncommitted-local-work\n"
+        );
+    }
+
+    #[test]
+    fn materialize_checkout_filter_failure_preserves_live_worktree_before_deletions() {
+        let fixture = TestRepository::new("checkout-filter-prestage");
+        let repo = Repository::init(fixture.path()).required("init filter prestage repo");
+        let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid")
+            .required("create signature");
+        fs::write(fixture.path().join("remove-me.txt"), b"keep-until-commit\n")
+            .required("write remove-me");
+        fs::write(fixture.path().join("stay.txt"), b"original-stay\n").required("write stay");
+        let mut idx = repo.index().required("open index");
+        idx.add_path(Path::new("remove-me.txt"))
+            .required("stage remove-me");
+        idx.add_path(Path::new("stay.txt")).required("stage stay");
+        idx.write().required("write index");
+        let t1 = repo
+            .find_tree(idx.write_tree().required("write t1"))
+            .required("find t1");
+        let c1 = repo
+            .commit(Some("refs/heads/main"), &sig, &sig, "c1", &t1, &[])
+            .required("commit c1");
+        repo.set_head("refs/heads/main").required("set head");
+
+        // Target commit deletes remove-me.txt and introduces a filtered file whose smudge fails.
+        let mut tb = repo.treebuilder(None).required("treebuilder");
+        let stay_v2 = repo.blob(b"updated-stay\n").required("blob stay v2");
+        let attrs = repo
+            .blob(b"z-filtered.txt filter=owned\n")
+            .required("blob attrs");
+        let filtered = repo.blob(b"payload\n").required("blob filtered");
+        tb.insert(".gitattributes", attrs, 0o100644)
+            .required("insert attrs");
+        tb.insert("stay.txt", stay_v2, 0o100644)
+            .required("insert stay");
+        tb.insert("z-filtered.txt", filtered, 0o100644)
+            .required("insert filtered");
+        let t2 = repo
+            .find_tree(tb.write().required("write t2"))
+            .required("find t2");
+        let parent = repo.find_commit(c1).required("find c1");
+        let c2 = repo
+            .commit(None, &sig, &sig, "c2", &t2, &[&parent])
+            .required("commit c2");
+        let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
+        let mut cfg = repo.config().required("open config");
+        cfg.set_str("filter.owned.smudge", &format!("{prefix} fail"))
+            .required("set smudge fail");
+        cfg.set_bool("filter.owned.required", true)
+            .required("set required");
+        drop(cfg);
+        drop(parent);
+        drop(t2);
+        drop(tb);
+        drop(t1);
+        drop(idx);
+        drop(repo);
+
+        let sdk = GitRepository::discover(fixture.path()).required("discover sdk");
+        let err = sdk
+            .checkout_reference_cas("refs/heads/main", c1, c2, true)
+            .required_err("checkout must fail when target smudge filter fails");
+        assert!(matches!(
+            err,
+            GitRepositoryError::CheckoutForm(CheckoutFormError::FilterFailed { .. })
+        ));
+        assert_eq!(
+            fs::read(fixture.path().join("remove-me.txt"))
+                .required("remove-me.txt must not be deleted before filters succeed"),
+            b"keep-until-commit\n"
+        );
+        assert_eq!(
+            fs::read(fixture.path().join("stay.txt"))
+                .required("stay.txt must not be overwritten before filters succeed"),
+            b"original-stay\n"
+        );
+        assert_eq!(sdk.head_commit().required("read head"), c1);
+    }
+
+    #[test]
+    fn checkout_reference_cas_leaves_refs_unchanged_when_index_publish_fails() {
+        let fixture = TestRepository::new("checkout-index-publish-fail");
+        let repo = Repository::init(fixture.path()).required("init index-publish-fail repo");
+        let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid")
+            .required("create signature");
+        fs::write(fixture.path().join("tracked.txt"), b"v1\n").required("write v1");
+        let mut idx = repo.index().required("open index");
+        idx.add_path(Path::new("tracked.txt")).required("stage v1");
+        idx.write().required("write index");
+        let t1 = repo
+            .find_tree(idx.write_tree().required("write t1"))
+            .required("find t1");
+        let c1 = repo
+            .commit(Some("refs/heads/main"), &sig, &sig, "c1", &t1, &[])
+            .required("commit c1");
+        repo.set_head("refs/heads/main").required("set head");
+
+        let b2 = repo.blob(b"v2\n").required("blob v2");
+        let mut tb = repo.treebuilder(Some(&t1)).required("treebuilder");
+        tb.insert("tracked.txt", b2, 0o100644).required("insert v2");
+        let t2 = repo
+            .find_tree(tb.write().required("write t2"))
+            .required("find t2");
+        let parent = repo.find_commit(c1).required("find c1");
+        let c2 = repo
+            .commit(None, &sig, &sig, "c2", &t2, &[&parent])
+            .required("commit c2");
+        drop(parent);
+        drop(t2);
+        drop(tb);
+        drop(t1);
+        drop(idx);
+        drop(repo);
+
+        let sdk = GitRepository::discover(fixture.path()).required("discover sdk");
+        let _guard = super::TestFailIndexPublishGuard::arm();
+        let err = sdk
+            .checkout_reference_cas("refs/heads/main", c1, c2, true)
+            .required_err("checkout must fail when index publish fails");
+        assert!(
+            err.to_string().contains("injected index publish failure"),
+            "unexpected error: {err}"
+        );
+        let refreshed = GitRepository::discover(fixture.path()).required("reopen repo");
+        assert_eq!(
+            refreshed.head_commit().required("head must remain at c1"),
+            c1,
+            "HEAD must not advance if index publication fails"
+        );
+        let main_ref = refreshed
+            .resolve_reference("refs/heads/main")
+            .required("resolve main");
+        assert_eq!(
+            main_ref.target,
+            Some(c1),
+            "branch ref must not advance if index publication fails"
+        );
+    }
+
+    #[test]
+    fn checkout_reference_cas_rolls_back_index_and_worktree_when_ref_commit_fails() {
+        let fixture = TestRepository::new("checkout-ref-commit-fail");
+        let repo = Repository::init(fixture.path()).required("init ref-commit-fail repo");
+        repo.config()
+            .required("open config")
+            .set_bool("core.autocrlf", false)
+            .required("disable autocrlf");
+        let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid")
+            .required("create signature");
+        fs::write(fixture.path().join("tracked.txt"), b"v1\n").required("write v1");
+        let mut idx = repo.index().required("open index");
+        idx.add_path(Path::new("tracked.txt")).required("stage v1");
+        idx.write().required("write index");
+        let t1 = repo
+            .find_tree(idx.write_tree().required("write t1"))
+            .required("find t1");
+        let c1 = repo
+            .commit(Some("refs/heads/main"), &sig, &sig, "c1", &t1, &[])
+            .required("commit c1");
+        repo.set_head("refs/heads/main").required("set head");
+
+        let b2 = repo.blob(b"v2\n").required("blob v2");
+        let mut tb = repo.treebuilder(Some(&t1)).required("treebuilder");
+        tb.insert("tracked.txt", b2, 0o100644).required("insert v2");
+        let t2 = repo
+            .find_tree(tb.write().required("write t2"))
+            .required("find t2");
+        let parent = repo.find_commit(c1).required("find c1");
+        let c2 = repo
+            .commit(None, &sig, &sig, "c2", &t2, &[&parent])
+            .required("commit c2");
+        drop(parent);
+        drop(t2);
+        drop(tb);
+        drop(t1);
+        drop(idx);
+        drop(repo);
+
+        let sdk = GitRepository::discover(fixture.path()).required("discover sdk");
+        let original_index =
+            fs::read(fixture.path().join(".git").join("index")).required("snapshot original index");
+        let _guard = super::TestFailRefCommitGuard::arm();
+        let err = sdk
+            .checkout_reference_cas("refs/heads/main", c1, c2, true)
+            .required_err("checkout must fail when ref commit fails");
+        assert!(
+            err.to_string().contains("injected ref commit failure"),
+            "unexpected error: {err}"
+        );
+        let refreshed = GitRepository::discover(fixture.path()).required("reopen repo");
+        assert_eq!(refreshed.head_commit().required("head at c1"), c1);
+        assert_eq!(
+            fs::read(fixture.path().join("tracked.txt")).required("read rolled back worktree"),
+            b"v1\n"
+        );
+        let entries = refreshed.list_index_entries().required("list index");
+        let tracked = entries
+            .iter()
+            .find(|entry| entry.path == "tracked.txt")
+            .required("tracked index entry");
+        let c1_tree = refreshed.list_tree(c1).required("list c1 tree");
+        let c1_blob = c1_tree
+            .iter()
+            .find(|entry| entry.path == "tracked.txt")
+            .required("c1 blob")
+            .oid;
+        assert_eq!(tracked.oid, c1_blob, "index must be restored to c1");
+        assert!(!original_index.is_empty());
     }
 }

@@ -414,7 +414,7 @@ fn apply_staged_resolution_locked_with_writer<F>(
     repo_root: &Path,
     relative: &str,
     input: &StagedResolutionInput,
-    mut write_store: F,
+    write_store: F,
 ) -> Result<Value, ResolveError>
 where
     F: FnMut(&Path, &CarriedConflictStore) -> Result<(), ResolveError>,
@@ -520,23 +520,97 @@ where
         input.provenance.trim()
     };
 
+    commit_carried_resolution_with_writer(
+        CarriedResolutionCommit {
+            paths,
+            repo_root,
+            conflict_path: &conflict_path,
+            relative,
+            store: &mut store,
+            index,
+            snapshot: &snapshot,
+            write_worktree: true,
+            resolved_bytes: input.resolved_bytes.as_deref(),
+            mode,
+            triple_hash: record.triple_hash.as_deref(),
+            whole_provenance: provenance,
+            chunk_updates: &[],
+        },
+        write_store,
+    )?;
+
+    Ok(json!([{
+        "status": "resolved",
+        "path": relative,
+        "accepted": provenance,
+        "chunks": expected_set.len(),
+    }]))
+}
+
+struct CarriedResolutionCommit<'a> {
+    paths: &'a WorkspacePaths,
+    repo_root: &'a Path,
+    conflict_path: &'a Path,
+    relative: &'a str,
+    store: &'a mut CarriedConflictStore,
+    index: usize,
+    snapshot: &'a WorktreeSnapshot,
+    write_worktree: bool,
+    resolved_bytes: Option<&'a [u8]>,
+    mode: Option<i32>,
+    triple_hash: Option<&'a str>,
+    whole_provenance: &'a str,
+    chunk_updates: &'a [resolution_cache::ChunkResolutionUpdate<'a>],
+}
+
+/// Unified transactional commit funnel for all carried-conflict completions
+/// (`apply_staged`, `run_chunk`, and `resolve_carried_whole_locked`).
+/// Order: worktree -> conflicts.json -> resolution-cache.json (under repo lock),
+/// rolling back conflicts.json and worktree if any step fails.
+fn commit_carried_resolution_with_writer<W>(
+    commit: CarriedResolutionCommit<'_>,
+    write_store: W,
+) -> Result<(), ResolveError>
+where
+    W: FnOnce(&Path, &CarriedConflictStore) -> Result<(), ResolveError>,
+{
+    let CarriedResolutionCommit {
+        paths,
+        repo_root,
+        conflict_path,
+        relative,
+        store,
+        index,
+        snapshot,
+        write_worktree,
+        resolved_bytes,
+        mode,
+        triple_hash,
+        whole_provenance,
+        chunk_updates,
+    } = commit;
+
     let original_store = store.clone();
-    if let Err(error) =
-        merge::materialize_write(repo_root, relative, input.resolved_bytes.as_deref(), mode)
-    {
-        let original = error.to_string();
-        return match restore_worktree_snapshot(repo_root, relative, &snapshot) {
-            Ok(()) => Err(ResolveError::Failed(original)),
-            Err(rollback) => Err(ResolveError::Failed(format!(
-                "{original}; worktree rollback failed: {rollback}"
-            ))),
-        };
+    if write_worktree {
+        if let Err(error) = merge::materialize_write(repo_root, relative, resolved_bytes, mode) {
+            let original = error.to_string();
+            return match restore_worktree_snapshot(repo_root, relative, snapshot) {
+                Ok(()) => Err(ResolveError::Failed(original)),
+                Err(rollback) => Err(ResolveError::Failed(format!(
+                    "{original}; worktree rollback failed: {rollback}"
+                ))),
+            };
+        }
     }
 
     store.conflicts.remove(index);
-    if let Err(error) = write_store(&conflict_path, &store) {
+    if let Err(error) = write_store(conflict_path, store) {
+        *store = original_store;
         let original = error.to_string();
-        return match restore_worktree_snapshot(repo_root, relative, &snapshot) {
+        if !write_worktree {
+            return Err(ResolveError::Failed(original));
+        }
+        return match restore_worktree_snapshot(repo_root, relative, snapshot) {
             Ok(()) => Err(ResolveError::Failed(original)),
             Err(rollback) => Err(ResolveError::Failed(format!(
                 "{original}; worktree rollback failed: {rollback}"
@@ -544,25 +618,29 @@ where
         };
     }
 
-    // Only accepted Apply results are recorded in resolution_cache. If cache
+    // Only accepted resolutions are recorded in resolution_cache. If cache
     // persistence fails, restore both conflict_store and worktree so the three
     // artifacts never silently diverge.
-    if let Err(error) = resolution_cache::record_whole_file_resolution(
+    if let Err(error) = resolution_cache::record_whole_and_chunk_resolutions(
         paths,
-        record.triple_hash.as_deref(),
-        input.resolved_bytes.as_deref(),
+        triple_hash,
+        resolved_bytes,
         mode,
-        provenance,
+        whole_provenance,
+        chunk_updates,
     ) {
         let original = error.to_string();
         let mut rollback_errors = Vec::new();
+        *store = original_store.clone();
         if let Err(store_err) =
-            conflicts::write_conflict_store_state(&conflict_path, &original_store)
+            conflicts::write_conflict_store_state(conflict_path, &original_store)
         {
             rollback_errors.push(format!("conflict store rollback failed: {store_err}"));
         }
-        if let Err(wt_err) = restore_worktree_snapshot(repo_root, relative, &snapshot) {
-            rollback_errors.push(format!("worktree rollback failed: {wt_err}"));
+        if write_worktree {
+            if let Err(wt_err) = restore_worktree_snapshot(repo_root, relative, snapshot) {
+                rollback_errors.push(format!("worktree rollback failed: {wt_err}"));
+            }
         }
         if rollback_errors.is_empty() {
             return Err(ResolveError::Failed(original));
@@ -573,12 +651,14 @@ where
         )));
     }
 
-    Ok(json!([{
-        "status": "resolved",
-        "path": relative,
-        "accepted": provenance,
-        "chunks": expected_set.len(),
-    }]))
+    Ok(())
+}
+
+fn commit_carried_resolution(commit: CarriedResolutionCommit<'_>) -> Result<(), ResolveError> {
+    commit_carried_resolution_with_writer(commit, |path, store| {
+        conflicts::write_conflict_store_state(path, store)
+            .map_err(|error| ResolveError::Failed(error.to_string()))
+    })
 }
 
 pub fn run_chunk(
@@ -745,16 +825,9 @@ fn resolve_carried_chunk_locked(
                 .map_err(|error| ResolveError::Failed(error.to_string()))?;
         }
         ChunkProjection::Content(bytes) => {
-            merge::materialize_write(repo_root, relative, Some(&bytes), mode)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
-            resolution_cache::record_whole_file_resolution(
-                paths,
-                conflict.triple_hash.as_deref(),
-                Some(&bytes),
-                mode,
-                "take-chunk-refs",
-            )
-            .map_err(|error| ResolveError::Failed(error.to_string()))?;
+            let snapshot = capture_worktree_snapshot_on_disk(repo_root, relative)?;
+            let triple_hash = conflict.triple_hash.clone();
+            let mut chunk_updates = Vec::new();
             for chunk in &chunks.chunks {
                 if let ConflictChunk::Conflict {
                     id,
@@ -766,33 +839,47 @@ fn resolve_carried_chunk_locked(
                     let decision = decisions.get(id).ok_or_else(|| {
                         ResolveError::Failed(format!("missing decided conflict chunk {id}"))
                     })?;
-                    resolution_cache::record_chunk_resolution(
-                        paths,
-                        Some(id),
-                        &decision.r#ref,
-                        "take-chunk-ref",
-                    )
-                    .map_err(|error| ResolveError::Failed(error.to_string()))?;
+                    chunk_updates.push(resolution_cache::ChunkResolutionUpdate {
+                        chunk_id: id.as_str(),
+                        r#ref: decision.r#ref.as_str(),
+                        provenance: "take-chunk-ref",
+                    });
                 }
             }
-            store.conflicts.remove(index);
-            conflicts::write_conflict_store_state(&conflict_path, &store)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
+            commit_carried_resolution(CarriedResolutionCommit {
+                paths,
+                repo_root,
+                conflict_path: &conflict_path,
+                relative,
+                store: &mut store,
+                index,
+                snapshot: &snapshot,
+                write_worktree: true,
+                resolved_bytes: Some(&bytes),
+                mode,
+                triple_hash: triple_hash.as_deref(),
+                whole_provenance: "take-chunk-refs",
+                chunk_updates: &chunk_updates,
+            })?;
         }
         ChunkProjection::Deleted => {
-            merge::materialize_write(repo_root, relative, None, None)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
-            resolution_cache::record_whole_file_resolution(
+            let snapshot = capture_worktree_snapshot_on_disk(repo_root, relative)?;
+            let triple_hash = conflict.triple_hash.clone();
+            commit_carried_resolution(CarriedResolutionCommit {
                 paths,
-                conflict.triple_hash.as_deref(),
-                None,
-                None,
-                "take-chunk-refs",
-            )
-            .map_err(|error| ResolveError::Failed(error.to_string()))?;
-            store.conflicts.remove(index);
-            conflicts::write_conflict_store_state(&conflict_path, &store)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
+                repo_root,
+                conflict_path: &conflict_path,
+                relative,
+                store: &mut store,
+                index,
+                snapshot: &snapshot,
+                write_worktree: true,
+                resolved_bytes: None,
+                mode: None,
+                triple_hash: triple_hash.as_deref(),
+                whole_provenance: "take-chunk-refs",
+                chunk_updates: &[],
+            })?;
         }
     }
     Ok(json!([{"status": "resolved", "path": relative, "chunk": chunk_id, "accepted": reference}]))
@@ -863,6 +950,54 @@ fn capture_worktree_snapshot(
                 "resolve requires a regular worktree file: {relative}"
             )))
         }
+    };
+    Ok(WorktreeSnapshot { bytes, mode })
+}
+
+fn capture_worktree_snapshot_on_disk(
+    repo_root: &Path,
+    relative: &str,
+) -> Result<WorktreeSnapshot, ResolveError> {
+    let path = repo_root.join(relative);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(ResolveError::Failed(error.to_string())),
+    };
+    let Some(metadata) = metadata else {
+        return Ok(WorktreeSnapshot {
+            bytes: None,
+            mode: None,
+        });
+    };
+    if metadata.is_dir() {
+        return Err(ResolveError::Invalid(format!(
+            "resolve requires a regular worktree file: {relative}"
+        )));
+    }
+    let mode = if metadata.file_type().is_symlink() {
+        Some(0o120000)
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 != 0 {
+                Some(0o100755)
+            } else {
+                Some(0o100644)
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Some(0o100644)
+        }
+    };
+    let bytes = if metadata.file_type().is_symlink() {
+        let target =
+            fs::read_link(&path).map_err(|error| ResolveError::Failed(error.to_string()))?;
+        Some(target.to_string_lossy().into_owned().into_bytes())
+    } else {
+        Some(fs::read(&path).map_err(|error| ResolveError::Failed(error.to_string()))?)
     };
     Ok(WorktreeSnapshot { bytes, mode })
 }
@@ -1067,6 +1202,7 @@ fn resolve_locked(
             let selected = entries
                 .iter()
                 .find(|entry| entry.path == relative && entry.stage == stage);
+            let snapshot = capture_worktree_snapshot(repository, repo_root, relative)?;
             match selected {
                 Some(entry) => {
                     let bytes = repository
@@ -1074,9 +1210,17 @@ fn resolve_locked(
                         .map_err(|error| ResolveError::Failed(error.to_string()))?;
                     let path = repo_root.join(relative);
                     write_resolved_file(&path, &bytes, entry.mode)?;
-                    repository
-                        .add_cacheinfo(entry.mode, entry.oid, PathBuf::from(&relative))
-                        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+                    if let Err(error) =
+                        repository.add_cacheinfo(entry.mode, entry.oid, PathBuf::from(relative))
+                    {
+                        let original = error.to_string();
+                        return match restore_worktree_snapshot(repo_root, relative, &snapshot) {
+                            Ok(()) => Err(ResolveError::Failed(original)),
+                            Err(rollback) => Err(ResolveError::Failed(format!(
+                                "{original}; worktree rollback failed: {rollback}"
+                            ))),
+                        };
+                    }
                     (
                         choice_name(&request.choice, record.as_ref()),
                         Some(bytes),
@@ -1086,9 +1230,15 @@ fn resolve_locked(
                 None => {
                     let path = repo_root.join(relative);
                     remove_resolved_file(&path)?;
-                    repository
-                        .remove_path(PathBuf::from(&relative))
-                        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+                    if let Err(error) = repository.remove_path(PathBuf::from(relative)) {
+                        let original = error.to_string();
+                        return match restore_worktree_snapshot(repo_root, relative, &snapshot) {
+                            Ok(()) => Err(ResolveError::Failed(original)),
+                            Err(rollback) => Err(ResolveError::Failed(format!(
+                                "{original}; worktree rollback failed: {rollback}"
+                            ))),
+                        };
+                    }
                     (choice_name(&request.choice, record.as_ref()), None, None)
                 }
             }
@@ -1278,12 +1428,9 @@ fn resolve_carried_whole_locked(
             .map_err(|error| ResolveError::Failed(error.to_string()))?;
     }
 
-    let (accepted, resolved, mode) = match selected {
-        Some((accepted, bytes, mode)) => {
-            merge::materialize_write(repo_root, relative, bytes.as_deref(), mode)
-                .map_err(|error| ResolveError::Failed(error.to_string()))?;
-            (accepted, bytes, mode)
-        }
+    let snapshot = capture_worktree_snapshot(repository, repo_root, relative)?;
+    let (accepted, resolved, mode, write_worktree) = match selected {
+        Some((accepted, bytes, mode)) => (accepted, bytes, mode, true),
         None => {
             let bytes = match fs::read(repo_root.join(relative)) {
                 Ok(bytes) => Some(bytes),
@@ -1303,7 +1450,7 @@ fn resolve_carried_whole_locked(
             } else {
                 None
             };
-            ("worktree".to_owned(), bytes, mode)
+            ("worktree".to_owned(), bytes, mode, false)
         }
     };
     let provenance = if accepted == "worktree" {
@@ -1311,17 +1458,21 @@ fn resolve_carried_whole_locked(
     } else {
         format!("take-ref:{accepted}")
     };
-    resolution_cache::record_whole_file_resolution(
+    commit_carried_resolution(CarriedResolutionCommit {
         paths,
-        record.triple_hash.as_deref(),
-        resolved.as_deref(),
+        repo_root,
+        conflict_path,
+        relative,
+        store,
+        index,
+        snapshot: &snapshot,
+        write_worktree,
+        resolved_bytes: resolved.as_deref(),
         mode,
-        &provenance,
-    )
-    .map_err(|error| ResolveError::Failed(error.to_string()))?;
-    store.conflicts.remove(index);
-    conflicts::write_conflict_store_state(conflict_path, store)
-        .map_err(|error| ResolveError::Failed(error.to_string()))?;
+        triple_hash: record.triple_hash.as_deref(),
+        whole_provenance: &provenance,
+        chunk_updates: &[],
+    })?;
     Ok(json!([{"status": "resolved", "path": relative}]))
 }
 
@@ -2363,5 +2514,91 @@ mod chunk_tests {
         assert_eq!(remaining.conflicts.len(), 1);
         assert_eq!(remaining.conflicts[0].path, "other.txt");
         assert!(!original.is_empty());
+    }
+
+    #[test]
+    fn run_chunk_rolls_back_worktree_when_resolution_cache_write_fails() {
+        use crate::test_support::RequiredErr;
+        let (root, _cleanup, _repository, paths, mut conflict) = staged_apply_fixture("chunk-fail");
+        fs::remove_dir_all(paths.root()).test_value("reset partial .sd before init");
+        crate::workspace_init::initialize(&root, "chunk-fail").test_value("init soda workspace");
+        let original = fs::read(root.join("tracked.txt")).test_value("read original worktree");
+        let guard =
+            capture_staged_conflict_guard(&conflict, Some(&original)).test_value("capture guard");
+        let chunk_ids = guard.expected_unresolved_chunks;
+        assert!(chunk_ids.len() >= 2, "fixture must have multiple chunks");
+        // Decide all chunks except the last one so resolving the last chunk completes the file.
+        let mut decisions = std::collections::BTreeMap::new();
+        for id in &chunk_ids[..chunk_ids.len() - 1] {
+            decisions.insert(
+                id.clone(),
+                conflicts::ChunkDecision {
+                    kind: "take-ref".to_owned(),
+                    r#ref: "ours".to_owned(),
+                },
+            );
+        }
+        conflict.decisions = Some(decisions);
+        let conflict_path = paths.conflicts_path("main");
+        conflicts::write_conflict_store(&conflict_path, vec![conflict])
+            .test_value("write pre-decided conflict");
+        // Obstruct resolution-cache.json with a directory so cache write fails.
+        fs::create_dir_all(paths.resolution_cache_path()).test_value("obstruct cache path");
+
+        let last_chunk = &chunk_ids[chunk_ids.len() - 1];
+        let error = run_chunk("tracked.txt", last_chunk, "current", &root)
+            .required_err("run_chunk must fail when resolution cache write fails");
+        assert!(
+            error.to_string().contains("resolution-cache.json"),
+            "expected resolution-cache failure, got: {error}"
+        );
+
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("read worktree after failed chunk"),
+            original,
+            "worktree must be rolled back when chunk resolution commit fails"
+        );
+        let (store, _) =
+            conflicts::read_conflict_store(&conflict_path).test_value("read conflict store");
+        assert_eq!(
+            store.conflicts.len(),
+            1,
+            "conflict record must remain intact after failed chunk resolution"
+        );
+    }
+
+    #[test]
+    fn resolve_carried_whole_rolls_back_worktree_when_resolution_cache_write_fails() {
+        use crate::test_support::RequiredErr;
+        let (root, _cleanup, _repository, paths, conflict) = staged_apply_fixture("whole-fail");
+        fs::remove_dir_all(paths.root()).test_value("reset partial .sd before init");
+        crate::workspace_init::initialize(&root, "whole-fail").test_value("init soda workspace");
+        let original = fs::read(root.join("tracked.txt")).test_value("read original worktree");
+        let conflict_path = paths.conflicts_path("main");
+        conflicts::write_conflict_store(&conflict_path, vec![conflict])
+            .test_value("write conflict");
+        // Obstruct resolution-cache.json with a directory so cache write fails.
+        fs::create_dir_all(paths.resolution_cache_path()).test_value("obstruct cache path");
+
+        let args = vec!["tracked.txt".to_owned(), "-u".to_owned()];
+        let error = run(&args, &root)
+            .required_err("carried whole resolve must fail when resolution cache write fails");
+        assert!(
+            error.to_string().contains("resolution-cache.json"),
+            "expected resolution-cache failure, got: {error}"
+        );
+
+        assert_eq!(
+            fs::read(root.join("tracked.txt")).test_value("read worktree after failed whole"),
+            original,
+            "worktree must be rolled back when carried whole resolve commit fails"
+        );
+        let (store, _) =
+            conflicts::read_conflict_store(&conflict_path).test_value("read conflict store");
+        assert_eq!(
+            store.conflicts.len(),
+            1,
+            "conflict record must remain intact after failed carried whole resolve"
+        );
     }
 }

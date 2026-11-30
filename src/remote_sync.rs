@@ -2172,19 +2172,6 @@ fn merge_remote(
     ahead: usize,
     behind: usize,
 ) -> Result<Outcome, RemoteSyncError> {
-    context.repository.with_index_transaction(|| {
-        merge_remote_locked(context, timestamp, target, theirs, ahead, behind)
-    })
-}
-
-fn merge_remote_locked(
-    context: &WorkspaceContext,
-    timestamp: &str,
-    target: &StreamTarget,
-    theirs: Oid,
-    ahead: usize,
-    behind: usize,
-) -> Result<Outcome, RemoteSyncError> {
     crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
         .map_err(RemoteSyncError::Failed)?;
     crate::progress::phase("Merging remote changes");
@@ -2196,83 +2183,137 @@ fn merge_remote_locked(
         .repository
         .merge_commits(base, target.ours, theirs)
         .map_err(git_error)?;
+    let paths = WorkspacePaths::new(context.store.workspace_root());
+    let transaction_path = paths.merge_transaction_path(&context.worktree);
+    let remote_ref = format!("refs/remotes/{}/{}", target.remote, target.branch);
     if result.conflicts.is_empty() {
         context
             .repository
             .require_commit_allowed()
             .map_err(git_error)?;
-    }
-    let paths = WorkspacePaths::new(context.store.workspace_root());
-    let transaction_path = paths.merge_transaction_path(&context.worktree);
-    let remote_ref = format!("refs/remotes/{}/{}", target.remote, target.branch);
-    let transaction = MergeTransaction {
-        version: 2,
-        id: Uuid::new_v4().to_string(),
-        origin: "remote-pull".to_owned(),
-        current_commit: target.ours.to_string(),
-        incoming_commit: theirs.to_string(),
-        base: base.to_string(),
-        partial_tree: result.partial_tree.to_string(),
-        conflict_paths: result
-            .conflicts
-            .iter()
-            .map(|conflict| conflict.path.clone())
-            .collect(),
-        target_ref: target.target_ref.clone(),
-        source_stream: Some(remote_ref.clone()),
-        touched_paths: result.touched_paths.clone(),
-        created_at: timestamp.to_owned(),
-        sidequest_name: None,
-    };
-    let mut conflict_records = Vec::new();
-    for conflict in &result.conflicts {
-        let triple_hash = crate::resolution_cache::triple_hash(
-            conflict.base.bytes.as_deref(),
-            conflict.ours.bytes.as_deref(),
-            conflict.theirs.bytes.as_deref(),
-            conflict.base.mode,
-            conflict.ours.mode,
-            conflict.theirs.mode,
-        );
-        conflict_records.push(
-            merge::conflict_record(
-                conflict,
-                SideRef {
-                    r#ref: target.target_ref.clone(),
-                    name: target.stream.clone(),
-                    kind: if target.stream == DEFAULT_STREAM {
-                        "branch".to_owned()
-                    } else {
-                        "stream".to_owned()
-                    },
-                    location: "local".to_owned(),
-                    current: true,
-                    commit: target.ours.to_string(),
-                    extra: std::collections::BTreeMap::new(),
-                },
-                SideRef {
-                    r#ref: remote_ref.clone(),
-                    name: remote_ref.clone(),
-                    kind: "remote-branch".to_owned(),
-                    location: "remote".to_owned(),
-                    current: false,
-                    commit: theirs.to_string(),
-                    extra: std::collections::BTreeMap::new(),
-                },
-                triple_hash,
-                "pull",
-                timestamp,
+        let signature = merge::configured_signature(context)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        let commit = context
+            .repository
+            .commit_object(
+                result.partial_tree,
+                &[target.ours, theirs],
+                &format!("Merge {remote_ref}"),
+                &signature,
+                &signature,
             )
-            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?,
-        );
+            .map_err(git_error)?;
+        // Run checkout_reference_cas outside an outer index transaction so ref locking,
+        // clean-worktree revalidation, index publication, and ref commit keep their
+        // recoverable RepoRef -> GitIndex commit sequence.
+        context
+            .repository
+            .checkout_reference_cas(
+                &target.target_ref,
+                target.ours,
+                commit,
+                target.stream == DEFAULT_STREAM,
+            )
+            .map_err(git_error)?;
+        let _ = fs_remove(&transaction_path);
+        conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), Vec::new())
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        let commits = incoming_commits(&context.repository, target.ours, theirs)?;
+        let files_changed = context
+            .repository
+            .diff_commits(target.ours, commit)
+            .map_err(git_error)?
+            .len();
+        return Ok(Outcome {
+            status: "merged".to_owned(),
+            stream: target.stream.clone(),
+            remote: target.remote.clone(),
+            branch: target.branch.clone(),
+            target_ref: target.target_ref.clone(),
+            previous_tip: target.ours,
+            ours: commit,
+            theirs: Some(theirs),
+            ahead,
+            behind,
+            pulled: behind,
+            pushed: 0,
+            conflicts: 0,
+            commits,
+            files_changed,
+            action: Some("merge".to_owned()),
+        });
     }
-    conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), conflict_records)
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    sidecar::write_json_atomic(&transaction_path, &transaction)
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-    // Clean merges belong to checkout, which publishes the canonical index and
-    // checkout-form worktree together. Prewriting can make new paths unselected.
-    if !result.conflicts.is_empty() {
+
+    context.repository.with_index_transaction(|| {
+        context
+            .repository
+            .ensure_clean_worktree_for_checkout()
+            .map_err(git_error)?;
+        let transaction = MergeTransaction {
+            version: 2,
+            id: Uuid::new_v4().to_string(),
+            origin: "remote-pull".to_owned(),
+            current_commit: target.ours.to_string(),
+            incoming_commit: theirs.to_string(),
+            base: base.to_string(),
+            partial_tree: result.partial_tree.to_string(),
+            conflict_paths: result
+                .conflicts
+                .iter()
+                .map(|conflict| conflict.path.clone())
+                .collect(),
+            target_ref: target.target_ref.clone(),
+            source_stream: Some(remote_ref.clone()),
+            touched_paths: result.touched_paths.clone(),
+            created_at: timestamp.to_owned(),
+            sidequest_name: None,
+        };
+        let mut conflict_records = Vec::new();
+        for conflict in &result.conflicts {
+            let triple_hash = crate::resolution_cache::triple_hash(
+                conflict.base.bytes.as_deref(),
+                conflict.ours.bytes.as_deref(),
+                conflict.theirs.bytes.as_deref(),
+                conflict.base.mode,
+                conflict.ours.mode,
+                conflict.theirs.mode,
+            );
+            conflict_records.push(
+                merge::conflict_record(
+                    conflict,
+                    SideRef {
+                        r#ref: target.target_ref.clone(),
+                        name: target.stream.clone(),
+                        kind: if target.stream == DEFAULT_STREAM {
+                            "branch".to_owned()
+                        } else {
+                            "stream".to_owned()
+                        },
+                        location: "local".to_owned(),
+                        current: true,
+                        commit: target.ours.to_string(),
+                        extra: std::collections::BTreeMap::new(),
+                    },
+                    SideRef {
+                        r#ref: remote_ref.clone(),
+                        name: remote_ref.clone(),
+                        kind: "remote-branch".to_owned(),
+                        location: "remote".to_owned(),
+                        current: false,
+                        commit: theirs.to_string(),
+                        extra: std::collections::BTreeMap::new(),
+                    },
+                    triple_hash,
+                    "pull",
+                    timestamp,
+                )
+                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?,
+            );
+        }
+        conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), conflict_records)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+        sidecar::write_json_atomic(&transaction_path, &transaction)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
         for write in &result.writes {
             merge::materialize_write(
                 &context.repo_root,
@@ -2301,74 +2342,24 @@ fn merge_remote_locked(
             conflicts::write_conflict_store(&conflict_path, stored.conflicts)
                 .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
         }
-    }
-    if result.conflicts.is_empty() {
-        let signature = merge::configured_signature(context)
-            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-        let commit = context
-            .repository
-            .commit_object(
-                result.partial_tree,
-                &[target.ours, theirs],
-                &format!("Merge {remote_ref}"),
-                &signature,
-                &signature,
-            )
-            .map_err(git_error)?;
-        context
-            .repository
-            .checkout_reference_cas(
-                &target.target_ref,
-                target.ours,
-                commit,
-                target.stream == DEFAULT_STREAM,
-            )
-            .map_err(git_error)?;
-        fs_remove(&transaction_path)?;
-        conflicts::write_conflict_store(&paths.conflicts_path(&context.worktree), Vec::new())
-            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
-        let commits = incoming_commits(&context.repository, target.ours, theirs)?;
-        let files_changed = context
-            .repository
-            .diff_commits(target.ours, commit)
-            .map_err(git_error)?
-            .len();
-        return Ok(Outcome {
-            status: "merged".to_owned(),
+        Ok(Outcome {
+            status: "conflicted".to_owned(),
             stream: target.stream.clone(),
             remote: target.remote.clone(),
             branch: target.branch.clone(),
             target_ref: target.target_ref.clone(),
             previous_tip: target.ours,
-            ours: commit,
+            ours: target.ours,
             theirs: Some(theirs),
             ahead,
             behind,
-            pulled: behind,
+            pulled: 0,
             pushed: 0,
-            conflicts: 0,
-            commits,
-            files_changed,
+            conflicts: result.conflicts.len(),
+            commits: Vec::new(),
+            files_changed: 0,
             action: Some("merge".to_owned()),
-        });
-    }
-    Ok(Outcome {
-        status: "conflicted".to_owned(),
-        stream: target.stream.clone(),
-        remote: target.remote.clone(),
-        branch: target.branch.clone(),
-        target_ref: target.target_ref.clone(),
-        previous_tip: target.ours,
-        ours: target.ours,
-        theirs: Some(theirs),
-        ahead,
-        behind,
-        pulled: 0,
-        pushed: 0,
-        conflicts: result.conflicts.len(),
-        commits: Vec::new(),
-        files_changed: 0,
-        action: Some("merge".to_owned()),
+        })
     })
 }
 

@@ -80,12 +80,14 @@ fn emit(message: EventKind) {
     });
 }
 
-pub(crate) fn terminal<T>(command: &str, run: impl FnOnce() -> T) -> io::Result<T> {
+pub(crate) fn terminal<T>(command: &str, run: impl FnOnce() -> T) -> T {
     let stderr = io::stderr();
     if !stderr.is_terminal() {
-        return Ok(run());
+        return run();
     }
-    let (columns, _) = crossterm::terminal::size()?;
+    let Ok((columns, _)) = crossterm::terminal::size() else {
+        return run();
+    };
     with_writer(command, stderr, usize::from(columns), run)
 }
 
@@ -94,31 +96,43 @@ fn with_writer<T, W: Write + Send>(
     writer: W,
     columns: usize,
     run: impl FnOnce() -> T,
-) -> io::Result<T> {
+) -> T {
     thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
-        let worker = thread::Builder::new()
-            .spawn_scoped(scope, move || render_events(receiver, writer, columns))?;
+        let Ok(worker) = thread::Builder::new()
+            .spawn_scoped(scope, move || render_events(receiver, writer, columns))
+        else {
+            return run();
+        };
         let guard = SinkGuard::install(command, sender);
         let output = run();
         drop(guard);
-        worker
-            .join()
-            .map_err(|_| io::Error::other("progress renderer panicked"))??;
-        Ok(output)
+        // Progress rendering is best-effort: a terminal/stderr error must never
+        // discard or overwrite the committed command output or exit code.
+        let _ = worker.join();
+        output
     })
 }
 
-fn render_events(receiver: Receiver<Event>, writer: impl Write, columns: usize) -> io::Result<()> {
+fn render_events(receiver: Receiver<Event>, writer: impl Write, columns: usize) {
     let mut renderer = Renderer::new(writer, columns);
     loop {
         match receiver.recv_timeout(FRAME_INTERVAL) {
             Ok(event) => {
                 renderer.current = Some(event);
-                renderer.tick()?;
+                if renderer.tick().is_err() {
+                    return;
+                }
             }
-            Err(RecvTimeoutError::Timeout) => renderer.tick()?,
-            Err(RecvTimeoutError::Disconnected) => return renderer.finish(),
+            Err(RecvTimeoutError::Timeout) => {
+                if renderer.tick().is_err() {
+                    return;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = renderer.finish();
+                return;
+            }
         }
     }
 }
@@ -254,7 +268,7 @@ mod tests {
             let first = receiver.recv_timeout(deadline).map_err(io::Error::other)?;
             let second = receiver.recv_timeout(deadline).map_err(io::Error::other)?;
             Ok::<_, io::Error>((first, second))
-        })??;
+        })?;
         assert_eq!(
             (first.as_slice(), second.as_slice()),
             (
@@ -307,7 +321,7 @@ mod tests {
             phase("Fetching remote changes");
             phase("Pushing local changes");
             42
-        })?;
+        });
         let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, 42);
         assert!(text.contains("sd sync · Fetching remote changes"));
@@ -322,7 +336,7 @@ mod tests {
         let output = with_writer("push", &mut bytes, 80, || {
             phase("Running pre-push hooks");
             Err::<(), _>("hook refused")
-        })?;
+        });
         let text = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert_eq!(output, Err("hook refused"));
         assert!(text.contains("sd push · Running pre-push hooks"));
@@ -353,7 +367,7 @@ mod tests {
         with_writer("clone", &mut bytes, 80, || {
             phase("Cloning repository");
             detail("Receiving objects 42/100 (1.5 MB)");
-        })?;
+        });
         let rendered = String::from_utf8(bytes).map_err(io::Error::other)?;
         assert!(rendered.contains("sd clone · Receiving objects 42/100 (1.5 MB)"));
 
@@ -397,21 +411,23 @@ mod tests {
     }
 
     #[test]
-    fn progress_reports_renderer_io_failure() {
+    fn progress_ignores_renderer_io_failure_and_preserves_command_output() {
         struct Refused;
 
         impl Write for Refused {
             fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture"))
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture"))
             }
 
             fn flush(&mut self) -> io::Result<()> {
-                Ok(())
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture"))
             }
         }
 
-        let error = with_writer("pull", Refused, 80, || phase("Fetching remote changes"))
-            .expect_err("renderer write error");
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let output = with_writer("pull", Refused, 80, || {
+            phase("Fetching remote changes");
+            42
+        });
+        assert_eq!(output, 42);
     }
 }

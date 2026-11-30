@@ -33,6 +33,7 @@ pub struct PlannedFileMove {
     pub case_only: bool,
     pub already_renamed_on_disk: bool,
     pub overwrites_existing: bool,
+    pub overwrite_actual_to: Option<String>,
     pub disk_from: String,
     pub origin_head_path: Option<String>,
     pub target_changelists: Vec<String>,
@@ -351,6 +352,7 @@ pub fn plan_moves(
         };
 
         let mut overwrites_existing = false;
+        let mut overwrite_actual_to = None;
         if !case_only {
             let to_abs = context.repo_root.join(&to);
             if to_abs.is_dir() {
@@ -370,6 +372,7 @@ pub fn plan_moves(
                     )));
                 }
                 overwrites_existing = true;
+                overwrite_actual_to = Some(actual_to);
             }
             if let Some(siblings) = head_by_folded.get(&to_folded) {
                 for sibling in siblings {
@@ -428,6 +431,7 @@ pub fn plan_moves(
             case_only,
             already_renamed_on_disk,
             overwrites_existing,
+            overwrite_actual_to,
             disk_from,
             origin_head_path,
             target_changelists,
@@ -450,20 +454,79 @@ pub fn snapshot_paths(plan: &MovePlan) -> Vec<String> {
         paths.insert(item.from.clone());
         paths.insert(item.to.clone());
         paths.insert(item.disk_from.clone());
+        if let Some(actual_to) = &item.overwrite_actual_to {
+            paths.insert(actual_to.clone());
+        }
     }
     paths.into_iter().collect()
 }
 
-pub fn execute_disk_moves(repo_root: &Path, plan: &MovePlan) -> Result<(), MoveError> {
+struct StagedOverwriteBackup {
+    original_path: PathBuf,
+    temp_path: PathBuf,
+}
+
+struct PerformedFileMove {
+    from: PathBuf,
+    to: PathBuf,
+    case_only: bool,
+    backup: Option<StagedOverwriteBackup>,
+}
+
+/// Holds staged disk moves and sibling overwrite backups until `apply_pending_moves` commits.
+/// Call `commit()` after metadata commit succeeds, or `rollback()` to restore files on failure.
+pub struct DiskMoveTransaction {
+    repo_root: PathBuf,
+    performed_dir_renames: Vec<(PathBuf, PathBuf)>,
+    performed_file_moves: Vec<PerformedFileMove>,
+    cleanup_dirs: Vec<String>,
+}
+
+impl DiskMoveTransaction {
+    /// Finalizes disk moves after pending metadata commit succeeds: removes staged overwrite
+    /// backups and prunes empty source directories.
+    pub fn commit(self) {
+        for item in &self.performed_file_moves {
+            if let Some(backup) = &item.backup {
+                let _ = fs::remove_file(&backup.temp_path);
+            }
+        }
+        for dir in &self.cleanup_dirs {
+            remove_empty_dirs_under(&self.repo_root, &self.repo_root.join(dir));
+        }
+    }
+
+    /// Reverses every performed file move, restores sibling overwrite backups, and reverses
+    /// directory renames. Returns `Err(errors)` if any step could not be restored cleanly.
+    pub fn rollback(self) -> Result<(), Vec<String>> {
+        rollback_disk_moves(&self.performed_file_moves, &self.performed_dir_renames)
+    }
+}
+
+pub struct DiskMoveFailure {
+    pub error: MoveError,
+    pub rollback_errors: Vec<String>,
+}
+
+pub fn execute_disk_moves(
+    repo_root: &Path,
+    plan: &MovePlan,
+) -> Result<DiskMoveTransaction, DiskMoveFailure> {
     let mut performed_dir_renames: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut performed_file_moves: Vec<(PathBuf, PathBuf, Option<Vec<u8>>)> = Vec::new();
+    let mut performed_file_moves: Vec<PerformedFileMove> = Vec::new();
 
     for dir_rename in &plan.dir_renames {
         let from_abs = repo_root.join(&dir_rename.from_actual);
         let to_abs = repo_root.join(&dir_rename.to);
         if let Err(error) = two_step_rename(&from_abs, &to_abs) {
-            rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-            return Err(error);
+            let rollback_errors =
+                rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                    .err()
+                    .unwrap_or_default();
+            return Err(DiskMoveFailure {
+                error,
+                rollback_errors,
+            });
         }
         performed_dir_renames.push((from_abs, to_abs));
     }
@@ -473,19 +536,31 @@ pub fn execute_disk_moves(repo_root: &Path, plan: &MovePlan) -> Result<(), MoveE
         let to_abs = repo_root.join(to_dir);
         if let Some(parent) = to_abs.parent() {
             if let Err(error) = fs::create_dir_all(parent) {
-                rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-                return Err(MoveError::Failed(format!(
-                    "could not create directory {}: {error}",
-                    parent.display()
-                )));
+                let rollback_errors =
+                    rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                        .err()
+                        .unwrap_or_default();
+                return Err(DiskMoveFailure {
+                    error: MoveError::Failed(format!(
+                        "could not create directory {}: {error}",
+                        parent.display()
+                    )),
+                    rollback_errors,
+                });
             }
         }
         if let Err(error) = fs::rename(&from_abs, &to_abs) {
-            rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-            return Err(MoveError::Failed(format!(
-                "could not move directory '{}' to '{}': {error}",
-                from_dir, to_dir
-            )));
+            let rollback_errors =
+                rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                    .err()
+                    .unwrap_or_default();
+            return Err(DiskMoveFailure {
+                error: MoveError::Failed(format!(
+                    "could not move directory '{}' to '{}': {error}",
+                    from_dir, to_dir
+                )),
+                rollback_errors,
+            });
         }
         performed_dir_renames.push((from_abs, to_abs));
     }
@@ -498,58 +573,105 @@ pub fn execute_disk_moves(repo_root: &Path, plan: &MovePlan) -> Result<(), MoveE
         let to_abs = repo_root.join(&item.to);
         if item.case_only {
             if let Err(error) = two_step_rename(&from_abs, &to_abs) {
-                rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-                return Err(error);
+                let rollback_errors =
+                    rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                        .err()
+                        .unwrap_or_default();
+                return Err(DiskMoveFailure {
+                    error,
+                    rollback_errors,
+                });
             }
-            performed_file_moves.push((from_abs, to_abs, None));
+            performed_file_moves.push(PerformedFileMove {
+                from: from_abs,
+                to: to_abs,
+                case_only: true,
+                backup: None,
+            });
         } else {
             if let Some(parent) = to_abs.parent() {
                 if let Err(error) = fs::create_dir_all(parent) {
-                    rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-                    return Err(MoveError::Failed(format!(
-                        "could not create directory {}: {error}",
-                        parent.display()
-                    )));
+                    let rollback_errors =
+                        rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                            .err()
+                            .unwrap_or_default();
+                    return Err(DiskMoveFailure {
+                        error: MoveError::Failed(format!(
+                            "could not create directory {}: {error}",
+                            parent.display()
+                        )),
+                        rollback_errors,
+                    });
                 }
             }
-            let backup = if item.overwrites_existing && to_abs.exists() {
-                let bytes = fs::read(&to_abs).map_err(|error| {
-                    rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-                    MoveError::Failed(format!(
-                        "could not read destination '{}' before overwrite: {error}",
-                        item.to
-                    ))
-                })?;
-                fs::remove_file(&to_abs).map_err(|error| {
-                    rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-                    MoveError::Failed(format!(
-                        "could not remove destination '{}' before overwrite: {error}",
-                        item.to
-                    ))
-                })?;
-                Some(bytes)
+            let backup = if item.overwrites_existing {
+                let overwrite_abs =
+                    repo_root.join(item.overwrite_actual_to.as_deref().unwrap_or(&item.to));
+                if overwrite_abs.exists() {
+                    let parent = overwrite_abs.parent().unwrap_or_else(|| Path::new("."));
+                    let temp_path = parent.join(format!(".sd-move-backup-{}", Uuid::new_v4()));
+                    if let Err(error) = fs::rename(&overwrite_abs, &temp_path) {
+                        let rollback_errors =
+                            rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                                .err()
+                                .unwrap_or_default();
+                        return Err(DiskMoveFailure {
+                            error: MoveError::Failed(format!(
+                                "could not stage backup of destination '{}' before overwrite: {error}",
+                                item.to
+                            )),
+                            rollback_errors,
+                        });
+                    }
+                    Some(StagedOverwriteBackup {
+                        original_path: overwrite_abs,
+                        temp_path,
+                    })
+                } else {
+                    None
+                }
             } else {
                 None
             };
             if let Err(error) = fs::rename(&from_abs, &to_abs) {
-                if let Some(bytes) = backup {
-                    let _ = fs::write(&to_abs, bytes);
+                let mut rollback_errors = Vec::new();
+                if let Some(staged) = backup {
+                    if let Err(restore_err) = fs::rename(&staged.temp_path, &staged.original_path) {
+                        rollback_errors.push(format!(
+                            "restore backup '{}' -> '{}': {restore_err}",
+                            staged.temp_path.display(),
+                            staged.original_path.display()
+                        ));
+                    }
                 }
-                rollback_disk_moves(&performed_file_moves, &performed_dir_renames);
-                return Err(MoveError::Failed(format!(
-                    "could not move '{}' to '{}': {error}",
-                    item.from, item.to
-                )));
+                if let Err(mut prior_errors) =
+                    rollback_disk_moves(&performed_file_moves, &performed_dir_renames)
+                {
+                    rollback_errors.append(&mut prior_errors);
+                }
+                return Err(DiskMoveFailure {
+                    error: MoveError::Failed(format!(
+                        "could not move '{}' to '{}': {error}",
+                        item.from, item.to
+                    )),
+                    rollback_errors,
+                });
             }
-            performed_file_moves.push((from_abs, to_abs, backup));
+            performed_file_moves.push(PerformedFileMove {
+                from: from_abs,
+                to: to_abs,
+                case_only: false,
+                backup,
+            });
         }
     }
 
-    for dir in &plan.cleanup_dirs {
-        remove_empty_dirs_under(repo_root, &repo_root.join(dir));
-    }
-
-    Ok(())
+    Ok(DiskMoveTransaction {
+        repo_root: repo_root.to_path_buf(),
+        performed_dir_renames,
+        performed_file_moves,
+        cleanup_dirs: plan.cleanup_dirs.clone(),
+    })
 }
 
 pub fn apply_pending_moves(
@@ -784,18 +906,59 @@ fn two_step_rename(from: &Path, to: &Path) -> Result<(), MoveError> {
 }
 
 fn rollback_disk_moves(
-    file_moves: &[(PathBuf, PathBuf, Option<Vec<u8>>)],
+    file_moves: &[PerformedFileMove],
     dir_renames: &[(PathBuf, PathBuf)],
-) {
-    for (from, to, backup) in file_moves.iter().rev() {
-        let _ = fs::rename(to, from);
-        if let Some(bytes) = backup {
-            let _ = fs::write(to, bytes);
+) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    for item in file_moves.iter().rev() {
+        if let Some(parent) = item.from.parent() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                errors.push(format!(
+                    "create parent directory '{}' for rollback: {error}",
+                    parent.display()
+                ));
+                continue;
+            }
+        }
+        let move_back = if item.case_only {
+            two_step_rename(&item.to, &item.from).map_err(|error| error.to_string())
+        } else {
+            fs::rename(&item.to, &item.from).map_err(|error| error.to_string())
+        };
+        if let Err(error) = move_back {
+            errors.push(format!(
+                "restore moved file '{}' -> '{}': {error}",
+                item.to.display(),
+                item.from.display()
+            ));
+            continue;
+        }
+        if let Some(backup) = &item.backup {
+            if let Err(error) = fs::rename(&backup.temp_path, &backup.original_path) {
+                errors.push(format!(
+                    "restore overwritten backup '{}' -> '{}': {error}",
+                    backup.temp_path.display(),
+                    backup.original_path.display()
+                ));
+            }
         }
     }
     for (from, to) in dir_renames.iter().rev() {
-        let _ = two_step_rename(to, from)
-            .or_else(|_| fs::rename(to, from).map_err(|e| MoveError::Failed(e.to_string())));
+        let restore = two_step_rename(to, from).or_else(|_| {
+            fs::rename(to, from).map_err(|error| MoveError::Failed(error.to_string()))
+        });
+        if let Err(error) = restore {
+            errors.push(format!(
+                "restore directory '{}' -> '{}': {error}",
+                to.display(),
+                from.display()
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }
 
