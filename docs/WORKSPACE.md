@@ -55,6 +55,7 @@ See [`GIT-INTERLOCK.md`](./GIT-INTERLOCK.md) for the full hook coexistence and l
 
 `sd doctor fix` repairs safe drift:
 
+- Removes unexpected top-level `.sd/` files, links, and directories, including nonempty directories. Link targets stay intact. Plain `sd doctor` reports these entries without changing them.
 - Reclaims verified orphan worktree ledgers and verified merged sidequest residue.
 - Migrates supported legacy pending state and restores missing workspace filesystem parity.
 - Retains pending changelist files, live reviews, open review tasks, selected hook dispatchers, unverified atomic temp files, and unknown recovery artifacts for manual inspection.

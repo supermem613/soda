@@ -956,33 +956,57 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("unknown");
-        let removed = fix
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && fs::remove_dir(&path).is_ok();
-        if fix && removed {
-            records.push(fixed_record(
-                "repo-sd-structure",
-                Some("unexpected-entry"),
-                &format!("removed safe stray entry {name}"),
-                "removed",
-                Some(&path),
-                "removed",
-            ));
-        } else {
-            retained += 1;
-            records.push(record(
-                "issue",
-                "repo-sd-structure",
-                false,
-                Some("unexpected-entry"),
-                &format!("unexpected entry {name} in the repo sd workspace"),
-                if fix {
-                    "manual action required"
+        let removal = fix.then(|| {
+            if name == ".lock" || name.ends_with(".lock") || name.ends_with(".lock.owner") {
+                return fs::remove_dir(&path);
+            }
+            entry.file_type().and_then(|kind| {
+                let is_directory = kind.is_dir();
+                #[cfg(windows)]
+                let is_directory = {
+                    use std::os::windows::fs::FileTypeExt;
+                    is_directory || kind.is_symlink_dir()
+                };
+                if is_directory {
+                    fs::remove_dir_all(&path)
                 } else {
-                    "run sd doctor fix"
-                },
-                Some(&path),
-            ));
+                    fs::remove_file(&path)
+                }
+            })
+        });
+        match removal {
+            Some(Ok(())) => {
+                records.push(fixed_record(
+                    "repo-sd-structure",
+                    Some("unexpected-entry"),
+                    &format!("removed unexpected entry {name}"),
+                    "removed",
+                    Some(&path),
+                    "removed",
+                ));
+            }
+            removal => {
+                let detail = match removal {
+                    Some(Err(error)) => {
+                        format!("could not remove unexpected entry {name}: {error}")
+                    }
+                    _ => format!("unexpected entry {name} in the repo sd workspace"),
+                };
+                retained += 1;
+                records.push(record(
+                    "issue",
+                    "repo-sd-structure",
+                    false,
+                    Some("unexpected-entry"),
+                    &detail,
+                    if fix {
+                        "manual action required"
+                    } else {
+                        "run sd doctor fix"
+                    },
+                    Some(&path),
+                ));
+            }
         }
     }
     Check {
@@ -996,7 +1020,7 @@ fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
         } else {
             format!("{} repo sd structure issue(s)", records.len())
         },
-        hint: Some("remove retained paths manually after checking their ownership".to_owned()),
+        hint: Some("resolve removal errors and rerun sd doctor fix".to_owned()),
         records,
     }
 }
@@ -4142,15 +4166,30 @@ mod tests {
     }
 
     #[test]
-    fn audit_fix_preserves_unknown_workspace_data() {
+    fn audit_fix_removes_unknown_workspace_entries() {
         let root = test_repo("unknown-data");
         initialize_test_workspace(&root);
-        let path = root.join(".sd").join("important.backup");
-        fs::write(&path, b"irreplaceable user data").required("unknown data");
-        repo_sd_structure_check(&root, true);
+        let paths = [
+            root.join(".sd").join("unknown.backup"),
+            root.join(".sd").join("unknown-directory"),
+        ];
+        fs::write(&paths[0], b"unexpected file").required("unknown file");
+        fs::create_dir_all(paths[1].join("nested")).required("unknown directory");
+        fs::write(paths[1].join("nested").join("data"), b"unexpected data")
+            .required("unknown nested file");
+        let check = repo_sd_structure_check(&root, true);
         assert_eq!(
-            fs::read(path).required("retained data"),
-            b"irreplaceable user data"
+            (
+                paths.iter().all(|path| check.records.iter().any(|record| {
+                    record["recordType"] == "fix"
+                        && record["ok"] == true
+                        && record["path"] == serde_json::json!(path)
+                })),
+                repo_sd_structure_check(&root, false).ok,
+            ),
+            (true, true),
+            "{:?}",
+            check.records
         );
         fs::remove_dir_all(root).required("cleanup");
     }

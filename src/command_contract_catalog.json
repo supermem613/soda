@@ -401,7 +401,7 @@
       "path": [
         "clean"
       ],
-      "help": "Usage: sd clean [options]\n\nRemove untracked files from the working tree (recovery snapshot written first)\n\nOptions:\n  -n  preview the files that would be removed; delete nothing\n  -x  also remove ignored files\n  -h  display help for command\n",
+      "help": "Usage: sd clean [options]\n\nRemove untracked files and empty directories from the working tree (recovery\nsnapshot written first for files)\n\nOptions:\n  -n  preview the files and empty directories that would be removed; delete\n      nothing\n  -x  also remove ignored files and empty directories\n  -h  display help for command\n",
       "arguments": []
     },
     {

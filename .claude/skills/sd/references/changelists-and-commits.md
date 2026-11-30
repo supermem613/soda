@@ -195,12 +195,12 @@ sd rewind -f <path>@<rev>    # rewind even when the file is already opened
 
 Quote `"<path>@<rev>"` if the shell treats `@` specially.
 
-### Clean untracked files (`sd clean`)
+### Clean untracked files and empty directories (`sd clean`)
 
 ```text
-sd clean -n    # preview untracked files that would be removed
-sd clean       # write a recovery .dpk snapshot first, then remove untracked files
-sd clean -x    # also remove ignored files
+sd clean -n    # preview untracked files and empty directories that would be removed
+sd clean       # write a recovery .dpk snapshot for files first, then remove untracked files and empty directories
+sd clean -x    # also remove ignored files and empty directories
 ```
 
 ## Labels (`sd label`, `sd labels`)

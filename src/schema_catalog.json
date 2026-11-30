@@ -2850,7 +2850,7 @@
       "path": [
         "clean"
       ],
-      "summary": "Remove untracked files from the working tree, snapshotting a recovery archive first.",
+      "summary": "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first.",
       "effect": "write",
       "input": {
         "positionals": [],
@@ -2858,18 +2858,18 @@
           {
             "name": "-n",
             "type": "boolean",
-            "summary": "Preview the files that would be removed and the recovery path; delete nothing."
+            "summary": "Preview the files and empty directories that would be removed and the recovery path; delete nothing."
           },
           {
             "name": "-x",
             "type": "boolean",
-            "summary": "Also remove ignored files."
+            "summary": "Also remove ignored files and empty directories."
           }
         ]
       },
       "output": {
         "documented": true,
-        "schema": "{ op, dryRun, includeIgnored, planned, removed, recovery, count }"
+        "schema": "{ op, dryRun, includeIgnored, planned, plannedDirs, removed, removedDirs, recovery, count }"
       },
       "examples": [
         "clean -n",
@@ -2877,26 +2877,26 @@
         "clean -x"
       ],
       "aliases": [],
-      "description": "Remove untracked files from the working tree, snapshotting a recovery archive first.",
+      "description": "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first.",
       "labeledExamples": [
         {
           "label": "Run",
           "command": "clean -n",
-          "explanation": "Remove untracked files from the working tree, snapshotting a recovery archive first."
+          "explanation": "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first."
         },
         {
           "label": "Example 2",
           "command": "clean",
-          "explanation": "Remove untracked files from the working tree, snapshotting a recovery archive first."
+          "explanation": "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first."
         },
         {
           "label": "Example 3",
           "command": "clean -x",
-          "explanation": "Remove untracked files from the working tree, snapshotting a recovery archive first."
+          "explanation": "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first."
         }
       ],
       "criticalCases": [
-        "Remove untracked files from the working tree, snapshotting a recovery archive first."
+        "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first."
       ],
       "pitfalls": [
         "Use `sd help` for command-specific guidance."
