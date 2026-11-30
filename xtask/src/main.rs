@@ -27,7 +27,8 @@ fn run(args: Vec<String>) -> Result<i32> {
         return Ok(0);
     };
     match command.as_str() {
-        "ci" if rest.is_empty() => ci(root),
+        "ci" if rest.is_empty() => ci(root, false),
+        "ci" if rest.len() == 1 && rest[0] == "--github-actions" => ci(root, true),
         "check-catalogs" if rest.is_empty() => {
             let commands = catalogs::check(root)?;
             println!("Validated {commands} native command contracts.");
@@ -382,15 +383,25 @@ fn is_lib_test(binary: &CompiledTestBinary) -> bool {
     binary.target_kinds.iter().any(|kind| kind == "lib")
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CiTestLanes {
+    gui_lane: Vec<TestInvocation>,
+    main_non_gui: Vec<TestInvocation>,
+    shared_aux: Vec<TestInvocation>,
+}
+
+const SODA_LIB_WORK_STEAL_MODULES: &[&str] = &["dpk_sidequest::", "remote_sync::", "git_engine::"];
+
 fn plan_ci_test_lanes(
     binaries: &[CompiledTestBinary],
     unit_threads: usize,
     integration_threads: usize,
     windows_dual_lane: bool,
-) -> (Vec<TestInvocation>, Vec<TestInvocation>) {
+) -> CiTestLanes {
     let mut gui_lane = Vec::new();
     let mut fast_non_gui = Vec::new();
     let mut main_non_gui = Vec::new();
+    let mut soda_lib_work_steal = Vec::new();
 
     for binary in binaries {
         let threads = if is_integration_test(binary) {
@@ -419,16 +430,38 @@ fn plan_ci_test_lanes(
                 manifest_dir: binary.manifest_dir.clone(),
                 args: owned_args(&["review_vdiff", "--test-threads", "1"]),
             });
+            // Split the three slowest disjoint unit-test modules into the shared work-stealing
+            // queue so whichever lane finishes first absorbs them instead of idling (~15s win).
+            let chunk_threads = threads.min(2).to_string();
+            for module in SODA_LIB_WORK_STEAL_MODULES {
+                soda_lib_work_steal.push(TestInvocation {
+                    label: format!(
+                        "{} ({}) [{module}]",
+                        binary.package_name, binary.target_name
+                    ),
+                    executable: binary.executable.clone(),
+                    manifest_dir: binary.manifest_dir.clone(),
+                    args: vec![
+                        (*module).to_owned(),
+                        "--skip".to_owned(),
+                        "review_vdiff".to_owned(),
+                        "--test-threads".to_owned(),
+                        chunk_threads.clone(),
+                    ],
+                });
+            }
+            let mut main_args = vec!["--skip".to_owned(), "review_vdiff".to_owned()];
+            for module in SODA_LIB_WORK_STEAL_MODULES {
+                main_args.push("--skip".to_owned());
+                main_args.push((*module).to_owned());
+            }
+            main_args.push("--test-threads".to_owned());
+            main_args.push(threads.to_string());
             main_non_gui.push(TestInvocation {
                 label: format!("{} ({}) [non-gui]", binary.package_name, binary.target_name),
                 executable: binary.executable.clone(),
                 manifest_dir: binary.manifest_dir.clone(),
-                args: vec![
-                    "--skip".to_owned(),
-                    "review_vdiff".to_owned(),
-                    "--test-threads".to_owned(),
-                    threads.to_string(),
-                ],
+                args: main_args,
             });
             continue;
         }
@@ -461,10 +494,11 @@ fn plan_ci_test_lanes(
         }
         let is_main_soda = binary.package_name == "soda-rs"
             && (is_lib_test(binary) || is_integration_test(binary));
-        // On Windows dual-lane, auxiliary crates overlap the 4-thread soda-rs lane;
-        // keep them at 1 thread to avoid 8-thread contention on 2-vCPU runners.
+        // On Windows dual-lane, shared auxiliary crates run via work-stealing once either
+        // primary lane finishes; cap at 2 threads so they finish quickly without starving
+        // whichever primary lane is still running.
         let invocation_threads = if windows_dual_lane && !is_main_soda {
-            1
+            threads.min(2)
         } else {
             threads
         };
@@ -482,15 +516,21 @@ fn plan_ci_test_lanes(
     }
 
     if windows_dual_lane {
-        // On Windows, gui_lane finishes ~30s before main_non_gui (soda-rs lib + integration).
-        // Run fast auxiliary workspace crates on gui_lane to take them off the critical path.
-        fast_non_gui.extend(gui_lane);
-        (fast_non_gui, main_non_gui)
+        fast_non_gui.extend(soda_lib_work_steal);
+        CiTestLanes {
+            gui_lane,
+            main_non_gui,
+            shared_aux: fast_non_gui,
+        }
     } else {
         // Run fast auxiliary workspace crates before the long soda-rs suites so
         // lint, contract, and xtask regressions fail fast.
         fast_non_gui.extend(main_non_gui);
-        (gui_lane, fast_non_gui)
+        CiTestLanes {
+            gui_lane,
+            main_non_gui: fast_non_gui,
+            shared_aux: Vec::new(),
+        }
     }
 }
 
@@ -616,19 +656,39 @@ fn package_name_from_package_id(package_id: &str) -> Option<String> {
     package_id.split_whitespace().next().map(str::to_owned)
 }
 
-fn run_streaming_lane(invocations: &[TestInvocation]) -> std::result::Result<Vec<String>, String> {
+fn pop_shared_aux(
+    queue: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
+) -> Option<TestInvocation> {
+    queue.lock().ok().and_then(|mut guard| guard.pop_front())
+}
+
+fn run_streaming_invocation(
+    invocation: &TestInvocation,
+    failures: &mut Vec<String>,
+) -> std::result::Result<(), String> {
+    eprintln!("running {} {}", invocation.label, invocation.args.join(" "));
+    let status = Command::new(&invocation.executable)
+        .args(&invocation.args)
+        .current_dir(&invocation.manifest_dir)
+        .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
+        .status()
+        .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
+    if !status.success() {
+        failures.push(format!("{} ({status})", invocation.label));
+    }
+    Ok(())
+}
+
+fn run_streaming_lane(
+    invocations: &[TestInvocation],
+    shared_aux: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
+) -> std::result::Result<Vec<String>, String> {
     let mut failures = Vec::new();
     for invocation in invocations {
-        eprintln!("running {} {}", invocation.label, invocation.args.join(" "));
-        let status = Command::new(&invocation.executable)
-            .args(&invocation.args)
-            .current_dir(&invocation.manifest_dir)
-            .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
-            .status()
-            .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
-        if !status.success() {
-            failures.push(format!("{} ({status})", invocation.label));
-        }
+        run_streaming_invocation(invocation, &mut failures)?;
+    }
+    while let Some(invocation) = pop_shared_aux(shared_aux) {
+        run_streaming_invocation(&invocation, &mut failures)?;
     }
     Ok(failures)
 }
@@ -638,32 +698,45 @@ struct BufferedLaneOutcome {
     failures: Vec<String>,
 }
 
+fn run_buffered_invocation(
+    invocation: &TestInvocation,
+    logs: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) -> std::result::Result<(), String> {
+    let output = Command::new(&invocation.executable)
+        .args(&invocation.args)
+        .current_dir(&invocation.manifest_dir)
+        .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
+        .output()
+        .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
+    let mut combined = String::new();
+    combined.push_str(&format!(
+        "running [gui-lane] {} {}\n",
+        invocation.label,
+        invocation.args.join(" ")
+    ));
+    combined.push_str(&String::from_utf8_lossy(&output.stdout));
+    if !output.stderr.is_empty() {
+        combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        failures.push(format!("{} ({})", invocation.label, output.status));
+    }
+    logs.push(combined);
+    Ok(())
+}
+
 fn run_buffered_lane(
     invocations: &[TestInvocation],
+    shared_aux: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
 ) -> std::result::Result<BufferedLaneOutcome, String> {
     let mut logs = Vec::with_capacity(invocations.len());
     let mut failures = Vec::new();
     for invocation in invocations {
-        let output = Command::new(&invocation.executable)
-            .args(&invocation.args)
-            .current_dir(&invocation.manifest_dir)
-            .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
-            .output()
-            .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
-        let mut combined = String::new();
-        combined.push_str(&format!(
-            "running [gui-lane] {} {}\n",
-            invocation.label,
-            invocation.args.join(" ")
-        ));
-        combined.push_str(&String::from_utf8_lossy(&output.stdout));
-        if !output.stderr.is_empty() {
-            combined.push_str(&String::from_utf8_lossy(&output.stderr));
-        }
-        if !output.status.success() {
-            failures.push(format!("{} ({})", invocation.label, output.status));
-        }
-        logs.push(combined);
+        run_buffered_invocation(invocation, &mut logs, &mut failures)?;
+    }
+    while let Some(invocation) = pop_shared_aux(shared_aux) {
+        run_buffered_invocation(&invocation, &mut logs, &mut failures)?;
     }
     Ok(BufferedLaneOutcome { logs, failures })
 }
@@ -681,11 +754,32 @@ fn ci_soda_lints_invocations(root: &Path, target_dir: &Path) -> Vec<TestInvocati
         .collect()
 }
 
-fn ci(root: &Path) -> Result<i32> {
+// Measured on 2-vCPU GitHub Actions windows-latest (`46345565299` / `46347167114`):
+// balanced dual lanes finish within 0.01s; >20s skew leaves one lane idle and risks pushing
+// warm runs past the 4-minute billing cliff.
+const CI_LANE_SKEW_WARN_SECS: f64 = 20.0;
+
+fn ci_lane_skew_warning(non_gui_secs: f64, gui_secs: f64) -> Option<String> {
+    let skew = (non_gui_secs - gui_secs).abs();
+    if skew <= CI_LANE_SKEW_WARN_SECS {
+        return None;
+    }
+    let slower = if non_gui_secs >= gui_secs {
+        "non-gui-lane"
+    } else {
+        "gui-lane"
+    };
+    Some(format!(
+        "CI dual-lane skew {skew:.1}s exceeds {CI_LANE_SKEW_WARN_SECS:.0}s threshold (non_gui={non_gui_secs:.1}s, gui={gui_secs:.1}s; {slower} is the bottleneck)"
+    ))
+}
+
+fn ci(root: &Path, github_actions: bool) -> Result<i32> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
     // Run `cargo fmt --check` concurrently with the single-pass Clippy+test build because
     // `rustfmt` does not contend on `target/`.
+    let build_start = std::time::Instant::now();
     let lint_commands = ci_lint_commands();
     let (fmt_result, build_result) = std::thread::scope(|scope| {
         let fmt_handle = scope
@@ -698,6 +792,7 @@ fn ci(root: &Path) -> Result<i32> {
         };
         (fmt_result, build_result)
     });
+    let build_secs = build_start.elapsed().as_secs_f64();
     fmt_result.map_err(std::io::Error::other)?;
     let binaries = build_result.map_err(std::io::Error::other)?;
     let windows_dual_lane = cfg!(windows);
@@ -707,33 +802,45 @@ fn ci(root: &Path) -> Result<i32> {
     }
 
     let (unit_threads, integration_threads) = ci_thread_counts(available_cpus());
-    let (mut gui_lane, non_gui_lane) = plan_ci_test_lanes(
+    let lanes = plan_ci_test_lanes(
         &binaries,
         unit_threads,
         integration_threads,
         windows_dual_lane,
     );
+    let mut shared_aux = std::collections::VecDeque::new();
     if windows_dual_lane {
-        let mut with_lints = ci_soda_lints_invocations(root, &target_dir);
-        with_lints.extend(gui_lane);
-        gui_lane = with_lints;
+        shared_aux.extend(ci_soda_lints_invocations(root, &target_dir));
     }
+    shared_aux.extend(lanes.shared_aux);
+    let shared_aux = std::sync::Mutex::new(shared_aux);
 
-    let (gui_result, non_gui_result) = std::thread::scope(|scope| {
-        let gui_handle =
-            (!gui_lane.is_empty()).then(|| scope.spawn(|| run_buffered_lane(&gui_lane)));
-        let non_gui_result = run_streaming_lane(&non_gui_lane);
-        let gui_result = match gui_handle {
+    let has_gui_lane = !lanes.gui_lane.is_empty();
+    let (gui_result, non_gui_result, gui_secs, non_gui_secs) = std::thread::scope(|scope| {
+        let gui_handle = has_gui_lane.then(|| {
+            scope.spawn(|| {
+                let start = std::time::Instant::now();
+                let outcome = run_buffered_lane(&lanes.gui_lane, &shared_aux);
+                (outcome, start.elapsed().as_secs_f64())
+            })
+        });
+        let non_gui_start = std::time::Instant::now();
+        let non_gui_result = run_streaming_lane(&lanes.main_non_gui, &shared_aux);
+        let non_gui_secs = non_gui_start.elapsed().as_secs_f64();
+        let (gui_result, gui_secs) = match gui_handle {
             Some(handle) => match handle.join() {
-                Ok(result) => result,
-                Err(_) => Err("gui test lane panicked".to_owned()),
+                Ok(joined) => joined,
+                Err(_) => (Err("gui test lane panicked".to_owned()), 0.0),
             },
-            None => Ok(BufferedLaneOutcome {
-                logs: Vec::new(),
-                failures: Vec::new(),
-            }),
+            None => (
+                Ok(BufferedLaneOutcome {
+                    logs: Vec::new(),
+                    failures: Vec::new(),
+                }),
+                0.0,
+            ),
         };
-        (gui_result, non_gui_result)
+        (gui_result, non_gui_result, gui_secs, non_gui_secs)
     });
 
     let gui_outcome = gui_result.map_err(std::io::Error::other)?;
@@ -741,6 +848,21 @@ fn ci(root: &Path) -> Result<i32> {
         eprint!("{log}");
     }
     let non_gui_failures = non_gui_result.map_err(std::io::Error::other)?;
+
+    if windows_dual_lane && has_gui_lane {
+        let skew = (non_gui_secs - gui_secs).abs();
+        eprintln!(
+            "ci-timing: build={build_secs:.1}s non_gui_lane={non_gui_secs:.1}s gui_lane={gui_secs:.1}s lane_skew={skew:.1}s"
+        );
+        if let Some(warning) = ci_lane_skew_warning(non_gui_secs, gui_secs) {
+            if github_actions {
+                println!("::warning::{warning}");
+            }
+            eprintln!("warning: {warning}");
+        }
+    } else {
+        eprintln!("ci-timing: build={build_secs:.1}s test_lane={non_gui_secs:.1}s");
+    }
 
     let mut all_failures = non_gui_failures;
     all_failures.extend(gui_outcome.failures);
@@ -1022,38 +1144,92 @@ mod tests {
             Ok(())
         );
 
-        let (gui, non_gui) = super::plan_ci_test_lanes(&binaries, 6, 6, true);
+        let lanes = super::plan_ci_test_lanes(&binaries, 6, 6, true);
         assert_eq!(
-            gui.len(),
-            6,
-            "Windows GUI lane must own auxiliary crates plus all 4 desktop targets"
+            lanes.gui_lane.len(),
+            4,
+            "Windows GUI lane must own only the 4 desktop targets"
         );
-        assert_eq!(gui[0].label, "soda-rs (sd)");
-        assert_eq!(gui[0].args, ["--test-threads", "1"]);
-        assert_eq!(gui[1].label, "xtask (xtask)");
-        assert_eq!(gui[1].args, ["--test-threads", "1"]);
-        assert_eq!(gui[2].args, ["review_vdiff", "--test-threads", "1"]);
-        assert_eq!(gui[3].args, ["review_native_live", "--test-threads", "1"]);
-        assert_eq!(gui[4].args, ["--test-threads", "1"]);
-        assert_eq!(gui[5].args, ["--test-threads", "1"]);
+        assert_eq!(
+            lanes.gui_lane[0].args,
+            ["review_vdiff", "--test-threads", "1"]
+        );
+        assert_eq!(
+            lanes.gui_lane[1].args,
+            ["review_native_live", "--test-threads", "1"]
+        );
+        assert_eq!(lanes.gui_lane[2].args, ["--test-threads", "1"]);
+        assert_eq!(lanes.gui_lane[3].args, ["--test-threads", "1"]);
 
         assert_eq!(
-            non_gui.len(),
+            lanes.shared_aux.len(),
+            5,
+            "Windows shared work-stealing queue must own auxiliary workspace targets and split soda-rs unit modules"
+        );
+        assert_eq!(lanes.shared_aux[0].label, "soda-rs (sd)");
+        assert_eq!(lanes.shared_aux[0].args, ["--test-threads", "2"]);
+        assert_eq!(lanes.shared_aux[1].label, "xtask (xtask)");
+        assert_eq!(lanes.shared_aux[1].args, ["--test-threads", "2"]);
+        assert_eq!(
+            lanes.shared_aux[2].args,
+            [
+                "dpk_sidequest::",
+                "--skip",
+                "review_vdiff",
+                "--test-threads",
+                "2"
+            ]
+        );
+        assert_eq!(
+            lanes.shared_aux[3].args,
+            [
+                "remote_sync::",
+                "--skip",
+                "review_vdiff",
+                "--test-threads",
+                "2"
+            ]
+        );
+        assert_eq!(
+            lanes.shared_aux[4].args,
+            [
+                "git_engine::",
+                "--skip",
+                "review_vdiff",
+                "--test-threads",
+                "2"
+            ]
+        );
+
+        assert_eq!(
+            lanes.main_non_gui.len(),
             2,
             "Windows non-GUI lane must own only disjoint soda-rs lib and integration"
         );
         assert_eq!(
-            non_gui[0].args,
-            ["--skip", "review_vdiff", "--test-threads", "6"]
+            lanes.main_non_gui[0].args,
+            [
+                "--skip",
+                "review_vdiff",
+                "--skip",
+                "dpk_sidequest::",
+                "--skip",
+                "remote_sync::",
+                "--skip",
+                "git_engine::",
+                "--test-threads",
+                "6"
+            ]
         );
         assert_eq!(
-            non_gui[1].args,
+            lanes.main_non_gui[1].args,
             ["--skip", "review_native_live", "--test-threads", "6"]
         );
 
-        let (non_win_gui, non_win_all) = super::plan_ci_test_lanes(&binaries, 6, 6, false);
-        assert!(non_win_gui.is_empty());
-        assert_eq!(non_win_all.len(), binaries.len());
+        let non_win = super::plan_ci_test_lanes(&binaries, 6, 6, false);
+        assert!(non_win.gui_lane.is_empty());
+        assert!(non_win.shared_aux.is_empty());
+        assert_eq!(non_win.main_non_gui.len(), binaries.len());
     }
 
     #[test]
@@ -1124,6 +1300,185 @@ mod tests {
         assert!(
             workflow.contains("extensions/obsidian") && workflow.contains("extensions/vscode"),
             "CI workflow must test both Obsidian and VS Code extensions"
+        );
+        assert!(
+            workflow.contains("timeout-minutes: 10"),
+            "CI workflow must preserve the 10-minute cold-build timeout ceiling"
+        );
+        assert!(
+            workflow.contains("-C link-arg=/DEBUG:NONE"),
+            "CI workflow must disable linker PDB emission via /DEBUG:NONE"
+        );
+        assert!(
+            workflow.contains(
+                "CARGO_INCREMENTAL: ${{ steps.rust-cache.outputs.cache-matched-key != '' && '1' || '0' }}"
+            ),
+            "CI workflow must gate CARGO_INCREMENTAL on a base rust-cache hit"
+        );
+        assert!(
+            workflow.contains("schedule:") && workflow.contains("cold-run:"),
+            "CI workflow must include the weekly cold empty-cache canary and cold-run dispatch input"
+        );
+        assert!(
+            workflow.contains("GITHUB_STEP_SUMMARY") && workflow.contains("$warmWarnSec = 240.0"),
+            "CI workflow must emit the timing scorecard and warm 4-minute billing guard"
+        );
+        let reg_restore = workflow
+            .split_once("name: Restore Cargo registry cache")
+            .expect("CI workflow must declare Restore Cargo registry cache")
+            .1
+            .split_once("name: Restore Rust build target cache")
+            .expect("Restore Rust build target cache follows registry restore")
+            .0;
+        let reg_paths = reg_restore
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("~/.cargo/"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reg_paths,
+            vec!["~/.cargo/registry/cache", "~/.cargo/registry/index"],
+            "Cargo registry cache must store compressed archives + index only (excluding registry/src)"
+        );
+        let cache_keys = workflow
+            .lines()
+            .map(str::trim)
+            .filter_map(|line| line.strip_prefix("key: "))
+            .collect::<Vec<_>>();
+        assert!(
+            cache_keys.len() >= 4,
+            "expected tiered cache keys in ci.yml, found {cache_keys:?}"
+        );
+        for key in &cache_keys {
+            assert!(
+                key.starts_with("windows-") && key.contains("${{"),
+                "cache key `{key}` must be content-addressed under windows-*"
+            );
+            let has_manual_version = key.split('-').any(|seg| {
+                seg.starts_with('v')
+                    && seg.len() >= 2
+                    && seg[1..].bytes().all(|b| b.is_ascii_digit())
+            });
+            assert!(
+                !has_manual_version,
+                "cache key `{key}` must use content hashes instead of manual -vN suffixes"
+            );
+        }
+    }
+
+    fn parse_lockfile_package_versions(lockfile: &str) -> Vec<(String, String)> {
+        let normalized = lockfile.replace("\r\n", "\n");
+        let mut packages = Vec::new();
+        for block in normalized.split("\n[[package]]\n").skip(1) {
+            let mut name = None;
+            let mut version = None;
+            for line in block.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("name = \"") {
+                    name = rest.strip_suffix('"').map(str::to_owned);
+                } else if let Some(rest) = trimmed.strip_prefix("version = \"") {
+                    version = rest.strip_suffix('"').map(str::to_owned);
+                }
+                if name.is_some() && version.is_some() {
+                    break;
+                }
+            }
+            if let (Some(name), Some(version)) = (name, version) {
+                packages.push((name, version));
+            }
+        }
+        packages
+    }
+
+    #[test]
+    fn xtask_dependency_graph_stays_lightweight_and_proc_macro_free() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let output = Command::new("cargo")
+            .current_dir(root)
+            .args([
+                "tree",
+                "-p",
+                "xtask",
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--locked",
+                "--offline",
+            ])
+            .output()
+            .expect("run cargo tree -p xtask");
+        assert!(
+            output.status.success(),
+            "cargo tree -p xtask failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("cargo tree output is UTF-8");
+        let crates = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect::<std::collections::BTreeSet<_>>();
+        // Measured baseline on commit 918e6d7: 20 unique crates (including xtask) in
+        // `cargo tree -p xtask --edges normal,build --prefix none` (zero proc-macros so
+        // cold serial `cargo xtask ci` startup stays fast).
+        assert!(
+            crates.len() <= 25,
+            "xtask resolved dependency graph grew to {} crates (cap 25): {crates:?}",
+            crates.len()
+        );
+        for heavy in ["syn", "quote", "proc-macro2", "serde_derive"] {
+            assert!(
+                !crates.contains(heavy),
+                "xtask must stay free of proc-macro crate `{heavy}` to keep cold CI startup fast"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_lock_duplicate_crate_versions_stay_within_measured_cap() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let lockfile = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+        let packages = parse_lockfile_package_versions(&lockfile);
+        let mut versions_by_name: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        for (name, version) in packages {
+            versions_by_name.entry(name).or_default().insert(version);
+        }
+        let duplicates = versions_by_name
+            .into_iter()
+            .filter(|(_, versions)| versions.len() > 1)
+            .collect::<Vec<_>>();
+        // Measured baseline on commit 918e6d7: 15 duplicate crate names in Cargo.lock
+        // (bitflags, defmt, getrandom, syn, wasi, windows-sys, windows-targets, 8 windows_* import libs).
+        const MAX_CARGO_LOCK_DUPLICATE_CRATES: usize = 15;
+        assert!(
+            duplicates.len() <= MAX_CARGO_LOCK_DUPLICATE_CRATES,
+            "Cargo.lock duplicate crate count {} exceeds cap {MAX_CARGO_LOCK_DUPLICATE_CRATES}; inspect with `cargo tree -d --depth 1`: {duplicates:?}",
+            duplicates.len()
+        );
+    }
+
+    #[test]
+    fn ci_lane_skew_warning_triggers_only_above_threshold() {
+        assert_eq!(super::ci_lane_skew_warning(101.9, 102.0), None);
+        assert_eq!(super::ci_lane_skew_warning(120.0, 100.0), None);
+        let non_gui_warn =
+            super::ci_lane_skew_warning(130.5, 100.0).expect("30.5s skew must trigger warning");
+        assert!(
+            non_gui_warn.contains("non-gui-lane") && non_gui_warn.contains("30.5s"),
+            "unexpected non-gui skew warning: {non_gui_warn}"
+        );
+        let gui_warn =
+            super::ci_lane_skew_warning(95.0, 121.0).expect("26.0s skew must trigger warning");
+        assert!(
+            gui_warn.contains("gui-lane") && gui_warn.contains("26.0s"),
+            "unexpected gui skew warning: {gui_warn}"
         );
     }
 

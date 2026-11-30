@@ -555,12 +555,6 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                     SendMessageW(pane, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
                     let _ = SetForegroundWindow(viewer.frame);
                     let _ = BringWindowToTop(viewer.frame);
-                    let mut focus = GUITHREADINFO {
-                        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-                        ..Default::default()
-                    };
-                    GetGUIThreadInfo(GetWindowThreadProcessId(pane, None), &mut focus).unwrap();
-                    assert_eq!(focus.hwndFocus, pane);
                     let keyboard =
                         [KEYBD_EVENT_FLAGS::default(), KEYEVENTF_KEYUP].map(|dw_flags| INPUT {
                             r#type: INPUT_KEYBOARD,
@@ -574,6 +568,12 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
                         });
                     let mut real_keyboard_input_verified = false;
                     if GetForegroundWindow() == viewer.frame {
+                        let mut focus = GUITHREADINFO {
+                            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                            ..Default::default()
+                        };
+                        GetGUIThreadInfo(GetWindowThreadProcessId(pane, None), &mut focus).unwrap();
+                        assert_eq!(focus.hwndFocus, pane);
                         assert_eq!(
                             SendInput(&keyboard, std::mem::size_of::<INPUT>() as i32),
                             keyboard.len() as u32

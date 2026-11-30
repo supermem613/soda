@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::config::{ConfigKey, ConfigResolver};
@@ -42,14 +41,74 @@ impl std::fmt::Display for UpdateError {
     }
 }
 
-#[derive(Deserialize)]
-struct PackageIdentity {
-    name: String,
+fn parse_cargo_package_name(manifest: &str) -> Result<String, String> {
+    let mut in_package = false;
+    for raw_line in manifest.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            // Strip any trailing `#` comment on a table header line.
+            let header = line.split('#').next().unwrap_or("").trim();
+            in_package = header == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "name" {
+            continue;
+        }
+        return parse_toml_string_literal(value.trim());
+    }
+    Err("missing [package].name".to_owned())
 }
 
-#[derive(Deserialize)]
-struct CargoIdentity {
-    package: PackageIdentity,
+fn parse_toml_string_literal(raw: &str) -> Result<String, String> {
+    let mut chars = raw.chars();
+    let quote = match chars.next() {
+        Some('"') => '"',
+        Some('\'') => '\'',
+        _ => return Err("expected string literal for [package].name".to_owned()),
+    };
+    let mut out = String::new();
+    let mut escaped = false;
+    let mut closed = false;
+    for ch in chars.by_ref() {
+        if quote == '"' && escaped {
+            match ch {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => return Err(format!("unsupported escape sequence \\{other}")),
+            }
+            escaped = false;
+            continue;
+        }
+        if quote == '"' && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == quote {
+            closed = true;
+            break;
+        }
+        out.push(ch);
+    }
+    if !closed {
+        return Err("unterminated string literal for [package].name".to_owned());
+    }
+    let trailing = chars.as_str().trim();
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        return Err("unexpected trailing tokens after [package].name".to_owned());
+    }
+    Ok(out)
 }
 
 pub(crate) fn run(args: &[String], start_dir: &Path) -> Result<Value, UpdateError> {
@@ -240,17 +299,16 @@ fn resolve_soda_root_from_repository(repository: GitRepository) -> Result<PathBu
             package_path.display()
         ))
     })?;
-    let manifest: CargoIdentity = toml::from_str(&package_text).map_err(|error| {
+    let package_name = parse_cargo_package_name(&package_text).map_err(|error| {
         UpdateError::Failed(format!(
             "could not parse Soda Cargo metadata {}: {error}",
             package_path.display()
         ))
     })?;
-    if manifest.package.name != "soda-rs" {
+    if package_name != "soda-rs" {
         return Err(UpdateError::Failed(format!(
-            "sd update must run in the Soda repository; package name at {} is {}",
+            "sd update must run in the Soda repository; package name at {} is {package_name}",
             root.display(),
-            manifest.package.name
         )));
     }
     Ok(root)
@@ -1050,5 +1108,23 @@ mod tests {
         } else {
             assert_eq!(embedded, Some(env!("CARGO_MANIFEST_DIR")));
         }
+    }
+
+    #[test]
+    fn parse_cargo_package_name_handles_sections_comments_and_errors() {
+        let standard = "[workspace]\nmembers = []\n\n[package] # comment\n# name = \"wrong\"\nname = \"soda-rs\" # inline\nversion = \"1.0.0\"\n";
+        assert_eq!(
+            super::parse_cargo_package_name(standard),
+            Ok("soda-rs".to_owned())
+        );
+        let single_quoted = "[package]\nname = 'soda-rs'\n";
+        assert_eq!(
+            super::parse_cargo_package_name(single_quoted),
+            Ok("soda-rs".to_owned())
+        );
+        let other_section = "[lib]\nname = \"soda_rs\"\n";
+        assert!(super::parse_cargo_package_name(other_section).is_err());
+        let malformed = "[package]\nname = \"soda-rs\" extra\n";
+        assert!(super::parse_cargo_package_name(malformed).is_err());
     }
 }

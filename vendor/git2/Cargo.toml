@@ -86,16 +86,8 @@ version = "0.4.8"
 version = "2.5.4"
 optional = true
 
-[dev-dependencies.clap]
-version = "4.4.13"
-features = ["derive"]
-
 [dev-dependencies.tempfile]
 version = "3.1.0"
-
-[dev-dependencies.time]
-version = "0.3.47"
-features = ["formatting"]
 
 [dev-dependencies.url]
 version = "2.5.4"

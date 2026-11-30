@@ -1430,8 +1430,7 @@ fn append_git_config_file(
 
 fn git_include_depth_error(max_depth: u8) -> ConfigError {
     ConfigError::Git(format!(
-        "could not read Git config: {}",
-        gix_config::file::includes::Error::IncludeDepthExceeded { max_depth }
+        "could not read Git config: The maximum allowed length {max_depth} of the file include chain built by following nested resolve_includes is exceeded"
     ))
 }
 
