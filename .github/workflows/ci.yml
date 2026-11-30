@@ -4,7 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly Sunday 06:00 UTC empty-cache cold canary to catch compile-time creep under timeout-minutes: 10.
+    - cron: "0 6 * * 0"
   workflow_dispatch:
+    inputs:
+      cold-run:
+        description: "Skip cache restore to verify a 100% empty-cache cold build"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -35,8 +43,14 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
           REPO_SLUG: ${{ github.repository }}
+          INPUT_COLD_RUN: ${{ inputs.cold-run }}
         run: |
+          $jobStartUtc = [DateTime]::UtcNow
           $cfgTimer = [System.Diagnostics.Stopwatch]::StartNew()
+          "job-start-utc=$($jobStartUtc.ToString('o'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $coldRun = if ($env:EVENT_NAME -eq "schedule" -or $env:INPUT_COLD_RUN -eq "true") { "true" } else { "false" }
+          "cold-run=$coldRun" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Output "cold-run=$coldRun"
           $fastTemp = "${{ runner.temp }}"
           if ($fastTemp -and (Test-Path $fastTemp)) {
             "TEMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -96,7 +110,9 @@ jobs:
           }
 
           $cpuName = (Get-ItemProperty "HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0" -Name ProcessorNameString -ErrorAction SilentlyContinue).ProcessorNameString
-          if ($cpuName) { Write-Output "Runner CPU: $($cpuName.Trim())" }
+          $cpuTrimmed = if ($cpuName) { $cpuName.Trim() } else { "unknown" }
+          Write-Output "Runner CPU: $cpuTrimmed"
+          "cpu-name=$cpuTrimmed" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
           function Get-NormalizedTreeHash([string[]]$Paths) {
             $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -207,6 +223,7 @@ jobs:
           Write-Output ("Configure elapsed: {0:N1}s" -f $cfgTimer.Elapsed.TotalSeconds)
       - name: Restore Cargo registry cache
         id: cargo-reg-cache
+        if: steps.env.outputs.cold-run != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -217,6 +234,7 @@ jobs:
             windows-cargo-reg-
       - name: Restore Rust build target cache
         id: rust-cache
+        if: steps.env.outputs.cold-run != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -380,9 +398,9 @@ jobs:
             Write-Output "Skipping extension checks (no files changed under extensions/ or .github/workflows/ci.yml)"
           }
           if ($env:USE_CACHED_XTASK -eq "true" -and (Test-Path "target\debug\xtask.exe")) {
-            & .\target\debug\xtask.exe ci
+            & .\target\debug\xtask.exe ci --github-actions
           } else {
-            cargo xtask ci
+            cargo xtask ci --github-actions
           }
           $rustCode = $LASTEXITCODE
           $rustCompiled = $rustCode -eq 0
@@ -494,3 +512,67 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
           key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}
+      - name: CI timing scorecard and warm budget check
+        if: always() && !cancelled()
+        shell: pwsh
+        env:
+          JOB_START_UTC: ${{ steps.env.outputs.job-start-utc }}
+          CPU_NAME: ${{ steps.env.outputs.cpu-name }}
+          COLD_RUN: ${{ steps.env.outputs.cold-run }}
+          RUN_EXTENSIONS: ${{ steps.env.outputs.run-extensions }}
+          CARGO_REG_HIT: ${{ steps.cargo-reg-cache.outputs.cache-hit }}
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+          RUST_CACHE_MATCHED: ${{ steps.rust-cache.outputs.cache-matched-key }}
+          INCR_CACHE_HIT: ${{ steps.rust-incr-cache.outputs.cache-hit }}
+          INCR_CACHE_MATCHED: ${{ steps.rust-incr-cache.outputs.cache-matched-key }}
+          CI_RUN_OUTCOME: ${{ steps.ci-run.outcome }}
+        run: |
+          if (-not $env:JOB_START_UTC) { exit 0 }
+          $start = [DateTime]::Parse($env:JOB_START_UTC).ToUniversalTime()
+          $measuredSec = [Math]::Max(0.0, ([DateTime]::UtcNow - $start).TotalSeconds)
+          # Measured overhead outside Configure..Scorecard (`Set up job` + `checkout` + `Post`):
+          # 12s on 46345565299 and 13s on 46347167114.
+          $overheadSec = 12.0
+          $estJobSec = $measuredSec + $overheadSec
+          $estBilledMin = [int][Math]::Ceiling($estJobSec / 60.0)
+          $mode = if ($env:COLD_RUN -eq "true") {
+            "cold-canary"
+          } elseif ($env:RUST_CACHE_HIT -eq "true" -and $env:INCR_CACHE_MATCHED) {
+            "warm-full"
+          } elseif ($env:RUST_CACHE_MATCHED) {
+            "semi-warm"
+          } else {
+            "cold-empty"
+          }
+          $regState = if ($env:CARGO_REG_HIT -eq "true") { "hit" } else { "miss" }
+          $targetState = if ($env:RUST_CACHE_HIT -eq "true") { "hit" } elseif ($env:RUST_CACHE_MATCHED) { "partial" } else { "miss" }
+          $incrState = if ($env:INCR_CACHE_HIT -eq "true") { "hit" } elseif ($env:INCR_CACHE_MATCHED) { "partial" } else { "miss/skip" }
+          $summary = @(
+            "### Windows CI Timing Scorecard",
+            "",
+            "| Metric | Value |",
+            "| --- | --- |",
+            "| Mode | ``$mode`` |",
+            "| Runner CPU | ``$($env:CPU_NAME)`` |",
+            "| Extensions | ``$($env:RUN_EXTENSIONS)`` |",
+            "| Caches (reg / target / incr) | ``$regState / $targetState / $incrState`` |",
+            ("| Measured steps (Configure..End) | ``{0:N1}s`` |" -f $measuredSec),
+            ("| Estimated total job wall (+12s checkout/post) | ``{0:N1}s`` (**$estBilledMin min** billed) |" -f $estJobSec)
+          ) -join "`n"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          Write-Output $summary
+          # Warm billing gate measured from 46347167114 (239s wall / 4m billed with extensions)
+          # and 46282785970 (237s wall / 4m billed Rust-only). Billing rounds up to 5m at 241s.
+          # Warn above 240s to surface drift across Azure CPU variance; fail above 300s (>=6m billed).
+          $warmWarnSec = 240.0
+          $warmFailSec = 300.0
+          if ($mode -eq "warm-full" -and $env:CI_RUN_OUTCOME -eq "success") {
+            if ($estJobSec -gt $warmFailSec) {
+              Write-Output ("::error::Warm CI regression: estimated {0:N1}s wall ({1} min billed) exceeds hard cap {2:N0}s." -f $estJobSec, $estBilledMin, $warmFailSec)
+              exit 1
+            } elseif ($estJobSec -gt $warmWarnSec) {
+              Write-Output ("::warning::Warm CI budget drift: estimated {0:N1}s wall ({1} min billed) exceeds {2:N0}s (4 min billed) target." -f $estJobSec, $estBilledMin, $warmWarnSec)
+            }
+          }

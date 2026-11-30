@@ -27,7 +27,8 @@ fn run(args: Vec<String>) -> Result<i32> {
         return Ok(0);
     };
     match command.as_str() {
-        "ci" if rest.is_empty() => ci(root),
+        "ci" if rest.is_empty() => ci(root, false),
+        "ci" if rest.len() == 1 && rest[0] == "--github-actions" => ci(root, true),
         "check-catalogs" if rest.is_empty() => {
             let commands = catalogs::check(root)?;
             println!("Validated {commands} native command contracts.");
@@ -753,11 +754,32 @@ fn ci_soda_lints_invocations(root: &Path, target_dir: &Path) -> Vec<TestInvocati
         .collect()
 }
 
-fn ci(root: &Path) -> Result<i32> {
+// Measured on 2-vCPU GitHub Actions windows-latest (`46345565299` / `46347167114`):
+// balanced dual lanes finish within 0.01s; >20s skew leaves one lane idle and risks pushing
+// warm runs past the 4-minute billing cliff.
+const CI_LANE_SKEW_WARN_SECS: f64 = 20.0;
+
+fn ci_lane_skew_warning(non_gui_secs: f64, gui_secs: f64) -> Option<String> {
+    let skew = (non_gui_secs - gui_secs).abs();
+    if skew <= CI_LANE_SKEW_WARN_SECS {
+        return None;
+    }
+    let slower = if non_gui_secs >= gui_secs {
+        "non-gui-lane"
+    } else {
+        "gui-lane"
+    };
+    Some(format!(
+        "CI dual-lane skew {skew:.1}s exceeds {CI_LANE_SKEW_WARN_SECS:.0}s threshold (non_gui={non_gui_secs:.1}s, gui={gui_secs:.1}s; {slower} is the bottleneck)"
+    ))
+}
+
+fn ci(root: &Path, github_actions: bool) -> Result<i32> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
     // Run `cargo fmt --check` concurrently with the single-pass Clippy+test build because
     // `rustfmt` does not contend on `target/`.
+    let build_start = std::time::Instant::now();
     let lint_commands = ci_lint_commands();
     let (fmt_result, build_result) = std::thread::scope(|scope| {
         let fmt_handle = scope
@@ -770,6 +792,7 @@ fn ci(root: &Path) -> Result<i32> {
         };
         (fmt_result, build_result)
     });
+    let build_secs = build_start.elapsed().as_secs_f64();
     fmt_result.map_err(std::io::Error::other)?;
     let binaries = build_result.map_err(std::io::Error::other)?;
     let windows_dual_lane = cfg!(windows);
@@ -792,21 +815,32 @@ fn ci(root: &Path) -> Result<i32> {
     shared_aux.extend(lanes.shared_aux);
     let shared_aux = std::sync::Mutex::new(shared_aux);
 
-    let (gui_result, non_gui_result) = std::thread::scope(|scope| {
-        let gui_handle = (!lanes.gui_lane.is_empty())
-            .then(|| scope.spawn(|| run_buffered_lane(&lanes.gui_lane, &shared_aux)));
+    let has_gui_lane = !lanes.gui_lane.is_empty();
+    let (gui_result, non_gui_result, gui_secs, non_gui_secs) = std::thread::scope(|scope| {
+        let gui_handle = has_gui_lane.then(|| {
+            scope.spawn(|| {
+                let start = std::time::Instant::now();
+                let outcome = run_buffered_lane(&lanes.gui_lane, &shared_aux);
+                (outcome, start.elapsed().as_secs_f64())
+            })
+        });
+        let non_gui_start = std::time::Instant::now();
         let non_gui_result = run_streaming_lane(&lanes.main_non_gui, &shared_aux);
-        let gui_result = match gui_handle {
+        let non_gui_secs = non_gui_start.elapsed().as_secs_f64();
+        let (gui_result, gui_secs) = match gui_handle {
             Some(handle) => match handle.join() {
-                Ok(result) => result,
-                Err(_) => Err("gui test lane panicked".to_owned()),
+                Ok(joined) => joined,
+                Err(_) => (Err("gui test lane panicked".to_owned()), 0.0),
             },
-            None => Ok(BufferedLaneOutcome {
-                logs: Vec::new(),
-                failures: Vec::new(),
-            }),
+            None => (
+                Ok(BufferedLaneOutcome {
+                    logs: Vec::new(),
+                    failures: Vec::new(),
+                }),
+                0.0,
+            ),
         };
-        (gui_result, non_gui_result)
+        (gui_result, non_gui_result, gui_secs, non_gui_secs)
     });
 
     let gui_outcome = gui_result.map_err(std::io::Error::other)?;
@@ -814,6 +848,21 @@ fn ci(root: &Path) -> Result<i32> {
         eprint!("{log}");
     }
     let non_gui_failures = non_gui_result.map_err(std::io::Error::other)?;
+
+    if windows_dual_lane && has_gui_lane {
+        let skew = (non_gui_secs - gui_secs).abs();
+        eprintln!(
+            "ci-timing: build={build_secs:.1}s non_gui_lane={non_gui_secs:.1}s gui_lane={gui_secs:.1}s lane_skew={skew:.1}s"
+        );
+        if let Some(warning) = ci_lane_skew_warning(non_gui_secs, gui_secs) {
+            if github_actions {
+                println!("::warning::{warning}");
+            }
+            eprintln!("warning: {warning}");
+        }
+    } else {
+        eprintln!("ci-timing: build={build_secs:.1}s test_lane={non_gui_secs:.1}s");
+    }
 
     let mut all_failures = non_gui_failures;
     all_failures.extend(gui_outcome.failures);
@@ -1251,6 +1300,185 @@ mod tests {
         assert!(
             workflow.contains("extensions/obsidian") && workflow.contains("extensions/vscode"),
             "CI workflow must test both Obsidian and VS Code extensions"
+        );
+        assert!(
+            workflow.contains("timeout-minutes: 10"),
+            "CI workflow must preserve the 10-minute cold-build timeout ceiling"
+        );
+        assert!(
+            workflow.contains("-C link-arg=/DEBUG:NONE"),
+            "CI workflow must disable linker PDB emission via /DEBUG:NONE"
+        );
+        assert!(
+            workflow.contains(
+                "CARGO_INCREMENTAL: ${{ steps.rust-cache.outputs.cache-matched-key != '' && '1' || '0' }}"
+            ),
+            "CI workflow must gate CARGO_INCREMENTAL on a base rust-cache hit"
+        );
+        assert!(
+            workflow.contains("schedule:") && workflow.contains("cold-run:"),
+            "CI workflow must include the weekly cold empty-cache canary and cold-run dispatch input"
+        );
+        assert!(
+            workflow.contains("GITHUB_STEP_SUMMARY") && workflow.contains("$warmWarnSec = 240.0"),
+            "CI workflow must emit the timing scorecard and warm 4-minute billing guard"
+        );
+        let reg_restore = workflow
+            .split_once("name: Restore Cargo registry cache")
+            .expect("CI workflow must declare Restore Cargo registry cache")
+            .1
+            .split_once("name: Restore Rust build target cache")
+            .expect("Restore Rust build target cache follows registry restore")
+            .0;
+        let reg_paths = reg_restore
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("~/.cargo/"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reg_paths,
+            vec!["~/.cargo/registry/cache", "~/.cargo/registry/index"],
+            "Cargo registry cache must store compressed archives + index only (excluding registry/src)"
+        );
+        let cache_keys = workflow
+            .lines()
+            .map(str::trim)
+            .filter_map(|line| line.strip_prefix("key: "))
+            .collect::<Vec<_>>();
+        assert!(
+            cache_keys.len() >= 4,
+            "expected tiered cache keys in ci.yml, found {cache_keys:?}"
+        );
+        for key in &cache_keys {
+            assert!(
+                key.starts_with("windows-") && key.contains("${{"),
+                "cache key `{key}` must be content-addressed under windows-*"
+            );
+            let has_manual_version = key.split('-').any(|seg| {
+                seg.starts_with('v')
+                    && seg.len() >= 2
+                    && seg[1..].bytes().all(|b| b.is_ascii_digit())
+            });
+            assert!(
+                !has_manual_version,
+                "cache key `{key}` must use content hashes instead of manual -vN suffixes"
+            );
+        }
+    }
+
+    fn parse_lockfile_package_versions(lockfile: &str) -> Vec<(String, String)> {
+        let normalized = lockfile.replace("\r\n", "\n");
+        let mut packages = Vec::new();
+        for block in normalized.split("\n[[package]]\n").skip(1) {
+            let mut name = None;
+            let mut version = None;
+            for line in block.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("name = \"") {
+                    name = rest.strip_suffix('"').map(str::to_owned);
+                } else if let Some(rest) = trimmed.strip_prefix("version = \"") {
+                    version = rest.strip_suffix('"').map(str::to_owned);
+                }
+                if name.is_some() && version.is_some() {
+                    break;
+                }
+            }
+            if let (Some(name), Some(version)) = (name, version) {
+                packages.push((name, version));
+            }
+        }
+        packages
+    }
+
+    #[test]
+    fn xtask_dependency_graph_stays_lightweight_and_proc_macro_free() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let output = Command::new("cargo")
+            .current_dir(root)
+            .args([
+                "tree",
+                "-p",
+                "xtask",
+                "--edges",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--locked",
+                "--offline",
+            ])
+            .output()
+            .expect("run cargo tree -p xtask");
+        assert!(
+            output.status.success(),
+            "cargo tree -p xtask failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("cargo tree output is UTF-8");
+        let crates = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect::<std::collections::BTreeSet<_>>();
+        // Measured baseline on commit 918e6d7: 20 unique crates (including xtask) in
+        // `cargo tree -p xtask --edges normal,build --prefix none` (zero proc-macros so
+        // cold serial `cargo xtask ci` startup stays fast).
+        assert!(
+            crates.len() <= 25,
+            "xtask resolved dependency graph grew to {} crates (cap 25): {crates:?}",
+            crates.len()
+        );
+        for heavy in ["syn", "quote", "proc-macro2", "serde_derive"] {
+            assert!(
+                !crates.contains(heavy),
+                "xtask must stay free of proc-macro crate `{heavy}` to keep cold CI startup fast"
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_lock_duplicate_crate_versions_stay_within_measured_cap() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let lockfile = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+        let packages = parse_lockfile_package_versions(&lockfile);
+        let mut versions_by_name: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        for (name, version) in packages {
+            versions_by_name.entry(name).or_default().insert(version);
+        }
+        let duplicates = versions_by_name
+            .into_iter()
+            .filter(|(_, versions)| versions.len() > 1)
+            .collect::<Vec<_>>();
+        // Measured baseline on commit 918e6d7: 15 duplicate crate names in Cargo.lock
+        // (bitflags, defmt, getrandom, syn, wasi, windows-sys, windows-targets, 8 windows_* import libs).
+        const MAX_CARGO_LOCK_DUPLICATE_CRATES: usize = 15;
+        assert!(
+            duplicates.len() <= MAX_CARGO_LOCK_DUPLICATE_CRATES,
+            "Cargo.lock duplicate crate count {} exceeds cap {MAX_CARGO_LOCK_DUPLICATE_CRATES}; inspect with `cargo tree -d --depth 1`: {duplicates:?}",
+            duplicates.len()
+        );
+    }
+
+    #[test]
+    fn ci_lane_skew_warning_triggers_only_above_threshold() {
+        assert_eq!(super::ci_lane_skew_warning(101.9, 102.0), None);
+        assert_eq!(super::ci_lane_skew_warning(120.0, 100.0), None);
+        let non_gui_warn =
+            super::ci_lane_skew_warning(130.5, 100.0).expect("30.5s skew must trigger warning");
+        assert!(
+            non_gui_warn.contains("non-gui-lane") && non_gui_warn.contains("30.5s"),
+            "unexpected non-gui skew warning: {non_gui_warn}"
+        );
+        let gui_warn =
+            super::ci_lane_skew_warning(95.0, 121.0).expect("26.0s skew must trigger warning");
+        assert!(
+            gui_warn.contains("gui-lane") && gui_warn.contains("26.0s"),
+            "unexpected gui skew warning: {gui_warn}"
         );
     }
 
