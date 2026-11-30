@@ -69,8 +69,6 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         })));
     }
 
-    let previous_remote_tip =
-        optional_reference(&repository, &format!("refs/remotes/{remote}/{target}"))?;
     let theirs = fetch_target(&repository, &remote, &target)?;
     let Some(theirs) = theirs else {
         let ahead = repository
@@ -109,7 +107,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     };
 
     let detail = inspect_detail(&repository, ours, theirs)?;
-    let action = repair_action(&repository, ours, theirs, previous_remote_tip)?;
+    let action = repair_action(&repository, ours, theirs)?;
 
     if options.preview {
         return Ok(data(record_with_details(RepairRecordInput {
@@ -186,11 +184,14 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     }
 
     let tip = if action == RepairAction::FastForward {
-        repository.reset_hard(theirs).map_err(|error| {
-            RepairError::Failed(format!(
-                "cannot fast-forward {branch} to {upstream}: {error}"
-            ))
-        })?;
+        let reference = format!("refs/heads/{branch}");
+        repository
+            .checkout_reference_cas(&reference, ours, theirs, true)
+            .map_err(|error| {
+                RepairError::Failed(format!(
+                    "cannot fast-forward {branch} to {upstream}: {error}"
+                ))
+            })?;
         theirs
     } else {
         ours
@@ -384,7 +385,6 @@ fn repair_action(
     repository: &GitRepository,
     ours: Oid,
     theirs: Oid,
-    previous_remote_tip: Option<Oid>,
 ) -> Result<RepairAction, RepairError> {
     if theirs == ours {
         return Ok(RepairAction::UpToDate);
@@ -400,22 +400,6 @@ fn repair_action(
         .map_err(|error| RepairError::Failed(error.to_string()))?
     {
         return Ok(RepairAction::FastForward);
-    }
-    if let Some(previous) = previous_remote_tip {
-        if previous != theirs
-            && repository
-                .is_ancestor(previous, ours)
-                .map_err(|error| RepairError::Failed(error.to_string()))?
-        {
-            return Ok(RepairAction::Ahead);
-        }
-        if previous != ours
-            && repository
-                .is_ancestor(ours, previous)
-                .map_err(|error| RepairError::Failed(error.to_string()))?
-        {
-            return Ok(RepairAction::FastForward);
-        }
     }
     Ok(RepairAction::Refuse)
 }
@@ -1006,6 +990,180 @@ mod tests {
             Value::String("default-stream-divergence".to_owned())
         );
         assert_eq!(records[0]["worktreeUpdated"], Value::Bool(false));
+        cleanup(&root)?;
+        cleanup(&remote_root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn repair_refuses_divergent_remote_rewrite_instead_of_hard_reset() -> Result<(), String> {
+        let (root, base_commit) = test_repository()?;
+        let remote_root = root.with_file_name(format!("soda-repair-rewrite-{}", Uuid::new_v4()));
+        let _remote = Repository::init_bare(&remote_root).map_err(|error| error.to_string())?;
+        let remote_path = remote_root
+            .to_str()
+            .ok_or_else(|| "remote path is not valid UTF-8".to_owned())?;
+
+        // Build base -> local_a -> prev_remote_b on `main`, push `prev_remote_b` to origin/main,
+        // then move local `main` back to `local_a` so `ours` is an ancestor of `previous_remote_tip`.
+        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
+        repository
+            .remote("origin", remote_path)
+            .map_err(|error| error.to_string())?;
+        let signature =
+            Signature::now("Soda Test", "soda@example.test").map_err(|error| error.to_string())?;
+
+        fs::write(root.join("local_a.txt"), "local work\n").map_err(|error| error.to_string())?;
+        let mut index = repository.index().map_err(|error| error.to_string())?;
+        index
+            .add_path(Path::new("tracked.txt"))
+            .map_err(|error| error.to_string())?;
+        index
+            .add_path(Path::new("local_a.txt"))
+            .map_err(|error| error.to_string())?;
+        index.write().map_err(|error| error.to_string())?;
+        let tree_a = repository
+            .find_tree(index.write_tree().map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        let base = repository
+            .find_commit(base_commit)
+            .map_err(|error| error.to_string())?;
+        let local_a = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "local_a",
+                &tree_a,
+                &[&base],
+            )
+            .map_err(|error| error.to_string())?;
+
+        fs::write(root.join("prev_b.txt"), "previous remote\n")
+            .map_err(|error| error.to_string())?;
+        index
+            .add_path(Path::new("prev_b.txt"))
+            .map_err(|error| error.to_string())?;
+        index.write().map_err(|error| error.to_string())?;
+        let tree_b = repository
+            .find_tree(index.write_tree().map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        let commit_a = repository
+            .find_commit(local_a)
+            .map_err(|error| error.to_string())?;
+        let _prev_b = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "prev_remote_b",
+                &tree_b,
+                &[&commit_a],
+            )
+            .map_err(|error| error.to_string())?;
+
+        {
+            let mut origin = repository
+                .find_remote("origin")
+                .map_err(|error| error.to_string())?;
+            origin
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .map_err(|error| error.to_string())?;
+            origin
+                .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+                .map_err(|error| error.to_string())?;
+        }
+
+        // Now force-push a divergent commit `rewritten_c` (parent = base, NOT local_a) onto origin/main.
+        let rewritten_c = {
+            let blob_id = repository
+                .blob(b"rewritten remote\n")
+                .map_err(|error| error.to_string())?;
+            let mut builder = repository
+                .treebuilder(None)
+                .map_err(|error| error.to_string())?;
+            builder
+                .insert("rewritten.txt", blob_id, 0o100644)
+                .map_err(|error| error.to_string())?;
+            let tree_c_id = builder.write().map_err(|error| error.to_string())?;
+            let tree_c = repository
+                .find_tree(tree_c_id)
+                .map_err(|error| error.to_string())?;
+            repository
+                .commit(
+                    Some("refs/heads/rewrite-tmp"),
+                    &signature,
+                    &signature,
+                    "rewritten_c",
+                    &tree_c,
+                    &[&base],
+                )
+                .map_err(|error| error.to_string())?
+        };
+        {
+            let mut origin = repository
+                .find_remote("origin")
+                .map_err(|error| error.to_string())?;
+            origin
+                .push(&["+refs/heads/rewrite-tmp:refs/heads/main"], None)
+                .map_err(|error| error.to_string())?;
+        }
+        repository
+            .find_reference("refs/heads/rewrite-tmp")
+            .map_err(|error| error.to_string())?
+            .delete()
+            .map_err(|error| error.to_string())?;
+
+        // Reset local `main` back to `local_a` and keep `refs/remotes/origin/main` at `prev_b`
+        // (as when a teammate force-pushed `rewritten_c` remotely after our last fetch).
+        repository
+            .reference(
+                "refs/remotes/origin/main",
+                _prev_b,
+                true,
+                "restore previous remote tip",
+            )
+            .map_err(|error| error.to_string())?;
+        let obj_a = repository
+            .find_object(local_a, None)
+            .map_err(|error| error.to_string())?;
+        repository
+            .reset(&obj_a, git2::ResetType::Hard, None)
+            .map_err(|error| error.to_string())?;
+        drop(obj_a);
+        drop(commit_a);
+        drop(tree_b);
+        drop(tree_a);
+        drop(base);
+        drop(index);
+        drop(repository);
+
+        let result = run(&[], &root).map_err(|error| format!("{error:?}"))?;
+        let records = result
+            .as_array()
+            .ok_or_else(|| "repair data was not an array".to_owned())?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0]["incoming"],
+            Value::String(rewritten_c.to_string()),
+            "repair must see rewritten remote tip: {records:?}"
+        );
+        assert_eq!(records[0]["status"], Value::String("refused".to_owned()));
+        assert_eq!(records[0]["worktreeUpdated"], Value::Bool(false));
+
+        let reopened = Repository::open(&root).map_err(|error| error.to_string())?;
+        let head_after = reopened
+            .head()
+            .map_err(|error| error.to_string())?
+            .target()
+            .ok_or_else(|| "HEAD missing after repair".to_owned())?;
+        assert_eq!(
+            head_after, local_a,
+            "divergent remote rewrite must not hard-reset local commit {local_a} to {rewritten_c}"
+        );
+        assert!(root.join("local_a.txt").is_file());
+        drop(reopened);
+
         cleanup(&root)?;
         cleanup(&remote_root)?;
         Ok(())

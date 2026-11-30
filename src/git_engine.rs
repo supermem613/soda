@@ -1222,6 +1222,24 @@ impl GitRepository {
         branch: Option<&str>,
         depth: Option<i32>,
     ) -> Result<Self, GitRepositoryError> {
+        Self::clone_repository_authenticated_with_options_and_hook(
+            url,
+            destination,
+            provider,
+            branch,
+            depth,
+            || {},
+        )
+    }
+
+    fn clone_repository_authenticated_with_options_and_hook<P: AsRef<Path>, F: FnOnce()>(
+        url: &str,
+        destination: P,
+        provider: Option<GitCredentialProvider>,
+        branch: Option<&str>,
+        depth: Option<i32>,
+        after_preflight: F,
+    ) -> Result<Self, GitRepositoryError> {
         if url.trim().is_empty() {
             return Err(GitRepositoryError::InvalidInput(GitErrorDetails {
                 code: "EmptyCloneSource".to_owned(),
@@ -1261,13 +1279,23 @@ impl GitRepository {
         }
 
         let trace = crate::transport_trace::TransportTrace::resolve(None);
+        let staging_dir = create_clone_staging_dir(destination)?;
+        after_preflight();
+
         let clone_result =
-            clone_single_branch_into(url, destination, provider, branch, depth, trace.clone());
+            clone_single_branch_into(url, &staging_dir, provider, branch, depth, trace.clone());
         if let Err(error) = clone_result {
             if let Some(trace) = &trace {
                 trace.operation_end("clone", Some(&error.to_string()));
             }
-            cleanup_failed_clone(destination, destination_existed);
+            cleanup_staging_dir(&staging_dir);
+            return Err(error);
+        }
+        if let Err(error) = publish_staged_clone(&staging_dir, destination) {
+            if let Some(trace) = &trace {
+                trace.operation_end("clone", Some(&error.to_string()));
+            }
+            cleanup_staging_dir(&staging_dir);
             return Err(error);
         }
         let discovered = Self::discover(destination);
@@ -7857,21 +7885,195 @@ fn removable_directory_path(path: &Path) -> PathBuf {
     }
 }
 
-fn cleanup_failed_clone(destination: &Path, destination_existed: bool) {
-    let target = removable_directory_path(destination);
-    if destination_existed {
-        if let Ok(entries) = std::fs::read_dir(&target) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(path);
-                } else {
-                    let _ = std::fs::remove_file(path);
-                }
+fn create_clone_staging_dir(destination: &Path) -> Result<PathBuf, GitRepositoryError> {
+    let absolute_destination = std::path::absolute(destination).map_err(|error| {
+        GitRepositoryError::Remote(GitErrorDetails {
+            code: "CloneStagingFailed".to_owned(),
+            message: format!(
+                "could not resolve clone destination '{}': {error}",
+                destination.display()
+            ),
+        })
+    })?;
+    let parent = absolute_destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            GitRepositoryError::Remote(GitErrorDetails {
+                code: "CloneStagingFailed".to_owned(),
+                message: format!(
+                    "could not create parent directory '{}': {error}",
+                    parent.display()
+                ),
+            })
+        })?;
+    }
+    loop {
+        let candidate = parent.join(format!(".sd-clone-staging-{}", uuid::Uuid::new_v4()));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(GitRepositoryError::Remote(GitErrorDetails {
+                    code: "CloneStagingFailed".to_owned(),
+                    message: format!(
+                        "could not create clone staging directory '{}': {error}",
+                        candidate.display()
+                    ),
+                }));
             }
         }
-    } else {
+    }
+}
+
+fn cleanup_staging_dir(staging: &Path) {
+    let target = removable_directory_path(staging);
+    if target.exists() {
         let _ = std::fs::remove_dir_all(&target);
+    }
+}
+
+fn publish_staged_clone(staging: &Path, destination: &Path) -> Result<(), GitRepositoryError> {
+    if !destination.exists() {
+        return std::fs::rename(staging, destination).map_err(|error| {
+            GitRepositoryError::Remote(GitErrorDetails {
+                code: "ClonePublishFailed".to_owned(),
+                message: format!(
+                    "could not publish cloned repository to '{}': {error}",
+                    destination.display()
+                ),
+            })
+        });
+    }
+
+    if !destination.is_dir() {
+        return Err(GitRepositoryError::Remote(GitErrorDetails {
+            code: "InvalidCloneDestination".to_owned(),
+            message: format!(
+                "clone destination '{}' exists and is not a directory",
+                destination.display()
+            ),
+        }));
+    }
+
+    let mut entries = std::fs::read_dir(destination).map_err(|error| {
+        GitRepositoryError::Remote(GitErrorDetails {
+            code: "CloneDestinationRead".to_owned(),
+            message: format!(
+                "could not inspect clone destination '{}': {error}",
+                destination.display()
+            ),
+        })
+    })?;
+    if entries.next().is_some() {
+        return Err(GitRepositoryError::Remote(GitErrorDetails {
+            code: "NonEmptyCloneDestination".to_owned(),
+            message: format!(
+                "clone destination '{}' exists and is not an empty directory",
+                destination.display()
+            ),
+        }));
+    }
+    drop(entries);
+
+    // Removing the empty target first lets the OS reject a concurrent file creation atomically.
+    match std::fs::remove_dir(destination) {
+        Ok(()) => std::fs::rename(staging, destination).map_err(|error| {
+            GitRepositoryError::Remote(GitErrorDetails {
+                code: "ClonePublishFailed".to_owned(),
+                message: format!(
+                    "could not publish cloned repository to '{}': {error}",
+                    destination.display()
+                ),
+            })
+        }),
+        Err(remove_error) => {
+            let mut recheck = std::fs::read_dir(destination).map_err(|error| {
+                GitRepositoryError::Remote(GitErrorDetails {
+                    code: "CloneDestinationRead".to_owned(),
+                    message: format!(
+                        "could not inspect clone destination '{}': {error}",
+                        destination.display()
+                    ),
+                })
+            })?;
+            if recheck.next().is_some() {
+                return Err(GitRepositoryError::Remote(GitErrorDetails {
+                    code: "NonEmptyCloneDestination".to_owned(),
+                    message: format!(
+                        "clone destination '{}' exists and is not an empty directory",
+                        destination.display()
+                    ),
+                }));
+            }
+            drop(recheck);
+
+            // Fallback for empty directories that cannot be removed directly (e.g. CWD or mount point):
+            // move only staged entries and roll back strictly those moved entries on failure.
+            let staged_entries = std::fs::read_dir(staging).map_err(|error| {
+                GitRepositoryError::Remote(GitErrorDetails {
+                    code: "ClonePublishFailed".to_owned(),
+                    message: format!(
+                        "could not read clone staging directory '{}': {error} (after {remove_error})",
+                        staging.display()
+                    ),
+                })
+            })?;
+            let mut moved = Vec::new();
+            for entry in staged_entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        rollback_moved_entries(&moved);
+                        return Err(GitRepositoryError::Remote(GitErrorDetails {
+                            code: "ClonePublishFailed".to_owned(),
+                            message: format!(
+                                "could not read clone staging entry in '{}': {error}",
+                                staging.display()
+                            ),
+                        }));
+                    }
+                };
+                let target = destination.join(entry.file_name());
+                if target.exists() {
+                    rollback_moved_entries(&moved);
+                    return Err(GitRepositoryError::Remote(GitErrorDetails {
+                        code: "NonEmptyCloneDestination".to_owned(),
+                        message: format!(
+                            "clone destination '{}' exists and is not an empty directory",
+                            destination.display()
+                        ),
+                    }));
+                }
+                if let Err(error) = std::fs::rename(entry.path(), &target) {
+                    rollback_moved_entries(&moved);
+                    return Err(GitRepositoryError::Remote(GitErrorDetails {
+                        code: "ClonePublishFailed".to_owned(),
+                        message: format!(
+                            "could not publish clone entry '{}' into '{}': {error}",
+                            entry.file_name().to_string_lossy(),
+                            destination.display()
+                        ),
+                    }));
+                }
+                moved.push(target);
+            }
+            cleanup_staging_dir(staging);
+            Ok(())
+        }
+    }
+}
+
+fn rollback_moved_entries(moved: &[PathBuf]) {
+    for path in moved {
+        let target = removable_directory_path(path);
+        if target.is_dir() {
+            let _ = std::fs::remove_dir_all(&target);
+        } else if target.exists() {
+            let _ = std::fs::remove_file(&target);
+        }
     }
 }
 
@@ -20930,6 +21132,109 @@ mod tests {
             message.contains(".git"),
             "expected checkout error to retain underlying path cause, got: {message}"
         );
+    }
+
+    #[test]
+    fn clone_failure_preserves_file_appearing_in_target_dir_during_clone() {
+        let destination_parent = TestRepository::new("clone-concurrent-file-dest");
+        let destination = destination_parent.path().join("target");
+        std::fs::create_dir_all(&destination).required("create empty clone destination");
+        let concurrent_file = destination.join("user-note.txt");
+        let missing_source = destination_parent.path().join("does-not-exist");
+        let source_url = missing_source
+            .to_str()
+            .required("render missing source path");
+
+        let result = GitRepository::clone_repository_authenticated_with_options_and_hook(
+            source_url,
+            &destination,
+            None,
+            None,
+            None,
+            || {
+                std::fs::write(&concurrent_file, b"keep my work\n")
+                    .required("simulate concurrent file written to target during clone");
+            },
+        );
+
+        assert!(result.is_err(), "clone from missing source must fail");
+        assert_eq!(
+            std::fs::read(&concurrent_file)
+                .required("file appearing in target dir during failed clone must survive"),
+            b"keep my work\n"
+        );
+    }
+
+    #[test]
+    fn clone_publish_preserves_file_appearing_in_target_dir_during_successful_clone() {
+        let source_dir = TestRepository::new("clone-concurrent-publish-source");
+        let source = Repository::init(source_dir.path()).required("init publish source");
+        std::fs::write(source_dir.path().join("README.md"), b"hello\n")
+            .required("write source file");
+        let mut index = source.index().required("open source index");
+        index
+            .add_path(Path::new("README.md"))
+            .required("stage source file");
+        index.write().required("write source index");
+        let tree_id = index.write_tree().required("write source tree");
+        let tree = source.find_tree(tree_id).required("find source tree");
+        let signature = Signature::now("Soda Test", "soda-test@example.invalid")
+            .required("create publish source signature");
+        source
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "initial",
+                &tree,
+                &[],
+            )
+            .required("commit source tree");
+        source
+            .set_head("refs/heads/main")
+            .required("point source HEAD");
+
+        let destination_parent = TestRepository::new("clone-concurrent-publish-dest");
+        let destination = destination_parent.path().join("target");
+        std::fs::create_dir_all(&destination).required("create empty clone destination");
+        let concurrent_file = destination.join("user-note.txt");
+        let source_url = source_dir
+            .path()
+            .to_str()
+            .required("render publish source path");
+
+        let error = GitRepository::clone_repository_authenticated_with_options_and_hook(
+            source_url,
+            &destination,
+            None,
+            None,
+            None,
+            || {
+                std::fs::write(&concurrent_file, b"keep concurrent file\n")
+                    .required("simulate concurrent file written before publish");
+            },
+        )
+        .err()
+        .required("publish into concurrently populated target dir must fail");
+        assert!(
+            matches!(error, GitRepositoryError::Remote(ref details) if details.code == "NonEmptyCloneDestination"),
+            "expected NonEmptyCloneDestination, got: {error:?}"
+        );
+        assert_eq!(
+            std::fs::read(&concurrent_file)
+                .required("concurrent file must remain untouched on publish refusal"),
+            b"keep concurrent file\n"
+        );
+        let leftover_staging = std::fs::read_dir(destination_parent.path())
+            .required("read destination parent")
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".sd-clone-staging-")
+            });
+        assert!(!leftover_staging, "staging directory must be cleaned up");
     }
 
     #[cfg(windows)]

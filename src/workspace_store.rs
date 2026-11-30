@@ -1091,25 +1091,19 @@ impl WorkspaceStore {
                             .and_then(|ownership| ownership.get(&target.file.depot_path))
                             .cloned()
                             .unwrap_or_default();
-                        let visible = workspace_ops::file_visible_for_changelist(
-                            &planned_state,
-                            &target.changelist,
-                            &target.file,
-                            Some(&head),
-                            Some(current),
-                        );
-                        let fallback = if visible {
-                            DEFAULT_CHANGELIST
-                        } else {
-                            target.changelist.as_str()
-                        };
-                        let replacement = crate::chunks::materialize_excluding_ownership(
+                        let replacement = crate::chunks::materialize_excluding_changelist_strict(
                             &head,
                             current,
                             &assignments,
                             &target.changelist,
-                            fallback,
-                        );
+                            DEFAULT_CHANGELIST,
+                        )
+                        .map_err(|unresolved_chunks| {
+                            MutationError::Reconcile(format!(
+                                "cannot safely revert {} for changelist '{}': chunk ownership is unresolved ({unresolved_chunks} unmatched chunk(s)); inspect `sd chunks` and re-assign with `sd chunk` before reverting",
+                                target.file.workspace_path, target.changelist
+                            ))
+                        })?;
                         let assignments_empty =
                             if let Some(ownership) = planned_state.chunk_ownership.as_mut() {
                                 drop_assignments(
@@ -2971,6 +2965,80 @@ mod tests {
         assert_eq!(
             fs::read(&counter_before).required("read rolled back counter"),
             counter_bytes_before
+        );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn revert_named_cl_with_stale_chunk_assignment_refuses_instead_of_deleting_unassigned_edits() {
+        let (store, root) = test_store("revert-stale-chunk");
+        let repo_root = root.join("repo");
+        fs::create_dir_all(&repo_root).required("create stale-chunk repo");
+        let repository = Repository::init(&repo_root).required("init stale-chunk repo");
+        let file = repo_root.join("shared.txt");
+        let head_bytes = b"one\ntwo\nthree\nfour\nfive\n";
+        fs::write(&file, head_bytes).required("write stale-chunk head file");
+        let mut index = repository.index().required("read stale-chunk index");
+        index
+            .add_path(Path::new("shared.txt"))
+            .required("stage stale-chunk file");
+        index.write().required("persist stale-chunk index");
+        let head_oid = commit_index(&repository, "initial");
+        let discovered =
+            GitRepository::discover(&repo_root).required("discover stale-chunk repository");
+
+        // Worktree has two edits: line 1 was edited again after being assigned to `cl-a`
+        // (making `cl-a`'s chunk assignment stale), and line 5 is an unassigned `default` edit.
+        let working_bytes = b"one-mutated\ntwo\nthree\nfour\nfive-default\n";
+        fs::write(&file, working_bytes).required("write mutated shared file");
+
+        let mut pending = default_pending_state("stale-chunk-seed");
+        pending.changelists.insert(
+            "cl-a".to_owned(),
+            crate::sidecar::PendingChangelist {
+                description: "stale chunk cl".to_owned(),
+                files: vec![OpenedFile {
+                    workspace_path: "shared.txt".to_owned(),
+                    depot_path: "//depot/shared.txt".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head_oid.to_string(),
+                    opened_at: "stale-chunk-seed".to_owned(),
+                    auto: None,
+                    moved_from: None,
+                }],
+                created_at: "stale-chunk-seed".to_owned(),
+                updated_at: "stale-chunk-seed".to_owned(),
+                blocks: None,
+            },
+        );
+        pending.chunk_ownership = Some(std::collections::BTreeMap::from([(
+            "//depot/shared.txt".to_owned(),
+            vec![ChunkAssignment {
+                head_start: 10,
+                head_lines: 1,
+                cl: "cl-a".to_owned(),
+                sig: Some("stale-signature-that-matches-nothing".to_owned()),
+            }],
+        )]));
+        sidecar::write_pending(&store.pending_path(), &pending)
+            .required("write stale-chunk pending state");
+        drop(discovered);
+
+        let result =
+            store.revert_opened_files(&repo_root, &[], Some("cl-a"), true, "stale-chunk-revert");
+
+        let error = result.required_err(
+            "reverting a changelist whose chunk ownership cannot be resolved must refuse instead of discarding unassigned edits",
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("unresolved") || message.contains("chunk ownership"),
+            "expected unresolved chunk ownership error, got: {message}"
+        );
+        assert_eq!(
+            fs::read(&file).required("read shared.txt after refused revert"),
+            working_bytes
         );
         remove_test_workspace(root);
     }
