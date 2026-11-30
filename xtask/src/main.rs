@@ -382,12 +382,19 @@ fn is_lib_test(binary: &CompiledTestBinary) -> bool {
     binary.target_kinds.iter().any(|kind| kind == "lib")
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CiTestLanes {
+    gui_lane: Vec<TestInvocation>,
+    main_non_gui: Vec<TestInvocation>,
+    shared_aux: Vec<TestInvocation>,
+}
+
 fn plan_ci_test_lanes(
     binaries: &[CompiledTestBinary],
     unit_threads: usize,
     integration_threads: usize,
     windows_dual_lane: bool,
-) -> (Vec<TestInvocation>, Vec<TestInvocation>) {
+) -> CiTestLanes {
     let mut gui_lane = Vec::new();
     let mut fast_non_gui = Vec::new();
     let mut main_non_gui = Vec::new();
@@ -461,10 +468,11 @@ fn plan_ci_test_lanes(
         }
         let is_main_soda = binary.package_name == "soda-rs"
             && (is_lib_test(binary) || is_integration_test(binary));
-        // On Windows dual-lane, auxiliary crates overlap the 4-thread soda-rs lane;
-        // keep them at 1 thread to avoid 8-thread contention on 2-vCPU runners.
+        // On Windows dual-lane, shared auxiliary crates run via work-stealing once either
+        // primary lane finishes; cap at 2 threads so they finish quickly without starving
+        // whichever primary lane is still running.
         let invocation_threads = if windows_dual_lane && !is_main_soda {
-            1
+            threads.min(2)
         } else {
             threads
         };
@@ -482,15 +490,20 @@ fn plan_ci_test_lanes(
     }
 
     if windows_dual_lane {
-        // On Windows, gui_lane finishes ~30s before main_non_gui (soda-rs lib + integration).
-        // Run fast auxiliary workspace crates on gui_lane to take them off the critical path.
-        fast_non_gui.extend(gui_lane);
-        (fast_non_gui, main_non_gui)
+        CiTestLanes {
+            gui_lane,
+            main_non_gui,
+            shared_aux: fast_non_gui,
+        }
     } else {
         // Run fast auxiliary workspace crates before the long soda-rs suites so
         // lint, contract, and xtask regressions fail fast.
         fast_non_gui.extend(main_non_gui);
-        (gui_lane, fast_non_gui)
+        CiTestLanes {
+            gui_lane,
+            main_non_gui: fast_non_gui,
+            shared_aux: Vec::new(),
+        }
     }
 }
 
@@ -616,19 +629,39 @@ fn package_name_from_package_id(package_id: &str) -> Option<String> {
     package_id.split_whitespace().next().map(str::to_owned)
 }
 
-fn run_streaming_lane(invocations: &[TestInvocation]) -> std::result::Result<Vec<String>, String> {
+fn pop_shared_aux(
+    queue: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
+) -> Option<TestInvocation> {
+    queue.lock().ok().and_then(|mut guard| guard.pop_front())
+}
+
+fn run_streaming_invocation(
+    invocation: &TestInvocation,
+    failures: &mut Vec<String>,
+) -> std::result::Result<(), String> {
+    eprintln!("running {} {}", invocation.label, invocation.args.join(" "));
+    let status = Command::new(&invocation.executable)
+        .args(&invocation.args)
+        .current_dir(&invocation.manifest_dir)
+        .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
+        .status()
+        .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
+    if !status.success() {
+        failures.push(format!("{} ({status})", invocation.label));
+    }
+    Ok(())
+}
+
+fn run_streaming_lane(
+    invocations: &[TestInvocation],
+    shared_aux: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
+) -> std::result::Result<Vec<String>, String> {
     let mut failures = Vec::new();
     for invocation in invocations {
-        eprintln!("running {} {}", invocation.label, invocation.args.join(" "));
-        let status = Command::new(&invocation.executable)
-            .args(&invocation.args)
-            .current_dir(&invocation.manifest_dir)
-            .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
-            .status()
-            .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
-        if !status.success() {
-            failures.push(format!("{} ({status})", invocation.label));
-        }
+        run_streaming_invocation(invocation, &mut failures)?;
+    }
+    while let Some(invocation) = pop_shared_aux(shared_aux) {
+        run_streaming_invocation(&invocation, &mut failures)?;
     }
     Ok(failures)
 }
@@ -638,32 +671,45 @@ struct BufferedLaneOutcome {
     failures: Vec<String>,
 }
 
+fn run_buffered_invocation(
+    invocation: &TestInvocation,
+    logs: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) -> std::result::Result<(), String> {
+    let output = Command::new(&invocation.executable)
+        .args(&invocation.args)
+        .current_dir(&invocation.manifest_dir)
+        .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
+        .output()
+        .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
+    let mut combined = String::new();
+    combined.push_str(&format!(
+        "running [gui-lane] {} {}\n",
+        invocation.label,
+        invocation.args.join(" ")
+    ));
+    combined.push_str(&String::from_utf8_lossy(&output.stdout));
+    if !output.stderr.is_empty() {
+        combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        failures.push(format!("{} ({})", invocation.label, output.status));
+    }
+    logs.push(combined);
+    Ok(())
+}
+
 fn run_buffered_lane(
     invocations: &[TestInvocation],
+    shared_aux: &std::sync::Mutex<std::collections::VecDeque<TestInvocation>>,
 ) -> std::result::Result<BufferedLaneOutcome, String> {
     let mut logs = Vec::with_capacity(invocations.len());
     let mut failures = Vec::new();
     for invocation in invocations {
-        let output = Command::new(&invocation.executable)
-            .args(&invocation.args)
-            .current_dir(&invocation.manifest_dir)
-            .env("CARGO_MANIFEST_DIR", &invocation.manifest_dir)
-            .output()
-            .map_err(|error| format!("failed to launch {}: {error}", invocation.label))?;
-        let mut combined = String::new();
-        combined.push_str(&format!(
-            "running [gui-lane] {} {}\n",
-            invocation.label,
-            invocation.args.join(" ")
-        ));
-        combined.push_str(&String::from_utf8_lossy(&output.stdout));
-        if !output.stderr.is_empty() {
-            combined.push_str(&String::from_utf8_lossy(&output.stderr));
-        }
-        if !output.status.success() {
-            failures.push(format!("{} ({})", invocation.label, output.status));
-        }
-        logs.push(combined);
+        run_buffered_invocation(invocation, &mut logs, &mut failures)?;
+    }
+    while let Some(invocation) = pop_shared_aux(shared_aux) {
+        run_buffered_invocation(&invocation, &mut logs, &mut failures)?;
     }
     Ok(BufferedLaneOutcome { logs, failures })
 }
@@ -707,22 +753,23 @@ fn ci(root: &Path) -> Result<i32> {
     }
 
     let (unit_threads, integration_threads) = ci_thread_counts(available_cpus());
-    let (mut gui_lane, non_gui_lane) = plan_ci_test_lanes(
+    let lanes = plan_ci_test_lanes(
         &binaries,
         unit_threads,
         integration_threads,
         windows_dual_lane,
     );
+    let mut shared_aux = std::collections::VecDeque::new();
     if windows_dual_lane {
-        let mut with_lints = ci_soda_lints_invocations(root, &target_dir);
-        with_lints.extend(gui_lane);
-        gui_lane = with_lints;
+        shared_aux.extend(ci_soda_lints_invocations(root, &target_dir));
     }
+    shared_aux.extend(lanes.shared_aux);
+    let shared_aux = std::sync::Mutex::new(shared_aux);
 
     let (gui_result, non_gui_result) = std::thread::scope(|scope| {
-        let gui_handle =
-            (!gui_lane.is_empty()).then(|| scope.spawn(|| run_buffered_lane(&gui_lane)));
-        let non_gui_result = run_streaming_lane(&non_gui_lane);
+        let gui_handle = (!lanes.gui_lane.is_empty())
+            .then(|| scope.spawn(|| run_buffered_lane(&lanes.gui_lane, &shared_aux)));
+        let non_gui_result = run_streaming_lane(&lanes.main_non_gui, &shared_aux);
         let gui_result = match gui_handle {
             Some(handle) => match handle.join() {
                 Ok(result) => result,
@@ -1022,38 +1069,51 @@ mod tests {
             Ok(())
         );
 
-        let (gui, non_gui) = super::plan_ci_test_lanes(&binaries, 6, 6, true);
+        let lanes = super::plan_ci_test_lanes(&binaries, 6, 6, true);
         assert_eq!(
-            gui.len(),
-            6,
-            "Windows GUI lane must own auxiliary crates plus all 4 desktop targets"
+            lanes.gui_lane.len(),
+            4,
+            "Windows GUI lane must own only the 4 desktop targets"
         );
-        assert_eq!(gui[0].label, "soda-rs (sd)");
-        assert_eq!(gui[0].args, ["--test-threads", "1"]);
-        assert_eq!(gui[1].label, "xtask (xtask)");
-        assert_eq!(gui[1].args, ["--test-threads", "1"]);
-        assert_eq!(gui[2].args, ["review_vdiff", "--test-threads", "1"]);
-        assert_eq!(gui[3].args, ["review_native_live", "--test-threads", "1"]);
-        assert_eq!(gui[4].args, ["--test-threads", "1"]);
-        assert_eq!(gui[5].args, ["--test-threads", "1"]);
+        assert_eq!(
+            lanes.gui_lane[0].args,
+            ["review_vdiff", "--test-threads", "1"]
+        );
+        assert_eq!(
+            lanes.gui_lane[1].args,
+            ["review_native_live", "--test-threads", "1"]
+        );
+        assert_eq!(lanes.gui_lane[2].args, ["--test-threads", "1"]);
+        assert_eq!(lanes.gui_lane[3].args, ["--test-threads", "1"]);
 
         assert_eq!(
-            non_gui.len(),
+            lanes.shared_aux.len(),
+            2,
+            "Windows shared work-stealing queue must own auxiliary workspace targets"
+        );
+        assert_eq!(lanes.shared_aux[0].label, "soda-rs (sd)");
+        assert_eq!(lanes.shared_aux[0].args, ["--test-threads", "2"]);
+        assert_eq!(lanes.shared_aux[1].label, "xtask (xtask)");
+        assert_eq!(lanes.shared_aux[1].args, ["--test-threads", "2"]);
+
+        assert_eq!(
+            lanes.main_non_gui.len(),
             2,
             "Windows non-GUI lane must own only disjoint soda-rs lib and integration"
         );
         assert_eq!(
-            non_gui[0].args,
+            lanes.main_non_gui[0].args,
             ["--skip", "review_vdiff", "--test-threads", "6"]
         );
         assert_eq!(
-            non_gui[1].args,
+            lanes.main_non_gui[1].args,
             ["--skip", "review_native_live", "--test-threads", "6"]
         );
 
-        let (non_win_gui, non_win_all) = super::plan_ci_test_lanes(&binaries, 6, 6, false);
-        assert!(non_win_gui.is_empty());
-        assert_eq!(non_win_all.len(), binaries.len());
+        let non_win = super::plan_ci_test_lanes(&binaries, 6, 6, false);
+        assert!(non_win.gui_lane.is_empty());
+        assert!(non_win.shared_aux.is_empty());
+        assert_eq!(non_win.main_non_gui.len(), binaries.len());
     }
 
     #[test]

@@ -34,12 +34,12 @@ crossterm = "=0.29.0"
 dirs = "7"
 dns-lookup = "=4.0.2"
 gix-filter = "=0.36.1"
-gix-config = { version = "=0.60.0", features = ["sha1"] }
-gix-glob = "=0.27.1"
+gix-config = { version = "=0.62.2", features = ["sha1"] }
+gix-glob = "=0.29.1"
 gix-hash = { version = "=0.28.1", features = ["sha1"] }
 gix-object = "=0.66.1"
 gix-pack = { version = "=0.77.0", default-features = false, features = ["streaming-input", "parallel", "sha1"] }
-gix-path = "=0.12.6"
+gix-path = "=0.14.1"
 gix-command = "=0.12.1"
 gix-packetline = "=0.24.1"
 gix-utils = { version = "=0.5.2", features = ["progress"] }
