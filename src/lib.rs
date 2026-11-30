@@ -3291,6 +3291,145 @@ fn run_revert(
     Ok(json!(records))
 }
 
+pub(crate) fn revert_file_chunk_journaled(
+    repo_root: &Path,
+    rel: &str,
+    expected_new: &str,
+    patched: &str,
+) -> Result<(), String> {
+    let argv = vec!["revert".to_owned(), rel.to_owned()];
+    let mut diagnostics = Vec::new();
+    let mut journal = RuntimeJournalCapture::start_with_repository(
+        repo_root,
+        None,
+        &argv,
+        Instant::now(),
+        &mut diagnostics,
+    );
+    let event_id = journal
+        .as_ref()
+        .map(|session| session.event_id.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let outcome: Result<(), String> = (|| {
+        let context = workspace_context(repo_root).map_err(|error| error.message())?;
+        let timestamp = timestamp_now().map_err(|error| error.message())?;
+        reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+            .map_err(|error| error.to_string())?;
+        let before_state = context
+            .store
+            .read(timestamp.clone())
+            .map_err(|error| error.to_string())?;
+        reject_native_typed_ownership(&before_state, true).map_err(|error| error.message())?;
+
+        let full_path = context.repo_root.join(rel);
+        let target_paths = vec![git_relative_path(&context.repo_root, rel)];
+
+        let lock =
+            crate::locks::LockGuard::acquire(context.store.lock_path()).map_err(|error| {
+                format!("soda: cannot acquire workspace lock for chunk revert: {error}")
+            })?;
+        let live_text = match fs::read(&full_path) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map_err(|_| format!("soda: cannot revert chunk in non-UTF-8 file {rel}."))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("soda: failed reading {rel}: {error}")),
+        };
+        if live_text != expected_new {
+            return Err(
+                "soda: file changed on disk before chunk revert. Refresh and retry.".to_owned(),
+            );
+        }
+
+        let before = capture_revert_snapshot(
+            &context,
+            &event_id,
+            SnapshotLabel::Before,
+            &timestamp,
+            &before_state,
+            &target_paths,
+        )
+        .map_err(|error| error.message())?;
+
+        if let Err(error) = crate::sidecar::write_bytes_atomic(&full_path, patched.as_bytes()) {
+            let _ = cleanup_history_snapshot(Path::new(&before.file));
+            return Err(format!(
+                "soda: failed writing chunk revert to {rel}: {error}"
+            ));
+        }
+        drop(lock);
+
+        let after_state = context
+            .store
+            .read(timestamp.clone())
+            .map_err(|error| error.to_string())?;
+        let after = capture_revert_snapshot(
+            &context,
+            &event_id,
+            SnapshotLabel::After,
+            &timestamp,
+            &after_state,
+            &target_paths,
+        )
+        .map_err(|error| error.message())?;
+        let retention = read_undo_retention(context.store.workspace_root())
+            .map_err(|error| error.to_string())?;
+        record_successful_mutation_with_retention(
+            context.store.undo_history_path(),
+            context.store.undo_lock_path(),
+            context.store.undo_snapshot_root(),
+            UndoOperation {
+                extra: BTreeMap::new(),
+                event_id: event_id.clone(),
+                command: "revert".to_owned(),
+                argv: argv.clone(),
+                worktree: context.worktree.clone(),
+                status: UndoStatus::Ok,
+                recorded_at: timestamp.clone(),
+                before,
+                after,
+                worktree_extra: Some(json!(target_paths)),
+                stash: None,
+            },
+            &timestamp,
+            retention,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+
+    if let Some(session) = journal.as_mut() {
+        if outcome.is_ok() {
+            session.undo.eligible = Some(true);
+            session.undo.reason = None;
+        }
+    }
+    if let Some(session) = journal {
+        let output = match &outcome {
+            Ok(()) => CliOutput {
+                exit_code: SUCCESS_EXIT_CODE,
+                stdout: json!({
+                    "ok": true,
+                    "data": [{ "path": rel, "action": "reverted" }]
+                })
+                .to_string(),
+                stderr: String::new(),
+            },
+            Err(error) => CliOutput {
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+                stdout: json!({
+                    "ok": false,
+                    "error": error
+                })
+                .to_string(),
+                stderr: String::new(),
+            },
+        };
+        let _ = session.finish(&output, &[]);
+    }
+    outcome
+}
+
 fn parse_history_move_args(
     args: &[String],
     direction: HistoryDirection,

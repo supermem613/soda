@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Gdi::{
     FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, LineTo, MonitorFromWindow, MoveToEx,
     RoundRect, SelectObject, SetBkColor, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor,
     DC_BRUSH, DC_PEN, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, HBRUSH, HDC, HFONT, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
-    PS_SOLID, SRCCOPY, TRANSPARENT,
+    DT_WORDBREAK, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, LOGFONTW, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETREADONLY, EM_SETSEL, WM_MOUSELEAVE};
@@ -27,21 +27,94 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetWindowLongPtrW, GetWindowRect, IsWindowVisible, LoadCursorW, MoveWindow, PostMessageW,
     RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    BS_OWNERDRAW, CS_DROPSHADOW, CW_USEDEFAULT, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE,
-    ES_READONLY, GWLP_USERDATA, GWLP_WNDPROC, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MA_NOACTIVATE,
-    MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR,
-    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE,
+    BS_OWNERDRAW, CS_DROPSHADOW, CW_USEDEFAULT, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA,
+    GWLP_WNDPROC, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, MA_NOACTIVATE, MINMAXINFO, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETTEXT,
+    WM_GETTEXTLENGTH, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSW,
+    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
+#[cfg(feature = "test-probe")]
+use windows::Win32::UI::WindowsAndMessaging::{ES_MULTILINE, ES_READONLY};
 
+#[cfg(any(test, feature = "test-probe"))]
+use crate::window::REVIEW_TEXT_CONTROL;
 use crate::window::{
     ACTION_INPUT_CONTROL, ACTION_LINE_CONTROL, APPLY_ACTION_COMMAND, CANCEL_ACTION_COMMAND,
-    CLOSE_REVIEW_COMMAND, REVIEW_TEXT_CONTROL,
+    CLOSE_REVIEW_COMMAND,
 };
+
+struct DoubleBuffer {
+    target: HDC,
+    mem_dc: HDC,
+    bitmap: HBITMAP,
+    prev: HGDIOBJ,
+    width: i32,
+    height: i32,
+}
+
+impl DoubleBuffer {
+    /// SAFETY: `target` must be a valid GDI device context for the duration of the returned guard.
+    unsafe fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
+        let mem_dc = unsafe { CreateCompatibleDC(Some(target)) };
+        if mem_dc.is_invalid() {
+            return None;
+        }
+        let bitmap = unsafe { CreateCompatibleBitmap(target, width, height) };
+        if bitmap.is_invalid() {
+            let _ = unsafe { DeleteDC(mem_dc) };
+            return None;
+        }
+        let prev = unsafe { SelectObject(mem_dc, bitmap.into()) };
+        if prev.is_invalid() {
+            let _ = unsafe { DeleteObject(bitmap.into()) };
+            let _ = unsafe { DeleteDC(mem_dc) };
+            return None;
+        }
+        Some(Self {
+            target,
+            mem_dc,
+            bitmap,
+            prev,
+            width,
+            height,
+        })
+    }
+
+    fn dc(&self) -> HDC {
+        self.mem_dc
+    }
+
+    fn blit(&self) {
+        // SAFETY: `target` and `mem_dc` are valid compatible DCs owned by this guard.
+        unsafe {
+            let _ = BitBlt(
+                self.target,
+                0,
+                0,
+                self.width,
+                self.height,
+                Some(self.mem_dc),
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+    }
+}
+
+impl Drop for DoubleBuffer {
+    fn drop(&mut self) {
+        // SAFETY: Restores previous bitmap before destroying owned bitmap and memory DC.
+        unsafe {
+            SelectObject(self.mem_dc, self.prev);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.mem_dc);
+        }
+    }
+}
 
 const ACTION_DIALOG_CLASS: PCWSTR = w!("SodaNativeActionDialogPopup");
 const CL_DROPDOWN_CLASS: PCWSTR = w!("SodaNativeClDropdownPopup");
@@ -1737,37 +1810,33 @@ impl ActionPopupState {
 
     fn paint(&self, hdc: HDC) {
         let mut rect = RECT::default();
-        // SAFETY: Double-buffered GDI paint on owned popup window.
+        // SAFETY: Double-buffered GDI paint on owned popup window with RAII cleanup.
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rect);
             let w = (rect.right - rect.left).max(1);
             let h = (rect.bottom - rect.top).max(1);
-            let mem_dc = CreateCompatibleDC(Some(hdc));
-            let bmp = CreateCompatibleBitmap(hdc, w, h);
-            let prev = SelectObject(mem_dc, bmp.into());
-            self.paint_into(mem_dc, &rect);
-            let _ = BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY);
-            SelectObject(mem_dc, prev);
-            let _ = DeleteObject(bmp.into());
-            let _ = DeleteDC(mem_dc);
+            if let Some(buffer) = DoubleBuffer::new(hdc, w, h) {
+                self.paint_into(buffer.dc(), &rect);
+                buffer.blit();
+            } else {
+                self.paint_into(hdc, &rect);
+            }
         }
     }
 
     fn paint_dropdown(&self, hdc: HDC, dd: HWND) {
         let mut rect = RECT::default();
-        // SAFETY: Double-buffered GDI paint on owned dropdown popup window.
+        // SAFETY: Double-buffered GDI paint on owned dropdown popup window with RAII cleanup.
         unsafe {
             let _ = GetClientRect(dd, &mut rect);
             let w = (rect.right - rect.left).max(1);
             let h = (rect.bottom - rect.top).max(1);
-            let mem_dc = CreateCompatibleDC(Some(hdc));
-            let bmp = CreateCompatibleBitmap(hdc, w, h);
-            let prev = SelectObject(mem_dc, bmp.into());
-            self.paint_dropdown_into(mem_dc, &rect);
-            let _ = BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY);
-            SelectObject(mem_dc, prev);
-            let _ = DeleteObject(bmp.into());
-            let _ = DeleteDC(mem_dc);
+            if let Some(buffer) = DoubleBuffer::new(hdc, w, h) {
+                self.paint_dropdown_into(buffer.dc(), &rect);
+                buffer.blit();
+            } else {
+                self.paint_dropdown_into(hdc, &rect);
+            }
         }
     }
 
@@ -2277,11 +2346,13 @@ unsafe extern "system" fn action_dialog_wnd_proc(
         let cs = unsafe {
             &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW)
         };
-        let state_ptr = cs.lpCreateParams as *mut ActionPopupState;
-        if !state_ptr.is_null() {
+        let slot = cs.lpCreateParams as *mut Option<Box<ActionPopupState>>;
+        if !slot.is_null() {
             unsafe {
-                (*state_ptr).hwnd = hwnd;
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+                if let Some(mut state) = (*slot).take() {
+                    state.hwnd = hwnd;
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+                }
             }
         }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -2748,7 +2819,7 @@ impl ActionDialogPopup {
             };
             let _ = RegisterClassW(&wc);
 
-            let state = Box::new(ActionPopupState {
+            let mut create_state = Some(Box::new(ActionPopupState {
                 owner,
                 hwnd: HWND::default(),
                 dropdown_hwnd: Cell::new(HWND::default()),
@@ -2795,8 +2866,8 @@ impl ActionDialogPopup {
                 edit_brush: Cell::new(HBRUSH::default()),
                 in_flight: Cell::new(false),
                 apply_allowed: Cell::new(true),
-            });
-            let state_ptr = Box::into_raw(state);
+            }));
+            // Stack-slot ownership transfer prevents double-free if CreateWindowExW fails after WM_NCCREATE.
             let hwnd = CreateWindowExW(
                 Default::default(),
                 ACTION_DIALOG_CLASS,
@@ -2809,15 +2880,8 @@ impl ActionDialogPopup {
                 Some(owner),
                 None,
                 Some(instance.into()),
-                Some(state_ptr as *const c_void),
-            );
-            let hwnd = match hwnd {
-                Ok(hwnd) => hwnd,
-                Err(error) => {
-                    drop(Box::from_raw(state_ptr));
-                    return Err(error);
-                }
-            };
+                Some((&mut create_state as *mut Option<Box<ActionPopupState>>).cast::<c_void>()),
+            )?;
             Ok(Self { hwnd })
         }
     }
@@ -3975,19 +4039,17 @@ impl BlamePopupState {
 
     fn paint(&self, hdc: HDC) {
         let mut rect = RECT::default();
-        // SAFETY: Double-buffered GDI paint on owned popup window.
+        // SAFETY: Double-buffered GDI paint on owned popup window with RAII cleanup.
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut rect);
             let w = (rect.right - rect.left).max(1);
             let h = (rect.bottom - rect.top).max(1);
-            let mem_dc = CreateCompatibleDC(Some(hdc));
-            let bmp = CreateCompatibleBitmap(hdc, w, h);
-            let prev = SelectObject(mem_dc, bmp.into());
-            self.paint_into(mem_dc, &rect);
-            let _ = BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY);
-            SelectObject(mem_dc, prev);
-            let _ = DeleteObject(bmp.into());
-            let _ = DeleteDC(mem_dc);
+            if let Some(buffer) = DoubleBuffer::new(hdc, w, h) {
+                self.paint_into(buffer.dc(), &rect);
+                buffer.blit();
+            } else {
+                self.paint_into(hdc, &rect);
+            }
         }
     }
 
@@ -4136,11 +4198,13 @@ unsafe extern "system" fn blame_dialog_wnd_proc(
         let cs = unsafe {
             &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW)
         };
-        let state_ptr = cs.lpCreateParams as *mut BlamePopupState;
-        if !state_ptr.is_null() {
+        let slot = cs.lpCreateParams as *mut Option<Box<BlamePopupState>>;
+        if !slot.is_null() {
             unsafe {
-                (*state_ptr).hwnd = hwnd;
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+                if let Some(mut state) = (*slot).take() {
+                    state.hwnd = hwnd;
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+                }
             }
         }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -4156,7 +4220,8 @@ unsafe extern "system" fn blame_dialog_wnd_proc(
             unsafe {
                 let instance = GetModuleHandleW(None).unwrap_or_default();
                 let hinst: HINSTANCE = instance.into();
-                // Hidden read-only EDIT keeps REVIEW_TEXT_CONTROL contract intact for live probes.
+                // Hidden read-only EDIT exists only under `test-probe` for live-probe harness reads.
+                #[cfg(feature = "test-probe")]
                 let raw_edit = CreateWindowExW(
                     Default::default(),
                     w!("EDIT"),
@@ -4175,6 +4240,8 @@ unsafe extern "system" fn blame_dialog_wnd_proc(
                     None,
                 )
                 .unwrap_or_default();
+                #[cfg(not(feature = "test-probe"))]
+                let raw_edit = HWND::default();
                 let filter_edit = CreateWindowExW(
                     Default::default(),
                     w!("EDIT"),
@@ -4556,7 +4623,7 @@ impl BlameDialogPopup {
             };
             let _ = RegisterClassW(&wc);
 
-            let state = Box::new(BlamePopupState {
+            let mut create_state = Some(Box::new(BlamePopupState {
                 owner,
                 hwnd: HWND::default(),
                 raw_edit: HWND::default(),
@@ -4584,8 +4651,8 @@ impl BlameDialogPopup {
                 mono_font: Cell::new(HFONT::default()),
                 mono_bold_font: Cell::new(HFONT::default()),
                 edit_brush: Cell::new(HBRUSH::default()),
-            });
-            let state_ptr = Box::into_raw(state);
+            }));
+            // Stack-slot ownership transfer prevents double-free if CreateWindowExW fails after WM_NCCREATE.
             let hwnd = CreateWindowExW(
                 Default::default(),
                 BLAME_DIALOG_CLASS,
@@ -4598,15 +4665,8 @@ impl BlameDialogPopup {
                 Some(owner),
                 None,
                 Some(instance.into()),
-                Some(state_ptr as *const c_void),
-            );
-            let hwnd = match hwnd {
-                Ok(hwnd) => hwnd,
-                Err(error) => {
-                    drop(Box::from_raw(state_ptr));
-                    return Err(error);
-                }
-            };
+                Some((&mut create_state as *mut Option<Box<BlamePopupState>>).cast::<c_void>()),
+            )?;
             Ok(Self { hwnd })
         }
     }
@@ -4809,12 +4869,27 @@ mod tests {
             let _ = windows::Win32::Graphics::Gdi::UpdateWindow(popup.hwnd);
             popup.set_theme(false);
             let _ = windows::Win32::Graphics::Gdi::UpdateWindow(popup.hwnd);
-            let raw_ctrl = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
-                Some(popup.hwnd),
-                REVIEW_TEXT_CONTROL as i32,
-            )
-            .expect("raw edit control");
-            assert_eq!(read_window_text(raw_ctrl), sample);
+            assert_eq!(popup.raw_text(), sample);
+            #[cfg(feature = "test-probe")]
+            {
+                let raw_ctrl = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
+                    Some(popup.hwnd),
+                    REVIEW_TEXT_CONTROL as i32,
+                )
+                .expect("raw edit control under test-probe");
+                assert_eq!(read_window_text(raw_ctrl), sample);
+            }
+            #[cfg(not(feature = "test-probe"))]
+            {
+                assert!(
+                    windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
+                        Some(popup.hwnd),
+                        REVIEW_TEXT_CONTROL as i32,
+                    )
+                    .is_err(),
+                    "default build must not create hidden REVIEW_TEXT_CONTROL edit control"
+                );
+            }
             popup.hide();
             popup.destroy();
             let _ = DestroyWindow(owner);

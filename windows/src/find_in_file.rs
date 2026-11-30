@@ -154,9 +154,15 @@ pub fn find_matches_in_file(
         };
         if split {
             if let (Some((old_row, old_span)), Some((new_row, new_span))) = (old, new) {
-                let old_body = file.old.text()[old_span.start.0..old_span.end.0]
+                let old_body = file
+                    .old
+                    .slice(old_span.start, old_span.end)
+                    .unwrap_or("")
                     .trim_end_matches(['\r', '\n']);
-                let new_body = file.new.text()[new_span.start.0..new_span.end.0]
+                let new_body = file
+                    .new
+                    .slice(new_span.start, new_span.end)
+                    .unwrap_or("")
                     .trim_end_matches(['\r', '\n']);
                 if old_row == new_row
                     && file.rows[old_row].kind == RowKind::Context
@@ -194,7 +200,10 @@ pub fn find_matches_in_file(
                 continue;
             }
             if let Some((old_row, old_span)) = old {
-                let old_body = file.old.text()[old_span.start.0..old_span.end.0]
+                let old_body = file
+                    .old
+                    .slice(old_span.start, old_span.end)
+                    .unwrap_or("")
                     .trim_end_matches(['\r', '\n']);
                 push_line_matches(
                     &mut matches,
@@ -207,7 +216,10 @@ pub fn find_matches_in_file(
                 );
             }
             if let Some((new_row, new_span)) = new {
-                let new_body = file.new.text()[new_span.start.0..new_span.end.0]
+                let new_body = file
+                    .new
+                    .slice(new_span.start, new_span.end)
+                    .unwrap_or("")
                     .trim_end_matches(['\r', '\n']);
                 push_line_matches(
                     &mut matches,
@@ -220,8 +232,11 @@ pub fn find_matches_in_file(
                 );
             }
         } else if let Some((new_row, new_span)) = new {
-            let new_body =
-                file.new.text()[new_span.start.0..new_span.end.0].trim_end_matches(['\r', '\n']);
+            let new_body = file
+                .new
+                .slice(new_span.start, new_span.end)
+                .unwrap_or("")
+                .trim_end_matches(['\r', '\n']);
             push_line_matches(
                 &mut matches,
                 new_row,
@@ -232,8 +247,11 @@ pub fn find_matches_in_file(
                 case_sensitive,
             );
         } else if let Some((old_row, old_span)) = old {
-            let old_body =
-                file.old.text()[old_span.start.0..old_span.end.0].trim_end_matches(['\r', '\n']);
+            let old_body = file
+                .old
+                .slice(old_span.start, old_span.end)
+                .unwrap_or("")
+                .trim_end_matches(['\r', '\n']);
             push_line_matches(
                 &mut matches,
                 old_row,

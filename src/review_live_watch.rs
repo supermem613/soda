@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
@@ -127,6 +127,12 @@ impl Default for ReviewLiveSession {
 }
 
 pub const REVIEW_WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
+// Measured interactive save bursts settle within 150 ms while continuous build/test
+// writers emit events every ~50 ms; 1000 ms bounds starvation without breaking burst coalescing.
+pub const REVIEW_WATCH_MAX_BATCH_AGE: Duration = Duration::from_millis(1000);
+// Single edits touch a handful of files while repo-wide checkout/build bursts can emit
+// thousands; 256 caps per-batch memory and flushes large bursts promptly.
+pub const REVIEW_WATCH_MAX_BATCH_PATHS: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeLiveWatchKind {
@@ -210,6 +216,7 @@ pub struct ReviewWatchEvent {
 #[derive(Default)]
 pub struct ReviewWatchDebouncer {
     pending: Option<ReviewWatchEvent>,
+    first_observed_at: Option<Instant>,
     observed_at: Option<Instant>,
 }
 
@@ -219,34 +226,55 @@ impl ReviewWatchDebouncer {
     }
 
     pub fn push(&mut self, event: ReviewWatchEvent, observed_at: Instant) {
-        match &mut self.pending {
-            Some(pending) => {
-                for path in event.paths {
-                    if !pending.paths.contains(&path) {
-                        pending.paths.push(path);
-                    }
-                }
+        if event.paths.is_empty() {
+            return;
+        }
+        let pending = self
+            .pending
+            .get_or_insert_with(|| ReviewWatchEvent { paths: Vec::new() });
+        for path in event.paths {
+            if pending.paths.len() >= REVIEW_WATCH_MAX_BATCH_PATHS {
+                break;
             }
-            None => {
-                self.pending = Some(event);
+            if !pending.paths.contains(&path) {
+                pending.paths.push(path);
             }
         }
+        self.first_observed_at.get_or_insert(observed_at);
         self.observed_at = Some(observed_at);
     }
 
     pub fn take_ready(&mut self, now: Instant) -> Option<ReviewWatchEvent> {
         let observed_at = self.observed_at?;
-        if now.duration_since(observed_at) < REVIEW_WATCH_DEBOUNCE {
+        let first_observed_at = self.first_observed_at.unwrap_or(observed_at);
+        let at_path_cap = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.paths.len() >= REVIEW_WATCH_MAX_BATCH_PATHS);
+        let quiet_ready = now.duration_since(observed_at) >= REVIEW_WATCH_DEBOUNCE;
+        let max_age_ready = now.duration_since(first_observed_at) >= REVIEW_WATCH_MAX_BATCH_AGE;
+        if !at_path_cap && !quiet_ready && !max_age_ready {
             return None;
         }
+        self.first_observed_at = None;
         self.observed_at = None;
         self.pending.take()
     }
 
     fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.observed_at.map(|observed_at| {
-            REVIEW_WATCH_DEBOUNCE.saturating_sub(now.duration_since(observed_at))
-        })
+        let observed_at = self.observed_at?;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.paths.len() >= REVIEW_WATCH_MAX_BATCH_PATHS)
+        {
+            return Some(Duration::ZERO);
+        }
+        let first_observed_at = self.first_observed_at.unwrap_or(observed_at);
+        let quiet_remaining = REVIEW_WATCH_DEBOUNCE.saturating_sub(now.duration_since(observed_at));
+        let age_remaining =
+            REVIEW_WATCH_MAX_BATCH_AGE.saturating_sub(now.duration_since(first_observed_at));
+        Some(quiet_remaining.min(age_remaining))
     }
 }
 
@@ -288,7 +316,7 @@ pub struct ReviewWatchHandle {
 }
 
 pub fn watch_review_path(path: impl AsRef<Path>) -> Result<ReviewWatchHandle, ReviewWatchError> {
-    let mut handle = create_watcher()?;
+    let mut handle = create_watcher(None)?;
     handle
         .watcher
         .watch(path.as_ref(), RecursiveMode::Recursive)
@@ -301,7 +329,34 @@ where
     I: IntoIterator<Item = P>,
     P: AsRef<Path>,
 {
-    let mut handle = create_watcher()?;
+    watch_review_paths_with_optional_filter(paths, None)
+}
+
+/// Watches `paths` recursively while dropping ignored paths before the debouncer so
+/// background `.git/objects`, `.sd/locks`, or `.sd/journal` chatter never resets debounce.
+pub fn watch_review_paths_filtered<I, P, F>(
+    paths: I,
+    filter: F,
+) -> Result<ReviewWatchHandle, ReviewWatchError>
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+    F: Fn(&Path) -> bool + Send + Sync + 'static,
+{
+    watch_review_paths_with_optional_filter(paths, Some(Arc::new(filter)))
+}
+
+type PathFilter = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+fn watch_review_paths_with_optional_filter<I, P>(
+    paths: I,
+    filter: Option<PathFilter>,
+) -> Result<ReviewWatchHandle, ReviewWatchError>
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+{
+    let mut handle = create_watcher(filter)?;
     for path in paths {
         let root = path.as_ref().to_path_buf();
         if let Err(error) = handle.watcher.watch(&root, RecursiveMode::Recursive) {
@@ -314,11 +369,17 @@ where
     Ok(handle)
 }
 
-fn create_watcher() -> Result<ReviewWatchHandle, ReviewWatchError> {
+fn create_watcher(filter: Option<PathFilter>) -> Result<ReviewWatchHandle, ReviewWatchError> {
     let (sender, events) = mpsc::channel();
     let watcher = RecommendedWatcher::new(
         move |result: Result<notify::Event, notify::Error>| match result {
-            Ok(event) => {
+            Ok(mut event) => {
+                if let Some(filter) = filter.as_ref() {
+                    event.paths.retain(|path| filter(path));
+                    if event.paths.is_empty() {
+                        return;
+                    }
+                }
                 let _ = sender.send(Ok(ReviewWatchEvent { paths: event.paths }));
             }
             Err(error) => {
@@ -426,5 +487,79 @@ impl ReviewWatchHandle {
     pub fn close(&mut self) -> Result<(), ReviewWatchError> {
         self.closed.store(true, Ordering::Release);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Required;
+
+    #[test]
+    fn debouncer_flushes_under_continuous_writes_at_max_batch_age() {
+        let mut debouncer = ReviewWatchDebouncer::new();
+        let start = Instant::now();
+        let mut flushed = None;
+        for step in 0..30 {
+            let now = start + Duration::from_millis(step * 50);
+            debouncer.push(
+                ReviewWatchEvent {
+                    paths: vec![PathBuf::from(format!("file-{step}.txt"))],
+                },
+                now,
+            );
+            if let Some(batch) = debouncer.take_ready(now) {
+                flushed = Some((now.duration_since(start), batch));
+                break;
+            }
+        }
+        let (elapsed, batch) = flushed.required("continuous writes must flush at max batch age");
+        assert!(
+            elapsed <= Duration::from_millis(1100),
+            "batch must flush within max age, got {elapsed:?}"
+        );
+        assert!(!batch.paths.is_empty());
+    }
+
+    #[test]
+    fn debouncer_caps_batch_size_on_large_burst() {
+        let mut debouncer = ReviewWatchDebouncer::new();
+        let now = Instant::now();
+        for index in 0..300 {
+            debouncer.push(
+                ReviewWatchEvent {
+                    paths: vec![PathBuf::from(format!("burst-{index}.txt"))],
+                },
+                now,
+            );
+        }
+        let batch = debouncer
+            .take_ready(now)
+            .required("burst exceeding max batch size must flush immediately");
+        assert!(
+            batch.paths.len() <= 256,
+            "batch path count must stay bounded, got {}",
+            batch.paths.len()
+        );
+    }
+
+    #[test]
+    fn debouncer_ignores_empty_events_without_resetting_quiet_window() {
+        let mut debouncer = ReviewWatchDebouncer::new();
+        let start = Instant::now();
+        debouncer.push(
+            ReviewWatchEvent {
+                paths: vec![PathBuf::from("tracked.rs")],
+            },
+            start,
+        );
+        debouncer.push(
+            ReviewWatchEvent { paths: Vec::new() },
+            start + Duration::from_millis(120),
+        );
+        let ready = debouncer
+            .take_ready(start + REVIEW_WATCH_DEBOUNCE)
+            .required("empty filtered event must not reset quiet window");
+        assert_eq!(ready.paths, vec![PathBuf::from("tracked.rs")]);
     }
 }

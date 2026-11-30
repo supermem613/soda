@@ -594,7 +594,10 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Sid
         source: Box::new(source),
     })?;
     contents.push(b'\n');
+    write_bytes_atomic(path, &contents)
+}
 
+pub fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), SidecarError> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -625,7 +628,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Sid
         }
     };
 
-    if let Err(source) = file.write_all(&contents).and_then(|_| file.sync_all()) {
+    if let Err(source) = file.write_all(contents).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&temp_path);
         return Err(SidecarError::Write {

@@ -364,8 +364,14 @@ pub(crate) fn word_highlights(file: &TextFile) -> Vec<Vec<Range<usize>>> {
             if file.rows[old_index].kind == RowKind::Context {
                 continue;
             }
-            let old_text = file.old.text()[old.start.0..old.end.0].trim_end_matches(['\r', '\n']);
-            let new_text = file.new.text()[new.start.0..new.end.0].trim_end_matches(['\r', '\n']);
+            let (Ok(old_raw), Ok(new_raw)) = (
+                file.old.slice(old.start, old.end),
+                file.new.slice(new.start, new.end),
+            ) else {
+                continue;
+            };
+            let old_text = old_raw.trim_end_matches(['\r', '\n']);
+            let new_text = new_raw.trim_end_matches(['\r', '\n']);
             let (left, right) = changed_words(old_text, new_text);
             highlights[old_index] = left
                 .into_iter()
@@ -881,5 +887,44 @@ mod tests {
         assert_eq!(overview.target(604.0, 60.0).unwrap().row, 7);
         assert_eq!(overview.target(604.0, 185.0).unwrap().row, 91);
         assert_eq!(overview.target(604.0, 185.0).unwrap().top, 900.0);
+    }
+
+    #[test]
+    fn word_highlights_handles_invalid_and_mid_utf8_offsets_without_panicking() {
+        use soda_ui_contract::{TextSnapshot, Utf8Offset};
+
+        let old = TextSnapshot::new("世界\n".to_owned());
+        let new = TextSnapshot::new("世界!\n".to_owned());
+        let file = TextFile {
+            path: "utf8.txt".to_owned(),
+            status: None,
+            notice: None,
+            old,
+            new,
+            rows: vec![
+                DisplayRow {
+                    kind: RowKind::Delete,
+                    old: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(1),
+                        end: Utf8Offset(4),
+                    }),
+                    new: None,
+                },
+                DisplayRow {
+                    kind: RowKind::Insert,
+                    old: None,
+                    new: Some(SourceLine {
+                        number: 1,
+                        start: Utf8Offset(0),
+                        end: Utf8Offset(999),
+                    }),
+                },
+            ],
+        };
+        let highlights = word_highlights(&file);
+        assert_eq!(highlights.len(), 2);
+        assert!(highlights[0].is_empty());
+        assert!(highlights[1].is_empty());
     }
 }

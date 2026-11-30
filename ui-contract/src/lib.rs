@@ -372,6 +372,18 @@ impl TextFile {
                 .then_some(index)
         })
     }
+
+    pub fn validate_rows(&self) -> Result<(), TextPositionError> {
+        for row in &self.rows {
+            if let Some(line) = row.old {
+                self.old.slice(line.start, line.end)?;
+            }
+            if let Some(line) = row.new {
+                self.new.slice(line.start, line.end)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -400,6 +412,18 @@ impl TextSnapshot {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn slice(&self, start: Utf8Offset, end: Utf8Offset) -> Result<&str, TextPositionError> {
+        if start.0 > end.0 || !self.text.is_char_boundary(start.0) {
+            return Err(TextPositionError::InvalidUtf8Boundary(start));
+        }
+        if !self.text.is_char_boundary(end.0) {
+            return Err(TextPositionError::InvalidUtf8Boundary(end));
+        }
+        self.text
+            .get(start.0..end.0)
+            .ok_or(TextPositionError::InvalidUtf8Boundary(end))
     }
 
     pub fn utf16(&self) -> &[u16] {

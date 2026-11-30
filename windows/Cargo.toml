@@ -10,6 +10,11 @@ autotests = false
 name = "integration"
 path = "tests/integration.rs"
 
+[features]
+# Enables test-only native Win32 UI inspection hooks (WM_COPYDATA reply and hidden blame edit).
+# Must remain disabled in default/release builds.
+test-probe = []
+
 [dependencies]
 sha2 = "0.11.0"
 soda-ui-contract = { path = "../ui-contract" }

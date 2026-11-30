@@ -97,26 +97,7 @@ impl ReviewApp {
     ) -> Result<(), String> {
         self.authorize(&self.store())?;
         let rel = review_file_path(file)?;
-        let full_path = self.options.repo_root.join(&rel);
-        let live_text = match std::fs::read(&full_path) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map_err(|_| format!("soda: cannot revert chunk in non-UTF-8 file {rel}."))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("soda: failed reading {rel}: {error}")),
-        };
-        if live_text != expected_new {
-            return Err(
-                "soda: file changed on disk before chunk revert. Refresh and retry.".to_owned(),
-            );
-        }
-        if let Some(parent) = full_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!("soda: failed creating parent directory for {rel}: {error}")
-            })?;
-        }
-        std::fs::write(&full_path, patched.as_bytes())
-            .map_err(|error| format!("soda: failed writing chunk revert to {rel}: {error}"))?;
-        Ok(())
+        crate::revert_file_chunk_journaled(&self.options.repo_root, &rel, expected_new, patched)
     }
 
     fn revert_changelist(&self, changelist: &str) -> Result<(), String> {
@@ -301,4 +282,108 @@ fn review_file_path(path: &str) -> Result<String, String> {
         ));
     }
     Ok(normalized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{Required, RequiredErr};
+    use git2::{Repository, Signature};
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn setup_chunk_revert_repo() -> (PathBuf, String, ReviewApp) {
+        let root = std::env::temp_dir().join(format!("soda-review-app-chunk-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).required("create temp repo");
+        let repository = Repository::init(&root).required("init git repo");
+        std::fs::write(root.join("tracked.txt"), "one\ntwo\nthree\nfour\n")
+            .required("write baseline");
+        let mut index = repository.index().required("open index");
+        index
+            .add_path(std::path::Path::new("tracked.txt"))
+            .required("stage baseline");
+        index.write().required("write index");
+        let tree_id = index.write_tree().required("write tree");
+        let tree = repository.find_tree(tree_id).required("find tree");
+        let signature = Signature::now("Test", "test@example.com").required("signature");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "base", &tree, &[])
+            .required("initial commit");
+
+        crate::workspace_init::initialize(&root, "2026-01-01T00:00:00.000Z").required("init soda");
+        let status = crate::status::run(&["-s".to_owned()], &root).required("status");
+        let wt_name = status["summary"]["worktree"]
+            .as_str()
+            .required("worktree name")
+            .to_owned();
+        let edited = "ONE\ntwo\nthree\nFOUR\n";
+        std::fs::write(root.join("tracked.txt"), edited).required("write two changed chunks");
+        let _ = crate::status::run(&[], &root).required("reconcile opened file");
+
+        let app = ReviewApp::new(
+            ReviewProviderOptions::for_repository(root.clone(), root.join(".home"), wt_name),
+            ReviewActiveSource::PendingChangelist("default".to_owned()),
+        );
+        (root, edited.to_owned(), app)
+    }
+
+    #[test]
+    fn partial_chunk_revert_records_journal_and_supports_undo() {
+        let (root, edited, app) = setup_chunk_revert_repo();
+        let patched = "one\ntwo\nthree\nFOUR\n";
+
+        app.revert_chunk("tracked.txt", &edited, patched)
+            .required("partial chunk revert succeeds");
+        assert_eq!(
+            std::fs::read_to_string(root.join("tracked.txt")).required("read patched"),
+            patched
+        );
+
+        let journal_output = crate::render_at(&root, vec!["journal".to_owned()]);
+        assert_eq!(journal_output.exit_code, 0, "{}", journal_output.stdout);
+        let journal_json: Value =
+            serde_json::from_str(&journal_output.stdout).required("parse journal output");
+        let revert_event_id = journal_json["data"]["operations"]
+            .as_array()
+            .required("journal operations array")
+            .iter()
+            .find(|entry| entry["command"].as_str() == Some("revert"))
+            .and_then(|entry| entry["eventId"].as_str())
+            .required("partial chunk revert must record a journal entry with eventId")
+            .to_owned();
+
+        let undo_output = crate::render_at(&root, vec!["undo".to_owned(), revert_event_id]);
+        assert_eq!(
+            undo_output.exit_code, 0,
+            "sd undo must restore partial chunk revert: {}",
+            undo_output.stdout
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("tracked.txt")).required("read undone"),
+            edited
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn partial_chunk_revert_refuses_stale_disk_content() {
+        let (root, edited, app) = setup_chunk_revert_repo();
+        let concurrent = "ONE\ntwo\nTHREE-CONCURRENT\nFOUR\n";
+        std::fs::write(root.join("tracked.txt"), concurrent).required("concurrent edit");
+
+        let error = app
+            .revert_chunk("tracked.txt", &edited, "one\ntwo\nthree\nFOUR\n")
+            .required_err("stale chunk revert must fail");
+        assert!(
+            error.contains("changed on disk"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("tracked.txt")).required("read preserved"),
+            concurrent
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

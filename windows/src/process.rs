@@ -107,6 +107,127 @@ pub fn query_process(pid: u32) -> ProcessQuery {
     }
 }
 
+/// Outcome of waiting on a worker readiness signal alongside the worker process handle.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyWaitOutcome {
+    Signaled,
+    ProcessExited,
+    TimedOut,
+}
+
+/// Owned Windows manual-reset named event used to wake a parent waiting for a worker process
+/// without polling or sleeping.
+#[cfg(windows)]
+pub struct NativeReadySignal {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for NativeReadySignal {
+    fn drop(&mut self) {
+        // SAFETY: `self.handle` was returned by `CreateEventW` and is owned exclusively by this struct.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl NativeReadySignal {
+    pub fn create(name: &str) -> Result<Self, String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Threading::CreateEventW;
+
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated for the duration of `CreateEventW`.
+        let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
+            .map_err(|error| format!("cannot create native readiness event: {error}"))?;
+        Ok(Self { handle })
+    }
+
+    pub fn wait_with_process(
+        &self,
+        child_pid: u32,
+        timeout: std::time::Duration,
+    ) -> Result<ReadyWaitOutcome, String> {
+        use windows::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        };
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForMultipleObjects, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+
+        struct OwnedHandle(HANDLE);
+        impl Drop for OwnedHandle {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        let child_handle = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, child_pid) } {
+            Ok(handle) => Some(OwnedHandle(handle)),
+            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                // Process already exited before we opened it; check whether readiness fired first.
+                return match unsafe { WaitForSingleObject(self.handle, 0) } {
+                    WAIT_OBJECT_0 => Ok(ReadyWaitOutcome::Signaled),
+                    _ => Ok(ReadyWaitOutcome::ProcessExited),
+                };
+            }
+            Err(_) => None,
+        };
+
+        if let Some(child_handle) = child_handle {
+            let handles = [self.handle, child_handle.0];
+            let wait = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
+            if wait == WAIT_OBJECT_0 {
+                return Ok(ReadyWaitOutcome::Signaled);
+            }
+            if wait == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
+                return Ok(ReadyWaitOutcome::ProcessExited);
+            }
+            if wait == WAIT_TIMEOUT {
+                return Ok(ReadyWaitOutcome::TimedOut);
+            }
+            return Err(format!(
+                "WaitForMultipleObjects failed while waiting for native worker: {:?}",
+                wait
+            ));
+        }
+
+        match unsafe { WaitForSingleObject(self.handle, timeout_ms) } {
+            WAIT_OBJECT_0 => Ok(ReadyWaitOutcome::Signaled),
+            WAIT_TIMEOUT => Ok(ReadyWaitOutcome::TimedOut),
+            other => Err(format!(
+                "WaitForSingleObject failed while waiting for native worker: {:?}",
+                other
+            )),
+        }
+    }
+}
+
+/// Signals an existing manual-reset readiness event created by the parent process.
+#[cfg(windows)]
+pub fn signal_native_ready(name: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated for the duration of `OpenEventW`.
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) }
+        .map_err(|error| format!("cannot open native readiness event: {error}"))?;
+    let result = unsafe { SetEvent(handle) }
+        .map_err(|error| format!("cannot signal native readiness event: {error}"));
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::{query_process, unix_secs_from_filetime, ProcessQuery};
@@ -171,5 +292,32 @@ mod tests {
         // Keep `child` alive across `query_process` so Windows retains the process object.
         assert_eq!(query_process(child_pid), ProcessQuery::NotRunning);
         drop(child);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_ready_signal_wakes_on_signal_and_on_early_child_exit() {
+        use super::{signal_native_ready, NativeReadySignal, ReadyWaitOutcome};
+        use std::time::Duration;
+
+        let name = format!("Local\\soda-ready-signal-test-{}", std::process::id());
+        let signal = NativeReadySignal::create(&name).expect("create readiness event");
+        signal_native_ready(&name).expect("signal readiness event");
+        let outcome = signal
+            .wait_with_process(std::process::id(), Duration::from_secs(2))
+            .expect("wait on signaled event");
+        assert_eq!(outcome, ReadyWaitOutcome::Signaled);
+
+        let exit_name = format!("Local\\soda-ready-exit-test-{}", std::process::id());
+        let exit_signal = NativeReadySignal::create(&exit_name).expect("create exit event");
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .expect("spawn exiting child");
+        let outcome = exit_signal
+            .wait_with_process(child.id(), Duration::from_secs(5))
+            .expect("wait on exiting child");
+        let _ = child.wait();
+        assert_eq!(outcome, ReadyWaitOutcome::ProcessExited);
     }
 }
