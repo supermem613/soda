@@ -26,6 +26,13 @@ unsafe fn with_printed_window<T>(
     read: impl FnOnce(windows::Win32::Graphics::Gdi::HDC) -> T,
 ) -> Result<T, String> {
     use windows::Win32::Graphics::Gdi::*;
+    if flags & PW_RENDERFULLCONTENT != 0 {
+        // PW_RENDERFULLCONTENT reads DWM's composited redirection surface.
+        // Flush batched GDI writes and wait for DWM presentation before
+        // acquiring any DC so PrintWindow cannot capture a stale frame.
+        let _ = GdiFlush();
+        windows::Win32::Graphics::Dwm::DwmFlush().map_err(|e| e.to_string())?;
+    }
     let screen = if flags & PW_CLIENTONLY != 0 {
         GetDC(Some(hwnd))
     } else {
@@ -1271,6 +1278,83 @@ fn reference_live_source_picker_uses_light_grey_with_dark_text_in_dark_mode() {
         },
         |_| Ok(()),
         runtime,
+    )
+    .unwrap();
+}
+
+// Guards against CI runs 46480835511 (`reference_search_typing_preserves_the_field_frame`)
+// and 46325635938 (`menu_bottom_rule_matches_the_theme_after_nonclient_repaint`), where
+// `with_printed_window(..., PW_RENDERFULLCONTENT)` read an uncomposited or previous-theme
+// DWM frame immediately after `RedrawWindow`. Six steps cover three full Dark/Light and
+// full/narrow width transitions; without a DWM presentation fence, step 1 fails locally.
+#[test]
+fn printed_window_reflects_theme_switch_and_resize_without_stale_frame() {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    let _desktop = test_resource::ActiveDesktop::reserve().unwrap();
+    soda_windows::run(
+        vec![fixture("src/alpha.rs")],
+        || unsafe {
+            let mut frame = HWND::default();
+            EnumWindows(Some(own_frame), LPARAM(&mut frame as *mut _ as isize))
+                .map_err(|e| e.to_string())?;
+            let field = GetDlgItem(Some(frame), 87).map_err(|e| e.to_string())?;
+            let mut initial = RECT::default();
+            GetWindowRect(frame, &mut initial).map_err(|e| e.to_string())?;
+            let mut dark = true;
+            for step in 0..6 {
+                let width = if step % 2 == 0 {
+                    initial.right - initial.left
+                } else {
+                    (initial.right - initial.left) * 3 / 4
+                };
+                MoveWindow(
+                    frame,
+                    initial.left,
+                    initial.top,
+                    width,
+                    initial.bottom - initial.top,
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
+                RedrawWindow(
+                    Some(frame),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+                )
+                .ok()
+                .map_err(|e| e.to_string())?;
+                let mut rect = RECT::default();
+                GetWindowRect(field, &mut rect).map_err(|e| e.to_string())?;
+                let mut origin = POINT {
+                    x: rect.left,
+                    y: rect.top,
+                };
+                ScreenToClient(frame, &mut origin)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
+                let mut client_rect = RECT::default();
+                GetClientRect(frame, &mut client_rect).map_err(|e| e.to_string())?;
+                let expected = if dark { 0x0022_1e1b } else { 0x00f8_f7f6 };
+                let actual = with_printed_window(
+                    frame,
+                    client_rect.right,
+                    client_rect.bottom,
+                    PW_CLIENTONLY | PW_RENDERFULLCONTENT,
+                    |dc| GetPixel(dc, origin.x, origin.y).0,
+                )?;
+                assert_eq!(
+                    actual, expected,
+                    "step {step} (dark={dark}) captured stale frame at ({},{}): actual={actual:#08x}, expected={expected:#08x}",
+                    origin.x, origin.y
+                );
+                SendMessageW(frame, WM_COMMAND, Some(WPARAM(73)), None);
+                dark = !dark;
+            }
+            PostMessageW(Some(frame), WM_CLOSE, WPARAM(0), LPARAM(0)).map_err(|e| e.to_string())
+        },
+        |_| Ok(()),
     )
     .unwrap();
 }

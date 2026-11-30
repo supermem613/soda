@@ -299,9 +299,7 @@ fn legacy_hooks_dir_with_repository(
         return Ok(None);
     }
     let current_workspace = WorkspacePaths::from_repo_root(current_root);
-    if !non_redirected_directory(current_workspace.root(), true)? {
-        return Ok(None);
-    }
+    non_redirected_directory(current_workspace.root(), true)?;
     if !provenance_record_missing(&current_workspace.git_interlock_meta_path())? {
         return Ok(None);
     }
