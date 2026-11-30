@@ -4,32 +4,71 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Catalog {
     cli_version: String,
     commands: Vec<CommandPath>,
 }
 
-#[derive(Deserialize)]
 struct CommandPath {
     path: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Case {
     group: String,
     args: Vec<String>,
     exit_code: i32,
     stdout: String,
     stderr: String,
+}
+
+impl Case {
+    fn to_json(&self) -> Value {
+        json!({
+            "group": self.group,
+            "args": self.args,
+            "exitCode": self.exit_code,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+        })
+    }
+}
+
+fn parse_catalog(raw: &str) -> Result<Catalog> {
+    let value: Value = serde_json::from_str(raw)?;
+    let cli_version = value
+        .get("cliVersion")
+        .and_then(Value::as_str)
+        .ok_or("reference schema missing `cliVersion`")?
+        .to_owned();
+    let commands = value
+        .get("commands")
+        .and_then(Value::as_array)
+        .ok_or("reference schema missing `commands` array")?
+        .iter()
+        .map(|entry| {
+            let path = entry
+                .get("path")
+                .and_then(Value::as_array)
+                .ok_or("reference command missing `path` array")?
+                .iter()
+                .map(|part| {
+                    part.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| "non-string command path segment".into())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(CommandPath { path })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Catalog {
+        cli_version,
+        commands,
+    })
 }
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<Value> {
@@ -71,7 +110,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<Value> {
         )
         .into());
     }
-    let catalog: Catalog = serde_json::from_str(&schema.stdout)?;
+    let catalog = parse_catalog(&schema.stdout)?;
     let mut cases = Vec::new();
     let mut capture = |group, commands: &[&[&str]]| -> Result<()> {
         for args in commands {
@@ -144,6 +183,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<Value> {
         return Err("reference executable or argument bundle changed during capture".into());
     }
     let case_count = cases.len();
+    let case_values: Vec<Value> = cases.iter().map(Case::to_json).collect();
     let record = json!({
         "reference": {
             "capturedUnixMillis": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
@@ -155,7 +195,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<Value> {
             "sourceFiles": identity,
             "refreshPolicy": "Explicit reviewed capture only. Tests never regenerate expectations.",
         },
-        "cases": cases,
+        "cases": case_values,
     });
     fs::write(
         &destination,

@@ -2,44 +2,118 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde_json::Value;
 
 use crate::Result;
 
-#[derive(Deserialize)]
 struct Schema {
     commands: Vec<SchemaCommand>,
 }
 
-#[derive(Deserialize)]
 struct SchemaCommand {
     path: Vec<String>,
 }
 
-#[derive(Deserialize)]
 struct Contracts {
     commands: Vec<Contract>,
 }
 
-#[derive(Deserialize)]
 struct Contract {
     path: Vec<String>,
     help: String,
     arguments: Vec<Argument>,
 }
 
-#[derive(Deserialize)]
 struct Argument {
     name: String,
     required: bool,
     variadic: bool,
 }
 
+fn parse_string_vec(value: &Value, field: &str) -> Result<Vec<String>> {
+    let items = value
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing string array field `{field}`"))?;
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("non-string entry in `{field}`").into())
+        })
+        .collect()
+}
+
+fn parse_schema(value: &Value) -> Result<Schema> {
+    let commands = value
+        .get("commands")
+        .and_then(Value::as_array)
+        .ok_or("schema catalog missing `commands` array")?
+        .iter()
+        .map(|entry| {
+            Ok(SchemaCommand {
+                path: parse_string_vec(entry, "path")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Schema { commands })
+}
+
+fn parse_contracts(value: &Value) -> Result<Contracts> {
+    let commands = value
+        .get("commands")
+        .and_then(Value::as_array)
+        .ok_or("command contract catalog missing `commands` array")?
+        .iter()
+        .map(|entry| {
+            let path = parse_string_vec(entry, "path")?;
+            let help = entry
+                .get("help")
+                .and_then(Value::as_str)
+                .ok_or("contract command missing `help` string")?
+                .to_owned();
+            let arguments = entry
+                .get("arguments")
+                .and_then(Value::as_array)
+                .ok_or("contract command missing `arguments` array")?
+                .iter()
+                .map(|arg| {
+                    Ok(Argument {
+                        name: arg
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .ok_or("contract argument missing `name` string")?
+                            .to_owned(),
+                        required: arg
+                            .get("required")
+                            .and_then(Value::as_bool)
+                            .ok_or("contract argument missing `required` bool")?,
+                        variadic: arg
+                            .get("variadic")
+                            .and_then(Value::as_bool)
+                            .ok_or("contract argument missing `variadic` bool")?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Contract {
+                path,
+                help,
+                arguments,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Contracts { commands })
+}
+
 pub(crate) fn check(root: &Path) -> Result<usize> {
     let source = root.join("src");
-    let schema: Schema = serde_json::from_slice(&fs::read(source.join("schema_catalog.json"))?)?;
-    let contracts: Contracts =
+    let schema_json: Value =
+        serde_json::from_slice(&fs::read(source.join("schema_catalog.json"))?)?;
+    let contracts_json: Value =
         serde_json::from_slice(&fs::read(source.join("command_contract_catalog.json"))?)?;
+    let schema = parse_schema(&schema_json)?;
+    let contracts = parse_contracts(&contracts_json)?;
     validate(&schema, &contracts)
 }
 

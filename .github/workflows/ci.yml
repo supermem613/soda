@@ -213,7 +213,6 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            ~/.cargo/registry/src
           key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             windows-cargo-reg-
@@ -299,6 +298,7 @@ jobs:
           "use-cached-xtask=$($useCachedXtask.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - name: Restore soda-rs incremental cache
         id: rust-incr-cache
+        if: steps.rust-cache.outputs.cache-matched-key != ''
         uses: actions/cache/restore@v4
         with:
           path: target/debug/incremental
@@ -322,6 +322,7 @@ jobs:
         id: ci-run
         shell: pwsh
         env:
+          CARGO_INCREMENTAL: ${{ steps.rust-cache.outputs.cache-matched-key != '' && '1' || '0' }}
           USE_CACHED_XTASK: ${{ steps.prep-cache.outputs.use-cached-xtask }}
           EXT_CACHE_HIT: ${{ steps.ext-cache.outputs.cache-hit }}
           RUN_EXTENSIONS: ${{ steps.env.outputs.run-extensions }}
@@ -404,7 +405,7 @@ jobs:
           if ($rustCode -ne 0) { exit $rustCode }
           if ($extCode -ne 0) { exit $extCode }
       - name: Prune incremental cache to soda-rs targets
-        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-matched-key != '' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         shell: pwsh
         env:
           CI_START_UTC: ${{ steps.ci-run.outputs.ci-start-utc }}
@@ -432,7 +433,7 @@ jobs:
             }
           }
       - name: Save soda-rs incremental cache
-        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-incr-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-matched-key != '' && steps.rust-incr-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: target/debug/incremental
@@ -477,5 +478,4 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-            ~/.cargo/registry/src
           key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}
