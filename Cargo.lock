@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "soda-rs"
-version = "1.10.2"
+version = "1.10.3"
 dependencies = [
  "crossterm",
  "dirs",
