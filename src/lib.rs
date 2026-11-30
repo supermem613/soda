@@ -1170,9 +1170,9 @@ fn prepare_staged_index(
     ))
 }
 
-pub fn render_with_progress(args: Vec<String>) -> Result<CliOutput, String> {
+pub fn render_with_progress(args: Vec<String>) -> CliOutput {
     let command = progress_command(&args);
-    progress::terminal(&command, || render(args)).map_err(|error| error.to_string())
+    progress::terminal(&command, || render(args))
 }
 
 fn progress_command(args: &[String]) -> String {
@@ -2980,6 +2980,28 @@ fn run_move(
     repo_root: &Path,
     journal_event_id: Option<&str>,
 ) -> Result<Value, CliCommandError> {
+    run_move_with_pending_applier(
+        args,
+        repo_root,
+        journal_event_id,
+        crate::move_ops::apply_pending_moves,
+    )
+}
+
+fn run_move_with_pending_applier<F>(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+    apply_pending: F,
+) -> Result<Value, CliCommandError>
+where
+    F: FnOnce(
+        &WorkspaceContext,
+        &crate::move_ops::MovePlan,
+        &crate::move_ops::MoveOptions,
+        &str,
+    ) -> Result<crate::sidecar::PendingState, crate::move_ops::MoveError>,
+{
     let parsed = crate::move_ops::parse_args(args).map_err(|error| match error {
         crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
         crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
@@ -3017,21 +3039,51 @@ fn run_move(
         &snapshot_paths,
     )?;
 
-    if let Err(error) = crate::move_ops::execute_disk_moves(&context.repo_root, &plan) {
-        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
-        return Err(match error {
-            crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
-        });
+    let disk_tx = match crate::move_ops::execute_disk_moves(&context.repo_root, &plan) {
+        Ok(tx) => tx,
+        Err(failure) => {
+            if failure.rollback_errors.is_empty() {
+                let _ = cleanup_history_snapshot(Path::new(&before.file));
+                return Err(match failure.error {
+                    crate::move_ops::MoveError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
+                });
+            }
+            // Rollback was incomplete: preserve the before-snapshot on disk so recovery
+            // remains possible and surface its path in the error message.
+            return Err(CliCommandError::Failed(format!(
+                "{}; disk rollback failed ({}); recovery snapshot preserved at '{}'",
+                failure.error,
+                failure.rollback_errors.join("; "),
+                before.file
+            )));
+        }
+    };
+
+    if let Err(error) = apply_pending(&context, &plan, &parsed, &timestamp) {
+        match disk_tx.rollback() {
+            Ok(()) => {
+                let _ = cleanup_history_snapshot(Path::new(&before.file));
+                return Err(match error {
+                    crate::move_ops::MoveError::Invalid(message) => {
+                        CliCommandError::Invalid(message)
+                    }
+                    crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
+                });
+            }
+            Err(rollback_errors) => {
+                return Err(CliCommandError::Failed(format!(
+                    "{error}; disk rollback failed ({}); recovery snapshot preserved at '{}'",
+                    rollback_errors.join("; "),
+                    before.file
+                )));
+            }
+        }
     }
 
-    if let Err(error) = crate::move_ops::apply_pending_moves(&context, &plan, &parsed, &timestamp) {
-        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
-        return Err(match error {
-            crate::move_ops::MoveError::Invalid(message) => CliCommandError::Invalid(message),
-            crate::move_ops::MoveError::Failed(message) => CliCommandError::Failed(message),
-        });
-    }
+    disk_tx.commit();
 
     let after_state = context
         .store
@@ -15727,5 +15779,149 @@ mod tests {
             .required("shelf delete must not require worktree lock");
         assert_eq!(deleted[0]["deleted"], Value::Bool(true));
         wt_guard.release().required("release worktree lock");
+    }
+
+    #[test]
+    fn forced_move_pending_failure_preserves_overwritten_bytes_and_recovery_snapshot() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src.txt"), "source-bytes\n").required("write src");
+        fs::write(root.join("dst.txt"), "precious-destination-bytes\n").required("write dst");
+        let git_repo = Repository::open(root).required("open test repo");
+        let parent = git_repo
+            .head()
+            .required("read HEAD")
+            .peel_to_commit()
+            .required("peel HEAD");
+        let mut index = git_repo.index().required("read index");
+        index.add_path(Path::new("src.txt")).required("stage src");
+        index.add_path(Path::new("dst.txt")).required("stage dst");
+        let tree_id = index.write_tree().required("write tree");
+        index.write().required("persist index");
+        let tree = git_repo.find_tree(tree_id).required("find tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+        git_repo
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "seed move files",
+                &tree,
+                &[&parent],
+            )
+            .required("commit seed");
+        crate::workspace_init::initialize(root, "seed").required("init soda");
+
+        let args = vec!["-f".to_owned(), "src.txt".to_owned(), "dst.txt".to_owned()];
+        let error = super::run_move_with_pending_applier(
+            &args,
+            root,
+            Some("forced-move-pending-fail"),
+            |_context, _plan, _parsed, _timestamp| {
+                Err(crate::move_ops::MoveError::Failed(
+                    "injected pending failure".to_owned(),
+                ))
+            },
+        )
+        .required_err("forced move must fail when pending update fails");
+        assert!(
+            matches!(error, super::CliCommandError::Failed(_)),
+            "unexpected error variant: {error:?}"
+        );
+
+        // Overwritten destination bytes and source file must both survive intact,
+        // and the before-snapshot must never have been destroyed on pending failure.
+        assert_eq!(
+            fs::read_to_string(root.join("dst.txt")).required("read dst after rollback"),
+            "precious-destination-bytes\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src.txt")).required("read src after rollback"),
+            "source-bytes\n"
+        );
+        let leftovers: Vec<_> = fs::read_dir(root)
+            .required("list repo root")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".sd-move-backup-")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "rollback must not leave backup temp files behind: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn forced_move_failed_rollback_preserves_before_snapshot_on_disk() {
+        let repository = TestRepository::new();
+        let root = repository.path.as_path();
+        fs::write(root.join("src.txt"), "source-bytes\n").required("write src");
+        fs::write(root.join("dst.txt"), "precious-destination-bytes\n").required("write dst");
+        let git_repo = Repository::open(root).required("open test repo");
+        let parent = git_repo
+            .head()
+            .required("read HEAD")
+            .peel_to_commit()
+            .required("peel HEAD");
+        let mut index = git_repo.index().required("read index");
+        index.add_path(Path::new("src.txt")).required("stage src");
+        index.add_path(Path::new("dst.txt")).required("stage dst");
+        let tree_id = index.write_tree().required("write tree");
+        index.write().required("persist index");
+        let tree = git_repo.find_tree(tree_id).required("find tree");
+        let signature =
+            Signature::now("Soda Test", "soda-test@example.invalid").required("signature");
+        git_repo
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "seed move files",
+                &tree,
+                &[&parent],
+            )
+            .required("commit seed");
+        crate::workspace_init::initialize(root, "seed").required("init soda");
+
+        let args = vec!["-f".to_owned(), "src.txt".to_owned(), "dst.txt".to_owned()];
+        let error = super::run_move_with_pending_applier(
+            &args,
+            root,
+            Some("forced-move-rollback-fail"),
+            |context, _plan, _parsed, _timestamp| {
+                // Obstruct the original source path with a non-empty directory so rollback
+                // cannot rename dst.txt back onto src.txt.
+                let blocker = context.repo_root.join("src.txt");
+                fs::create_dir_all(blocker.join("nested")).required("create rollback blocker");
+                fs::write(blocker.join("nested").join("lock.txt"), b"x")
+                    .required("populate rollback blocker");
+                Err(crate::move_ops::MoveError::Failed(
+                    "injected pending failure".to_owned(),
+                ))
+            },
+        )
+        .required_err("forced move must fail when pending update and rollback fail");
+        let message = match error {
+            super::CliCommandError::Failed(msg) => msg,
+            other => panic!("expected Failed error, got {other:?}"),
+        };
+        assert!(
+            message.contains("recovery snapshot preserved at '"),
+            "error must report preserved recovery snapshot: {message}"
+        );
+        let snapshot_path = message
+            .split("recovery snapshot preserved at '")
+            .nth(1)
+            .and_then(|tail| tail.strip_suffix('\''))
+            .required("extract snapshot path from error");
+        assert!(
+            Path::new(snapshot_path).exists(),
+            "before-snapshot must remain on disk at '{snapshot_path}'"
+        );
     }
 }

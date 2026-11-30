@@ -507,6 +507,18 @@ fn merge_payload(
 }
 
 fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
+    apply_plan_with_ops(request, apply_worktree_files, consume_shelf)
+}
+
+fn apply_plan_with_ops<FApply, FConsume>(
+    request: ApplyRequest<'_>,
+    apply_files: FApply,
+    consume: FConsume,
+) -> Result<Value, String>
+where
+    FApply: FnOnce(&WorkspaceContext, &[PlannedFile]) -> Result<(), String>,
+    FConsume: FnOnce(&WorkspacePaths, &str, &ShelfArchive) -> Result<(), String>,
+{
     let ApplyRequest {
         context,
         paths,
@@ -588,12 +600,13 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
     conflict_entries.sort_by(|left, right| left.path.cmp(&right.path));
 
     write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)?;
-    if let Err(error) = apply_worktree_files(context, &plan.files) {
-        let rollback = rollback_files(&snapshots);
-        return Err(combine_failure(
+    if let Err(error) = apply_files(context, &plan.files) {
+        let rollback_files_error = rollback_files(&snapshots);
+        let rollback_conflicts_error = restore_optional_bytes(conflicts_path, conflicts_before);
+        return Err(combine_failures(
             "worktree publication failed",
             error,
-            rollback,
+            [rollback_files_error, rollback_conflicts_error],
         ));
     }
     if plan.files.iter().any(|file| file.conflict) {
@@ -609,11 +622,12 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
         if let Err(error) =
             write_conflicts_if_changed(conflicts_path, &conflicts_before, &conflict_entries)
         {
-            let rollback = rollback_files(&snapshots);
-            return Err(combine_failure(
+            let rollback_files_error = rollback_files(&snapshots);
+            let rollback_conflicts_error = restore_optional_bytes(conflicts_path, conflicts_before);
+            return Err(combine_failures(
                 "conflict publication failed",
                 error,
-                rollback,
+                [rollback_files_error, rollback_conflicts_error],
             ));
         }
     }
@@ -632,20 +646,34 @@ fn apply_plan(request: ApplyRequest<'_>) -> Result<Value, String> {
         ));
     }
 
+    let mut cleanup_error = None;
     if !keep {
-        consume_shelf(paths, plan.shelf_id.as_str(), archive)?;
+        if let Err(error) = consume(paths, plan.shelf_id.as_str(), archive) {
+            cleanup_error = Some(error);
+        }
     }
 
-    Ok(json!([{
-        "action": "restored",
-        "id": plan.shelf_id,
-        "sourceCl": plan.source_cl,
-        "targetCl": plan.target_cl,
-        "inferred": plan.inferred,
-        "kept": keep,
-        "conflicts": plan.files.iter().filter(|file| file.conflict).count(),
-        "files": plan.files.iter().map(render_file).collect::<Vec<_>>(),
-    }]))
+    let mut record = serde_json::Map::new();
+    record.insert("action".to_owned(), json!("restored"));
+    record.insert("id".to_owned(), json!(plan.shelf_id));
+    record.insert("sourceCl".to_owned(), json!(plan.source_cl));
+    record.insert("targetCl".to_owned(), json!(plan.target_cl));
+    record.insert("inferred".to_owned(), json!(plan.inferred));
+    record.insert("kept".to_owned(), json!(keep));
+    record.insert(
+        "conflicts".to_owned(),
+        json!(plan.files.iter().filter(|file| file.conflict).count()),
+    );
+    record.insert(
+        "files".to_owned(),
+        json!(plan.files.iter().map(render_file).collect::<Vec<_>>()),
+    );
+    if let Some(error) = cleanup_error {
+        record.insert("cleanupPending".to_owned(), json!(true));
+        record.insert("cleanupError".to_owned(), json!(error));
+    }
+
+    Ok(Value::Array(vec![Value::Object(record)]))
 }
 
 fn update_pending(
@@ -921,13 +949,6 @@ fn rollback_files(snapshots: &[FileSnapshot]) -> Result<(), String> {
         Ok(())
     } else {
         Err(errors.join("; "))
-    }
-}
-
-fn combine_failure(operation: &str, error: String, rollback: Result<(), String>) -> String {
-    match rollback {
-        Ok(()) => format!("{operation}: {error}"),
-        Err(rollback) => format!("{operation}: {error}; rollback failed: {rollback}"),
     }
 }
 
@@ -1254,5 +1275,146 @@ mod tests {
                 .required_err("shelf restore must contend on repo shelves lock");
         assert!(matches!(error, super::ShelfRestoreError::Failed(_)));
         held.release().required("release repo shelves lock");
+    }
+
+    #[test]
+    fn shelf_restore_rolls_back_conflicts_when_worktree_publication_fails() {
+        let repository = RestoreRepository::new();
+        let root = repository.root.as_path();
+        let shelf_id = "s-conflict11";
+        let context = cli_workspace(root, "seed").required("initialize restore test workspace");
+        let paths = WorkspacePaths::from_repo_root(root);
+        let conflicts_path = paths.conflicts_path(&context.worktree);
+        let pending_before = context.store.read("seed").required("read pending before");
+        let archive = ShelfArchive::new(
+            ShelfMetadata::new(
+                "perforce:1666",
+                "marcusm",
+                "client",
+                1_758_000_000,
+                vec!["conflict shelf".to_owned()],
+            ),
+            vec![ShelfFileRecord::new(
+                ShelfAction::Edit,
+                ShelfFileType::Text,
+                "//depot/file.txt",
+                Some(b"b\n".to_vec()),
+                Some(b"base\n".to_vec()),
+            )],
+        );
+        let plan = super::RestorePlan {
+            shelf_id: shelf_id.to_owned(),
+            source_cl: "default".to_owned(),
+            target_cl: "default".to_owned(),
+            inferred: false,
+            files: vec![super::PlannedFile {
+                path: "file.txt".to_owned(),
+                depot_path: "//depot/file.txt".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "0000000".to_owned(),
+                outcome: "conflict",
+                reason: "three-way conflict".to_owned(),
+                conflict: true,
+                content: Some(b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n".to_vec()),
+                conflict_base: Some(b"base\n".to_vec()),
+                conflict_ours: Some(b"a\n".to_vec()),
+                conflict_theirs: Some(b"b\n".to_vec()),
+            }],
+        };
+        let error = super::apply_plan_with_ops(
+            super::ApplyRequest {
+                context: &context,
+                paths: &paths,
+                plan: &plan,
+                archive: &archive,
+                pending_before,
+                conflicts_path: &conflicts_path,
+                keep: true,
+                description_override: None,
+                created_at: "2026-09-12T00:00:00Z",
+            },
+            |_ctx, _files| Err("injected worktree write failure".to_owned()),
+            |_paths, _id, _archive| Ok(()),
+        )
+        .required_err("worktree publication failure must return error");
+        assert!(error.contains("injected worktree write failure"));
+        assert!(
+            !conflicts_path.exists(),
+            "conflicts.json written before worktree publication must be rolled back on failure"
+        );
+    }
+
+    #[test]
+    fn shelf_restore_post_commit_consume_failure_returns_ok_with_cleanup_pending() {
+        let repository = RestoreRepository::new();
+        let root = repository.root.as_path();
+        let shelf_id = "s-cleanup22";
+        let context = cli_workspace(root, "seed").required("initialize restore test workspace");
+        let paths = WorkspacePaths::from_repo_root(root);
+        let conflicts_path = paths.conflicts_path(&context.worktree);
+        let pending_before = context.store.read("seed").required("read pending before");
+        let archive = ShelfArchive::new(
+            ShelfMetadata::new(
+                "perforce:1666",
+                "marcusm",
+                "client",
+                1_758_000_000,
+                vec!["clean shelf".to_owned()],
+            ),
+            vec![ShelfFileRecord::new(
+                ShelfAction::Edit,
+                ShelfFileType::Text,
+                "//depot/file.txt",
+                Some(b"restored-after-commit\n".to_vec()),
+                Some(b"head\n".to_vec()),
+            )],
+        );
+        let plan = super::RestorePlan {
+            shelf_id: shelf_id.to_owned(),
+            source_cl: "default".to_owned(),
+            target_cl: "default".to_owned(),
+            inferred: false,
+            files: vec![super::PlannedFile {
+                path: "file.txt".to_owned(),
+                depot_path: "//depot/file.txt".to_owned(),
+                action: "edit".to_owned(),
+                file_type: "text".to_owned(),
+                have_rev: "0000000".to_owned(),
+                outcome: "write",
+                reason: "clean apply".to_owned(),
+                conflict: false,
+                content: Some(b"restored-after-commit\n".to_vec()),
+                conflict_base: None,
+                conflict_ours: None,
+                conflict_theirs: None,
+            }],
+        };
+        let receipt = super::apply_plan_with_ops(
+            super::ApplyRequest {
+                context: &context,
+                paths: &paths,
+                plan: &plan,
+                archive: &archive,
+                pending_before,
+                conflicts_path: &conflicts_path,
+                keep: false,
+                description_override: None,
+                created_at: "2026-09-12T00:00:00Z",
+            },
+            super::apply_worktree_files,
+            |_paths, _id, _archive| Err("injected shelf consume failure".to_owned()),
+        )
+        .required("post-commit shelf cleanup failure must still return committed receipt");
+        assert_eq!(receipt[0]["action"], "restored");
+        assert_eq!(receipt[0]["cleanupPending"], true);
+        assert!(receipt[0]["cleanupError"]
+            .as_str()
+            .required("cleanupError string")
+            .contains("injected shelf consume failure"));
+        assert_eq!(
+            fs::read(root.join("file.txt")).required("read committed file"),
+            b"restored-after-commit\n"
+        );
     }
 }

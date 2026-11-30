@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::locks::{self, LockError, LockOptions, LockResource};
 use crate::sidecar::{self, SidecarError};
 use crate::workspace_paths::WorkspacePaths;
 
@@ -45,6 +46,8 @@ pub enum ResolutionCacheValue {
 #[derive(Debug)]
 pub enum ResolutionCacheError {
     Sidecar(SidecarError),
+    Lock(LockError),
+    LockRelease(locks::LockReleaseError),
     InvalidEntry { key: String, reason: String },
     InvalidBase64 { key: String, reason: String },
     InvalidChunkReference(String),
@@ -55,6 +58,8 @@ impl fmt::Display for ResolutionCacheError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sidecar(error) => error.fmt(formatter),
+            Self::Lock(error) => error.fmt(formatter),
+            Self::LockRelease(error) => error.fmt(formatter),
             Self::InvalidEntry { key, reason } => {
                 write!(
                     formatter,
@@ -83,6 +88,18 @@ impl std::error::Error for ResolutionCacheError {}
 impl From<SidecarError> for ResolutionCacheError {
     fn from(error: SidecarError) -> Self {
         Self::Sidecar(error)
+    }
+}
+
+impl From<LockError> for ResolutionCacheError {
+    fn from(error: LockError) -> Self {
+        Self::Lock(error)
+    }
+}
+
+impl From<locks::LockReleaseError> for ResolutionCacheError {
+    fn from(error: locks::LockReleaseError) -> Self {
+        Self::LockRelease(error)
     }
 }
 
@@ -154,22 +171,92 @@ pub fn lookup_chunk(
     Ok(lookup_chunk_in_cache(&cache, chunk_id).cloned())
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ChunkResolutionUpdate<'a> {
+    pub chunk_id: &'a str,
+    pub r#ref: &'a str,
+    pub provenance: &'a str,
+}
+
+/// Atomically applies whole-file and/or chunk resolution updates under the repo-wide
+/// `LockScopeKind::RepoResolutionCache` lock. Callers holding a worktree lock satisfy
+/// the canonical lock order `Worktree -> RepoResolutionCache`.
+pub fn record_resolutions_batch(
+    paths: &WorkspacePaths,
+    whole: Option<(Option<&str>, ResolutionCacheEntry)>,
+    chunks: &[ChunkResolutionUpdate<'_>],
+) -> Result<(), ResolutionCacheError> {
+    let whole_keyed = match whole {
+        Some((triple_hash, entry)) => match nonempty_key(triple_hash) {
+            Some(key) => {
+                let full_key = format!("file:{key}");
+                validate_whole_entry(&full_key, &entry)?;
+                Some((full_key, entry))
+            }
+            None => None,
+        },
+        None => None,
+    };
+
+    let mut chunk_entries = Vec::with_capacity(chunks.len());
+    let recorded_at = if chunks.is_empty() {
+        String::new()
+    } else {
+        timestamp_now()?
+    };
+    for update in chunks {
+        let Some(chunk_id) = nonempty_key(Some(update.chunk_id)) else {
+            continue;
+        };
+        if !matches!(update.r#ref, "base" | "ours" | "theirs") {
+            return Err(ResolutionCacheError::InvalidChunkReference(
+                update.r#ref.to_owned(),
+            ));
+        }
+        chunk_entries.push((
+            format!("chunk:{chunk_id}"),
+            ChunkResolutionEntry {
+                r#ref: update.r#ref.to_owned(),
+                provenance: update.provenance.to_owned(),
+                recorded_at: recorded_at.clone(),
+            },
+        ));
+    }
+
+    if whole_keyed.is_none() && chunk_entries.is_empty() {
+        return Ok(());
+    }
+
+    let resource = LockResource::repo_resolution_cache(paths.root());
+    debug_assert!(locks::LockScopeKind::Worktree < resource.scope());
+    let mut guard = locks::acquire_resource(&resource, LockOptions::default())?;
+    let write_result = (|| -> Result<(), ResolutionCacheError> {
+        let mut cache = read_workspace_resolution_cache(paths)?;
+        if let Some((key, entry)) = whole_keyed {
+            cache
+                .entries
+                .insert(key, ResolutionCacheValue::Whole(entry));
+        }
+        for (key, entry) in chunk_entries {
+            cache
+                .entries
+                .insert(key, ResolutionCacheValue::Chunk(entry));
+        }
+        sidecar::write_json_atomic(&paths.resolution_cache_path(), &cache)?;
+        Ok(())
+    })();
+    let release_result = guard.release();
+    write_result?;
+    release_result?;
+    Ok(())
+}
+
 pub fn record_resolution(
     paths: &WorkspacePaths,
     triple_hash: Option<&str>,
     entry: ResolutionCacheEntry,
 ) -> Result<(), ResolutionCacheError> {
-    let Some(triple_hash) = nonempty_key(triple_hash) else {
-        return Ok(());
-    };
-    validate_whole_entry(&format!("file:{triple_hash}"), &entry)?;
-    let mut cache = read_workspace_resolution_cache(paths)?;
-    cache.entries.insert(
-        format!("file:{triple_hash}"),
-        ResolutionCacheValue::Whole(entry),
-    );
-    sidecar::write_json_atomic(&paths.resolution_cache_path(), &cache)?;
-    Ok(())
+    record_resolutions_batch(paths, Some((triple_hash, entry)), &[])
 }
 
 pub fn record_whole_file_resolution(
@@ -179,6 +266,17 @@ pub fn record_whole_file_resolution(
     mode: Option<i32>,
     provenance: &str,
 ) -> Result<(), ResolutionCacheError> {
+    record_whole_and_chunk_resolutions(paths, triple_hash, resolution, mode, provenance, &[])
+}
+
+pub fn record_whole_and_chunk_resolutions(
+    paths: &WorkspacePaths,
+    triple_hash: Option<&str>,
+    resolution: Option<&[u8]>,
+    mode: Option<i32>,
+    provenance: &str,
+    chunks: &[ChunkResolutionUpdate<'_>],
+) -> Result<(), ResolutionCacheError> {
     let mode = crate::conflicts::mode_from_git(mode).map_err(|reason| {
         ResolutionCacheError::InvalidEntry {
             key: triple_hash.unwrap_or("unkeyed resolution").to_owned(),
@@ -186,8 +284,7 @@ pub fn record_whole_file_resolution(
         }
     })?;
     let resolution = resolution.map(encode_base64);
-    record_resolution(
-        paths,
+    let whole = Some((
         triple_hash,
         ResolutionCacheEntry {
             resolution,
@@ -195,7 +292,8 @@ pub fn record_whole_file_resolution(
             provenance: provenance.to_owned(),
             recorded_at: timestamp_now()?,
         },
-    )
+    ));
+    record_resolutions_batch(paths, whole, chunks)
 }
 
 pub fn record_chunk_resolution(
@@ -207,22 +305,15 @@ pub fn record_chunk_resolution(
     let Some(chunk_id) = nonempty_key(chunk_id) else {
         return Ok(());
     };
-    if !matches!(r#ref, "base" | "ours" | "theirs") {
-        return Err(ResolutionCacheError::InvalidChunkReference(
-            r#ref.to_owned(),
-        ));
-    }
-    let mut cache = read_workspace_resolution_cache(paths)?;
-    cache.entries.insert(
-        format!("chunk:{chunk_id}"),
-        ResolutionCacheValue::Chunk(ChunkResolutionEntry {
-            r#ref: r#ref.to_owned(),
-            provenance: provenance.to_owned(),
-            recorded_at: timestamp_now()?,
-        }),
-    );
-    sidecar::write_json_atomic(&paths.resolution_cache_path(), &cache)?;
-    Ok(())
+    record_resolutions_batch(
+        paths,
+        None,
+        &[ChunkResolutionUpdate {
+            chunk_id,
+            r#ref,
+            provenance,
+        }],
+    )
 }
 
 impl ResolutionCacheEntry {
@@ -807,5 +898,46 @@ mod tests {
                 Some(0o100644),
             )
         );
+    }
+
+    #[test]
+    fn resolution_cache_concurrent_writers_preserve_all_entries() {
+        let (paths, root) = test_paths();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for worker in 0..2usize {
+            let paths = paths.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for idx in 0..25usize {
+                    let key = format!("worker-{worker}-entry-{idx:02}");
+                    let payload = format!("payload-{worker}-{idx}");
+                    record_whole_file_resolution(
+                        &paths,
+                        Some(&key),
+                        Some(payload.as_bytes()),
+                        Some(0o100644),
+                        "concurrent-test",
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                Ok::<(), String>(())
+            }));
+        }
+        for handle in handles {
+            let result = handle
+                .join()
+                .map_err(|_| "worker thread panicked".to_owned())
+                .required("join resolution cache worker");
+            result.required("concurrent resolution cache write must not fail");
+        }
+        let cache = read_workspace_resolution_cache(&paths).required("read final cache");
+        assert_eq!(
+            cache.entries.len(),
+            50,
+            "every concurrent write must be preserved without lost updates"
+        );
+        fs::remove_dir_all(root).required("remove concurrent resolution cache test directory");
     }
 }

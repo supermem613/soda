@@ -1396,8 +1396,9 @@ pub fn recover_redo_retaining_stashes_with_lock(
     let mut lock = LockGuard::acquire(lock_dir).map_err(RedoRetentionTransactionError::Acquire)?;
     let operation_result = (|| {
         let history_path = history_path.as_ref();
-        let cleanup_roots = recover_redo_retention_if_present(history_path)?;
-        cleanup_snapshot_roots(snapshot_root, &cleanup_roots)?;
+        if let Some(journal) = load_and_apply_redo_retention_journal_if_present(history_path)? {
+            drain_cleanup_roots_with_journal(history_path, snapshot_root.as_ref(), journal)?;
+        }
         Ok(())
     })();
     let release_result = lock.release();
@@ -1488,12 +1489,13 @@ impl std::error::Error for MutationHistoryTransactionError {
 
 fn persist_successful_mutation_at_path(
     history_path: &Path,
+    snapshot_root: &Path,
     operation: UndoOperation,
     discarded_at: &str,
     redo_max_entries: usize,
     retention: Option<UndoRetention>,
     mut cleanup_roots: Vec<PathBuf>,
-) -> Result<Vec<PathBuf>, UndoError> {
+) -> Result<RedoRetentionJournal, UndoError> {
     let history_before = read_history(history_path)?;
     let mut history = history_before.clone();
     let mut current_cleanup_roots =
@@ -1531,6 +1533,9 @@ fn persist_successful_mutation_at_path(
         }
     }
 
+    let cleanup_roots = rebase_cleanup_roots(snapshot_root, cleanup_roots)?;
+    validate_cleanup_roots(snapshot_root, &cleanup_roots)?;
+
     let journal_path = redo_retention_journal_path(history_path);
     write_redo_retention_journal(
         &journal_path,
@@ -1544,19 +1549,16 @@ fn persist_successful_mutation_at_path(
         },
     )?;
     write_history(history_path, &history)?;
-    write_redo_retention_journal(
-        &journal_path,
-        &RedoRetentionJournal {
-            version: REDO_RETENTION_JOURNAL_VERSION,
-            history_path: history_path.to_string_lossy().into_owned(),
-            phase: RedoRetentionJournalPhase::HistoryApplied,
-            history_before,
-            history_after: history.clone(),
-            cleanup_roots: cleanup_roots.clone(),
-        },
-    )?;
-    remove_redo_retention_journal(&journal_path)?;
-    Ok(cleanup_roots)
+    let applied = RedoRetentionJournal {
+        version: REDO_RETENTION_JOURNAL_VERSION,
+        history_path: history_path.to_string_lossy().into_owned(),
+        phase: RedoRetentionJournalPhase::HistoryApplied,
+        history_before,
+        history_after: history,
+        cleanup_roots,
+    };
+    write_redo_retention_journal(&journal_path, &applied)?;
+    Ok(applied)
 }
 
 pub fn record_successful_mutation_with_lock(
@@ -1611,29 +1613,19 @@ fn record_successful_mutation_with_policy(
         LockGuard::acquire(lock_dir).map_err(MutationHistoryTransactionError::Acquire)?;
     let operation_result = (|| {
         let history_path = history_path.as_ref();
-        let cleanup_roots = recover_redo_retention_if_present(history_path)?;
-        let history_before = read_history(history_path)?;
-        let operation_for_rollback = operation.clone();
-        let cleanup_roots = persist_successful_mutation_at_path(
+        let cleanup_roots = load_and_apply_redo_retention_journal_if_present(history_path)?
+            .map(|journal| journal.cleanup_roots)
+            .unwrap_or_default();
+        let applied = persist_successful_mutation_at_path(
             history_path,
+            snapshot_root,
             operation,
             discarded_at,
             redo_max_entries,
             retention,
             cleanup_roots,
         )?;
-        let cleanup_roots = rebase_cleanup_roots(snapshot_root, cleanup_roots)?;
-        if let Err(error) = cleanup_snapshot_roots(snapshot_root, &cleanup_roots) {
-            write_history(history_path, &history_before)?;
-            cleanup_snapshot_roots(
-                snapshot_root,
-                &[
-                    PathBuf::from(operation_for_rollback.before.file),
-                    PathBuf::from(operation_for_rollback.after.file),
-                ],
-            )?;
-            return Err(error);
-        }
+        drain_cleanup_roots_with_journal(history_path, snapshot_root, applied)?;
         Ok(())
     })();
     let release_result = lock.release();
@@ -1826,12 +1818,137 @@ fn measure_snapshot_tree(
     })
 }
 
+fn load_and_apply_redo_retention_journal_if_present(
+    history_path: &Path,
+) -> Result<Option<RedoRetentionJournal>, UndoError> {
+    let journal_path = redo_retention_journal_path(history_path);
+    let journal = match read_redo_retention_journal(&journal_path) {
+        Ok(journal) => journal,
+        Err(UndoError::MissingRedoRetentionJournal { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let history = read_history(history_path)?;
+    if history != journal.history_after {
+        if history != journal.history_before {
+            return Err(UndoError::RedoRetentionRecoveryConflict {
+                path: history_path.to_path_buf(),
+                reason: "history changed outside the recorded redo retention transaction",
+            });
+        }
+        write_history(history_path, &journal.history_after)?;
+    }
+    let applied = RedoRetentionJournal {
+        phase: RedoRetentionJournalPhase::HistoryApplied,
+        ..journal
+    };
+    write_redo_retention_journal(&journal_path, &applied)?;
+    Ok(Some(applied))
+}
+
+fn drain_cleanup_roots_with_journal(
+    history_path: &Path,
+    snapshot_root: &Path,
+    mut journal: RedoRetentionJournal,
+) -> Result<(), UndoError> {
+    let journal_path = redo_retention_journal_path(history_path);
+    let rebased = rebase_cleanup_roots(snapshot_root, std::mem::take(&mut journal.cleanup_roots))?;
+    let validated = validate_cleanup_roots(snapshot_root, &rebased)?;
+    let mut remaining = Vec::new();
+    let mut first_error: Option<UndoError> = None;
+
+    for cleanup_root in validated {
+        let remove_result = match fs::symlink_metadata(&cleanup_root) {
+            Ok(metadata) if metadata.is_dir() => match fs::remove_dir_all(&cleanup_root) {
+                Ok(()) => Ok(()),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(source) => Err(UndoError::SnapshotCleanupIo {
+                    path: cleanup_root.clone(),
+                    operation: "remove",
+                    source,
+                }),
+            },
+            Ok(_) => Err(UndoError::SnapshotCleanupIo {
+                path: cleanup_root.clone(),
+                operation: "remove",
+                source: io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "cleanup root is not a directory",
+                ),
+            }),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(UndoError::SnapshotCleanupIo {
+                path: cleanup_root.clone(),
+                operation: "remove",
+                source,
+            }),
+        };
+        if let Err(error) = remove_result {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+            remaining.push(cleanup_root);
+        }
+    }
+
+    if let Some(error) = first_error {
+        journal.phase = RedoRetentionJournalPhase::HistoryApplied;
+        journal.cleanup_roots = remaining;
+        write_redo_retention_journal(&journal_path, &journal)?;
+        return Err(error);
+    }
+
+    remove_redo_retention_journal(&journal_path)?;
+    Ok(())
+}
+
 fn recover_redo_retention_if_present(history_path: &Path) -> Result<Vec<PathBuf>, UndoError> {
     match recover_redo_retaining_stashes(history_path) {
         Ok(cleanup_roots) => Ok(cleanup_roots),
         Err(UndoError::MissingRedoRetentionJournal { .. }) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+fn persist_redo_retaining_stashes_journal_at_path(
+    history_path: &Path,
+    snapshot_root: &Path,
+    discarded_at: &str,
+    max_entries: usize,
+    mut cleanup_roots: Vec<PathBuf>,
+) -> Result<RedoRetentionJournal, UndoError> {
+    let history_before = read_history(history_path)?;
+    let mut history = history_before.clone();
+    let mut current_cleanup_roots =
+        discard_redo_retaining_stashes(&mut history, discarded_at, max_entries)?;
+    let mut cleanup_paths = cleanup_roots.iter().cloned().collect();
+    for cleanup_root in current_cleanup_roots.drain(..) {
+        add_cleanup_root(&mut cleanup_roots, &mut cleanup_paths, cleanup_root);
+    }
+    let cleanup_roots = rebase_cleanup_roots(snapshot_root, cleanup_roots)?;
+    validate_cleanup_roots(snapshot_root, &cleanup_roots)?;
+    let journal_path = redo_retention_journal_path(history_path);
+    write_redo_retention_journal(
+        &journal_path,
+        &RedoRetentionJournal {
+            version: REDO_RETENTION_JOURNAL_VERSION,
+            history_path: history_path.to_string_lossy().into_owned(),
+            phase: RedoRetentionJournalPhase::Prepared,
+            history_before: history_before.clone(),
+            history_after: history.clone(),
+            cleanup_roots: cleanup_roots.clone(),
+        },
+    )?;
+    write_history(history_path, &history)?;
+    let applied = RedoRetentionJournal {
+        version: REDO_RETENTION_JOURNAL_VERSION,
+        history_path: history_path.to_string_lossy().into_owned(),
+        phase: RedoRetentionJournalPhase::HistoryApplied,
+        history_before,
+        history_after: history,
+        cleanup_roots,
+    };
+    write_redo_retention_journal(&journal_path, &applied)?;
+    Ok(applied)
 }
 
 fn persist_redo_retaining_stashes_at_path(
@@ -1915,15 +2032,17 @@ fn discard_redo_retaining_stashes_and_cleanup_with_lock_options(
         .map_err(RedoRetentionTransactionError::Acquire)?;
     let operation_result = (|| {
         let history_path = history_path.as_ref();
-        let cleanup_roots = recover_redo_retention_if_present(history_path)?;
-        let cleanup_roots = persist_redo_retaining_stashes_at_path(
+        let cleanup_roots = load_and_apply_redo_retention_journal_if_present(history_path)?
+            .map(|journal| journal.cleanup_roots)
+            .unwrap_or_default();
+        let applied = persist_redo_retaining_stashes_journal_at_path(
             history_path,
+            snapshot_root.as_ref(),
             discarded_at,
             max_entries,
             cleanup_roots,
         )?;
-        let cleanup_roots = rebase_cleanup_roots(snapshot_root.as_ref(), cleanup_roots)?;
-        cleanup_snapshot_roots(snapshot_root.as_ref(), &cleanup_roots)?;
+        drain_cleanup_roots_with_journal(history_path, snapshot_root.as_ref(), applied)?;
         Ok(())
     })();
     let release_result = lock.release();
@@ -1984,13 +2103,11 @@ fn rebase_cleanup_roots(
     Ok(rebased)
 }
 
-pub fn cleanup_snapshot_roots(
-    snapshot_root: impl AsRef<Path>,
+fn validate_cleanup_roots(
+    snapshot_root: &Path,
     cleanup_roots: &[PathBuf],
-) -> Result<(), UndoError> {
-    let snapshot_root = snapshot_root.as_ref();
+) -> Result<Vec<PathBuf>, UndoError> {
     let mut validated_roots = Vec::with_capacity(cleanup_roots.len());
-
     for cleanup_root in cleanup_roots {
         let relative = cleanup_root.strip_prefix(snapshot_root).map_err(|_| {
             validation(
@@ -2018,6 +2135,15 @@ pub fn cleanup_snapshot_roots(
         }
         validated_roots.push(cleanup_root.clone());
     }
+    Ok(validated_roots)
+}
+
+pub fn cleanup_snapshot_roots(
+    snapshot_root: impl AsRef<Path>,
+    cleanup_roots: &[PathBuf],
+) -> Result<(), UndoError> {
+    let snapshot_root = snapshot_root.as_ref();
+    let validated_roots = validate_cleanup_roots(snapshot_root, cleanup_roots)?;
 
     for cleanup_root in &validated_roots {
         match fs::symlink_metadata(cleanup_root) {
@@ -3844,7 +3970,7 @@ mod tests {
             0,
             LockOptions::default().with_max_retries(0),
         )
-        .expect_err("cleanup failure must be returned");
+        .required_err("cleanup failure must be returned");
 
         assert!(matches!(
             error,
@@ -3855,7 +3981,16 @@ mod tests {
             .required("read durably transitioned history")
             .redo
             .is_empty());
-        assert!(!redo_retention_journal_path(&history_path).exists());
+        // Failed cleanup roots remain durably queued in the journal for idempotent retry
+        // while the writer lock is released after the durable history transition.
+        let pending_journal =
+            read_redo_retention_journal(redo_retention_journal_path(&history_path))
+                .required("read queued cleanup journal");
+        assert_eq!(
+            pending_journal.phase,
+            RedoRetentionJournalPhase::HistoryApplied
+        );
+        assert_eq!(pending_journal.cleanup_roots, vec![cleanup_file.clone()]);
         assert!(cleanup_file.exists());
         assert!(!crate::locks::is_lock_held(
             &lock_dir,
@@ -4137,7 +4272,7 @@ mod tests {
             &history_path,
             &lock_dir,
             &snapshot_root,
-            new_operation,
+            new_operation.clone(),
             "2026-09-12T00:00:00Z",
             0,
         )
@@ -4148,11 +4283,109 @@ mod tests {
             MutationHistoryTransactionError::Operation(error)
                 if matches!(error.as_ref(), UndoError::SnapshotCleanupIo { .. })
         ));
-        assert_eq!(
-            read_history(&history_path).required("read unchanged settle history"),
-            initial_history
-        );
+        let committed = read_history(&history_path).required("read committed settle history");
+        assert_eq!(committed.undo, vec![new_operation]);
+        assert!(committed.redo.is_empty());
+        assert!(new_before.exists());
+        assert!(new_after.exists());
         assert!(cleanup_file.exists());
+        let journal = read_redo_retention_journal(redo_retention_journal_path(&history_path))
+            .required("failed cleanup root must stay queued in retention journal");
+        assert_eq!(journal.phase, RedoRetentionJournalPhase::HistoryApplied);
+        assert_eq!(journal.cleanup_roots, vec![cleanup_file]);
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn undo_mid_cleanup_failure_keeps_committed_history_and_queues_remaining_root() {
+        let root = test_root("undo-mid-cleanup-failure");
+        let history_path = root.join("history.json");
+        let lock_dir = root.join("lock");
+        let snapshot_root = root.join("snapshots");
+        let first_dir = snapshot_root.join("redo-before");
+        let second_dir = snapshot_root.join("redo-after");
+        let new_before = snapshot_root.join("new-before");
+        let new_after = snapshot_root.join("new-after");
+        fs::create_dir_all(&first_dir).required("create first redo snapshot");
+        fs::create_dir_all(&second_dir).required("create second redo snapshot");
+        fs::create_dir_all(&new_before).required("create new before snapshot");
+        fs::create_dir_all(&new_after).required("create new after snapshot");
+        let locked_file_path = second_dir.join("locked.bin");
+        fs::write(&locked_file_path, b"keep open").required("create file in second snapshot");
+        // Keep an open handle on Windows (or remove dir perms on Unix) so removing
+        // second_dir fails AFTER first_dir is already deleted.
+        #[cfg(windows)]
+        let _locked_handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&locked_file_path)
+                .required("open exclusive handle to force mid-cleanup failure")
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&second_dir, fs::Permissions::from_mode(0o555))
+                .required("make second_dir read-only");
+        }
+
+        let mut redo = operation();
+        redo.event_id = "redo-mid-fail".to_owned();
+        redo.before = snapshot_ref_at(&first_dir.to_string_lossy(), "redo-before", "rb");
+        redo.after = snapshot_ref_at(&second_dir.to_string_lossy(), "redo-after", "ra");
+        let initial_history = UndoHistory {
+            version: UNDO_VERSION,
+            extra: BTreeMap::new(),
+            undo: Vec::new(),
+            redo: vec![redo],
+            stashes: None,
+        };
+        write_history(&history_path, &initial_history).required("write initial history");
+
+        let new_operation = operation_with_event("new-op", &new_before, &new_after);
+        let error = record_successful_mutation_with_lock(
+            &history_path,
+            &lock_dir,
+            &snapshot_root,
+            new_operation.clone(),
+            "2026-09-12T00:00:00Z",
+            0,
+        )
+        .required_err("mid-cleanup failure must surface cleanup error");
+        assert!(matches!(
+            error,
+            MutationHistoryTransactionError::Operation(inner)
+                if matches!(inner.as_ref(), UndoError::SnapshotCleanupIo { .. })
+        ));
+
+        // First dir was already deleted; history MUST NOT roll back to reference it,
+        // new snapshots MUST survive, and second_dir MUST remain queued in the journal.
+        assert!(!first_dir.exists());
+        let committed = read_history(&history_path).required("read committed history");
+        assert_eq!(committed.undo, vec![new_operation]);
+        assert!(committed.redo.is_empty());
+        assert!(new_before.exists());
+        assert!(new_after.exists());
+        let journal = read_redo_retention_journal(redo_retention_journal_path(&history_path))
+            .required("pending cleanup queue journal must persist");
+        assert_eq!(journal.phase, RedoRetentionJournalPhase::HistoryApplied);
+        assert_eq!(journal.cleanup_roots, vec![second_dir.clone()]);
+
+        #[cfg(windows)]
+        drop(_locked_handle);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&second_dir, fs::Permissions::from_mode(0o755))
+                .required("restore second_dir permissions");
+        }
+
+        // Recovery drains the remaining queued cleanup root idempotently.
+        recover_redo_retaining_stashes_with_lock(&history_path, &lock_dir, &snapshot_root)
+            .required("recover queued cleanup root");
+        assert!(!second_dir.exists());
+        assert!(!redo_retention_journal_path(&history_path).exists());
         fs::remove_dir_all(root).required("cleanup");
     }
 

@@ -60,6 +60,7 @@ pub enum LockScopeKind {
     ConfigFile,
     Worktree,
     RepoShelves,
+    RepoResolutionCache,
     RepoRef,
     RepoUndoHistory,
     HooksDir,
@@ -124,6 +125,18 @@ pub const LOCK_MATRIX: &[LockMatrixEntry] = &[
             "lib::run_shelf_delete",
             "shelf_restore::run",
             "doctor::cleanup_temp_residue",
+        ],
+    },
+    LockMatrixEntry {
+        scope: LockScopeKind::RepoResolutionCache,
+        resource_name: "repo-resolution-cache",
+        granularity: "repository-domain",
+        protected_state: ".sd/resolution-cache.json",
+        lock_artifact: ".sd/locks/resolution-cache.lock",
+        writers: &[
+            "resolution_cache::record_resolutions_batch",
+            "resolution_cache::record_resolution",
+            "resolution_cache::record_chunk_resolution",
         ],
     },
     LockMatrixEntry {
@@ -230,6 +243,15 @@ impl LockResource {
             scope: LockScopeKind::RepoShelves,
             label: "repo:shelves".to_owned(),
             lock_file: dir.join(".lock"),
+        }
+    }
+
+    pub fn repo_resolution_cache(workspace_root: impl AsRef<Path>) -> Self {
+        let dir = normalize_lock_root(workspace_root.as_ref()).join("locks");
+        Self {
+            scope: LockScopeKind::RepoResolutionCache,
+            label: "repo:resolution-cache".to_owned(),
+            lock_file: dir.join("resolution-cache.lock"),
         }
     }
 
@@ -1738,6 +1760,7 @@ mod tests {
         assert!(scopes.contains(&LockScopeKind::ConfigFile));
         assert!(scopes.contains(&LockScopeKind::Worktree));
         assert!(scopes.contains(&LockScopeKind::RepoShelves));
+        assert!(scopes.contains(&LockScopeKind::RepoResolutionCache));
         assert!(scopes.contains(&LockScopeKind::RepoRef));
         assert!(scopes.contains(&LockScopeKind::RepoUndoHistory));
         assert!(scopes.contains(&LockScopeKind::HooksDir));
@@ -1780,13 +1803,16 @@ mod tests {
 
         let worktree = LockResource::worktree(&workspace, "main");
         let shelves = LockResource::repo_shelves(&workspace);
+        let resolution_cache = LockResource::repo_resolution_cache(&workspace);
         let ref_main = LockResource::repo_ref(&workspace, "refs/heads/main");
         let ref_feat = LockResource::repo_ref(&workspace, "refs/heads/feature");
         assert_ne!(ref_main.lock_file(), ref_feat.lock_file());
         assert_ne!(worktree.lock_file(), shelves.lock_file());
+        assert_ne!(worktree.lock_file(), resolution_cache.lock_file());
 
         let ordered = order_unique_resources(&[
             ref_main.clone(),
+            resolution_cache.clone(),
             shelves.clone(),
             worktree.clone(),
             worktree.clone(),
@@ -1800,6 +1826,7 @@ mod tests {
                 LockScopeKind::ConfigFile,
                 LockScopeKind::Worktree,
                 LockScopeKind::RepoShelves,
+                LockScopeKind::RepoResolutionCache,
                 LockScopeKind::RepoRef,
             ]
         );

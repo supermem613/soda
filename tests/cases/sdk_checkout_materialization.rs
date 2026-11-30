@@ -303,8 +303,8 @@ fn sdk_path_at_current_source_failure_and_retry() {
     assert_eq!(
         state,
         (
-            b"WORK:new aa\n".to_vec(),
-            true,
+            b"old aa\n".to_vec(),
+            false,
             b"old zz\n".to_vec(),
             before,
             start
@@ -467,8 +467,8 @@ fn whole_adapter_failure_and_retry(adapter: WholeAdapter) {
     assert_eq!(
         state,
         (
-            b"WORK:new aa\n".to_vec(),
-            true,
+            b"old aa\n".to_vec(),
+            false,
             b"old zz\n".to_vec(),
             before,
             start
@@ -2147,7 +2147,7 @@ fn sdk_subtree_real_second_smudge_failure_and_retry() {
     fixture.cleanup();
     assert!(
         error
-            && state == (b"WORK:new aa\n".to_vec(), true, b"old zz\n".to_vec(), true, true)
+            && state == (b"old aa\n".to_vec(), false, b"old zz\n".to_vec(), true, true)
             && retry_good
             && deletion.is_ok()
             && remaining
@@ -2157,7 +2157,7 @@ fn sdk_subtree_real_second_smudge_failure_and_retry() {
                     b"scope/aa.txt".to_vec(),
                     b"scope/zz.txt".to_vec(),
                 ],
-        "MATERIALIZATION_ORDER_SOURCE_MEMORY: exact real-driver partial failure and same-instance retry"
+        "MATERIALIZATION_ORDER_SOURCE_MEMORY: pre-staged filter failure preserves live worktree and same-instance retry succeeds"
     );
 }
 

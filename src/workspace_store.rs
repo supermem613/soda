@@ -487,9 +487,6 @@ impl WorkspaceStore {
         repository: &crate::git_engine::GitRepository,
         timestamp: &str,
     ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError> {
-        let pending_path = self.pending_path();
-        let state_path = self.paths.state_path(&self.worktree);
-        let lock_path = self.lock_path();
         let pending_fallback = default_pending_state(timestamp.to_owned());
         let state_fallback = WorkspaceState {
             version: STATE_VERSION,
@@ -497,6 +494,33 @@ impl WorkspaceStore {
             last_reconcile_at: None,
             stale_checkout: None,
         };
+
+        self.reconcile_with_writers(
+            repository,
+            timestamp,
+            pending_fallback,
+            state_fallback,
+            sidecar::write_pending,
+            sidecar::write_state,
+        )
+    }
+
+    fn reconcile_with_writers<FP, FS>(
+        &self,
+        repository: &crate::git_engine::GitRepository,
+        timestamp: &str,
+        pending_fallback: PendingState,
+        state_fallback: WorkspaceState,
+        write_pending: FP,
+        write_state: FS,
+    ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError>
+    where
+        FP: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
+        FS: FnOnce(&Path, &WorkspaceState) -> Result<(), SidecarError>,
+    {
+        let lock_path = self.lock_path();
+        let pending_path = self.pending_path();
+        let state_path = self.paths.state_path(&self.worktree);
 
         map_guarded(locks::run_guarded(
             lock_path,
@@ -519,12 +543,10 @@ impl WorkspaceStore {
                 .map_err(|error| MutationError::Reconcile(error.to_string()))?;
 
                 if next_pending != pending {
-                    sidecar::write_pending(&pending_path, &next_pending)
-                        .map_err(MutationError::Sidecar)?;
+                    write_pending(&pending_path, &next_pending).map_err(MutationError::Sidecar)?;
                 }
                 if next_state != state_before {
-                    sidecar::write_state(&state_path, &next_state)
-                        .map_err(MutationError::Sidecar)?;
+                    write_state(&state_path, &next_state).map_err(MutationError::Sidecar)?;
                 }
                 Ok(report)
             },
@@ -3039,6 +3061,105 @@ mod tests {
             fs::read(&file).required("read shared.txt after refused revert"),
             working_bytes
         );
+        remove_test_workspace(root);
+    }
+
+    #[test]
+    fn reconcile_retries_cleanly_after_mid_refresh_state_write_failure() {
+        let (store, root) = test_store("reconcile-retry");
+        let repo_root = root.join("repo");
+        fs::create_dir_all(&repo_root).required("create repo root");
+        let raw = Repository::init(&repo_root).required("init repo");
+        raw.config()
+            .required("open config")
+            .set_bool("core.autocrlf", false)
+            .required("disable autocrlf");
+        let sig =
+            Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("signature");
+        fs::write(repo_root.join("tracked.txt"), b"from-bytes\n").required("write from");
+        let mut idx = raw.index().required("open index");
+        idx.add_path(Path::new("tracked.txt"))
+            .required("stage from");
+        idx.write().required("write index");
+        let t1 = raw
+            .find_tree(idx.write_tree().required("tree 1"))
+            .required("find t1");
+        let from = raw
+            .commit(Some("refs/heads/main"), &sig, &sig, "from", &t1, &[])
+            .required("commit from");
+        raw.set_head("refs/heads/main").required("set head");
+
+        let b2 = raw.blob(b"to-bytes\n").required("blob to");
+        let mut tb = raw.treebuilder(Some(&t1)).required("treebuilder");
+        tb.insert("tracked.txt", b2, 0o100644).required("insert to");
+        let t2 = raw
+            .find_tree(tb.write().required("tree 2"))
+            .required("find t2");
+        let parent = raw.find_commit(from).required("find from");
+        let to = raw
+            .commit(Some("refs/heads/main"), &sig, &sig, "to", &t2, &[&parent])
+            .required("commit to");
+        drop(parent);
+        drop(t2);
+        drop(tb);
+        drop(t1);
+        drop(idx);
+        drop(raw);
+
+        // Seed state.json with stale_checkout = from -> to while worktree is still at `from`.
+        let seeded_state = WorkspaceState {
+            version: STATE_VERSION,
+            last_known_head: Some(from.to_string()),
+            last_reconcile_at: Some("seed".to_owned()),
+            stale_checkout: Some(crate::sidecar::StaleCheckout {
+                from: from.to_string(),
+                to: to.to_string(),
+            }),
+        };
+        let state_path = store.paths.state_path(&store.worktree);
+        sidecar::write_state(&state_path, &seeded_state).required("write seeded state");
+
+        let discovered = GitRepository::discover(&repo_root).required("discover repo");
+        let err = store
+            .reconcile_with_writers(
+                &discovered,
+                "first-try",
+                default_pending_state("first-try"),
+                WorkspaceState {
+                    version: STATE_VERSION,
+                    last_known_head: None,
+                    last_reconcile_at: None,
+                    stale_checkout: None,
+                },
+                sidecar::write_pending,
+                |path, _| {
+                    Err(SidecarError::Write {
+                        path: path.to_path_buf(),
+                        source: Box::new(std::io::Error::other("injected state write failure")),
+                    })
+                },
+            )
+            .required_err("first reconcile must fail on injected state write error");
+        assert!(err.to_string().contains("injected state write failure"));
+        // Worktree already moved to `to`, while state.json still holds stale_checkout.
+        assert_eq!(
+            fs::read(repo_root.join("tracked.txt")).required("read refreshed worktree"),
+            b"to-bytes\n"
+        );
+        let (persisted, _) = sidecar::read_state_strict(&state_path, seeded_state.clone())
+            .required("read persisted state");
+        assert!(persisted.stale_checkout.is_some());
+
+        // Retry must converge cleanly instead of wedging with StaleCheckout.
+        let report = store
+            .reconcile(&discovered, "retry")
+            .required("retry reconcile must converge cleanly");
+        assert!(report.stale_checkout_refreshed);
+        let (converged, _) =
+            sidecar::read_state_strict(&state_path, seeded_state).required("read converged state");
+        assert!(converged.stale_checkout.is_none());
+        assert_eq!(converged.last_known_head, Some(to.to_string()));
+        drop(discovered);
         remove_test_workspace(root);
     }
 

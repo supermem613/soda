@@ -340,21 +340,23 @@ fn refresh_stale_checkout(
         return Ok(false);
     }
 
-    let paths = stale_checkout_mismatches(repository, from, to)?;
+    let (paths, needs_reset) = inspect_stale_checkout(repository, from, to)?;
     if !paths.is_empty() {
         return Err(ReconcileError::StaleCheckout { paths });
     }
 
-    repository.reset_hard(to)?;
+    if needs_reset {
+        repository.reset_hard(to)?;
+    }
     state.stale_checkout = None;
     Ok(true)
 }
 
-fn stale_checkout_mismatches(
+fn inspect_stale_checkout(
     repository: &GitRepository,
     from: Oid,
     to: Oid,
-) -> Result<Vec<String>, ReconcileError> {
+) -> Result<(Vec<String>, bool), ReconcileError> {
     let index_entries = repository.list_index_entries()?;
     let mut index_by_path = BTreeMap::<String, Vec<&GitIndexEntry>>::new();
     for entry in &index_entries {
@@ -377,35 +379,64 @@ fn stale_checkout_mismatches(
     let from_entries = tree_entries(repository, from)?;
     let to_entries = tree_entries(repository, to)?;
     let mut mismatches = Vec::new();
+    let mut needs_reset = false;
     for path in paths {
         let from_entry = from_entries.get(&path);
         let to_entry = to_entries.get(&path);
         let from_index = index_by_path.get(&path);
-        if !index_matches_tree(from_entry, from_index) && !index_matches_tree(to_entry, from_index)
-        {
+        let index_at_to = index_matches_tree(to_entry, from_index);
+        if !index_at_to && !index_matches_tree(from_entry, from_index) {
             mismatches.push(path.clone());
             continue;
         }
 
-        let expected_bytes = match from_entry {
-            Some(entry) => Some(repository.read_blob_worktree_form(entry.oid, Path::new(&path))?),
-            None => None,
-        };
         let actual_bytes = repository.read_worktree_bytes(Path::new(&path))?;
-        if expected_bytes != actual_bytes {
-            mismatches.push(path.clone());
-            continue;
-        }
-
-        let expected_mode = from_entry
-            .map(|entry| file_mode_from_tree(entry.mode))
-            .unwrap_or(GitFileMode::Missing);
         let actual_mode = repository.read_worktree_file_mode(Path::new(&path))?;
-        if expected_mode != actual_mode {
+        let worktree_at_to = worktree_matches_entry(
+            repository,
+            &path,
+            to_entry,
+            actual_bytes.as_deref(),
+            actual_mode,
+        )?;
+        let worktree_at_from = if worktree_at_to {
+            false
+        } else {
+            worktree_matches_entry(
+                repository,
+                &path,
+                from_entry,
+                actual_bytes.as_deref(),
+                actual_mode,
+            )?
+        };
+        if !worktree_at_to && !worktree_at_from {
             mismatches.push(path);
+        } else if !index_at_to || !worktree_at_to {
+            needs_reset = true;
         }
     }
-    Ok(mismatches)
+    Ok((mismatches, needs_reset))
+}
+
+fn worktree_matches_entry(
+    repository: &GitRepository,
+    path: &str,
+    entry: Option<&GitTreeEntry>,
+    actual_bytes: Option<&[u8]>,
+    actual_mode: GitFileMode,
+) -> Result<bool, ReconcileError> {
+    let expected_mode = entry
+        .map(|entry| file_mode_from_tree(entry.mode))
+        .unwrap_or(GitFileMode::Missing);
+    if expected_mode != actual_mode {
+        return Ok(false);
+    }
+    let expected_bytes = match entry {
+        Some(entry) => Some(repository.read_blob_worktree_form(entry.oid, Path::new(path))?),
+        None => None,
+    };
+    Ok(expected_bytes.as_deref() == actual_bytes)
 }
 
 fn tree_entries(
@@ -1063,5 +1094,44 @@ mod tests {
         let report = result.required("retire submitted edit without reading unrelated content");
         assert_eq!(report.consumed_opened, vec!["tracked.txt".to_owned()]);
         assert_eq!(state.last_known_head, Some(head.to_string()));
+    }
+
+    #[test]
+    fn stale_refresh_converges_on_retry_after_reset_succeeded_before_state_write() {
+        let (root, from, _repository) = fixture("stale-retry-converge");
+        let raw = Repository::open(&root).required("open stale-retry repository");
+        let to = commit_file(
+            &raw,
+            "tracked.txt",
+            b"target-head-content\n",
+            "target head",
+            Some(from),
+        );
+        let mut to_index = raw.index().required("open target index");
+        to_index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage target file");
+        to_index.write().required("write target index");
+        drop(to_index);
+        drop(raw);
+
+        // Simulate retry after reset_hard(to) already updated worktree and index,
+        // but the previous reconcile failed before persisting state.stale_checkout = None.
+        let repository = GitRepository::discover(&root).required("discover stale-retry repository");
+        let mut pending = default_pending_state("seed");
+        let mut state = state();
+        state.last_known_head = Some(from.to_string());
+        state.stale_checkout = Some(crate::sidecar::StaleCheckout {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+
+        let report = reconcile(&repository, &mut pending, &mut state, "retry")
+            .required("retry reconcile must converge when worktree is already at target");
+        assert!(report.stale_checkout_refreshed);
+        assert!(state.stale_checkout.is_none());
+        assert_eq!(state.last_known_head, Some(to.to_string()));
+        drop(repository);
+        fs::remove_dir_all(root).required("remove stale-retry fixture");
     }
 }
