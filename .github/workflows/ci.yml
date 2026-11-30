@@ -151,6 +151,10 @@ jobs:
             ([System.BitConverter]::ToString($sha.ComputeHash($treeBytes))).Replace("-", "").ToLowerInvariant()
           }
 
+          $cargoTomlRaw = (Get-Content -Raw -Path "Cargo.toml") -replace "`r`n", "`n"
+          $versionMatch = [regex]::Match($cargoTomlRaw, '(?ms)\A\[package\][^\[]*?^version\s*=\s*"([^"]+)"')
+          $sodaVersion = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { "unknown" }
+          $cargoRegHash = Get-NormalizedTreeHash @("Cargo.lock")
           $crateHashes = [ordered]@{
             "manifest"    = Get-NormalizedTreeHash @("Cargo.toml", "Cargo.lock", ".cargo\config.toml")
             "vendor\git2" = Get-NormalizedTreeHash @("vendor\git2")
@@ -163,8 +167,10 @@ jobs:
           $crateHashes | ConvertTo-Json | Set-Content -Path (Join-Path $hashDir "soda-crate-hashes.json") -Encoding utf8
           $depsPayload = ($crateHashes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "`n"
           $depsHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($depsPayload)))).Replace("-", "").ToLowerInvariant()
-          $incrPayload = @("manifest", "vendor\git2", "windows", "ui-contract") | ForEach-Object { "$_=$($crateHashes[$_])" }
+          # Cargo hashes CARGO_PKG_VERSION into crate metadata, so soda-rs version bumps invalidate 100% of its incremental dirs.
+          $incrPayload = @("soda-rs-version=$sodaVersion") + (@("manifest", "vendor\git2", "windows", "ui-contract") | ForEach-Object { "$_=$($crateHashes[$_])" })
           $incrDepsHash = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes(($incrPayload -join "`n"))))).Replace("-", "").ToLowerInvariant()
+          "cargo-reg-hash=$cargoRegHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "deps-hash=$depsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "incr-deps-hash=$incrDepsHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
@@ -229,7 +235,7 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}
+          key: windows-cargo-reg-${{ steps.env.outputs.cargo-reg-hash }}
           restore-keys: |
             windows-cargo-reg-
       - name: Restore Rust build target cache
@@ -320,8 +326,6 @@ jobs:
         with:
           path: target/debug/incremental
           key: windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.incr-deps-hash }}
-          restore-keys: |
-            windows-rust-incr-${{ steps.env.outputs.rustc-hash }}-
       - uses: actions/setup-node@v4
         if: steps.env.outputs.run-extensions == 'true'
         with:
@@ -511,7 +515,7 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}
+          key: windows-cargo-reg-${{ steps.env.outputs.cargo-reg-hash }}
       - name: CI timing scorecard and warm budget check
         if: always() && !cancelled()
         shell: pwsh
@@ -537,7 +541,7 @@ jobs:
           $estBilledMin = [int][Math]::Ceiling($estJobSec / 60.0)
           $mode = if ($env:COLD_RUN -eq "true") {
             "cold-canary"
-          } elseif ($env:RUST_CACHE_HIT -eq "true" -and $env:INCR_CACHE_MATCHED) {
+          } elseif ($env:RUST_CACHE_HIT -eq "true" -and $env:INCR_CACHE_HIT -eq "true") {
             "warm-full"
           } elseif ($env:RUST_CACHE_MATCHED) {
             "semi-warm"

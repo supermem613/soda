@@ -1323,6 +1323,20 @@ mod tests {
             workflow.contains("GITHUB_STEP_SUMMARY") && workflow.contains("$warmWarnSec = 240.0"),
             "CI workflow must emit the timing scorecard and warm 4-minute billing guard"
         );
+        assert!(
+            workflow.contains("key: windows-cargo-reg-${{ steps.env.outputs.cargo-reg-hash }}"),
+            "Cargo registry cache key must use normalized cargo-reg-hash so soda-rs version bumps stay a hit"
+        );
+        assert!(
+            workflow.contains("soda-rs-version="),
+            "incr-deps-hash must include the root soda-rs package version so version bumps do not falsely hit stale incremental caches"
+        );
+        assert!(
+            workflow.contains(
+                "$env:RUST_CACHE_HIT -eq \"true\" -and $env:INCR_CACHE_HIT -eq \"true\""
+            ),
+            "CI scorecard must classify warm-full only when both target and incremental caches are exact primary hits"
+        );
         let reg_restore = workflow
             .split_once("name: Restore Cargo registry cache")
             .expect("CI workflow must declare Restore Cargo registry cache")
@@ -1364,6 +1378,179 @@ mod tests {
                 "cache key `{key}` must use content hashes instead of manual -vN suffixes"
             );
         }
+    }
+
+    // Guards against the CI regression on run 46450395354 where bumping `soda-rs`
+    // from 1.9.2 to 1.10.0 produced an unchanged `incr-deps-hash`, causing a false
+    // primary-key hit on the stale 1.9.2 incremental cache (0% reuse, +104s compile)
+    // and skipping incremental cache save, while the scorecard treated a partial
+    // incremental match as `warm-full`.
+    #[cfg(windows)]
+    #[test]
+    fn ci_cache_hashes_and_scorecard_handle_soda_version_bumps() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let workflow = fs::read_to_string(root.join(".github").join("workflows").join("ci.yml"))
+            .expect("read CI workflow")
+            .replace("\r\n", "\n");
+
+        let hash_start = workflow
+            .find("          function Get-NormalizedTreeHash")
+            .expect("locate Get-NormalizedTreeHash in ci.yml");
+        let hash_end = workflow[hash_start..]
+            .find("          $runExtensions = \"true\"")
+            .expect("locate end of cache hash block in ci.yml")
+            + hash_start;
+        let hash_script = workflow[hash_start..hash_end]
+            .lines()
+            .map(|line| line.strip_prefix("          ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let run_hash_block = |version: &str| -> std::collections::BTreeMap<String, String> {
+            let repo = tempdir().expect("temp repo for hash check");
+            for dir in [
+                "vendor/git2",
+                "windows",
+                "tools",
+                "ui-contract",
+                "xtask",
+                ".cargo",
+            ] {
+                fs::create_dir_all(repo.path().join(dir)).expect("create fixture dir");
+                fs::write(repo.path().join(dir).join("marker.txt"), "unchanged\n")
+                    .expect("write fixture marker");
+            }
+            fs::write(
+                repo.path().join(".cargo/config.toml"),
+                "[alias]\nxtask = \"run --package xtask --\"\n",
+            )
+            .expect("write cargo config");
+            fs::write(
+                repo.path().join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"soda-rs\"\nversion = \"{version}\"\nedition = \"2021\"\n"
+                ),
+            )
+            .expect("write Cargo.toml");
+            fs::write(
+                repo.path().join("Cargo.lock"),
+                format!(
+                    "version = 4\n\n[[package]]\nname = \"soda-rs\"\nversion = \"{version}\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.219\"\n"
+                ),
+            )
+            .expect("write Cargo.lock");
+
+            let out_file = repo.path().join("github-output.txt");
+            let script_file = repo.path().join("run-hashes.ps1");
+            fs::write(
+                &script_file,
+                format!("$fastTemp = $env:TEMP\n{hash_script}\n"),
+            )
+            .expect("write hash runner script");
+
+            let output = Command::new("pwsh")
+                .current_dir(repo.path())
+                .args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(&script_file)
+                .env("GITHUB_OUTPUT", &out_file)
+                .output()
+                .expect("execute ci.yml hash block in pwsh");
+            assert!(
+                output.status.success(),
+                "ci.yml hash block failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let raw = fs::read_to_string(&out_file).expect("read GITHUB_OUTPUT");
+            raw.lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+                .collect()
+        };
+
+        let outputs_192 = run_hash_block("1.9.2");
+        let outputs_1100 = run_hash_block("1.10.0");
+
+        assert_eq!(
+            outputs_192.get("deps-hash"),
+            outputs_1100.get("deps-hash"),
+            "deps-hash must stay stable across root soda-rs version bumps"
+        );
+        let reg_192 = outputs_192
+            .get("cargo-reg-hash")
+            .expect("ci.yml must emit cargo-reg-hash");
+        let reg_1100 = outputs_1100
+            .get("cargo-reg-hash")
+            .expect("ci.yml must emit cargo-reg-hash");
+        assert_eq!(
+            reg_192, reg_1100,
+            "cargo-reg-hash must stay stable when only root soda-rs version changes in Cargo.lock"
+        );
+        assert_ne!(
+            outputs_192.get("incr-deps-hash"),
+            outputs_1100.get("incr-deps-hash"),
+            "incr-deps-hash must change when root soda-rs version bumps so Cargo does not hit a stale incremental cache"
+        );
+
+        let scorecard_marker = "- name: CI timing scorecard and warm budget check";
+        let scorecard_step = workflow
+            .split_once(scorecard_marker)
+            .expect("locate scorecard step in ci.yml")
+            .1;
+        let scorecard_body = scorecard_step
+            .split_once("        run: |\n")
+            .expect("locate scorecard run block in ci.yml")
+            .1;
+        let scorecard_script = scorecard_body
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with("          "))
+            .map(|line| line.strip_prefix("          ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let scratch = tempdir().expect("temp dir for scorecard check");
+        let scorecard_file = scratch.path().join("scorecard.ps1");
+        fs::write(&scorecard_file, &scorecard_script).expect("write scorecard script");
+
+        let run_scorecard = |incr_hit: &str, incr_matched: &str| {
+            let summary_file = scratch.path().join(format!("summary-{incr_hit}.md"));
+            let output = Command::new("pwsh")
+                .args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(&scorecard_file)
+                .env("JOB_START_UTC", "2020-01-01T00:00:00Z")
+                .env("CPU_NAME", "AMD EPYC 7763 64-Core Processor")
+                .env("COLD_RUN", "false")
+                .env("RUN_EXTENSIONS", "false")
+                .env("CARGO_REG_HIT", "true")
+                .env("RUST_CACHE_HIT", "true")
+                .env("RUST_CACHE_MATCHED", "windows-target-abc")
+                .env("INCR_CACHE_HIT", incr_hit)
+                .env("INCR_CACHE_MATCHED", incr_matched)
+                .env("CI_RUN_OUTCOME", "success")
+                .env("GITHUB_STEP_SUMMARY", &summary_file)
+                .output()
+                .expect("execute ci.yml scorecard script in pwsh");
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            )
+        };
+
+        let (semi_ok, semi_out) = run_scorecard("false", "windows-rust-incr-stale");
+        assert!(
+            semi_ok && semi_out.contains("| Mode | `semi-warm` |"),
+            "partial/missed incremental cache must classify as semi-warm and pass; got ok={semi_ok}, stdout:\n{semi_out}"
+        );
+
+        let (warm_ok, warm_out) = run_scorecard("true", "windows-rust-incr-exact");
+        assert!(
+            !warm_ok
+                && warm_out.contains("| Mode | `warm-full` |")
+                && warm_out.contains("::error::Warm CI regression:"),
+            "exact target + incremental cache hits above 300s must classify as warm-full and fail; got ok={warm_ok}, stdout:\n{warm_out}"
+        );
     }
 
     fn parse_lockfile_package_versions(lockfile: &str) -> Vec<(String, String)> {
