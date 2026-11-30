@@ -53,42 +53,11 @@ unsafe fn with_printed_window<T>(
     result
 }
 
-#[repr(C)]
-struct TestCopyData {
-    dw_data: usize,
-    cb_data: u32,
-    lp_data: *mut std::ffi::c_void,
-}
-
 unsafe fn probe_pane_text(frame: HWND, kind: usize) -> String {
     let pane = find_child(frame, w!("SodaNativeDiffPane"));
     assert!(!pane.is_invalid(), "native diff pane must exist for probe");
-    let response = std::env::temp_dir().join(format!(
-        "soda-visual-probe-{}-{}-{}.txt",
-        std::process::id(),
-        kind,
-        pane.0 as isize
-    ));
-    let _ = std::fs::remove_file(&response);
-    let wide: Vec<u16> = response
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut copy = TestCopyData {
-        dw_data: kind,
-        cb_data: (wide.len() * 2) as u32,
-        lp_data: wide.as_ptr() as *mut std::ffi::c_void,
-    };
-    SendMessageW(
-        pane,
-        WM_COPYDATA,
-        Some(WPARAM(0)),
-        Some(LPARAM(&mut copy as *mut TestCopyData as isize)),
-    );
-    let text = std::fs::read_to_string(&response).expect("pane probe response must be written");
-    let _ = std::fs::remove_file(&response);
-    text
+    soda_native_test_support::probe_pane_text(pane, kind)
+        .expect("pane probe response must be returned")
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     fs,
     sync::{mpsc, Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::Value;
@@ -263,10 +263,69 @@ fn spawn_native_source_runtime_with_diagnostics(
             }
         }
     }
+    let watch_root_for_filter = watch_root.clone();
+    let git_dirs_for_filter = git_dirs.clone();
+    let watch_roots_count = watch_roots.len();
     let worker = std::thread::Builder::new()
         .name("soda-native-vdiff-runtime".to_owned())
         .spawn(move || -> Result<(), String> {
-            let watcher = crate::review_live_watch::watch_review_paths(watch_roots).ok();
+            let mut watcher = if watch_roots.is_empty() {
+                None
+            } else {
+                match crate::review_live_watch::watch_review_paths_filtered(
+                    watch_roots,
+                    move |path| {
+                        let Some(repo_root) = watch_root_for_filter.as_deref() else {
+                            return true;
+                        };
+                        let context = crate::review_live_watch::NativeLiveWatchContext {
+                            repo_root,
+                            git_dir: git_dirs_for_filter
+                                .as_ref()
+                                .map(|(git_dir, _)| git_dir.as_path()),
+                            common_git_dir: git_dirs_for_filter
+                                .as_ref()
+                                .map(|(_, common)| common.as_path()),
+                            command_path: None,
+                        };
+                        crate::review_live_watch::classify_native_live_watch_path(path, &context)
+                            != crate::review_live_watch::NativeLiveWatchKind::Ignore
+                    },
+                ) {
+                    Ok(handle) => {
+                        if !handle.setup_errors().is_empty() {
+                            let details = handle
+                                .setup_errors()
+                                .iter()
+                                .map(|entry| format!("{}: {}", entry.root.display(), entry.error))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            push_watch_error_adopt(
+                                &mut session,
+                                &pending,
+                                diagnostic_ready_path.as_deref(),
+                                format!("Live file watch unavailable ({details}). Use Refresh (F5) to reload."),
+                            )?;
+                            if handle.setup_errors().len() >= watch_roots_count {
+                                None
+                            } else {
+                                Some(handle)
+                            }
+                        } else {
+                            Some(handle)
+                        }
+                    }
+                    Err(error) => {
+                        push_watch_error_adopt(
+                            &mut session,
+                            &pending,
+                            diagnostic_ready_path.as_deref(),
+                            format!("Live file watch failed to start: {error}. Use Refresh (F5) to reload."),
+                        )?;
+                        None
+                    }
+                }
+            };
             loop {
                 let command = match receiver.recv_timeout(Duration::from_millis(50)) {
                     Ok(command) => Some(command),
@@ -459,11 +518,9 @@ fn spawn_native_source_runtime_with_diagnostics(
                     SourceLiveCommand::Shutdown => break,
                     }
                 }
-                if let Some(watcher) = watcher.as_ref() {
-                    if let Some(event) = watcher
-                        .poll_ready()
-                        .map_err(|error| format!("{error:?}"))?
-                    {
+                let watch_poll = watcher.as_ref().map(|handle| handle.poll_ready());
+                match watch_poll {
+                    Some(Ok(Some(event))) => {
                         let refresh_selected = watch_root
                             .as_deref()
                             .is_some_and(|root| {
@@ -504,6 +561,18 @@ fn spawn_native_source_runtime_with_diagnostics(
                             }
                         }
                     }
+                    Some(Ok(None)) | None => {}
+                    Some(Err(error)) => {
+                        watcher = None;
+                        push_watch_error_adopt(
+                            &mut session,
+                            &pending,
+                            diagnostic_ready_path.as_deref(),
+                            format!(
+                                "Live file watch stopped ({error:?}). Use Refresh (F5) to reload."
+                            ),
+                        )?;
+                    }
                 }
             }
             drop(receiver);
@@ -511,6 +580,26 @@ fn spawn_native_source_runtime_with_diagnostics(
         })
         .map_err(|error| format!("cannot spawn native vdiff runtime: {error}"))?;
     Ok((sender, worker))
+}
+
+#[cfg(windows)]
+fn push_watch_error_adopt(
+    session: &mut NativeReviewSession,
+    pending: &Arc<Mutex<VecDeque<SourceViewerAdopt>>>,
+    diagnostic_ready_path: Option<&Path>,
+    message: String,
+) -> Result<(), String> {
+    if let Some(ready_path) = diagnostic_ready_path {
+        let _ = append_native_diagnostic(ready_path, &format!("soda: {message}"));
+    }
+    if let Ok(mut adopt) = native_source_adopt(session) {
+        adopt.adopt.error = Some(message);
+        pending
+            .lock()
+            .map_err(|_| "native adopt queue is poisoned".to_owned())?
+            .push_back(adopt);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -533,6 +622,38 @@ fn native_ready_path() -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(windows)]
+struct TempFileGuard(Option<std::path::PathBuf>);
+
+#[cfg(windows)]
+impl TempFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn native_ready_event_name(ready_path: &Path) -> String {
+    let stem = ready_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("default");
+    format!("Local\\soda-vdiff-ready-{stem}")
+}
+
+#[cfg(windows)]
 fn write_native_ready(
     ready_path: &Path,
     session_id: Option<&str>,
@@ -545,60 +666,80 @@ fn write_native_ready(
         "generation": generation,
         "source": source
     }]);
-    crate::sidecar::write_json_atomic(ready_path, &ready).map_err(|error| error.to_string())
+    crate::sidecar::write_json_atomic(ready_path, &ready).map_err(|error| error.to_string())?;
+    // Wake a waiting parent via its named manual-reset event when one exists.
+    let _ = soda_windows::process::signal_native_ready(&native_ready_event_name(ready_path));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_native_ready_payload(
+    ready_path: &Path,
+    child_pid: u32,
+    log_path: &Path,
+) -> Result<Option<Value>, String> {
+    match fs::read(ready_path) {
+        Ok(bytes) => {
+            let ready: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            if ready
+                .get(0)
+                .and_then(|details| details.get("window"))
+                .and_then(Value::as_str)
+                != Some("native")
+            {
+                return Err("native vdiff worker returned a non-native readiness".to_owned());
+            }
+            let mut result = ready;
+            if let Some(details) = result.get_mut(0).and_then(Value::as_object_mut) {
+                details.insert("viewerPid".to_owned(), serde_json::json!(child_pid));
+                details.insert(
+                    "logPath".to_owned(),
+                    serde_json::json!(log_path.to_string_lossy()),
+                );
+            }
+            Ok(Some(result))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read native vdiff readiness: {error}")),
+    }
 }
 
 #[cfg(windows)]
 fn wait_for_native_ready(
     child: &mut windows_spawn::Child,
+    ready_signal: &soda_windows::process::NativeReadySignal,
     ready_path: &Path,
     log_path: &Path,
 ) -> Result<Value, String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match fs::read(ready_path) {
-            Ok(bytes) => {
-                let ready: Value =
-                    serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-                if ready
-                    .get(0)
-                    .and_then(|details| details.get("window"))
-                    .and_then(Value::as_str)
-                    != Some("native")
-                {
-                    return Err("native vdiff worker returned a non-native readiness".to_owned());
-                }
-                let mut result = ready;
-                if let Some(details) = result.get_mut(0).and_then(Value::as_object_mut) {
-                    details.insert("viewerPid".to_owned(), serde_json::json!(child.id()));
-                    details.insert(
-                        "logPath".to_owned(),
-                        serde_json::json!(log_path.to_string_lossy()),
-                    );
-                }
+    // 10s accommodates cold Win32 DirectWrite/UI startup while bounding wedged workers.
+    const NATIVE_READY_TIMEOUT: Duration = Duration::from_secs(10);
+    if let Some(result) = read_native_ready_payload(ready_path, child.id(), log_path)? {
+        return Ok(result);
+    }
+    match ready_signal.wait_with_process(child.id(), NATIVE_READY_TIMEOUT)? {
+        soda_windows::process::ReadyWaitOutcome::Signaled => {
+            if let Some(result) = read_native_ready_payload(ready_path, child.id(), log_path)? {
                 return Ok(result);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("cannot read native vdiff readiness: {error}")),
+            Err("native vdiff worker signaled readiness without writing readiness file".to_owned())
         }
-        if child
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
+        soda_windows::process::ReadyWaitOutcome::ProcessExited => {
+            if let Some(result) = read_native_ready_payload(ready_path, child.id(), log_path)? {
+                return Ok(result);
+            }
+            let _ = child.try_wait();
             let log = fs::read_to_string(log_path)
                 .ok()
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| format!("; log: {}", text.trim()))
                 .unwrap_or_default();
-            return Err(format!("native vdiff worker exited before readiness{log}"));
+            Err(format!("native vdiff worker exited before readiness{log}"))
         }
-        if Instant::now() >= deadline {
+        soda_windows::process::ReadyWaitOutcome::TimedOut => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("native vdiff worker readiness timed out".to_owned());
+            Err("native vdiff worker readiness timed out".to_owned())
         }
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -727,7 +868,11 @@ fn native_window_placement_persistence(
 #[cfg(windows)]
 fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
     let ready_path = native_ready_path()?;
+    let _ready_guard = TempFileGuard::new(ready_path.clone());
+    let ready_signal =
+        soda_windows::process::NativeReadySignal::create(&native_ready_event_name(&ready_path))?;
     let log_path = ready_path.with_extension("log");
+    let mut log_guard = TempFileGuard::new(log_path.clone());
     let log = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -757,12 +902,12 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
             windows_spawn::SpawnOptions::new().drop_policy(windows_spawn::DropPolicy::Detach),
         )
         .map_err(|error| format!("cannot start native vdiff: {error}"))?;
-    let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
-    let _ = fs::remove_file(&ready_path);
-    if ready.is_err() {
+    let ready = wait_for_native_ready(&mut child, &ready_signal, &ready_path, &log_path);
+    if ready.is_ok() {
+        log_guard.disarm();
+    } else {
         let _ = child.kill();
         let _ = child.wait();
-        let _ = fs::remove_file(&log_path);
     }
     ready
 }
@@ -773,7 +918,11 @@ fn spawn_native_captured_worker(
     records: &[serde_json::Value],
 ) -> Result<Value, String> {
     let ready_path = native_ready_path()?;
+    let _ready_guard = TempFileGuard::new(ready_path.clone());
+    let ready_signal =
+        soda_windows::process::NativeReadySignal::create(&native_ready_event_name(&ready_path))?;
     let log_path = ready_path.with_extension("log");
+    let mut log_guard = TempFileGuard::new(log_path.clone());
     let log = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -784,6 +933,7 @@ fn spawn_native_captured_worker(
         "soda-native-vdiff-capture-{}.json",
         uuid::Uuid::new_v4()
     ));
+    let _capture_guard = TempFileGuard::new(capture_path.clone());
     fs::write(
         &capture_path,
         serde_json::to_vec(records).map_err(|error| error.to_string())?,
@@ -811,13 +961,12 @@ fn spawn_native_captured_worker(
             windows_spawn::SpawnOptions::new().drop_policy(windows_spawn::DropPolicy::Detach),
         )
         .map_err(|error| format!("cannot start native vdiff: {error}"))?;
-    let ready = wait_for_native_ready(&mut child, &ready_path, &log_path);
-    let _ = fs::remove_file(&ready_path);
-    let _ = fs::remove_file(&capture_path);
-    if ready.is_err() {
+    let ready = wait_for_native_ready(&mut child, &ready_signal, &ready_path, &log_path);
+    if ready.is_ok() {
+        log_guard.disarm();
+    } else {
         let _ = child.kill();
         let _ = child.wait();
-        let _ = fs::remove_file(&log_path);
     }
     ready
 }

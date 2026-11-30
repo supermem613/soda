@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 
 const NATIVE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-use windows::core::{Result, HRESULT, PWSTR};
+use windows::core::{w, Result, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, RECT, WAIT_TIMEOUT, WPARAM,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_TIMEOUT,
+    WPARAM,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -18,12 +20,14 @@ use windows::Win32::UI::Controls::{
     NMTREEVIEWW, TVIF_PARAM, TVITEMW, TVM_GETCOUNT, TVN_SELCHANGEDW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID, GetMenu,
-    GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, GetWindowLongW,
-    GetWindowTextW, GetWindowThreadProcessId, PostMessageW, SendMessageW, BM_CLICK, CB_SETCURSEL,
-    ES_READONLY, GWL_STYLE, HMENU, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WM_CLOSE, WM_COMMAND,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, EnumWindows, GetClassNameW,
+    GetClientRect, GetDlgCtrlID, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState,
+    GetMenuStringW, GetSubMenu, GetWindowLongPtrW, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, PostMessageW, RegisterClassW, SendMessageW, SetWindowLongPtrW,
+    BM_CLICK, CB_SETCURSEL, ES_READONLY, GWLP_USERDATA, GWL_STYLE, HMENU, HWND_MESSAGE,
+    MF_BYPOSITION, MF_DISABLED, MF_GRAYED, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
     WM_COPYDATA, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NOTIFY, WM_NULL,
-    WM_SETTEXT,
+    WM_SETTEXT, WNDCLASSW,
 };
 
 #[repr(C)]
@@ -178,46 +182,109 @@ fn select_named_file(frame: HWND, tree: HWND, pane: HWND, file_name: &str) -> Re
     }
 }
 
-fn native_pane_text(pane: HWND, kind: usize) -> Result<String> {
-    let response = std::env::temp_dir().join(format!(
-        "soda-native-probe-{}-{}-{}.txt",
-        std::process::id(),
-        kind,
-        pane.0 as isize
-    ));
-    let _ = std::fs::remove_file(&response);
-    let wide = response
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
+const PROBE_REPLY_CLASS: PCWSTR = w!("SodaProbeReplyWindow");
+
+unsafe extern "system" fn probe_reply_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_COPYDATA && lparam.0 != 0 {
+        let slot = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Option<String>;
+        if !slot.is_null() {
+            let copy = unsafe { &*(lparam.0 as *const NativeCopyData) };
+            let text = if copy.cb_data == 0 || copy.lp_data.is_null() {
+                String::new()
+            } else {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(copy.lp_data.cast::<u8>(), copy.cb_data as usize)
+                };
+                String::from_utf8_lossy(bytes).into_owned()
+            };
+            unsafe {
+                *slot = Some(text);
+            }
+            return LRESULT(1);
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+struct ProbeReplyWindow(HWND);
+
+impl Drop for ProbeReplyWindow {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowLongPtrW(self.0, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+pub fn probe_pane_text(pane: HWND, kind: usize) -> Result<String> {
+    static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap_or_default().into();
+    REGISTERED.get_or_init(|| {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(probe_reply_wnd_proc),
+            hInstance: instance,
+            lpszClassName: PROBE_REPLY_CLASS,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassW(&wc);
+        }
+    });
+    let mut received: Option<String> = None;
+    let reply_hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PROBE_REPLY_CLASS,
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance),
+            None,
+        )?
+    };
+    let _guard = ProbeReplyWindow(reply_hwnd);
+    unsafe {
+        SetWindowLongPtrW(
+            reply_hwnd,
+            GWLP_USERDATA,
+            (&mut received as *mut Option<String>) as isize,
+        );
+    }
     let mut copy = NativeCopyData {
         dw_data: kind,
-        cb_data: (wide.len() * 2) as u32,
-        lp_data: wide.as_ptr() as *mut c_void,
+        cb_data: 0,
+        lp_data: std::ptr::null_mut(),
     };
     unsafe {
         SendMessageW(
             pane,
             WM_COPYDATA,
-            Some(WPARAM(0)),
+            Some(WPARAM(reply_hwnd.0 as usize)),
             Some(LPARAM((&mut copy as *mut NativeCopyData) as isize)),
         );
     }
-    let deadline = Instant::now() + NATIVE_PROBE_TIMEOUT;
-    loop {
-        if let Ok(text) = std::fs::read_to_string(&response) {
-            let _ = std::fs::remove_file(&response);
-            return Ok(text);
-        }
-        if Instant::now() >= deadline {
-            return Err(windows::core::Error::new(
-                HRESULT(0x80004005u32 as i32),
-                "native pane text probe did not return",
-            ));
-        }
-        std::thread::yield_now();
-    }
+    drop(_guard);
+    received.ok_or_else(|| {
+        windows::core::Error::new(
+            HRESULT(0x80004005u32 as i32),
+            "native pane text probe did not return",
+        )
+    })
+}
+
+fn native_pane_text(pane: HWND, kind: usize) -> Result<String> {
+    probe_pane_text(pane, kind)
 }
 
 fn document_text(pane: HWND) -> Result<String> {

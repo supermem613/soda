@@ -346,7 +346,7 @@ pub(crate) unsafe fn draw_trigger_button(
 struct PopupState {
     owner: HWND,
     hwnd: HWND,
-    search_edit: HWND,
+    search_edit: Cell<HWND>,
     prev_edit_proc: Cell<isize>,
     entries: RefCell<Vec<NativeSourceEntry>>,
     selected_source: Cell<Option<usize>>,
@@ -527,9 +527,10 @@ impl PopupState {
             self.title_font.set(title);
             self.meta_font.set(meta);
             self.header_font.set(header);
-            if !self.search_edit.is_invalid() && !title.is_invalid() {
+            let search_edit = self.search_edit.get();
+            if !search_edit.is_invalid() && !title.is_invalid() {
                 SendMessageW(
-                    self.search_edit,
+                    search_edit,
                     WM_SETFONT,
                     Some(WPARAM(title.0 as usize)),
                     Some(LPARAM(1)),
@@ -558,10 +559,10 @@ impl SourcePickerPopup {
             };
             let _ = RegisterClassW(&wc);
 
-            let state = Box::new(PopupState {
+            let mut create_state = Some(Box::new(PopupState {
                 owner,
                 hwnd: HWND::default(),
-                search_edit: HWND::default(),
+                search_edit: Cell::new(HWND::default()),
                 prev_edit_proc: Cell::new(0),
                 entries: RefCell::new(Vec::new()),
                 selected_source: Cell::new(None),
@@ -574,8 +575,10 @@ impl SourcePickerPopup {
                 meta_font: Cell::new(HFONT::default()),
                 header_font: Cell::new(HFONT::default()),
                 tracking_mouse: Cell::new(false),
-            });
-            let state_ptr = Box::into_raw(state);
+            }));
+            // Transfer ownership via stack slot so WM_NCCREATE takes the Box exactly once;
+            // if CreateWindowExW fails after WM_NCCREATE, WM_NCDESTROY frees it and the
+            // empty slot drops without double-freeing.
             let hwnd = CreateWindowExW(
                 Default::default(),
                 PICKER_CLASS_NAME,
@@ -588,16 +591,8 @@ impl SourcePickerPopup {
                 Some(owner),
                 None,
                 Some(instance.into()),
-                Some(state_ptr as *const c_void),
-            );
-            let hwnd = match hwnd {
-                Ok(hwnd) => hwnd,
-                Err(error) => {
-                    // Clean up state if WM_NCCREATE never stored it.
-                    drop(Box::from_raw(state_ptr));
-                    return Err(error);
-                }
-            };
+                Some((&mut create_state as *mut Option<Box<PopupState>>).cast::<c_void>()),
+            )?;
             Ok(Self { hwnd })
         }
     }
@@ -638,7 +633,8 @@ impl SourcePickerPopup {
             if dpi_changed || state.title_font.get().is_invalid() {
                 state.recreate_fonts();
             }
-            let _ = SetWindowTextW(state.search_edit, w!(""));
+            let search_edit = state.search_edit.get();
+            let _ = SetWindowTextW(search_edit, w!(""));
             state.rebuild_items("");
 
             let mut anchor_rect = RECT::default();
@@ -684,7 +680,7 @@ impl SourcePickerPopup {
             let pad = (10.0 * scale).round() as i32;
             let edit_h = (26.0 * scale).round() as i32;
             let _ = MoveWindow(
-                state.search_edit,
+                search_edit,
                 pad,
                 (state.search_area_height() - edit_h) / 2,
                 (width - pad * 2).max(40),
@@ -693,7 +689,7 @@ impl SourcePickerPopup {
             );
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = InvalidateRect(Some(self.hwnd), None, true);
-            let _ = SetFocus(Some(state.search_edit));
+            let _ = SetFocus(Some(search_edit));
             Ok(())
         }
     }
@@ -760,10 +756,12 @@ unsafe extern "system" fn popup_wnd_proc(
     unsafe {
         if message == WM_NCCREATE {
             let create = &*(lparam.0 as *const CREATESTRUCTW);
-            let ptr = create.lpCreateParams as *mut PopupState;
-            if !ptr.is_null() {
-                (*ptr).hwnd = hwnd;
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+            let slot = create.lpCreateParams as *mut Option<Box<PopupState>>;
+            if !slot.is_null() {
+                if let Some(mut state) = (*slot).take() {
+                    state.hwnd = hwnd;
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+                }
             }
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
@@ -772,7 +770,8 @@ unsafe extern "system" fn popup_wnd_proc(
         if ptr.is_null() {
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
-        let state = &mut *ptr;
+        // Use a shared reference across reentrant Win32 calls; all interior fields use Cell/RefCell.
+        let state = &*ptr;
 
         match message {
             WM_CREATE => {
@@ -798,7 +797,7 @@ unsafe extern "system" fn popup_wnd_proc(
                         Some(instance.into()),
                         None,
                     ) {
-                        state.search_edit = edit;
+                        state.search_edit.set(edit);
                         let cue: Vec<u16> = "Find CL or commit: message, hash, or author…"
                             .encode_utf16()
                             .chain([0])
@@ -840,9 +839,10 @@ unsafe extern "system" fn popup_wnd_proc(
                 if (wparam.0 & 0xffff) == PICKER_SEARCH_ID
                     && ((wparam.0 >> 16) as u32) == EN_CHANGE =>
             {
-                let len = GetWindowTextLengthW(state.search_edit).max(0) as usize;
+                let search_edit = state.search_edit.get();
+                let len = GetWindowTextLengthW(search_edit).max(0) as usize;
                 let mut buf = vec![0u16; len + 1];
-                let copied = GetWindowTextW(state.search_edit, &mut buf).max(0) as usize;
+                let copied = GetWindowTextW(search_edit, &mut buf).max(0) as usize;
                 let query = String::from_utf16_lossy(&buf[..copied]);
                 state.rebuild_items(&query);
                 let _ = InvalidateRect(Some(hwnd), None, false);

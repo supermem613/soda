@@ -3258,6 +3258,7 @@ impl DocumentOwner {
     }
 }
 
+#[cfg(any(test, feature = "test-probe"))]
 #[repr(C)]
 struct NativeCopyData {
     dw_data: usize,
@@ -5909,17 +5910,13 @@ impl State {
                         for (span, source, tokens, column_x, side) in sides {
                             if let Some((row_index, span)) = span {
                                 let kind = file.rows[row_index].kind;
-                                let label = drawn_label(
-                                    kind,
-                                    span.number,
-                                    &source.text()[span.start.0..span.end.0],
-                                );
+                                let raw = source.slice(span.start, span.end).unwrap_or("");
+                                let label = drawn_label(kind, span.number, raw);
                                 if !document.is_empty() {
                                     document.push('\n');
                                 }
                                 let start = document.len();
                                 document.push_str(&label);
-                                let raw = &source.text()[span.start.0..span.end.0];
                                 let body_text = raw.trim_end_matches(['\r', '\n']);
                                 let gutter = if split {
                                     gutter_width
@@ -7132,6 +7129,7 @@ impl State {
         )
     }
 
+    #[cfg(any(test, feature = "test-probe"))]
     fn visible_text(&self) -> String {
         let files = self.files.borrow();
         let index = self.selected.get();
@@ -7167,7 +7165,7 @@ impl State {
                     labels.push(drawn_label(
                         file.rows[index].kind,
                         span.number,
-                        &source.text()[span.start.0..span.end.0],
+                        source.slice(span.start, span.end).unwrap_or(""),
                     ));
                 }
             }
@@ -10199,7 +10197,7 @@ impl State {
                     drawn_label(
                         row.kind,
                         span.number,
-                        &source.text()[span.start.0..span.end.0],
+                        source.slice(span.start, span.end).unwrap_or(""),
                     ),
                 ))
             })
@@ -13456,6 +13454,7 @@ unsafe extern "system" fn procedure(
                     }
                     return LRESULT(0);
                 }
+                #[cfg(feature = "test-probe")]
                 if message == WM_COPYDATA && hwnd == state.pane && lparam.0 != 0 {
                     let copy = &*(lparam.0 as *const NativeCopyData);
                     if copy.dw_data == 5 {
@@ -13463,17 +13462,10 @@ unsafe extern "system" fn procedure(
                         return LRESULT(1);
                     }
                     if matches!(copy.dw_data, 1..=4) {
-                        let units = (copy.cb_data as usize) / 2;
-                        if copy.lp_data.is_null() || units == 0 {
+                        let reply_hwnd = HWND(wparam.0 as *mut c_void);
+                        if reply_hwnd.is_invalid() || !IsWindow(Some(reply_hwnd)).as_bool() {
                             return LRESULT(0);
                         }
-                        let path: Vec<u16> =
-                            std::slice::from_raw_parts(copy.lp_data.cast::<u16>(), units)
-                                .iter()
-                                .copied()
-                                .take_while(|value| *value != 0)
-                                .collect();
-                        let path = String::from_utf16_lossy(&path);
                         let text = if copy.dw_data == 1 {
                             state.visible_text()
                         } else if copy.dw_data == 2 {
@@ -13500,7 +13492,23 @@ unsafe extern "system" fn procedure(
                                 .cloned()
                                 .unwrap_or_default()
                         };
-                        let _ = std::fs::write(&path, &text);
+                        let bytes = text.as_bytes();
+                        let cb_data = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+                        let reply = NativeCopyData {
+                            dw_data: copy.dw_data,
+                            cb_data,
+                            lp_data: if cb_data == 0 {
+                                std::ptr::null_mut()
+                            } else {
+                                bytes.as_ptr() as *mut c_void
+                            },
+                        };
+                        let _ = SendMessageW(
+                            reply_hwnd,
+                            WM_COPYDATA,
+                            Some(WPARAM(hwnd.0 as usize)),
+                            Some(LPARAM((&reply as *const NativeCopyData) as isize)),
+                        );
                         return LRESULT(1);
                     }
                 }
@@ -20507,6 +20515,62 @@ mod tests {
                     .pane_button_tooltip_at(x, 20.0, None)
                     .as_deref(),
                 Some(expected)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wm_copydata_never_writes_caller_path_and_is_disabled_without_test_probe(
+    ) -> windows::core::Result<()> {
+        let fixture = recovery_fixture(w!("SodaCopyDataProbeTest"))?;
+        let sentinel =
+            std::env::temp_dir().join(format!("soda-copydata-sentinel-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&sentinel);
+        let wide: Vec<u16> = sentinel
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut copy = NativeCopyData {
+            dw_data: 1,
+            cb_data: (wide.len() * 2) as u32,
+            lp_data: wide.as_ptr() as *mut c_void,
+        };
+        let result = unsafe {
+            SendMessageW(
+                fixture.state.pane,
+                WM_COPYDATA,
+                Some(WPARAM(0)),
+                Some(LPARAM((&mut copy as *mut NativeCopyData) as isize)),
+            )
+        };
+        assert_eq!(
+            result.0, 0,
+            "WM_COPYDATA without a valid reply HWND (or without test-probe) must return 0"
+        );
+        assert!(
+            !sentinel.exists(),
+            "WM_COPYDATA must never write to a caller-supplied file path"
+        );
+        #[cfg(not(feature = "test-probe"))]
+        {
+            let mut select_copy = NativeCopyData {
+                dw_data: 5,
+                cb_data: 0,
+                lp_data: std::ptr::null_mut(),
+            };
+            let select_result = unsafe {
+                SendMessageW(
+                    fixture.state.pane,
+                    WM_COPYDATA,
+                    Some(WPARAM(0)),
+                    Some(LPARAM((&mut select_copy as *mut NativeCopyData) as isize)),
+                )
+            };
+            assert_eq!(
+                select_result.0, 0,
+                "default build without test-probe must ignore WM_COPYDATA source-select probe"
             );
         }
         Ok(())
