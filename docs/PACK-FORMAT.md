@@ -258,7 +258,7 @@ The command writes `diff.dpk` by default when `-o` is omitted. It writes the nor
 
 `sd clean` writes a version-6 or version-7 DPK recovery archive before deleting a non-empty clean plan, depending on the assigned sequence numbers. Each planned path is an `add` record with a `changed` facet containing the exact working-tree bytes. Text and binary file types are preserved. The archive is written under `clean-recovery` in the configured profile directory, with a deterministic name in the form `clean-<safe-worktree>-<timestamp>.dpk`; characters outside ASCII letters, digits, `_`, `.`, and `-` in the worktree name are replaced with `_`.
 
-Dry-run output reports the number of planned files and the recovery path without writing the archive. An empty plan reports `recovery: null` and does not publish an archive. Recovery publication remains before deletion so a failed deletion can restore already removed files from the same DPK records.
+Dry-run output reports the planned files (`planned`), planned empty directories (`plannedDirs`), the file count (`count`), and the recovery path without writing the archive. A plan with no files (including empty-directories-only runs) reports `recovery: null` and does not publish an archive. Recovery publication remains before deletion so a failed deletion can restore already removed files from the same DPK records.
 
 ## DPK diff rendering
 

@@ -903,7 +903,18 @@ fn run_clean(
     for candidate in candidates {
         expand_clean_path(&context.repo_root, &candidate, &mut paths, &protected_roots)?;
     }
+    let mut dir_set = BTreeSet::new();
+    collect_cleanable_dirs(
+        context,
+        &context.repo_root,
+        "",
+        include_ignored,
+        &paths,
+        &protected_roots,
+        &mut dir_set,
+    )?;
     let planned = paths.into_iter().collect::<Vec<_>>();
+    let planned_dirs = dir_set.into_iter().collect::<Vec<_>>();
     let recovery_path = if planned.is_empty() {
         None
     } else {
@@ -914,82 +925,86 @@ fn run_clean(
             "dryRun": true,
             "includeIgnored": include_ignored,
             "planned": planned,
+            "plannedDirs": planned_dirs,
             "removed": [],
+            "removedDirs": [],
             "recovery": recovery_path,
             "count": planned.len(),
         }));
     }
-    let Some(recovery_path) = recovery_path else {
-        return Ok(json!({
-            "dryRun": false,
-            "includeIgnored": include_ignored,
-            "planned": planned,
-            "removed": [],
-            "recovery": null,
-            "count": 0,
-        }));
-    };
-    let mut records = Vec::new();
-    for path in &planned {
-        let bytes = fs::read(context.repo_root.join(path)).map_err(|error| {
-            StreamOpsError::Failed(format!("could not archive clean path {path}: {error}"))
-        })?;
-        let file_type = if std::str::from_utf8(&bytes).is_ok() {
-            DpkFileType::Text
-        } else {
-            DpkFileType::Binary
-        };
-        records.push(DpkRecord::new(
-            records.len() as u32 + 1,
-            DpkAction::Add,
-            file_type,
-            format!("//depot/{path}"),
-            0,
-            path,
-            None,
-            Some(bytes),
-            None,
-        ));
-    }
-    let manifest = DpkManifest::new(
-        "",
-        "",
-        "",
-        timestamp.parse::<i64>().unwrap_or(0),
-        vec!["sd clean recovery".to_owned()],
-        records,
-    );
-    dpk::write_archive(&recovery_path, &manifest)
-        .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
     let mut removed: Vec<String> = Vec::new();
-    for path in &planned {
-        if let Err(error) = fs::remove_file(context.repo_root.join(path)) {
-            let original_failure = format!(
-                "clean failed after recovery archive {}: {error}",
-                recovery_path.display()
-            );
-            for restored in &removed {
-                let bytes = archive_bytes(&manifest, restored).map_err(|rollback| {
-                    StreamOpsError::Failed(format!(
-                        "{original_failure}; rollback failed for {restored}: {rollback}"
-                    ))
-                })?;
-                fs::write(context.repo_root.join(restored), bytes).map_err(|rollback| {
-                    StreamOpsError::Failed(format!(
-                        "{original_failure}; rollback failed for {restored}: {rollback}"
-                    ))
-                })?;
-            }
-            return Err(StreamOpsError::Failed(original_failure));
+    if let Some(recovery_path) = &recovery_path {
+        if let Some(parent) = recovery_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                StreamOpsError::Failed(format!(
+                    "could not create clean recovery directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
         }
-        removed.push(path.clone());
+        let mut records = Vec::new();
+        for path in &planned {
+            let bytes = fs::read(context.repo_root.join(path)).map_err(|error| {
+                StreamOpsError::Failed(format!("could not archive clean path {path}: {error}"))
+            })?;
+            let file_type = if std::str::from_utf8(&bytes).is_ok() {
+                DpkFileType::Text
+            } else {
+                DpkFileType::Binary
+            };
+            records.push(DpkRecord::new(
+                records.len() as u32 + 1,
+                DpkAction::Add,
+                file_type,
+                format!("//depot/{path}"),
+                0,
+                path,
+                None,
+                Some(bytes),
+                None,
+            ));
+        }
+        let manifest = DpkManifest::new(
+            "",
+            "",
+            "",
+            timestamp.parse::<i64>().unwrap_or(0),
+            vec!["sd clean recovery".to_owned()],
+            records,
+        );
+        dpk::write_archive(recovery_path, &manifest)
+            .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        for path in &planned {
+            if let Err(error) = fs::remove_file(context.repo_root.join(path)) {
+                let original_failure = format!(
+                    "clean failed after recovery archive {}: {error}",
+                    recovery_path.display()
+                );
+                for restored in &removed {
+                    let bytes = archive_bytes(&manifest, restored).map_err(|rollback| {
+                        StreamOpsError::Failed(format!(
+                            "{original_failure}; rollback failed for {restored}: {rollback}"
+                        ))
+                    })?;
+                    fs::write(context.repo_root.join(restored), bytes).map_err(|rollback| {
+                        StreamOpsError::Failed(format!(
+                            "{original_failure}; rollback failed for {restored}: {rollback}"
+                        ))
+                    })?;
+                }
+                return Err(StreamOpsError::Failed(original_failure));
+            }
+            removed.push(path.clone());
+        }
     }
-    prune_empty_directories(&context.repo_root, &removed, &protected_roots)?;
+    let removed_dirs = remove_planned_directories(&context.repo_root, &planned_dirs)?;
     Ok(json!({
         "dryRun": false,
         "includeIgnored": include_ignored,
         "planned": planned,
+        "plannedDirs": planned_dirs,
         "removed": removed,
+        "removedDirs": removed_dirs,
         "recovery": recovery_path,
         "count": removed.len(),
     }))
@@ -1109,42 +1124,108 @@ fn archive_bytes(manifest: &DpkManifest, path: &str) -> Result<Vec<u8>, StreamOp
         })
 }
 
-fn prune_empty_directories(
-    repo_root: &Path,
-    removed: &[String],
+fn collect_cleanable_dirs(
+    context: &WorkspaceContext,
+    absolute_dir: &Path,
+    rel_dir: &str,
+    include_ignored: bool,
+    planned_files: &BTreeSet<String>,
     protected_roots: &[String],
-) -> Result<(), StreamOpsError> {
-    let mut parents = BTreeSet::new();
-    for path in removed {
-        let mut current = PathBuf::from(path);
-        while let Some(parent) = current.parent() {
-            if parent.as_os_str().is_empty() {
-                break;
+    planned_dirs: &mut BTreeSet<String>,
+) -> Result<bool, StreamOpsError> {
+    // Nested Git repositories and worktrees own their own .git entry and must
+    // not be entered or pruned by sd clean.
+    if !rel_dir.is_empty() && fs::symlink_metadata(absolute_dir.join(".git")).is_ok() {
+        return Ok(false);
+    }
+    let mut all_children_removed = true;
+    for entry in fs::read_dir(absolute_dir).map_err(|error| {
+        let label = if rel_dir.is_empty() { "." } else { rel_dir };
+        StreamOpsError::Failed(format!(
+            "could not enumerate clean directory {label}: {error}"
+        ))
+    })? {
+        let entry = entry.map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return Err(StreamOpsError::Failed(format!(
+                "clean encountered non-UTF-8 entry under {}",
+                absolute_dir.display()
+            )));
+        };
+        let child_rel = if rel_dir.is_empty() {
+            name
+        } else {
+            format!("{rel_dir}/{name}")
+        };
+        if protected_path(&child_rel, protected_roots) {
+            all_children_removed = false;
+            continue;
+        }
+        let child_abs = entry.path();
+        let metadata = fs::symlink_metadata(&child_abs).map_err(|error| {
+            StreamOpsError::Failed(format!("could not inspect clean path {child_rel}: {error}"))
+        })?;
+        if metadata.file_type().is_symlink() {
+            all_children_removed = false;
+            continue;
+        }
+        if metadata.is_dir() {
+            if !include_ignored {
+                let ignored = context
+                    .repository
+                    .is_path_ignored(&child_rel)
+                    .map_err(|error| StreamOpsError::Failed(error.to_string()))?;
+                if ignored {
+                    all_children_removed = false;
+                    continue;
+                }
             }
-            let parent_text = path_to_git(parent);
-            if parent_text.is_empty() || protected_path(&parent_text, protected_roots) {
-                break;
+            let child_emptied = collect_cleanable_dirs(
+                context,
+                &child_abs,
+                &child_rel,
+                include_ignored,
+                planned_files,
+                protected_roots,
+                planned_dirs,
+            )?;
+            if child_emptied {
+                planned_dirs.insert(child_rel);
+            } else {
+                all_children_removed = false;
             }
-            parents.insert(parent.to_path_buf());
-            current = parent.to_path_buf();
+        } else if !planned_files.contains(&child_rel) {
+            all_children_removed = false;
         }
     }
-    let mut parents = parents.into_iter().collect::<Vec<_>>();
-    parents.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    for parent in parents {
-        let absolute = repo_root.join(&parent);
-        if let Ok(mut entries) = fs::read_dir(&absolute) {
-            if entries.next().is_none() {
-                fs::remove_dir(&absolute).map_err(|error| {
-                    StreamOpsError::Failed(format!(
-                        "could not prune empty directory {}: {error}",
-                        absolute.display()
-                    ))
-                })?;
+    Ok(all_children_removed)
+}
+
+fn remove_planned_directories(
+    repo_root: &Path,
+    planned_dirs: &[String],
+) -> Result<Vec<String>, StreamOpsError> {
+    let mut ordered = planned_dirs.to_vec();
+    ordered.sort_by(|left, right| {
+        let left_depth = left.split('/').count();
+        let right_depth = right.split('/').count();
+        right_depth.cmp(&left_depth).then_with(|| left.cmp(right))
+    });
+    let mut removed = Vec::new();
+    for dir in ordered {
+        let absolute = repo_root.join(&dir);
+        match fs::remove_dir(&absolute) {
+            Ok(()) => removed.push(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StreamOpsError::Failed(format!(
+                    "could not remove empty directory {dir}: {error}"
+                )));
             }
         }
     }
-    Ok(())
+    removed.sort();
+    Ok(removed)
 }
 
 fn guard_sidequest_switch(args: &[String], requested_root: &Path) -> Result<(), StreamOpsError> {
@@ -1692,6 +1773,8 @@ mod tests {
         assert_eq!(preview["count"].as_u64(), Some(planned.len() as u64));
         assert!(planned.iter().any(|path| path == "scratch.txt"));
         assert!(planned.iter().any(|path| path == "nested/data.bin"));
+        assert_eq!(preview["plannedDirs"], json!(["nested"]));
+        assert_eq!(preview["removedDirs"], json!([]));
         let preview_recovery = PathBuf::from(
             preview["recovery"]
                 .as_str()
@@ -1721,8 +1804,10 @@ mod tests {
             .required("clean removed files");
         assert!(removed.iter().any(|path| path == "scratch.txt"));
         assert!(removed.iter().any(|path| path == "nested/data.bin"));
+        assert_eq!(cleaned["plannedDirs"], json!(["nested"]));
+        assert_eq!(cleaned["removedDirs"], json!(["nested"]));
         assert!(!fixture.path.join("scratch.txt").exists());
-        assert!(!fixture.path.join("nested").join("data.bin").exists());
+        assert!(!fixture.path.join("nested").exists());
 
         let recovery_path =
             PathBuf::from(cleaned["recovery"].as_str().required("clean recovery path"));
@@ -1767,10 +1852,218 @@ mod tests {
 
         assert_eq!(cleaned["dryRun"], false);
         assert_eq!(cleaned["planned"], json!([]));
+        assert_eq!(cleaned["plannedDirs"], json!([]));
         assert_eq!(cleaned["removed"], json!([]));
+        assert_eq!(cleaned["removedDirs"], json!([]));
         assert_eq!(cleaned["count"], 0);
         assert!(cleaned["recovery"].is_null());
         assert!(!profile.join("clean-recovery").exists());
+    }
+
+    #[test]
+    fn clean_removes_standalone_and_nested_empty_directories_and_reports_them() {
+        let fixture = TestRepository::new("clean-empty-dirs");
+        let _ = fixture
+            .stream(&strings(&["list"]))
+            .required("initialize clean empty dirs workspace");
+        let _profile = fixture.set_profile_dir();
+        fs::create_dir_all(fixture.path.join("tracked")).required("create tracked dir");
+        fixture.commit_path("tracked/keep.txt", b"keep\n");
+        fs::create_dir_all(fixture.path.join("empty_top")).required("create empty top dir");
+        fs::create_dir_all(fixture.path.join("deep/mid/leaf")).required("create nested empty dirs");
+        fs::create_dir_all(fixture.path.join("tracked/empty_child"))
+            .required("create tracked empty child dir");
+        fs::create_dir_all(fixture.path.join("mixed/sub")).required("create mixed sub dir");
+        fs::create_dir_all(fixture.path.join("mixed/empty_sibling"))
+            .required("create mixed empty sibling dir");
+        fs::write(fixture.path.join("mixed/sub/temp.txt"), b"temp\n")
+            .required("write mixed untracked file");
+
+        let expected_dirs = json!([
+            "deep",
+            "deep/mid",
+            "deep/mid/leaf",
+            "empty_top",
+            "mixed",
+            "mixed/empty_sibling",
+            "mixed/sub",
+            "tracked/empty_child"
+        ]);
+
+        let preview = fixture
+            .operation("clean", &strings(&["-n"]))
+            .required("clean preview should succeed");
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(preview["planned"], json!(["mixed/sub/temp.txt"]));
+        assert_eq!(preview["plannedDirs"], expected_dirs);
+        assert_eq!(preview["removed"], json!([]));
+        assert_eq!(preview["removedDirs"], json!([]));
+        assert_eq!(preview["count"], 1);
+        assert!(preview["recovery"].is_string());
+        assert!(fixture.path.join("deep/mid/leaf").is_dir());
+        assert!(fixture.path.join("mixed/sub/temp.txt").is_file());
+
+        let cleaned = fixture
+            .operation("clean", &[])
+            .required("clean should remove files and empty dirs");
+        assert_eq!(cleaned["dryRun"], false);
+        assert_eq!(cleaned["planned"], json!(["mixed/sub/temp.txt"]));
+        assert_eq!(cleaned["plannedDirs"], expected_dirs);
+        assert_eq!(cleaned["removed"], json!(["mixed/sub/temp.txt"]));
+        assert_eq!(cleaned["removedDirs"], expected_dirs);
+        assert_eq!(cleaned["count"], 1);
+        assert!(cleaned["recovery"].is_string());
+
+        assert!(!fixture.path.join("empty_top").exists());
+        assert!(!fixture.path.join("deep").exists());
+        assert!(!fixture.path.join("mixed").exists());
+        assert!(!fixture.path.join("tracked/empty_child").exists());
+        assert!(fixture.path.join("tracked/keep.txt").is_file());
+    }
+
+    #[test]
+    fn clean_empty_dirs_only_removes_them_without_writing_recovery_archive() {
+        let fixture = TestRepository::new("clean-dirs-only");
+        let _ = fixture
+            .stream(&strings(&["list"]))
+            .required("initialize dirs-only clean workspace");
+        let profile = fixture.set_profile_dir();
+        fs::create_dir_all(fixture.path.join("a/b/c")).required("create nested empty dirs");
+
+        let expected_dirs = json!(["a", "a/b", "a/b/c"]);
+        let preview = fixture
+            .operation("clean", &strings(&["-n"]))
+            .required("dirs-only preview should succeed");
+        assert_eq!(preview["dryRun"], true);
+        assert_eq!(preview["planned"], json!([]));
+        assert_eq!(preview["plannedDirs"], expected_dirs);
+        assert_eq!(preview["removed"], json!([]));
+        assert_eq!(preview["removedDirs"], json!([]));
+        assert_eq!(preview["count"], 0);
+        assert!(preview["recovery"].is_null());
+        assert!(fixture.path.join("a/b/c").is_dir());
+
+        let cleaned = fixture
+            .operation("clean", &[])
+            .required("dirs-only clean should remove empty dirs");
+        assert_eq!(cleaned["dryRun"], false);
+        assert_eq!(cleaned["planned"], json!([]));
+        assert_eq!(cleaned["plannedDirs"], expected_dirs);
+        assert_eq!(cleaned["removed"], json!([]));
+        assert_eq!(cleaned["removedDirs"], expected_dirs);
+        assert_eq!(cleaned["count"], 0);
+        assert!(cleaned["recovery"].is_null());
+        assert!(!profile.join("clean-recovery").exists());
+        assert!(!fixture.path.join("a").exists());
+    }
+
+    #[test]
+    fn clean_preserves_gitignored_empty_directories_unless_include_ignored() {
+        let fixture = TestRepository::new("clean-ignored-dirs");
+        let _ = fixture
+            .stream(&strings(&["list"]))
+            .required("initialize ignored dirs clean workspace");
+        let _profile = fixture.set_profile_dir();
+        fixture.commit_path(
+            ".gitignore",
+            b"ignored_slash/\nignored_plain\n*.ignored_dir/\nparent/ignored_child/\n*.log\n",
+        );
+
+        fs::create_dir_all(fixture.path.join("ignored_slash/nested_empty"))
+            .required("create ignored slash dir");
+        fs::create_dir_all(fixture.path.join("ignored_plain")).required("create ignored plain dir");
+        fs::create_dir_all(fixture.path.join("foo.ignored_dir"))
+            .required("create wildcard ignored dir");
+        fs::create_dir_all(fixture.path.join("parent/ignored_child"))
+            .required("create nested ignored child dir");
+        fs::create_dir_all(fixture.path.join("parent/unignored_empty"))
+            .required("create unignored empty child dir");
+        fs::create_dir_all(fixture.path.join("logs/empty_sub"))
+            .required("create logs empty subdir");
+        fs::write(fixture.path.join("logs/app.log"), b"ignored log\n")
+            .required("write ignored log file");
+        fs::create_dir_all(fixture.path.join("not_ignored_empty"))
+            .required("create unignored empty dir");
+
+        let cleaned = fixture
+            .operation("clean", &[])
+            .required("default clean should preserve ignored paths");
+        assert_eq!(cleaned["includeIgnored"], false);
+        assert_eq!(cleaned["removed"], json!([]));
+        assert_eq!(
+            cleaned["removedDirs"],
+            json!([
+                "logs/empty_sub",
+                "not_ignored_empty",
+                "parent/unignored_empty"
+            ])
+        );
+        assert!(fixture.path.join("ignored_slash/nested_empty").is_dir());
+        assert!(fixture.path.join("ignored_plain").is_dir());
+        assert!(fixture.path.join("foo.ignored_dir").is_dir());
+        assert!(fixture.path.join("parent/ignored_child").is_dir());
+        assert!(fixture.path.join("logs/app.log").is_file());
+        assert!(!fixture.path.join("not_ignored_empty").exists());
+        assert!(!fixture.path.join("parent/unignored_empty").exists());
+        assert!(!fixture.path.join("logs/empty_sub").exists());
+
+        let cleaned_all = fixture
+            .operation("clean", &strings(&["-x"]))
+            .required("clean -x should remove ignored files and dirs");
+        assert_eq!(cleaned_all["includeIgnored"], true);
+        assert_eq!(cleaned_all["removed"], json!(["logs/app.log"]));
+        assert_eq!(
+            cleaned_all["removedDirs"],
+            json!([
+                "foo.ignored_dir",
+                "ignored_plain",
+                "ignored_slash",
+                "ignored_slash/nested_empty",
+                "logs",
+                "parent",
+                "parent/ignored_child"
+            ])
+        );
+        assert!(!fixture.path.join("ignored_slash").exists());
+        assert!(!fixture.path.join("ignored_plain").exists());
+        assert!(!fixture.path.join("foo.ignored_dir").exists());
+        assert!(!fixture.path.join("parent").exists());
+        assert!(!fixture.path.join("logs").exists());
+        assert!(fixture.path.join(".git").is_dir());
+        assert!(fixture.path.join(".sd").is_dir());
+    }
+
+    #[test]
+    fn clean_skips_protected_roots_and_nested_git_directories() {
+        let fixture = TestRepository::new("clean-protected-dirs");
+        let _ = fixture
+            .stream(&strings(&["list"]))
+            .required("initialize protected dirs clean workspace");
+        let in_repo_profile = fixture.path.join("soda-profile");
+        fs::create_dir_all(in_repo_profile.join("empty_inside_profile"))
+            .required("create in-repo profile dir");
+        fs::write(
+            fixture.path.join(".sd").join("config.json"),
+            json!({ "profileDir": in_repo_profile }).to_string(),
+        )
+        .required("configure in-repo profile dir");
+        fs::create_dir_all(fixture.path.join("nested_repo/.git/branches"))
+            .required("create nested git directory");
+        fs::create_dir_all(fixture.path.join("nested_repo/empty_sub"))
+            .required("create empty dir inside nested git repo");
+        fs::create_dir_all(fixture.path.join("removable_empty"))
+            .required("create removable empty dir");
+
+        let cleaned = fixture
+            .operation("clean", &[])
+            .required("clean should skip protected and nested git dirs");
+        assert_eq!(cleaned["removedDirs"], json!(["removable_empty"]));
+        assert!(in_repo_profile.join("empty_inside_profile").is_dir());
+        assert!(fixture.path.join("nested_repo/.git/branches").is_dir());
+        assert!(fixture.path.join("nested_repo/empty_sub").is_dir());
+        assert!(fixture.path.join(".git").is_dir());
+        assert!(fixture.path.join(".sd").is_dir());
+        assert!(!fixture.path.join("removable_empty").exists());
     }
 
     #[test]

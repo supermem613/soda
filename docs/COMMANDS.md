@@ -61,7 +61,7 @@ Soda tracks multiple named, stackable changelists over one working tree with chu
 | `sd reword` | Reword a pending changelist description or rewrite the current `HEAD` commit message. |
 | `sd revert [paths...]` | Discard pending changes (`-c <cl>` / `-a`) or revert a submitted change into a new pending changelist. |
 | `sd rewind <selectors@rev>` | Rewind tracked files to a past revision while leaving `HEAD` unmoved. |
-| `sd clean` | Remove untracked files after writing a recovery snapshot archive (`-x` also removes ignored files). |
+| `sd clean` | Remove untracked files and empty directories after writing a recovery snapshot archive for files (`-x` also removes ignored files and empty directories). |
 
 ## Streams and remote sync
 
