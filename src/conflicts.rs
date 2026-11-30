@@ -167,7 +167,11 @@ pub fn conflict_chunk_id(
         }
         digest.update([0]);
     }
-    format!("{:x}", digest.finalize())
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn read_conflict_store(path: &Path) -> Result<(CarriedConflictStore, bool), SidecarError> {

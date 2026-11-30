@@ -1136,7 +1136,11 @@ mod tests {
         expected.update([0, 255]);
         expected.update([0]);
         expected.update(b"z\n");
-        let expected = format!("{:x}", expected.finalize());
+        let expected: String = expected
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         assert_eq!(chunk_signature(&head, &new), expected);
         assert_ne!(
             chunk_signature(&head, &new),

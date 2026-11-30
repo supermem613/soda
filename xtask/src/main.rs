@@ -389,6 +389,8 @@ struct CiTestLanes {
     shared_aux: Vec<TestInvocation>,
 }
 
+const SODA_LIB_WORK_STEAL_MODULES: &[&str] = &["dpk_sidequest::", "remote_sync::", "git_engine::"];
+
 fn plan_ci_test_lanes(
     binaries: &[CompiledTestBinary],
     unit_threads: usize,
@@ -398,6 +400,7 @@ fn plan_ci_test_lanes(
     let mut gui_lane = Vec::new();
     let mut fast_non_gui = Vec::new();
     let mut main_non_gui = Vec::new();
+    let mut soda_lib_work_steal = Vec::new();
 
     for binary in binaries {
         let threads = if is_integration_test(binary) {
@@ -426,16 +429,38 @@ fn plan_ci_test_lanes(
                 manifest_dir: binary.manifest_dir.clone(),
                 args: owned_args(&["review_vdiff", "--test-threads", "1"]),
             });
+            // Split the three slowest disjoint unit-test modules into the shared work-stealing
+            // queue so whichever lane finishes first absorbs them instead of idling (~15s win).
+            let chunk_threads = threads.min(2).to_string();
+            for module in SODA_LIB_WORK_STEAL_MODULES {
+                soda_lib_work_steal.push(TestInvocation {
+                    label: format!(
+                        "{} ({}) [{module}]",
+                        binary.package_name, binary.target_name
+                    ),
+                    executable: binary.executable.clone(),
+                    manifest_dir: binary.manifest_dir.clone(),
+                    args: vec![
+                        (*module).to_owned(),
+                        "--skip".to_owned(),
+                        "review_vdiff".to_owned(),
+                        "--test-threads".to_owned(),
+                        chunk_threads.clone(),
+                    ],
+                });
+            }
+            let mut main_args = vec!["--skip".to_owned(), "review_vdiff".to_owned()];
+            for module in SODA_LIB_WORK_STEAL_MODULES {
+                main_args.push("--skip".to_owned());
+                main_args.push((*module).to_owned());
+            }
+            main_args.push("--test-threads".to_owned());
+            main_args.push(threads.to_string());
             main_non_gui.push(TestInvocation {
                 label: format!("{} ({}) [non-gui]", binary.package_name, binary.target_name),
                 executable: binary.executable.clone(),
                 manifest_dir: binary.manifest_dir.clone(),
-                args: vec![
-                    "--skip".to_owned(),
-                    "review_vdiff".to_owned(),
-                    "--test-threads".to_owned(),
-                    threads.to_string(),
-                ],
+                args: main_args,
             });
             continue;
         }
@@ -490,6 +515,7 @@ fn plan_ci_test_lanes(
     }
 
     if windows_dual_lane {
+        fast_non_gui.extend(soda_lib_work_steal);
         CiTestLanes {
             gui_lane,
             main_non_gui,
@@ -1088,13 +1114,43 @@ mod tests {
 
         assert_eq!(
             lanes.shared_aux.len(),
-            2,
-            "Windows shared work-stealing queue must own auxiliary workspace targets"
+            5,
+            "Windows shared work-stealing queue must own auxiliary workspace targets and split soda-rs unit modules"
         );
         assert_eq!(lanes.shared_aux[0].label, "soda-rs (sd)");
         assert_eq!(lanes.shared_aux[0].args, ["--test-threads", "2"]);
         assert_eq!(lanes.shared_aux[1].label, "xtask (xtask)");
         assert_eq!(lanes.shared_aux[1].args, ["--test-threads", "2"]);
+        assert_eq!(
+            lanes.shared_aux[2].args,
+            [
+                "dpk_sidequest::",
+                "--skip",
+                "review_vdiff",
+                "--test-threads",
+                "2"
+            ]
+        );
+        assert_eq!(
+            lanes.shared_aux[3].args,
+            [
+                "remote_sync::",
+                "--skip",
+                "review_vdiff",
+                "--test-threads",
+                "2"
+            ]
+        );
+        assert_eq!(
+            lanes.shared_aux[4].args,
+            [
+                "git_engine::",
+                "--skip",
+                "review_vdiff",
+                "--test-threads",
+                "2"
+            ]
+        );
 
         assert_eq!(
             lanes.main_non_gui.len(),
@@ -1103,7 +1159,18 @@ mod tests {
         );
         assert_eq!(
             lanes.main_non_gui[0].args,
-            ["--skip", "review_vdiff", "--test-threads", "6"]
+            [
+                "--skip",
+                "review_vdiff",
+                "--skip",
+                "dpk_sidequest::",
+                "--skip",
+                "remote_sync::",
+                "--skip",
+                "git_engine::",
+                "--test-threads",
+                "6"
+            ]
         );
         assert_eq!(
             lanes.main_non_gui[1].args,
