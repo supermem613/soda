@@ -3154,6 +3154,12 @@ impl GitRepository {
         Ok(paths.into_iter().collect())
     }
 
+    pub fn is_path_ignored(&self, path: &str) -> Result<bool, GitRepositoryError> {
+        self._repository
+            .is_path_ignored(Path::new(path))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))
+    }
+
     pub fn tree_path<P: AsRef<Path>>(
         &self,
         commit: Oid,

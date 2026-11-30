@@ -1,5 +1,5 @@
 {
-  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard. The requested configurable index-lock recovery age adds doctor.indexLockStaleHours with default 24 to the native config list. Native merge help now declares its existing ancestry subcommand. The existing merge ancestry command is now exposed in the native full schema and summary without changing the historical capture. Native branch workflows keep bind metadata-only, add recovery-first pull -f and lease-protected push -f, and add clone -b while preserving the historical TypeScript capture.",
+  "reason": "Marcus Markiewicz requested Rust-native core tooling on October 6, 2026, and repository-wide push blocking on October 7, 2026. The historical TypeScript capture stays unchanged. Native expectations include the Cargo self-update descriptions, default push.blocked and commit.blocked config entries, explicit changelist ownership on opened file rows, and safe copied hook provenance recovery. Doctor accepts its documented optional fix input, so its help declares [fix] and unknown doctor inputs reach the strict handler usage error instead of the incorrect zero-argument guard. The requested configurable index-lock recovery age adds doctor.indexLockStaleHours with default 24 to the native config list. Native merge help now declares its existing ancestry subcommand. The existing merge ancestry command is now exposed in the native full schema and summary without changing the historical capture. Native branch workflows keep bind metadata-only, add recovery-first pull -f and lease-protected push -f, and add clone -b while preserving the historical TypeScript capture. Native clean also removes standalone and nested empty directories (respecting .gitignore unless -x) and reports plannedDirs and removedDirs in JSON output.",
   "replacements": [
     {
       "before": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for\nthe commit-history pane.",
@@ -324,6 +324,30 @@
     {
       "before": "{\"path\":[\"revert\"]",
       "after": "{\"aliases\":[],\"arguments\":[{\"name\":\"source\",\"summary\":\"One or more source file or directory paths.\"},{\"name\":\"destination\",\"summary\":\"Destination file path or target directory.\"}],\"criticalCases\":[\"Case-only renames on Windows and macOS use a safe two-step rename and repair already-renamed files on disk without creating case collisions.\",\"Changelist assignment and per-chunk ownership follow moved files automatically.\"],\"description\":\"Move or rename files or directories across disk and Soda pending state, including case-only renames.\",\"effect\":\"local\",\"examples\":[\"move old.txt new.txt\",\"move docs/guide.md docs/GUIDE.md\",\"move -c feat a.rs b.rs src/\",\"move -n old-dir new-dir\"],\"exitCodes\":[{\"code\":0,\"summary\":\"Command completed successfully.\"},{\"code\":1,\"summary\":\"The command failed.\"}],\"gitEquivalence\":[{\"coverage\":\"full\",\"git\":\"git mv <source> <destination>\",\"intent\":\"Move or rename files or directories across disk and pending state, including case-only renames.\",\"sd\":\"sd move <source...> <destination>\"}],\"input\":{\"flags\":[{\"name\":\"-f\",\"summary\":\"Overwrite an existing destination file.\",\"type\":\"boolean\"},{\"name\":\"-n\",\"summary\":\"Dry run; report planned moves without modifying disk or pending state.\",\"type\":\"boolean\"},{\"name\":\"-c\",\"summary\":\"Assign moved files to target changelist.\",\"type\":\"string\",\"value\":\"<cl>\"}],\"positionals\":[{\"name\":\"source\",\"required\":true},{\"name\":\"destination\",\"required\":true}]},\"labeledExamples\":[{\"command\":\"move old.txt new.txt\",\"explanation\":\"Move a file on disk and record the rename in Soda pending state.\",\"label\":\"Rename a file\"},{\"command\":\"move docs/guide.md docs/GUIDE.md\",\"explanation\":\"Safely change filename casing on Windows and macOS without creating case collisions.\",\"label\":\"Case-only rename\"},{\"command\":\"move -c feat a.rs b.rs src/\",\"explanation\":\"Move multiple files into a directory and assign them to the target changelist.\",\"label\":\"Move into a directory and changelist\"},{\"command\":\"move -n old-dir new-dir\",\"explanation\":\"Preview every planned file move without modifying disk or pending state.\",\"label\":\"Dry run\"}],\"output\":{\"documented\":true,\"schema\":\"MovedFile[]\"},\"path\":[\"move\"],\"pitfalls\":[\"Use `sd help move` for command-specific guidance.\"],\"seeAlso\":[{\"command\":\"sd help revert\",\"label\":\"revert\"},{\"command\":\"sd help undo\",\"label\":\"undo\"}],\"summary\":\"Move or rename files or directories across disk and Soda pending state, including case-only renames.\"},{\"path\":[\"revert\"]"
+    },
+    {
+      "before": "  - clean [options]\n    Remove untracked files from the working tree, snapshotting a recovery archive first.",
+      "after": "  - clean [options]\n    Remove untracked files and empty directories from the working tree, snapshotting a recovery\n    archive first."
+    },
+    {
+      "before": "Remove untracked files from the working tree, snapshotting a recovery archive first.",
+      "after": "Remove untracked files and empty directories from the working tree, snapshotting a recovery archive first."
+    },
+    {
+      "before": "Preview the files that would be removed and the recovery path; delete nothing.",
+      "after": "Preview the files and empty directories that would be removed and the recovery path; delete nothing."
+    },
+    {
+      "before": "Also remove ignored files.",
+      "after": "Also remove ignored files and empty directories."
+    },
+    {
+      "before": "{ op, dryRun, includeIgnored, planned, removed, recovery, count }",
+      "after": "{ op, dryRun, includeIgnored, planned, plannedDirs, removed, removedDirs, recovery, count }"
+    },
+    {
+      "before": "Remove untracked files from the working tree (recovery snapshot written first)\n\nOptions:\n  -n  preview the files that would be removed; delete nothing\n  -x  also remove ignored files",
+      "after": "Remove untracked files and empty directories from the working tree (recovery\nsnapshot written first for files)\n\nOptions:\n  -n  preview the files and empty directories that would be removed; delete\n      nothing\n  -x  also remove ignored files and empty directories"
     }
   ]
 }
