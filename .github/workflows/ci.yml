@@ -36,13 +36,49 @@ jobs:
           PUSH_AFTER: ${{ github.sha }}
           REPO_SLUG: ${{ github.repository }}
         run: |
+          $cfgTimer = [System.Diagnostics.Stopwatch]::StartNew()
           $fastTemp = "${{ runner.temp }}"
           if ($fastTemp -and (Test-Path $fastTemp)) {
             "TEMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "TMP=$fastTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
 
-          # Run GitHub changed-files query concurrently with Defender exclusions (~4s overlap).
+          # Run Defender disable/exclusions and GitHub changed-files query concurrently with rustc and hashing.
+          $mpProc = $null
+          try {
+            $tempLong = (Get-Item $env:TEMP).FullName
+            $paths = @("${{ github.workspace }}", $fastTemp, $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ } | Select-Object -Unique
+            $procs = @("cargo.exe", "rustc.exe", "clippy-driver.exe", "rust-lld.exe", "tar.exe", "zstd.exe", "git.exe", "sd.exe", "xtask.exe", "soda-lints.exe", "node.exe", "pwsh.exe", "cl.exe", "link.exe", "lib.exe")
+            $mpScript = Join-Path $fastTemp "soda-ci-defender.ps1"
+            $pathsLiteral = ($paths | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ", "
+            $procsLiteral = ($procs | ForEach-Object { "'" + $_ + "'" }) -join ", "
+            $mpLines = @(
+              'if (Get-Command Set-MpPreference -ErrorAction SilentlyContinue) {',
+              '  Set-MpPreference -DisableRealtimeMonitoring $true -DisableBehaviorMonitoring $true -DisableIOAVProtection $true -DisableScriptScanning $true -DisableArchiveScanning $true -ErrorAction SilentlyContinue',
+              '}',
+              'if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {',
+              "  Add-MpPreference -ExclusionPath @($pathsLiteral) -ExclusionProcess @($procsLiteral) -ErrorAction SilentlyContinue",
+              '}',
+              'if (Get-Command Get-MpPreference -ErrorAction SilentlyContinue) {',
+              '  $mp = Get-MpPreference -ErrorAction SilentlyContinue',
+              '  if ($mp) {',
+              '    Write-Output "Defender: RealtimeDisabled=$($mp.DisableRealtimeMonitoring) BehaviorDisabled=$($mp.DisableBehaviorMonitoring) IOAVDisabled=$($mp.DisableIOAVProtection)"',
+              '  }',
+              '}'
+            )
+            $mpLines -join "`n" | Set-Content -Path $mpScript -Encoding utf8
+            $mpPsi = [System.Diagnostics.ProcessStartInfo]::new("pwsh")
+            $mpPsi.UseShellExecute = $false
+            $mpPsi.RedirectStandardOutput = $true
+            $mpPsi.RedirectStandardError = $true
+            foreach ($a in @("-NoProfile", "-File", $mpScript)) { [void]$mpPsi.ArgumentList.Add($a) }
+            $mpProc = [System.Diagnostics.Process]::Start($mpPsi)
+            $mpOutTask = $mpProc.StandardOutput.ReadToEndAsync()
+            $mpErrTask = $mpProc.StandardError.ReadToEndAsync()
+          } catch {
+            $mpProc = $null
+          }
+
           $ghProc = $null
           try {
             $ghArgs = $null
@@ -65,11 +101,8 @@ jobs:
             $ghProc = $null
           }
 
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            $tempLong = (Get-Item $env:TEMP).FullName
-            $paths = @("${{ github.workspace }}", $fastTemp, $env:TEMP, $tempLong, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ } | Select-Object -Unique
-            Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue
-          }
+          $cpuName = (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name)
+          if ($cpuName) { Write-Output "Runner CPU: $($cpuName.Trim())" }
           $rustcInfo = (rustc -vV | Out-String).Trim()
           Write-Output $rustcInfo
           $sysroot = (rustc --print sysroot).Trim()
@@ -160,19 +193,40 @@ jobs:
           }
           "run-extensions=$runExtensions" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Output "run-extensions=$runExtensions"
-      - name: Restore Rust dependencies and unchanged workspace crates
+
+          try {
+            if ($null -ne $mpProc) {
+              $mpProc.WaitForExit()
+              $mpOut = $mpOutTask.GetAwaiter().GetResult()
+              [void]$mpErrTask.GetAwaiter().GetResult()
+              if ($mpOut) { Write-Output $mpOut.Trim() }
+            }
+          } finally {
+            if ($null -ne $mpProc) { $mpProc.Dispose() }
+            if ($mpScript -and (Test-Path $mpScript)) { Remove-Item $mpScript -Force -ErrorAction SilentlyContinue }
+          }
+          Write-Output ("Configure elapsed: {0:N1}s" -f $cfgTimer.Elapsed.TotalSeconds)
+      - name: Restore Cargo registry cache
+        id: cargo-reg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+          key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            windows-cargo-reg-
+      - name: Restore Rust build target cache
         id: rust-cache
         uses: actions/cache/restore@v4
         with:
           path: |
             target/debug
             target/soda-test-fixtures
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/registry/src
-          key: windows-rust-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
+          key: windows-target-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
           restore-keys: |
-            windows-rust-${{ steps.env.outputs.rustc-hash }}-
+            windows-target-${{ steps.env.outputs.rustc-hash }}-
       - name: Prepare cached workspace timestamps
         id: prep-cache
         shell: pwsh
@@ -408,14 +462,20 @@ jobs:
             Copy-Item $pendingHashes "target\debug\.soda-crate-hashes.json" -Force
             Remove-Item $pendingHashes -Force -ErrorAction SilentlyContinue
           }
-      - name: Save Rust dependencies and unchanged workspace crates
+      - name: Save Rust build target cache
         if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             target/debug
             target/soda-test-fixtures
+          key: windows-target-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
+      - name: Save Cargo registry cache
+        if: always() && !cancelled() && steps.ci-run.outputs.rust-compiled == 'true' && steps.cargo-reg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/registry/src
-          key: windows-rust-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.deps-hash }}
+          key: windows-cargo-reg-${{ hashFiles('Cargo.lock') }}

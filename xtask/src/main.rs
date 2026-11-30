@@ -289,7 +289,18 @@ fn ci_build_test_args() -> &'static [&'static str] {
     // Build all unit and integration test targets plus bin artifacts (sd, soda-lints)
     // in one unified workspace graph so feature resolution stays identical and cold
     // targets never recompile between lints, unit tests, and integration tests.
-    &["--lib", "--bins", "--test", "integration"]
+    // Name only bins that have unit tests (soda-lints, xtask) instead of --bins, which
+    // overrides `test = false` on `sd` and builds an extra 0-test binary; `sd.exe` is
+    // still built automatically for `integration` tests via `CARGO_BIN_EXE_sd`.
+    &[
+        "--lib",
+        "--bin",
+        "soda-lints",
+        "--bin",
+        "xtask",
+        "--test",
+        "integration",
+    ]
 }
 
 fn run_cargo_commands(root: &Path, commands: &[Vec<String>]) -> Result<()> {
@@ -819,7 +830,15 @@ mod tests {
         );
         assert_eq!(
             super::ci_build_test_args(),
-            ["--lib", "--bins", "--test", "integration"]
+            [
+                "--lib",
+                "--bin",
+                "soda-lints",
+                "--bin",
+                "xtask",
+                "--test",
+                "integration",
+            ]
         );
         let lint_commands = super::ci_soda_lints_commands();
         assert_eq!(
