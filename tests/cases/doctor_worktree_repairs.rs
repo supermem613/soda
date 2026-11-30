@@ -152,6 +152,36 @@ fn envelope(output: &Output) -> Value {
 }
 
 #[test]
+fn doctor_fix_repairs_retired_unsubmit_guard_layout() {
+    let fixture = DoctorRepo::new();
+    let guard = fixture.main.join(".sd").join("unsubmit-guard");
+    let reader = guard
+        .join("readers")
+        .join("6a4c42b9-28e6-41ce-8ac0-3d945b500544");
+    fs::create_dir_all(reader.join(".lock.lock")).expect("seed abandoned reader lease");
+    for directory in [
+        guard.clone(),
+        guard.join("admission"),
+        reader,
+        guard.join("worktrees").join("main"),
+    ] {
+        fs::create_dir_all(&directory).expect("seed retired guard directory");
+        fs::write(directory.join(".lock"), []).expect("seed retired guard sentinel");
+    }
+
+    let repair = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    let records = repair["data"]
+        .as_array()
+        .expect("doctor repair records must be an array");
+    assert!(
+        records.iter().any(|record| {
+            record["recordType"] == "fix" && record["ok"] == true && record["path"] == json!(guard)
+        }),
+        "doctor fix must report successful repair of the retired guard layout: {repair}"
+    );
+}
+
+#[test]
 fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
     let fixture = DoctorRepo::new();
     let git_dir = fixture.main.join(".git");
