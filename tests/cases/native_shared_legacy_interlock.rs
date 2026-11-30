@@ -351,6 +351,34 @@ fn native_empty_prior_baseline_survives_linked_worktree_adoption() -> TestResult
 }
 
 #[test]
+fn doctor_fix_accepts_shared_legacy_hooks_without_local_workspace() -> TestResult {
+    let fixture = Fixture::new()?;
+    let policy_before = fixture.policy_snapshot()?;
+    let linked_workspace = fixture.linked.join(".sd");
+    let linked_hooks = Fixture::managed_hooks_dir(&fixture.linked);
+    fs::remove_file(linked_hooks.join(".lock"))?;
+    fs::remove_dir(&linked_hooks)?;
+    fs::remove_dir(&linked_workspace)?;
+
+    let repaired = fixture.output(&fixture.origin, &["doctor", "fix"])?;
+    assert_eq!(
+        repaired.status.code(),
+        Some(0),
+        "doctor fix must accept verified shared legacy guards when the linked checkout has no local workspace:\n{}",
+        output_text(&repaired)
+    );
+    let linked_status = fixture.cli(&fixture.linked, &["hooks", "status"])?;
+    assert_eq!(linked_status["healthy"], true);
+    assert_eq!(linked_status["protected"], true);
+    assert_eq!(
+        fixture.policy_snapshot()?,
+        policy_before,
+        "doctor fix must preserve the shared configuration, guard bytes, and provenance"
+    );
+    Ok(())
+}
+
+#[test]
 fn healthy_legacy_origin_supports_sidequest_commands_without_policy_change() -> TestResult {
     let fixture = Fixture::new()?;
 
