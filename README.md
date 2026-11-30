@@ -9,7 +9,7 @@ Everything `soda` tracks outside Git lives in one gitignored `.sd/` directory ne
 - **Chunk-level changelists.** A single modified file can belong to multiple named, stackable changelists at the same time. Edits auto-discover into the `default` changelist, and `sd chunk` assigns line ranges with content-anchored ownership that survives line shifts ([`docs/SCENARIOS.md`](./docs/SCENARIOS.md)).
 - **Streams and disposable sidequests.** Every worktree stays on a stream (`default` for the attached Git branch, or detached named streams that never pollute local Git branches). Isolated work runs in disposable sidequest worktrees, and Windows ReFS volumes (including Dev Drives) clone clean donor files with automatic block cloning ([`docs/STREAMS.md`](./docs/STREAMS.md), [`docs/SIDEQUEST.md`](./docs/SIDEQUEST.md)).
 - **First-class conflicts and local recovery.** Stream pulls rebase onto an updated base and record conflicts as structured data rather than aborting into a broken repository state. Even further, every local mutation writes journal and undo evidence so operations stay inspectable and reversible ([`docs/CONFLICTS.md`](./docs/CONFLICTS.md), [`docs/JOURNAL.md`](./docs/JOURNAL.md)).
-- **JSON-only contract.** Every command emits `{ ok, command, data }` on success or `{ ok, command, error, hint }` on failure, while `sd schema` exposes the full machine-readable catalog of all 54 top-level commands and 83 command paths ([`docs/OUTPUT.md`](./docs/OUTPUT.md), [`docs/COMMANDS.md`](./docs/COMMANDS.md)).
+- **JSON-only contract.** Every command emits `{ ok, command, data }` on success or `{ ok, command, error, hint }` on failure, while `sd schema` exposes the full machine-readable catalog of all 56 top-level commands and 85 command paths ([`docs/OUTPUT.md`](./docs/OUTPUT.md), [`docs/COMMANDS.md`](./docs/COMMANDS.md)).
 - **Portable packs and native review.** `sd pack` exports changelists, captured diffs, or sidequest deltas into portable `.dpk` archives that replay or rewind without rewriting Git history, and `sd vdiff` opens changes in a native Windows viewer ([`docs/PACK-FORMAT.md`](./docs/PACK-FORMAT.md), [`docs/NATIVE-VDIFF.md`](./docs/NATIVE-VDIFF.md)).
 
 ## Quick start
@@ -73,7 +73,7 @@ Every detailed specification, workflow guide, and engineering contract lives und
 
 | Document | Scope |
 | --- | --- |
-| [`docs/COMMANDS.md`](./docs/COMMANDS.md) | Complete reference for all 54 top-level commands, 83 command paths, and path-selector rules. |
+| [`docs/COMMANDS.md`](./docs/COMMANDS.md) | Complete reference for all 56 top-level commands, 85 command paths, and path-selector rules. |
 | [`docs/SCENARIOS.md`](./docs/SCENARIOS.md) | End-to-end changelist, reconciliation, and stream workflows with global invariants. |
 | [`docs/AGENTIC.md`](./docs/AGENTIC.md) | Pack-per-step agent workflow, rewind loops, and cross-machine replay. |
 | [`docs/MULTI-AGENT.md`](./docs/MULTI-AGENT.md) | Running multiple concurrent agents safely against one repository. |

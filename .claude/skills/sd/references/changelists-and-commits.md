@@ -13,7 +13,7 @@ Path arguments follow three command-specific families:
 
 - **Opened-file selectors** (`sd assign`, `sd diff`, `sd chunks`, `sd revert`):
   resolve `.`, `...`, globs, and `dir/...` against opened files under cwd.
-- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd rewind`):
+- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd remove`, `sd rewind`):
   resolve the same selectors against tracked Git files.
 - **Single-file paths** (`sd chunk`, `sd resolve`, `sd materialize`, `sd annotate`):
   require one concrete repository file and reject multi-file selectors.
@@ -55,6 +55,21 @@ sd move -f old.txt existing.txt          # overwrite an existing destination fil
 
 Changelist assignment and per-chunk ownership follow moved files automatically.
 `sd undo`, `sd redo`, and `sd revert` restore the original path and casing.
+
+## Removing and untracking files (`sd remove`)
+
+Remove clean tracked files from disk and tracking, or stop tracking ignored files while keeping local bytes:
+
+```text
+sd remove file.txt                       # delete clean tracked file and open pending delete
+sd remove -n dir/                        # preview recursive tracked removals without writes
+sd remove -k dir/                        # untrack ignored files while preserving local bytes
+sd remove -k -c untrack Scratchpad/...   # assign keep-local deletes to a named pending CL
+```
+
+- Plain mode refuses dirty, staged, non-regular, or shared files and never deletes untracked bytes.
+- `-k` preserves local bytes, requires an active ignore rule (rechecked at `sd submit`), stages no Git change, and stays reversible via `sd revert`, `sd undo`, and `sd redo`.
+- Keep-local pending entries cannot be packed into `.dpk` archives or saved to shelves.
 
 ## Assigning files and chunks (`sd assign`, `sd chunk`)
 

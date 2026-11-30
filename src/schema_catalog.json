@@ -522,6 +522,137 @@
     },
     {
       "path": [
+        "remove"
+      ],
+      "summary": "Remove tracked files or recursively select tracked descendants without staging or making an immediate commit.",
+      "effect": "local",
+      "input": {
+        "positionals": [
+          {
+            "name": "path",
+            "summary": "One or more tracked file or directory selectors.",
+            "required": true
+          }
+        ],
+        "flags": [
+          {
+            "name": "-k",
+            "type": "boolean",
+            "summary": "Preserve bytes, require an ignore rule, and stage no Git change."
+          },
+          {
+            "name": "-n",
+            "type": "boolean",
+            "summary": "Dry run; report planned removals without modifying disk or pending state."
+          },
+          {
+            "name": "-c",
+            "type": "string",
+            "value": "<cl>",
+            "summary": "Assign removed files to target changelist."
+          }
+        ]
+      },
+      "output": {
+        "documented": true,
+        "schema": "{ dryRun, keepLocal, changelist, files: string[], eventId? }"
+      },
+      "examples": [
+        "remove file.txt",
+        "remove Scratchpad/",
+        "remove -k generated.log",
+        "remove -k dir/",
+        "remove -n -k build/output.bin",
+        "remove -c fixup src/old.rs"
+      ],
+      "arguments": [
+        {
+          "name": "path",
+          "summary": "One or more tracked file or directory selectors."
+        }
+      ],
+      "aliases": [],
+      "description": "Remove tracked files or recursively select tracked descendants from the worktree and Soda pending state. `Scratchpad/...` or `dir/...` selects all tracked descendants with `-k` or plain mode. Plain mode refuses changed or shared work, has no forced deletion, no recursive deletion of untracked bytes, and no immediate commit. `-k` preserves bytes, requires an ignore rule, and stages no Git change.",
+      "labeledExamples": [
+        {
+          "label": "Remove a clean tracked file",
+          "command": "remove file.txt",
+          "explanation": "Remove a clean regular tracked file from disk and pending state."
+        },
+        {
+          "label": "Remove a tracked descendant selector",
+          "command": "remove Scratchpad/",
+          "explanation": "Select all tracked descendants under Scratchpad/ for plain-mode removal."
+        },
+        {
+          "label": "Keep local bytes",
+          "command": "remove -k generated.log",
+          "explanation": "Preserve the file bytes, require an ignore rule, and stop tracking the file."
+        },
+        {
+          "label": "Keep local directory bytes",
+          "command": "remove -k dir/",
+          "explanation": "Select all tracked descendants under dir/ and preserve their local bytes."
+        },
+        {
+          "label": "Dry run",
+          "command": "remove -n -k build/output.bin",
+          "explanation": "Preview keep-local removal without modifying disk or pending state."
+        },
+        {
+          "label": "Assign removal to a changelist",
+          "command": "remove -c fixup src/old.rs",
+          "explanation": "Remove a tracked file and assign the removal to the target changelist."
+        }
+      ],
+      "criticalCases": [
+        "`Scratchpad/...` or `dir/...` selects all tracked descendants with `-k` or plain mode.",
+        "Plain mode refuses changed or shared work, with no forced deletion and no recursive deletion of untracked bytes.",
+        "`-k` preserves bytes, requires an ignore rule, and stages no Git change.",
+        "Removal changes Soda pending state but creates no immediate commit.",
+        "eventId is returned only for mutations and is omitted for dry runs."
+      ],
+      "pitfalls": [
+        "Use `sd help remove` for command-specific guidance.",
+        "Do not confuse tracked descendant selection with recursive deletion of untracked bytes."
+      ],
+      "seeAlso": [
+        {
+          "label": "revert",
+          "command": "sd help revert"
+        },
+        {
+          "label": "undo",
+          "command": "sd help undo"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": 0,
+          "summary": "Command completed successfully."
+        },
+        {
+          "code": 1,
+          "summary": "The command failed."
+        }
+      ],
+      "gitEquivalence": [
+        {
+          "git": "git rm -- <path...>",
+          "intent": "Remove clean regular tracked files; Soda does not stage or submit immediately.",
+          "coverage": "partial",
+          "sd": "sd remove <path...>"
+        },
+        {
+          "git": "git rm --cached -- <path...>",
+          "intent": "Keep local bytes while removing tracked state, with an existing ignore rule required.",
+          "coverage": "partial",
+          "sd": "sd remove -k <path...>"
+        }
+      ]
+    },
+    {
+      "path": [
         "revert"
       ],
       "summary": "Discard pending changes for file(s) or revert a previously submitted change into a new pending CL.",

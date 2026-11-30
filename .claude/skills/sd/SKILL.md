@@ -1,7 +1,7 @@
 ---
 name: sd
 description: |
-  Use when running version control in a soda-managed repo (one containing a `.sd/` directory): changelists, chunks, move/rename, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Prefer `sd` over raw `git` there. Does not apply in a plain-git repo with no `.sd/`; use git directly.
+  Use when running version control in a soda-managed repo (one containing a `.sd/` directory): changelists, chunks, move/rename, remove/untrack, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Prefer `sd` over raw `git` there. Does not apply in a plain-git repo with no `.sd/`; use git directly.
 ---
 
 # sd — drive version control through soda, not git
@@ -62,6 +62,7 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | `git add <f>` | Auto-tracked in `default`; `sd assign -c <cl> <f>` / `sd chunk -c <cl> <f:a-b>` |
 | `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <src...> <dst>` |
 | `git mv <a> <b>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
+| `git rm <f>` / `git rm --cached <f>` | `sd remove [-n] [-c <cl>] <path...>` / `sd remove -k [-n] [-c <cl>] <path...>` (keep-local requires an ignore rule) |
 | `git commit -m "..."` | `sd submit -d "..."` (or `-c <cl>`) |
 | `git commit --amend -m "..."` | `sd reword -d "..."` (or `-c <cl>`) |
 | `git reset HEAD^` | `sd unsubmit` (single unpublished tip) or `sd unsubmit -a [-n]` (range) |
@@ -81,7 +82,7 @@ Load the reference that matches the task before running multi-step commands:
 
 | Need | Reference | Covers |
 | --- | --- | --- |
-| Pending work, commits, undo-commit, tags | [Changelists, chunks, and commits](references/changelists-and-commits.md) | `opened`, `change`, `assign`, `move`, `chunk`, `chunks`, `submit`, `unsubmit`, `reword`, `revert`, `rewind`, `clean`, `label`, `labels`, path selectors, freezing verified work |
+| Pending work, commits, undo-commit, tags | [Changelists, chunks, and commits](references/changelists-and-commits.md) | `opened`, `change`, `assign`, `move`, `remove`, `chunk`, `chunks`, `submit`, `unsubmit`, `reword`, `revert`, `rewind`, `clean`, `label`, `labels`, path selectors, freezing verified work |
 | Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`), `push` (`-f`/`-t`), `sync`, `repair` |
 | Folding streams or recording ancestry | [Merging streams](references/merge.md) | `merge <stream>`, `merge -f`, `merge ancestry`, `merge continue`, `merge abort` |
 | Resolving conflicts in any transaction | [Conflict workflow](references/conflict-workflow.md) | `conflicts`, `resolve` (`-u`/`-i`/`-b`/`-a`/`-c`), `continue`, `abort`, transaction matrix |
