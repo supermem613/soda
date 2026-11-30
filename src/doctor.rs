@@ -1329,6 +1329,15 @@ fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Check {
                     problems.push(("pending-state".to_owned(), path.join("pending.json"), error))
                 }
             }
+            match conflicts_schema_record(&context.workspace, &worktree, fix) {
+                Ok(Some(record)) => records.push(record),
+                Ok(None) => {}
+                Err(error) => problems.push((
+                    "conflict-store".to_owned(),
+                    path.join("conflicts.json"),
+                    error,
+                )),
+            }
             inspect_version_file(
                 &path.join("state.json"),
                 u64::from(sidecar::STATE_VERSION),
@@ -1336,6 +1345,41 @@ fn persistent_state_schema_check(repo_root: &Path, fix: bool) -> Check {
                 &mut problems,
             );
         }
+    }
+    match resolution_cache_schema_record(&context.workspace, fix) {
+        Ok(Some(record)) => records.push(record),
+        Ok(None) => {}
+        Err(error) => problems.push((
+            "resolution-cache".to_owned(),
+            context.workspace.resolution_cache_path(),
+            error,
+        )),
+    }
+    match workspace_config_schema_record(&context.workspace, fix) {
+        Ok(Some(record)) => records.push(record),
+        Ok(None) => {}
+        Err(error) => problems.push((
+            "workspace-config".to_owned(),
+            context.workspace.config_path(),
+            error,
+        )),
+    }
+    match shelf_manifest_schema_record(&context.workspace, fix) {
+        Ok(Some(record)) => records.push(record),
+        Ok(None) => {}
+        Err(error) => problems.push((
+            "shelf-manifest".to_owned(),
+            context.workspace.shelf_manifest_path(),
+            error,
+        )),
+    }
+    match undo_snapshot_schema_records(&context.workspace, fix) {
+        Ok(undo_records) => records.extend(undo_records),
+        Err(error) => problems.push((
+            "undo-snapshot-manifest".to_owned(),
+            context.workspace.journal_undo_snapshots_root(),
+            error,
+        )),
     }
     if problems.is_empty() && records.is_empty() {
         return Check::ok(
@@ -1377,14 +1421,11 @@ fn pending_schema_record(
     fix: bool,
 ) -> Result<Option<Value>, String> {
     let path = workspace.pending_path(worktree);
-    let Some(value) = read_json(&path)? else {
+    let legacy_version =
+        sidecar::inspect_legacy_pending_version(&path).map_err(|error| error.to_string())?;
+    let Some(_legacy_version) = legacy_version else {
         return Ok(None);
     };
-    sidecar::read_pending(&path, crate::workspace::default_pending_state(timestamp()))
-        .map_err(|error| error.to_string())?;
-    if value["version"].as_u64() == Some(u64::from(sidecar::PENDING_VERSION)) {
-        return Ok(None);
-    }
     if !fix {
         return Ok(Some(record(
             "issue",
@@ -1396,9 +1437,11 @@ fn pending_schema_record(
             Some(&path),
         )));
     }
-    WorkspaceStore::new(workspace.clone(), worktree)
-        .with_pending_lock(&timestamp(), |_| Ok(()))
-        .map_err(|error| error.to_string())?;
+    let lock_path = WorkspaceStore::new(workspace.clone(), worktree).lock_path();
+    crate::locks::run_guarded(&lock_path, crate::locks::LockOptions::default(), || {
+        sidecar::migrate_legacy_pending_for_doctor(&path).map_err(|error| error.to_string())
+    })
+    .map_err(|error| error.to_string())?;
     Ok(Some(fixed_record(
         "persistent-state-schema",
         Some("pending-state"),
@@ -1407,6 +1450,198 @@ fn pending_schema_record(
         Some(&path),
         "migrated",
     )))
+}
+
+fn conflicts_schema_record(
+    workspace: &WorkspacePaths,
+    worktree: &str,
+    fix: bool,
+) -> Result<Option<Value>, String> {
+    let path = workspace.conflicts_path(worktree);
+    let has_legacy =
+        crate::conflicts::has_legacy_conflict_records(&path).map_err(|error| error.to_string())?;
+    if !has_legacy {
+        return Ok(None);
+    }
+    if !fix {
+        return Ok(Some(record(
+            "issue",
+            "persistent-state-schema",
+            false,
+            Some("conflict-store"),
+            &format!("{} has a supported legacy conflict schema", path.display()),
+            "run sd doctor fix",
+            Some(&path),
+        )));
+    }
+    let now = timestamp();
+    let lock_path = WorkspaceStore::new(workspace.clone(), worktree).lock_path();
+    crate::locks::run_guarded(&lock_path, crate::locks::LockOptions::default(), || {
+        crate::conflicts::migrate_legacy_conflict_store_for_doctor(&path, &now)
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(Some(fixed_record(
+        "persistent-state-schema",
+        Some("conflict-store"),
+        "migrated legacy conflict records to the canonical schema",
+        "migrated",
+        Some(&path),
+        "migrated",
+    )))
+}
+
+fn resolution_cache_schema_record(
+    workspace: &WorkspacePaths,
+    fix: bool,
+) -> Result<Option<Value>, String> {
+    let path = workspace.resolution_cache_path();
+    let has_legacy = crate::resolution_cache::inspect_legacy_resolution_cache(&path)
+        .map_err(|error| error.to_string())?;
+    if !has_legacy {
+        return Ok(None);
+    }
+    if !fix {
+        return Ok(Some(record(
+            "issue",
+            "persistent-state-schema",
+            false,
+            Some("resolution-cache"),
+            &format!(
+                "{} has a supported legacy resolution-cache schema",
+                path.display()
+            ),
+            "run sd doctor fix",
+            Some(&path),
+        )));
+    }
+    crate::resolution_cache::migrate_legacy_resolution_cache_for_doctor(&path)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(fixed_record(
+        "persistent-state-schema",
+        Some("resolution-cache"),
+        "migrated legacy resolution cache to the current schema",
+        "migrated",
+        Some(&path),
+        "migrated",
+    )))
+}
+
+fn workspace_config_schema_record(
+    workspace: &WorkspacePaths,
+    fix: bool,
+) -> Result<Option<Value>, String> {
+    let path = workspace.config_path();
+    let has_legacy = crate::config::inspect_legacy_workspace_routing_config(&path)
+        .map_err(|error| error.to_string())?;
+    if !has_legacy {
+        return Ok(None);
+    }
+    if !fix {
+        return Ok(Some(record(
+            "issue",
+            "persistent-state-schema",
+            false,
+            Some("workspace-config"),
+            &format!(
+                "{} uses a legacy versionless routing config",
+                path.display()
+            ),
+            "run sd doctor fix",
+            Some(&path),
+        )));
+    }
+    crate::config::migrate_legacy_workspace_routing_config_for_doctor(&path)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(fixed_record(
+        "persistent-state-schema",
+        Some("workspace-config"),
+        "migrated legacy versionless workspace config to the current schema",
+        "migrated",
+        Some(&path),
+        "migrated",
+    )))
+}
+
+fn shelf_manifest_schema_record(
+    workspace: &WorkspacePaths,
+    fix: bool,
+) -> Result<Option<Value>, String> {
+    let path = workspace.shelf_manifest_path();
+    let has_legacy = crate::shelf_manifest::inspect_legacy_shelf_manifest(workspace)
+        .map_err(|error| error.to_string())?;
+    if !has_legacy {
+        return Ok(None);
+    }
+    if !fix {
+        return Ok(Some(record(
+            "issue",
+            "persistent-state-schema",
+            false,
+            Some("shelf-manifest"),
+            &format!(
+                "{} has a supported legacy shelf manifest schema",
+                path.display()
+            ),
+            "run sd doctor fix",
+            Some(&path),
+        )));
+    }
+    crate::shelf_manifest::migrate_legacy_shelf_manifest_for_doctor(workspace)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(fixed_record(
+        "persistent-state-schema",
+        Some("shelf-manifest"),
+        "migrated legacy shelf manifest to the current schema",
+        "migrated",
+        Some(&path),
+        "migrated",
+    )))
+}
+
+fn undo_snapshot_schema_records(
+    workspace: &WorkspacePaths,
+    fix: bool,
+) -> Result<Vec<Value>, String> {
+    let legacy = crate::undo::inspect_legacy_undo_snapshot_manifests(workspace)
+        .map_err(|error| error.to_string())?;
+    if legacy.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !fix {
+        return Ok(legacy
+            .into_iter()
+            .map(|path| {
+                record(
+                    "issue",
+                    "persistent-state-schema",
+                    false,
+                    Some("undo-snapshot-manifest"),
+                    &format!(
+                        "{} uses the retired array-format undo snapshot manifest",
+                        path.display()
+                    ),
+                    "run sd doctor fix",
+                    Some(&path),
+                )
+            })
+            .collect());
+    }
+    let migrated = crate::undo::migrate_legacy_undo_snapshot_manifests_for_doctor(workspace)
+        .map_err(|error| error.to_string())?;
+    Ok(migrated
+        .into_iter()
+        .map(|path| {
+            fixed_record(
+                "persistent-state-schema",
+                Some("undo-snapshot-manifest"),
+                "migrated legacy undo snapshot manifest to the current count schema",
+                "migrated",
+                Some(&path),
+                "migrated",
+            )
+        })
+        .collect())
 }
 
 fn inspect_version_file(
@@ -3793,6 +4028,48 @@ fn git_interlock_check(
         Ok(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
         Err(_) => return Check::ok("git-interlock", "not in a repo; skipped"),
     };
+    let legacy = match interlock::inspect_legacy_interlock_for_doctor(repo_root) {
+        Ok(legacy) => legacy,
+        Err(error) => return error_check("git-interlock", error),
+    };
+    let mut legacy_actions = Vec::new();
+    if legacy.has_legacy() {
+        if !fix {
+            let mut details = Vec::new();
+            if legacy.legacy_disabled_marker {
+                details.push("legacy .disabled marker");
+            }
+            if legacy.legacy_provenance {
+                details.push("legacy git-hooks-meta.json provenance");
+            }
+            if legacy.legacy_hooks_dir.is_some() {
+                details.push("provenance-less legacy git-hooks directory");
+            }
+            let detail = format!(
+                "legacy Git interlock state detected ({})",
+                details.join(", ")
+            );
+            return Check {
+                name: "git-interlock",
+                ok: false,
+                detail: detail.clone(),
+                hint: Some("run `sd doctor fix` to migrate legacy Git interlock state".to_owned()),
+                records: vec![record(
+                    "issue",
+                    "git-interlock",
+                    false,
+                    Some("legacy-git-interlock"),
+                    &detail,
+                    "run `sd doctor fix` to migrate legacy Git interlock state",
+                    Some(&context.workspace.git_interlock_hooks_dir()),
+                )],
+            };
+        }
+        match interlock::migrate_legacy_interlock_for_doctor(repo_root) {
+            Ok(actions) => legacy_actions = actions,
+            Err(error) => return error_check("git-interlock", error),
+        }
+    }
     let relocated = if fix {
         match interlock::relocate_git_interlock(repo_root) {
             Ok(relocated) => relocated,
@@ -3849,27 +4126,45 @@ fn git_interlock_check(
         Err(error) => return error_check("git-interlock", error),
     };
     if inspection.is_managed && inspection.developer_disabled {
-        return Check::ok(
-            "git-interlock",
-            inspection.developer_disabled_reason.map_or_else(
-                || "managed git interlock is explicitly developer-disabled".to_owned(),
-                |reason| {
-                    format!("managed git interlock is explicitly developer-disabled: {reason}")
-                },
-            ),
+        let detail = inspection.developer_disabled_reason.map_or_else(
+            || "managed git interlock is explicitly developer-disabled".to_owned(),
+            |reason| format!("managed git interlock is explicitly developer-disabled: {reason}"),
         );
-    }
-    if inspection.healthy {
-        if relocated {
+        if !legacy_actions.is_empty() {
+            let summary = legacy_actions.join("; ");
             return Check {
                 name: "git-interlock",
                 ok: true,
-                detail: "relocated managed git interlock hooks".to_owned(),
+                detail: format!("{summary}; {detail}"),
+                hint: None,
+                records: vec![fixed_record(
+                    "git-interlock",
+                    Some("legacy-git-interlock"),
+                    &summary,
+                    "migrated",
+                    Some(&context.workspace.git_interlock_hooks_dir()),
+                    "migrated",
+                )],
+            };
+        }
+        return Check::ok("git-interlock", detail);
+    }
+    if inspection.healthy {
+        if relocated || !legacy_actions.is_empty() {
+            let mut summary_parts = legacy_actions;
+            if relocated {
+                summary_parts.push("relocated managed git interlock hooks".to_owned());
+            }
+            let summary = summary_parts.join("; ");
+            return Check {
+                name: "git-interlock",
+                ok: true,
+                detail: summary.clone(),
                 hint: None,
                 records: vec![fixed_record(
                     "git-interlock",
                     Some("git-interlock"),
-                    "relocated managed git interlock hooks",
+                    &summary,
                     "repaired",
                     Some(&context.workspace.git_interlock_hooks_dir()),
                     "repaired",
@@ -4131,7 +4426,7 @@ mod tests {
     }
 
     fn pending_work_ledger_bytes() -> &'static [u8] {
-        br#"{"version":2,"changelists":{"default":{"description":"wip","createdAt":"2026-10-06T00:00:00.000Z","updatedAt":"2026-10-06T00:00:00.000Z","files":[{"workspacePath":"tracked.txt","depotPath":"//depot/tracked.txt","action":"edit","type":"text","haveRev":"0","openedAt":"2026-10-06T00:00:00.000Z"}]}}}"#
+        br#"{"version":3,"changelists":{"default":{"description":"wip","createdAt":"2026-10-06T00:00:00.000Z","updatedAt":"2026-10-06T00:00:00.000Z","files":[{"workspacePath":"tracked.txt","depotPath":"//depot/tracked.txt","action":"edit","type":"text","haveRev":"0","openedAt":"2026-10-06T00:00:00.000Z"}]}}}"#
     }
 
     fn directory_entry_names(path: &Path) -> Vec<String> {
@@ -4783,7 +5078,7 @@ mod tests {
         fs::create_dir_all(&empty).required("create empty orphan ledger");
         fs::write(
             empty.join("pending.json"),
-            br#"{"version":2,"changelists":{}}"#,
+            br#"{"version":3,"changelists":{}}"#,
         )
         .required("write empty orphan pending state");
         fs::create_dir_all(&pending).required("create pending orphan ledger");
@@ -4845,7 +5140,7 @@ mod tests {
         fs::create_dir_all(&empty).required("create empty orphan ledger");
         fs::write(
             empty.join("pending.json"),
-            br#"{"version":2,"changelists":{}}"#,
+            br#"{"version":3,"changelists":{}}"#,
         )
         .required("write empty orphan pending state");
         fs::create_dir_all(&pending).required("create pending orphan ledger");
@@ -5080,5 +5375,197 @@ mod tests {
         assert!(exclude.is_dir());
 
         fs::remove_dir_all(root).required("remove exclude-non-utf8 fixture");
+    }
+
+    #[test]
+    fn doctor_migrates_legacy_conflicts_and_resolution_cache() {
+        let (root, _) = initialized_worktree_ledger_test("legacy-conflicts-cache");
+        let paths = WorkspacePaths::from_repo_root(&root);
+        let conflict_path = paths.conflicts_path("main");
+        fs::write(
+            &conflict_path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 3,
+                "conflicts": [{
+                    "path": "tracked.txt",
+                    "currentRef": "refs/heads/main",
+                    "otherRef": "refs/heads/topic",
+                    "base": "YmFzZQo=",
+                    "ours": "b3Vycwo=",
+                    "theirs": "dGhlaXJzCg==",
+                    "baseMode": 33188,
+                    "oursMode": 33188,
+                    "theirsMode": 33188
+                }]
+            }))
+            .required("serialize legacy conflict fixture"),
+        )
+        .required("write legacy conflict fixture");
+        let cache_path = paths.resolution_cache_path();
+        fs::write(
+            &cache_path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "entries": {
+                    "barehash": {
+                        "resolution": "b3Vycwo=",
+                        "mode": "100644",
+                        "provenance": "test",
+                        "recordedAt": "2026-01-01T00:00:00.000Z"
+                    }
+                }
+            }))
+            .required("serialize legacy cache fixture"),
+        )
+        .required("write legacy cache fixture");
+
+        let report = persistent_state_schema_check(&root, false);
+        assert!(!report.ok);
+        assert!(report
+            .records
+            .iter()
+            .any(|item| item["issueKind"] == "conflict-store"));
+        assert!(report
+            .records
+            .iter()
+            .any(|item| item["issueKind"] == "resolution-cache"));
+
+        let fixed = persistent_state_schema_check(&root, true);
+        assert!(fixed.ok, "{}", fixed.detail);
+
+        let (store, existed) = crate::conflicts::read_conflict_store(&conflict_path)
+            .required("canonical conflict read after doctor fix");
+        assert!(existed);
+        assert_eq!(store.conflicts.len(), 1);
+        assert_eq!(store.conflicts[0].path, "tracked.txt");
+
+        let cache = crate::resolution_cache::read_workspace_resolution_cache(&paths)
+            .required("canonical resolution cache read after doctor fix");
+        assert_eq!(
+            cache.version,
+            crate::resolution_cache::RESOLUTION_CACHE_VERSION
+        );
+        assert!(cache.entries.contains_key("file:barehash"));
+        assert!(!cache.entries.contains_key("barehash"));
+
+        fs::remove_dir_all(root).required("remove legacy-conflicts-cache fixture");
+    }
+
+    #[test]
+    fn doctor_migrates_legacy_config_shelf_undo_and_interlock() {
+        let (root, _) = initialized_worktree_ledger_test("legacy-config-shelf-undo-interlock");
+        let paths = WorkspacePaths::from_repo_root(&root);
+        let profile_dir = root.join(".sd").join("custom-profile");
+        fs::create_dir_all(&profile_dir).required("create custom profile dir");
+
+        // 1. Versionless workspace config routing
+        let config_path = paths.root().join("config.json");
+        fs::write(
+            &config_path,
+            serde_json::to_vec(&serde_json::json!({
+                "profileDir": profile_dir.to_string_lossy()
+            }))
+            .required("serialize legacy workspace config"),
+        )
+        .required("write legacy workspace config");
+
+        // 2. Shelf manifest v0
+        fs::create_dir_all(paths.shelves_root()).required("create shelves dir");
+        fs::write(
+            paths.shelf_manifest_path(),
+            serde_json::to_vec(&serde_json::json!({
+                "formatVersion": 0,
+                "shelves": {}
+            }))
+            .required("serialize v0 shelf manifest"),
+        )
+        .required("write v0 shelf manifest");
+
+        // 3. Legacy array-format undo snapshot manifest
+        let snapshot_dir = paths.journal_undo_snapshots_root().join("snap-legacy-doc");
+        fs::create_dir_all(&snapshot_dir).required("create undo snapshot dir");
+        fs::write(
+            snapshot_dir.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "kind": "soda-undo-snapshot",
+                "createdAt": "2026-01-02T03:04:05Z",
+                "repoRoot": root.to_string_lossy(),
+                "worktree": "default",
+                "head": null,
+                "refName": "refs/heads/main",
+                "stateHash": "state",
+                "workspaceFiles": [],
+                "worktreeFiles": [],
+                "sidequests": []
+            }))
+            .required("serialize legacy undo snapshot manifest"),
+        )
+        .required("write legacy undo snapshot manifest");
+
+        // 4. Legacy .disabled interlock marker
+        let hooks_dir = paths.git_interlock_hooks_dir();
+        let legacy_disabled = hooks_dir.join(".disabled");
+        fs::write(&legacy_disabled, "legacy pause\n").required("write legacy .disabled marker");
+
+        let schema_report = persistent_state_schema_check(&root, false);
+        assert!(!schema_report.ok);
+        assert!(schema_report
+            .records
+            .iter()
+            .any(|item| item["issueKind"] == "workspace-config"));
+        assert!(schema_report
+            .records
+            .iter()
+            .any(|item| item["issueKind"] == "shelf-manifest"));
+        assert!(schema_report
+            .records
+            .iter()
+            .any(|item| item["issueKind"] == "undo-snapshot-manifest"));
+
+        let interlock_report = git_interlock_check(&root, false, None, None);
+        assert!(!interlock_report.ok);
+        assert!(interlock_report
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("sd doctor fix")));
+
+        let schema_fixed = persistent_state_schema_check(&root, true);
+        assert!(schema_fixed.ok, "{}", schema_fixed.detail);
+        let interlock_fixed = git_interlock_check(&root, true, None, None);
+        assert!(interlock_fixed.ok, "{}", interlock_fixed.detail);
+
+        let config_json: serde_json::Value = serde_json::from_slice(
+            &fs::read(&config_path).required("read migrated workspace config"),
+        )
+        .required("parse migrated workspace config");
+        assert_eq!(config_json["version"], crate::config::CONFIG_VERSION);
+
+        let shelf = crate::shelf_manifest::read_manifest(&paths)
+            .required("read migrated v1 shelf manifest");
+        assert_eq!(
+            shelf.format_version,
+            crate::shelf_manifest::CURRENT_FORMAT_VERSION
+        );
+
+        let undo_manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(snapshot_dir.join("manifest.json")).required("read migrated undo manifest"),
+        )
+        .required("parse migrated undo manifest");
+        assert_eq!(undo_manifest["workspaceFiles"], 0);
+        assert_eq!(undo_manifest["worktreeFiles"], 0);
+        assert_eq!(undo_manifest["sidequests"], 0);
+        let parsed_undo = crate::undo::read_snapshot_manifest(&snapshot_dir)
+            .required("normal read succeeds after doctor migrates undo snapshot manifest");
+        assert_eq!(parsed_undo.version, 1);
+
+        assert!(!legacy_disabled.exists());
+        assert!(hooks_dir.join(".developer-disabled").is_file());
+        let dev = crate::interlock::inspect_developer_git_interlock(&root)
+            .required("developer interlock inspect succeeds after doctor fix");
+        assert!(dev.disabled);
+        assert_eq!(dev.reason.as_deref(), Some("legacy pause"));
+
+        fs::remove_dir_all(root).required("remove legacy-config-shelf-undo-interlock fixture");
     }
 }

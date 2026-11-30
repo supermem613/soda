@@ -286,20 +286,24 @@ fn repairs_legacy_interlock_context_without_rewriting_provenance() -> TestResult
 
 fn repairs_legacy_context(fixture: &Fixture) -> TestResult {
     set_local_hooks_path(&fixture.repo_root, PRIOR_HOOKS_PATH)?;
-    let context_result = soda_rs::workspace_init::cli_workspace(&fixture.repo_root, CAPTURED_AT);
+    let Err(context_err) = soda_rs::workspace_init::cli_workspace(&fixture.repo_root, CAPTURED_AT)
+    else {
+        panic!("Principle #8: normal cli_workspace must reject legacy provenance");
+    };
     assert!(
-        context_result.is_ok(),
-        "LEGACY_CONTEXT_CONTRACT: expected valid legacy context admission; observed error: {}",
-        context_result
-            .as_ref()
-            .err()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "none".to_owned())
+        context_err.to_string().contains("sd doctor fix"),
+        "expected `sd doctor fix` hint, got: {context_err}"
     );
-    let context = context_result.unwrap_or_else(|error| {
-        panic!("LEGACY_CONTEXT_CONTRACT: unexpected context error after admission: {error}")
-    });
+    assert_legacy_bytes_preserved(fixture)?;
 
+    let doctor = soda_rs::render_at(&fixture.repo_root, ["doctor", "fix"]);
+    assert_eq!(
+        doctor.exit_code, 0,
+        "doctor fix should migrate legacy interlock provenance: {}",
+        doctor.stdout
+    );
+
+    let context = soda_rs::workspace_init::cli_workspace(&fixture.repo_root, CAPTURED_AT)?;
     assert_eq!(context.repo_root, fixture.repo_root);
     match context.profile_dir.as_ref() {
         Ok(Some(profile_dir)) => assert_eq!(profile_dir, &fixture.profile_dir),
@@ -328,7 +332,8 @@ fn repairs_legacy_context(fixture: &Fixture) -> TestResult {
     let envelope: Value = serde_json::from_str(&output.stdout)?;
     assert_eq!(envelope["ok"], true);
     assert_eq!(envelope["command"], "journal");
-    assert_legacy_bytes_preserved(fixture)
+    assert_unchanged(&fixture.git_bytes, "README/HEAD/ref/index")?;
+    assert_unchanged(&fixture.prior_hook_bytes, "prior hook")
 }
 
 #[test]
@@ -340,6 +345,20 @@ fn restores_prior_hooks_from_valid_legacy_provenance() -> TestResult {
 }
 
 fn restores_legacy_prior_hooks(fixture: &Fixture) -> TestResult {
+    let pre_doctor = soda_rs::interlock::uninstall_git_interlock(&fixture.repo_root)?;
+    assert!(
+        pre_doctor.retained_configured_hooks_path.is_some(),
+        "normal uninstall must not trust unmigrated legacy provenance"
+    );
+    assert_legacy_bytes_preserved(fixture)?;
+
+    let doctor = soda_rs::render_at(&fixture.repo_root, ["doctor", "fix"]);
+    assert_eq!(
+        doctor.exit_code, 0,
+        "doctor fix should migrate legacy interlock provenance: {}",
+        doctor.stdout
+    );
+
     let uninstall_result = soda_rs::interlock::uninstall_git_interlock(&fixture.repo_root);
     let current_hooks_path = local_hooks_path(&fixture.repo_root)?;
     let uninstall_error = uninstall_result
@@ -350,9 +369,10 @@ fn restores_legacy_prior_hooks(fixture: &Fixture) -> TestResult {
     assert_eq!(
         current_hooks_path.as_deref(),
         Some(PRIOR_HOOKS_PATH),
-        "LEGACY_RESTORATION_CONTRACT: expected core.hooksPath={PRIOR_HOOKS_PATH:?}, found {current_hooks_path:?}; uninstall error: {uninstall_error}"
+        "MIGRATED_RESTORATION_CONTRACT: expected core.hooksPath={PRIOR_HOOKS_PATH:?}, found {current_hooks_path:?}; uninstall error: {uninstall_error}"
     );
     uninstall_result
         .map_err(|error| io::Error::other(format!("uninstall_git_interlock failed: {error}")))?;
-    assert_legacy_bytes_preserved(fixture)
+    assert_unchanged(&fixture.git_bytes, "README/HEAD/ref/index")?;
+    assert_unchanged(&fixture.prior_hook_bytes, "prior hook")
 }

@@ -1566,6 +1566,22 @@ mod tests {
                 crate::workspace_paths::WorkspacePaths::from_repo_root(&fixture.repo)
                     .git_interlock_meta_path(),
             )?;
+            let rejected = run(
+                &args("finish", &fixture.name),
+                Some(&fixture.repo),
+                &fixture.home,
+            )
+            .expect_err(
+                "Principle #8: finish must reject provenance-less legacy hooks before doctor fix",
+            );
+            assert!(
+                rejected.to_string().contains("sd doctor fix"),
+                "installed={installed:?}; rejected={rejected}"
+            );
+
+            assert!(
+                !crate::interlock::migrate_legacy_interlock_for_doctor(&fixture.repo)?.is_empty()
+            );
             let before = crate::interlock::inspect_git_interlock(&fixture.repo)?;
             let result = run(
                 &args("finish", &fixture.name),
@@ -1612,8 +1628,15 @@ mod tests {
                     crate::workspace_paths::WorkspacePaths::from_repo_root(&fixture.repo)
                         .git_interlock_meta_path(),
                 )?;
-                let inspection = crate::interlock::inspect_git_interlock(&fixture.repo)?;
-                assert_eq!((inspection.healthy, inspection.is_managed), (true, false));
+                let inspection_err = crate::interlock::inspect_git_interlock(&fixture.repo)
+                    .expect_err("Principle #8: inspect must reject provenance-less legacy hooks");
+                assert!(
+                    inspection_err
+                        .to_string()
+                        .contains("legacy Git interlock without provenance")
+                        && inspection_err.to_string().contains("sd doctor fix"),
+                    "{inspection_err}"
+                );
             } else {
                 fs::write(installed.hooks_dir.join("pre-push"), b"stale\n")?;
             }
@@ -1627,9 +1650,22 @@ mod tests {
             )
             .expect_err("repair or relocation still requires original provenance");
 
-            assert!(error.to_string().starts_with(
-                "could not restore origin git interlock before sidequest cleanup: missing Git interlock provenance"
-            ), "{error}");
+            if inherited {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("legacy Git interlock without provenance")
+                        && error.to_string().contains("sd doctor fix"),
+                    "{error}"
+                );
+            } else {
+                assert!(
+                    error.to_string().starts_with(
+                        "could not restore origin git interlock before sidequest cleanup: missing Git interlock provenance"
+                    ),
+                    "{error}"
+                );
+            }
             assert_eq!(fixture.origin_head(), before_head);
             assert_eq!(
                 fs::read(fixture.repo.join(".git").join("config"))?,

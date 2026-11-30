@@ -134,7 +134,7 @@ pub fn run(args: &[String], requested_root: &Path) -> Result<Value, StreamError>
     let mut loaded = load_state(&paths, &context, &timestamp)?;
 
     match request {
-        Request::List => list_streams(&mut loaded, &context, &timestamp),
+        Request::List => list_streams(&loaded, &context, &timestamp),
         Request::Create(name) => create_stream(&mut loaded, &context, name, &timestamp),
         Request::Switch(name) => switch_stream(&mut loaded, &context, name, &timestamp, "switched"),
         Request::Delete(name) => delete_stream(&mut loaded, &context, name, &timestamp),
@@ -979,13 +979,10 @@ fn refuse_opened_switch(
 }
 
 fn list_streams(
-    loaded: &mut LoadedState,
+    loaded: &LoadedState,
     context: &WorkspaceContext,
     _timestamp: &str,
 ) -> Result<Value, StreamError> {
-    if loaded.changed {
-        write_state(loaded)?;
-    }
     let current = current_stream(&loaded.state, &context.worktree)?;
     let mut names: Vec<&String> = loaded.state.streams.keys().collect();
     names.sort_by(|left, right| {
@@ -1920,5 +1917,41 @@ mod tests {
         assert!(repository(&fixture.path)
             .head_detached()
             .required("read unchanged named stream attachment"));
+    }
+
+    #[test]
+    fn stream_list_does_not_persist_synthesized_defaults_to_disk() {
+        let fixture = TestRepository::new();
+        let streams_path = fixture.path.join(".sd").join("streams.json");
+        let _ = fs::remove_file(&streams_path);
+        assert!(!streams_path.exists());
+
+        let output = run(&[], &fixture.path).required("list streams without streams.json");
+        let records = output.as_array().required("stream list array");
+        assert!(
+            records
+                .iter()
+                .any(|record| record["name"] == DEFAULT_STREAM),
+            "in-memory default stream must be listed: {records:?}"
+        );
+        assert!(
+            !streams_path.exists(),
+            "sd stream list must not create .sd/streams.json"
+        );
+
+        // Also verify a partial streams.json missing `defaultBranch` / worktree current
+        // is synthesized in memory without mutating disk bytes.
+        let minimal = br#"{"schemaVersion":4,"streams":{"default":{"name":"default","createdAt":"1"}},"current":{}}"#;
+        fs::write(&streams_path, minimal).required("write minimal streams.json");
+        let output = run(&[], &fixture.path).required("list streams with minimal streams.json");
+        let records = output.as_array().required("stream list array");
+        assert!(records
+            .iter()
+            .any(|record| record["name"] == DEFAULT_STREAM));
+        assert_eq!(
+            fs::read(&streams_path).required("read streams.json after list"),
+            minimal,
+            "sd stream list must not rewrite .sd/streams.json"
+        );
     }
 }

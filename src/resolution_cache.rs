@@ -168,8 +168,6 @@ pub fn record_resolution(
         format!("file:{triple_hash}"),
         ResolutionCacheValue::Whole(entry),
     );
-    // Version 1 used the bare triple hash. Do not let it remain beside the v2 key.
-    cache.entries.remove(triple_hash);
     sidecar::write_json_atomic(&paths.resolution_cache_path(), &cache)?;
     Ok(())
 }
@@ -273,6 +271,117 @@ pub fn triple_hash(
 }
 
 fn validate_cache(cache: &ResolutionCache) -> Result<(), ResolutionCacheError> {
+    for (key, value) in &cache.entries {
+        if key.trim().is_empty() {
+            return Err(ResolutionCacheError::InvalidEntry {
+                key: key.clone(),
+                reason: "key must not be blank".to_owned(),
+            });
+        }
+        if let Some(id) = key.strip_prefix("file:") {
+            if id.is_empty() {
+                return Err(ResolutionCacheError::InvalidEntry {
+                    key: key.clone(),
+                    reason: "file key must include an id".to_owned(),
+                });
+            }
+            let ResolutionCacheValue::Whole(entry) = value else {
+                return Err(ResolutionCacheError::InvalidEntry {
+                    key: key.clone(),
+                    reason: "file key must contain a whole-file entry".to_owned(),
+                });
+            };
+            validate_whole_entry(key, entry)?;
+        } else if let Some(id) = key.strip_prefix("chunk:") {
+            if id.is_empty() {
+                return Err(ResolutionCacheError::InvalidEntry {
+                    key: key.clone(),
+                    reason: "chunk key must include an id".to_owned(),
+                });
+            }
+            let ResolutionCacheValue::Chunk(entry) = value else {
+                return Err(ResolutionCacheError::InvalidEntry {
+                    key: key.clone(),
+                    reason: "chunk key must contain a chunk entry".to_owned(),
+                });
+            };
+            validate_chunk_entry(key, entry)?;
+        } else if key.contains(':') {
+            return Err(ResolutionCacheError::InvalidEntry {
+                key: key.clone(),
+                reason: "key must use the file: or chunk: namespace".to_owned(),
+            });
+        } else {
+            return Err(ResolutionCacheError::InvalidEntry {
+                key: key.clone(),
+                reason: "legacy bare resolution-cache key is unsupported; run `sd doctor fix` to migrate".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn inspect_legacy_resolution_cache(path: &Path) -> Result<bool, ResolutionCacheError> {
+    let (cache, existed) = sidecar::read_json_strict(path, ResolutionCache::empty())?;
+    if !existed {
+        return Ok(false);
+    }
+    if cache.version == 1 {
+        validate_legacy_entries(&cache)?;
+        return Ok(true);
+    }
+    if cache.version != RESOLUTION_CACHE_VERSION {
+        return Err(ResolutionCacheError::Sidecar(
+            SidecarError::UnsupportedVersion {
+                path: path.to_path_buf(),
+                expected: RESOLUTION_CACHE_VERSION,
+                found: cache.version,
+            },
+        ));
+    }
+    let has_bare = cache
+        .entries
+        .keys()
+        .any(|key| !key.starts_with("file:") && !key.starts_with("chunk:") && !key.contains(':'));
+    if has_bare {
+        validate_legacy_entries(&cache)?;
+        return Ok(true);
+    }
+    validate_cache(&cache)?;
+    Ok(false)
+}
+
+pub(crate) fn migrate_legacy_resolution_cache_for_doctor(
+    path: &Path,
+) -> Result<bool, ResolutionCacheError> {
+    if !inspect_legacy_resolution_cache(path)? {
+        return Ok(false);
+    }
+    let (cache, existed) = sidecar::read_json_strict(path, ResolutionCache::empty())?;
+    if !existed {
+        return Ok(false);
+    }
+    let mut migrated = BTreeMap::new();
+    for (key, value) in &cache.entries {
+        if key.starts_with("file:") || key.starts_with("chunk:") {
+            migrated.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in cache.entries {
+        if !key.starts_with("file:") && !key.starts_with("chunk:") {
+            migrated.entry(format!("file:{key}")).or_insert(value);
+        }
+    }
+    let updated = ResolutionCache {
+        version: RESOLUTION_CACHE_VERSION,
+        entries: migrated,
+    };
+    validate_cache(&updated)?;
+    sidecar::write_json_atomic(path, &updated)?;
+    Ok(true)
+}
+
+fn validate_legacy_entries(cache: &ResolutionCache) -> Result<(), ResolutionCacheError> {
     for (key, value) in &cache.entries {
         if key.trim().is_empty() {
             return Err(ResolutionCacheError::InvalidEntry {
@@ -561,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_file_namespace_and_legacy_delete_are_exact() {
+    fn whole_file_namespace_rejects_bare_keys_until_doctor_migrates() {
         let (paths, root) = test_paths();
         let path = paths.resolution_cache_path();
         let legacy = whole_entry(b"legacy");
@@ -575,9 +684,16 @@ mod tests {
             },
         )
         .required("write legacy cache");
-        assert!(lookup_resolution(&paths, Some("hash"))
-            .required("lookup namespaced cache")
-            .is_none());
+        let error = lookup_resolution(&paths, Some("hash"))
+            .expect_err("normal read must reject bare resolution-cache keys");
+        assert!(error.to_string().contains("sd doctor fix"));
+        assert!(inspect_legacy_resolution_cache(&path).required("detect bare key"));
+        assert!(migrate_legacy_resolution_cache_for_doctor(&path)
+            .required("doctor migrates bare resolution-cache key"));
+
+        let cache = read_workspace_resolution_cache(&paths).required("read migrated cache");
+        assert!(!cache.entries.contains_key("hash"));
+        assert!(cache.entries.contains_key("file:hash"));
 
         record_resolution(&paths, Some("hash"), whole_entry(b"new"))
             .required("record namespaced cache");

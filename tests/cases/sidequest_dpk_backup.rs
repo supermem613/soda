@@ -169,8 +169,10 @@ impl Fixture {
         workspace_init::initialize(&origin, "fixture").expect("adopt origin");
         fs::write(
             origin.join(".sd").join("config.json"),
-            serde_json::to_vec(&serde_json::json!({ "profileDir": home.join(".sd") }))
-                .expect("serialize isolated profile route"),
+            serde_json::to_vec(
+                &serde_json::json!({ "version": 1, "profileDir": home.join(".sd") }),
+            )
+            .expect("serialize isolated profile route"),
         )
         .expect("record isolated profile route");
         let started = sidequest_start::run(

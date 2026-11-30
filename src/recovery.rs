@@ -1082,8 +1082,9 @@ fn fix(repo_root: &Path) -> Result<Value, RecoveryError> {
         last_reconcile_at: None,
         stale_checkout: None,
     };
-    let state = sidecar::read_state(&state_path, fallback);
-    let Some(marker) = state.value.stale_checkout.clone() else {
+    let (state, _) = sidecar::read_state_strict(&state_path, fallback)
+        .map_err(|error| RecoveryError::Failed(error.to_string()))?;
+    let Some(marker) = state.stale_checkout.clone() else {
         return Ok(fix_result(&worktree, false, None));
     };
     let from = parse_oid("stale checkout from", &marker.from)?;
@@ -1094,7 +1095,7 @@ fn fix(repo_root: &Path) -> Result<Value, RecoveryError> {
     });
     let head = head.transpose()?;
     if head != Some(to) {
-        clear_stale_checkout(&state_path, state.value)?;
+        clear_stale_checkout(&state_path, state)?;
         return Ok(fix_result(&worktree, false, None));
     }
 
@@ -1116,7 +1117,7 @@ fn fix(repo_root: &Path) -> Result<Value, RecoveryError> {
     repository
         .reset_hard(to)
         .map_err(|error| RecoveryError::Failed(format!("soda: {error}")))?;
-    clear_stale_checkout(&state_path, state.value)?;
+    clear_stale_checkout(&state_path, state)?;
     Ok(fix_result(&worktree, true, Some((marker.from, marker.to))))
 }
 

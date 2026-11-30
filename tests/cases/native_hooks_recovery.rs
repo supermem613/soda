@@ -296,6 +296,11 @@ fn moved_repository_recovers_hook_provenance(legacy: bool, policy: MovedHookPoli
     if !assigned.success {
         return Err(format!("relocation fixture ownership: {assigned:?}").into());
     }
+    let before = run(root, &["opened"]);
+    if !before.success {
+        return Err(format!("pre-move opened snapshot must succeed: {before:?}").into());
+    }
+    let before: Value = serde_json::from_str(&before.stdout)?;
     if legacy {
         // Legacy provenance keeps the relative Husky setting separate from its resolved path.
         let path = Fixture::metadata_path(root);
@@ -303,12 +308,12 @@ fn moved_repository_recovers_hook_provenance(legacy: bool, policy: MovedHookPoli
         metadata["priorHooksPath"] = json!(setting);
         fs::write(path, serde_json::to_vec(&metadata)?)?;
         make_legacy_provenance(root)?;
+        let legacy_opened = run(root, &["opened"]);
+        assert!(
+            !legacy_opened.success && legacy_opened.stdout.contains("sd doctor fix"),
+            "Principle #8: normal command must reject legacy provenance before doctor fix: {legacy_opened:?}"
+        );
     }
-    let before = run(root, &["opened"]);
-    if !before.success {
-        return Err(format!("pre-move provenance must be valid: {before:?}").into());
-    }
-    let before: Value = serde_json::from_str(&before.stdout)?;
     let pending_path = Path::new(".sd")
         .join("worktrees")
         .join("main")
@@ -450,12 +455,25 @@ fn positive_provenance_cases() -> TestResult {
     );
 
     let legacy_bytes = make_legacy_provenance(&fixture.linked)?;
-    let legacy_install = install_git_interlock(&fixture.linked)?;
-    assert!(legacy_install.healthy);
+    let legacy_err = install_git_interlock(&fixture.linked)
+        .expect_err("Principle #8: normal install must reject legacy provenance");
+    assert!(
+        legacy_err.to_string().contains("sd doctor fix"),
+        "expected sd doctor fix hint: {legacy_err}"
+    );
     assert_eq!(
         fs::read(Fixture::metadata_path(&fixture.linked))?,
         legacy_bytes
     );
+    let doctor_fix = fixture.output(&fixture.linked, &["doctor", "fix"])?;
+    assert_eq!(
+        doctor_fix.status.code(),
+        Some(0),
+        "doctor fix must migrate legacy provenance: {}",
+        String::from_utf8_lossy(&doctor_fix.stdout)
+    );
+    let migrated_install = install_git_interlock(&fixture.linked)?;
+    assert!(migrated_install.healthy);
     assert_eq!(
         lifecycle_hook_path(&fixture.linked, "post-commit")?,
         Some(fixture.prior.join("post-commit"))

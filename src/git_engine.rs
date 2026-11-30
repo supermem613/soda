@@ -5486,12 +5486,6 @@ impl GitRepository {
         self.refresh_index_stat_cache_inner(false)
     }
 
-    pub(crate) fn refresh_index_stat_cache_for_status(
-        &self,
-    ) -> Result<(usize, usize), GitRepositoryError> {
-        self.refresh_index_stat_cache_inner(true)
-    }
-
     fn refresh_index_stat_cache_inner(
         &self,
         preserve_staged: bool,

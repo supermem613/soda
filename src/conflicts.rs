@@ -97,28 +97,23 @@ pub struct CarriedConflict {
 }
 
 #[derive(Debug, Clone)]
-pub struct LegacyConflictTarget {
-    pub raw_store: Value,
-    pub target_index: usize,
-    pub selection: LegacyConflictSelection,
-}
-
-#[derive(Debug, Clone)]
-pub struct LegacyConflictSelection {
-    pub path: String,
-    pub current_ref: Option<String>,
-    pub other_ref: Option<String>,
-    pub base: Option<String>,
-    pub ours: Option<String>,
-    pub theirs: Option<String>,
-    pub base_mode: Option<i32>,
-    pub ours_mode: Option<i32>,
-    pub theirs_mode: Option<i32>,
-    pub materialized: Option<String>,
-    pub view_flushed: Option<bool>,
-    pub marker_bytes: Option<String>,
-    pub triple_hash: Option<String>,
-    pub known_placeholder: bool,
+struct LegacyConflictSelection {
+    path: String,
+    current_ref: Option<String>,
+    other_ref: Option<String>,
+    base: Option<String>,
+    ours: Option<String>,
+    theirs: Option<String>,
+    base_mode: Option<i32>,
+    ours_mode: Option<i32>,
+    theirs_mode: Option<i32>,
+    materialized: Option<String>,
+    view_flushed: Option<bool>,
+    #[allow(dead_code)]
+    marker_bytes: Option<String>,
+    triple_hash: Option<String>,
+    #[allow(dead_code)]
+    known_placeholder: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -195,13 +190,10 @@ pub fn read_conflict_store(path: &Path) -> Result<(CarriedConflictStore, bool), 
     Ok((store, existed))
 }
 
-pub fn read_legacy_conflict_target(
-    path: &Path,
-    requested_path: &str,
-) -> Result<Option<LegacyConflictTarget>, SidecarError> {
+pub(crate) fn has_legacy_conflict_records(path: &Path) -> Result<bool, SidecarError> {
     let (raw, existed) = sidecar::read_json_strict(path, Value::Null)?;
     if !existed {
-        return Ok(None);
+        return Ok(false);
     }
     let store = object(path, &raw, "conflict store")?;
     let version = store
@@ -226,7 +218,7 @@ pub fn read_legacy_conflict_target(
         .and_then(Value::as_array)
         .ok_or_else(|| schema_error(path, "conflicts must be an array"))?;
     let mut paths = BTreeSet::new();
-    let mut target = None;
+    let mut has_legacy = false;
     for (index, value) in records.iter().enumerate() {
         let record_path = format!("conflicts[{index}]");
         let record = object(path, value, &record_path)?;
@@ -236,21 +228,96 @@ pub fn read_legacy_conflict_target(
         }
         if is_legacy_record(record) {
             validate_repo_relative_path(path, &record_path, record_file)?;
-            let selection = parse_legacy_selection(path, &record_path, record)?;
-            if record_file == requested_path {
-                target = Some((index, selection));
-            }
+            let _ = parse_legacy_selection(path, &record_path, record)?;
+            has_legacy = true;
         }
     }
     validate_raw_conflict_store(path, &raw, true)?;
-    let Some((target_index, selection)) = target else {
-        return Ok(None);
-    };
-    Ok(Some(LegacyConflictTarget {
-        raw_store: raw,
-        target_index,
-        selection,
-    }))
+    Ok(has_legacy)
+}
+
+pub(crate) fn migrate_legacy_conflict_store_for_doctor(
+    path: &Path,
+    timestamp: &str,
+) -> Result<bool, SidecarError> {
+    let (raw, existed) = sidecar::read_json_strict(path, Value::Null)?;
+    if !existed {
+        return Ok(false);
+    }
+    if !has_legacy_conflict_records(path)? {
+        return Ok(false);
+    }
+    let store = object(path, &raw, "conflict store")?;
+    let records = store
+        .get("conflicts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| schema_error(path, "conflicts must be an array"))?;
+    let mut migrated_records = Vec::with_capacity(records.len());
+    for (index, value) in records.iter().enumerate() {
+        let record_path = format!("conflicts[{index}]");
+        let record = object(path, value, &record_path)?;
+        if is_legacy_record(record) {
+            let selection = parse_legacy_selection(path, &record_path, record)?;
+            let current_ref = selection.current_ref.map(|name| SideRef {
+                r#ref: name.clone(),
+                name,
+                kind: "branch".to_owned(),
+                location: "local".to_owned(),
+                current: true,
+                commit: String::new(),
+                extra: BTreeMap::new(),
+            });
+            let other_ref = selection.other_ref.map(|name| SideRef {
+                r#ref: name.clone(),
+                name,
+                kind: "branch".to_owned(),
+                location: "local".to_owned(),
+                current: false,
+                commit: String::new(),
+                extra: BTreeMap::new(),
+            });
+            let base_mode = mode_from_git(selection.base_mode)
+                .map_err(|reason| legacy_error(path, &record_path, reason))?;
+            let ours_mode = mode_from_git(selection.ours_mode)
+                .map_err(|reason| legacy_error(path, &record_path, reason))?;
+            let theirs_mode = mode_from_git(selection.theirs_mode)
+                .map_err(|reason| legacy_error(path, &record_path, reason))?;
+            let canonical = CarriedConflict {
+                path: selection.path.replace('\\', "/"),
+                current_ref,
+                other_ref,
+                cls: vec!["default".to_owned()],
+                base: selection.base,
+                ours: selection.ours,
+                theirs: selection.theirs,
+                base_mode,
+                ours_mode,
+                theirs_mode,
+                materialized: selection.materialized,
+                view_flushed: selection.view_flushed,
+                created_at: timestamp.to_owned(),
+                origin: None,
+                triple_hash: selection.triple_hash,
+                decisions: None,
+                extra: BTreeMap::new(),
+            };
+            migrated_records.push(serde_json::to_value(canonical).map_err(|source| {
+                SidecarError::Write {
+                    path: path.to_path_buf(),
+                    source: Box::new(source),
+                }
+            })?);
+        } else {
+            migrated_records.push(value.clone());
+        }
+    }
+    let mut updated = raw.clone();
+    if let Some(object) = updated.as_object_mut() {
+        object.insert("conflicts".to_owned(), Value::Array(migrated_records));
+    }
+    validate_raw_conflict_store(path, &updated, false)?;
+    sidecar::write_json_atomic(path, &updated)?;
+    Ok(true)
 }
 
 fn is_legacy_record(record: &serde_json::Map<String, Value>) -> bool {
@@ -682,7 +749,7 @@ fn validate_raw_conflict_store(
             return Err(legacy_error(
                 path,
                 &record_path,
-                "record uses the pre-canonical Rust v3 shape; migrate it before retrying",
+                "record uses the pre-canonical Rust v3 shape; run `sd doctor fix` to migrate it before retrying",
             ));
         }
         required_string(path, record, "path")?;
@@ -1059,8 +1126,9 @@ pub(crate) fn encode_base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        conflict_chunk_id, read_carried_conflicts, read_carry_journal, read_conflict_store,
-        read_legacy_conflict_target, CARRIED_CONFLICTS_VERSION, CARRY_JOURNAL_VERSION,
+        conflict_chunk_id, has_legacy_conflict_records, migrate_legacy_conflict_store_for_doctor,
+        read_carried_conflicts, read_carry_journal, read_conflict_store, CARRIED_CONFLICTS_VERSION,
+        CARRY_JOURNAL_VERSION,
     };
     use crate::sidecar::SidecarError;
     use crate::test_support::Required;
@@ -1240,20 +1308,26 @@ mod tests {
         )
         .required("write legacy target store");
 
-        let target = read_legacy_conflict_target(&path, "tracked.txt")
-            .required("decode legacy target")
-            .required("legacy target is present");
-        assert_eq!(target.raw_store, input);
-        assert_eq!(target.target_index, 0);
-        assert_eq!(
-            target.selection.current_ref.as_deref(),
-            Some("refs/heads/main")
-        );
-        assert_eq!(target.selection.ours_mode, Some(0o100755));
+        let error = read_conflict_store(&path).expect_err("normal read must reject legacy store");
+        assert!(error.to_string().contains("sd doctor fix"));
         assert_eq!(
             fs::read(&path).required("read legacy target bytes"),
             serde_json::to_vec(&input).required("serialize legacy target bytes")
         );
+
+        assert!(has_legacy_conflict_records(&path).required("detect legacy records"));
+        assert!(
+            migrate_legacy_conflict_store_for_doctor(&path, "2026-09-30T00:00:00.000Z")
+                .required("doctor migrates legacy conflict store")
+        );
+        let (migrated, existed) =
+            read_conflict_store(&path).required("read migrated canonical conflict store");
+        assert!(existed);
+        assert_eq!(migrated.conflicts.len(), 2);
+        assert_eq!(migrated.conflicts[0].path, "tracked.txt");
+        assert_eq!(migrated.conflicts[0].ours_mode.as_deref(), Some("100755"));
+        assert_eq!(migrated.conflicts[0].origin, None);
+        assert_eq!(migrated.conflicts[1].path, "survivor.txt");
 
         fs::remove_dir_all(&root).required("remove legacy target directory");
     }
@@ -1286,8 +1360,8 @@ mod tests {
         let before = serde_json::to_vec(&input).required("serialize legacy survivor");
         fs::write(&path, &before).required("write legacy survivor");
 
-        let error = read_legacy_conflict_target(&path, "tracked.txt")
-            .expect_err("malformed survivor must block legacy resolution");
+        let error = has_legacy_conflict_records(&path)
+            .expect_err("malformed survivor must block legacy detection");
         assert!(error.to_string().contains("createdAt must be a string"));
         assert_eq!(fs::read(&path).required("read rejected store"), before);
         fs::remove_dir_all(&root).required("remove legacy survivor directory");
@@ -1318,8 +1392,7 @@ mod tests {
         });
         let before = serde_json::to_vec(&input).required("serialize hybrid target");
         fs::write(&path, &before).required("write hybrid target");
-        let error = read_legacy_conflict_target(&path, "tracked.txt")
-            .expect_err("hybrid legacy target must fail");
+        let error = has_legacy_conflict_records(&path).expect_err("hybrid legacy target must fail");
         assert!(error.to_string().contains("currentRef must be a string"));
         assert_eq!(
             fs::read(&path).required("read hybrid target after refusal"),

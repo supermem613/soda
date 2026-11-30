@@ -2524,64 +2524,127 @@ pub fn snapshot_manifest_path(snapshot: impl AsRef<Path>) -> PathBuf {
 
 pub fn read_snapshot_manifest(snapshot: impl AsRef<Path>) -> Result<SnapshotManifest, UndoError> {
     let (mut manifest, counts) = read_snapshot_manifest_metadata(snapshot.as_ref())?;
-    if let Some(counts) = counts {
-        let path = snapshot_manifest_path(snapshot);
-        let root = path.parent().ok_or_else(|| {
-            validation(
-                &path,
-                "snapshot",
-                "manifest needs a parent directory".to_owned(),
-            )
-        })?;
-        manifest.workspace_files = snapshot_payload_references(root, "workspace")?;
-        manifest.worktree_files = snapshot_payload_references(root, "worktree")?;
-        validate_snapshot_count(
+    let path = snapshot_manifest_path(snapshot);
+    let root = path.parent().ok_or_else(|| {
+        validation(
             &path,
-            "workspaceFiles",
-            counts.workspace_files,
-            manifest.workspace_files.len(),
-        )?;
-        validate_snapshot_count(
-            &path,
-            "worktreeFiles",
-            counts.worktree_files,
-            manifest.worktree_files.len(),
-        )?;
-        let sidequests_path = root.join("sidequests.json");
-        let (sidequests, existed) = sidecar::read_json_strict(&sidequests_path, Value::Null)?;
-        let actual_sidequests = if existed {
-            manifest.sidequests = vec![snapshot_payload_reference(root, &sidequests_path)?];
-            snapshot_sidequest_count(&sidequests_path, &sidequests)?
-        } else {
-            0
-        };
-        validate_snapshot_count(&path, "sidequests", counts.sidequests, actual_sidequests)?;
-    }
+            "snapshot",
+            "manifest needs a parent directory".to_owned(),
+        )
+    })?;
+    manifest.workspace_files = snapshot_payload_references(root, "workspace")?;
+    manifest.worktree_files = snapshot_payload_references(root, "worktree")?;
+    validate_snapshot_count(
+        &path,
+        "workspaceFiles",
+        counts.workspace_files,
+        manifest.workspace_files.len(),
+    )?;
+    validate_snapshot_count(
+        &path,
+        "worktreeFiles",
+        counts.worktree_files,
+        manifest.worktree_files.len(),
+    )?;
+    let sidequests_path = root.join("sidequests.json");
+    let (sidequests, existed) = sidecar::read_json_strict(&sidequests_path, Value::Null)?;
+    let actual_sidequests = if existed {
+        manifest.sidequests = vec![snapshot_payload_reference(root, &sidequests_path)?];
+        snapshot_sidequest_count(&sidequests_path, &sidequests)?
+    } else {
+        0
+    };
+    validate_snapshot_count(&path, "sidequests", counts.sidequests, actual_sidequests)?;
     Ok(manifest)
 }
 
 fn read_snapshot_manifest_metadata(
     snapshot: impl AsRef<Path>,
-) -> Result<(SnapshotManifest, Option<SnapshotFileCounts>), UndoError> {
+) -> Result<(SnapshotManifest, SnapshotFileCounts), UndoError> {
     let path = snapshot_manifest_path(snapshot);
     let (mut value, existed) = sidecar::read_json_strict(&path, Value::Null)?;
     if !existed {
         return Err(UndoError::MissingSnapshotManifest { path });
     }
-    // Counts are the TypeScript wire format. References stay in memory for
-    // native restore and scoped drift checks. Old native reference lists remain readable.
-    let counts = if value.get("workspaceFiles").is_some_and(Value::is_array) {
-        None
-    } else {
-        let counts = sidecar::parse_json_value::<SnapshotFileCounts>(&path, &value)?;
-        for field in ["workspaceFiles", "worktreeFiles", "sidequests"] {
-            value[field] = Value::Array(Vec::new());
-        }
-        Some(counts)
-    };
+    if value.get("workspaceFiles").is_some_and(Value::is_array)
+        || value.get("worktreeFiles").is_some_and(Value::is_array)
+        || value.get("sidequests").is_some_and(Value::is_array)
+    {
+        return Err(validation(
+            &path,
+            "workspaceFiles",
+            "legacy array-format undo snapshot manifest is unsupported; run `sd doctor fix` to migrate"
+                .to_owned(),
+        ));
+    }
+    let counts = sidecar::parse_json_value::<SnapshotFileCounts>(&path, &value)?;
+    for field in ["workspaceFiles", "worktreeFiles", "sidequests"] {
+        value[field] = Value::Array(Vec::new());
+    }
     let manifest = sidecar::parse_json_value(&path, &value)?;
     validate_manifest(&path, &manifest)?;
     Ok((manifest, counts))
+}
+
+pub(crate) fn inspect_legacy_undo_snapshot_manifests(
+    paths: &crate::workspace_paths::WorkspacePaths,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let snapshots_root = paths.journal_undo_snapshots_root();
+    let entries = match fs::read_dir(&snapshots_root) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(SidecarError::Read {
+                path: snapshots_root,
+                source,
+            }
+            .into())
+        }
+    };
+    let mut legacy = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let manifest_path = entry.path().join("manifest.json");
+        let (value, existed) = sidecar::read_json_strict(&manifest_path, Value::Null)?;
+        if !existed {
+            continue;
+        }
+        if value.get("workspaceFiles").is_some_and(Value::is_array)
+            || value.get("worktreeFiles").is_some_and(Value::is_array)
+            || value.get("sidequests").is_some_and(Value::is_array)
+        {
+            let manifest: SnapshotManifest = sidecar::parse_json_value(&manifest_path, &value)?;
+            validate_manifest(&manifest_path, &manifest)?;
+            legacy.push(manifest_path);
+        }
+    }
+    legacy.sort();
+    Ok(legacy)
+}
+
+pub(crate) fn migrate_legacy_undo_snapshot_manifests_for_doctor(
+    paths: &crate::workspace_paths::WorkspacePaths,
+) -> Result<Vec<PathBuf>, UndoError> {
+    let legacy = inspect_legacy_undo_snapshot_manifests(paths)?;
+    for manifest_path in &legacy {
+        let (value, existed) = sidecar::read_json_strict(manifest_path, Value::Null)?;
+        if !existed {
+            continue;
+        }
+        let manifest: SnapshotManifest = sidecar::parse_json_value(manifest_path, &value)?;
+        validate_manifest(manifest_path, &manifest)?;
+        let snapshot_dir = manifest_path.parent().ok_or_else(|| {
+            validation(
+                manifest_path,
+                "snapshot",
+                "manifest needs a parent directory".to_owned(),
+            )
+        })?;
+        write_snapshot_manifest(snapshot_dir, &manifest)?;
+    }
+    Ok(legacy)
 }
 
 fn snapshot_payload_references(
@@ -4712,22 +4775,27 @@ mod tests {
             manifest()
         );
         let path = snapshot_manifest_path(&snapshot);
-        let invalid_version = serde_json::to_string(&SnapshotManifest {
-            version: 2,
-            ..manifest()
-        })
-        .required("serialize invalid version");
-        fs::write(&path, invalid_version).required("write invalid version");
+        let mut invalid_version: Value =
+            serde_json::from_str(&fs::read_to_string(&path).required("read canonical manifest"))
+                .required("parse canonical manifest");
+        invalid_version["version"] = Value::from(2);
+        fs::write(
+            &path,
+            serde_json::to_string(&invalid_version).required("serialize invalid version"),
+        )
+        .required("write invalid version");
         assert!(matches!(
             read_snapshot_manifest(&snapshot),
             Err(UndoError::Sidecar(SidecarError::UnsupportedVersion { .. }))
         ));
-        let invalid_kind = serde_json::to_string(&SnapshotManifest {
-            kind: "other".to_owned(),
-            ..manifest()
-        })
-        .required("serialize invalid kind");
-        fs::write(&path, invalid_kind).required("write invalid kind");
+        let mut invalid_kind = invalid_version;
+        invalid_kind["version"] = Value::from(1);
+        invalid_kind["kind"] = Value::from("other");
+        fs::write(
+            &path,
+            serde_json::to_string(&invalid_kind).required("serialize invalid kind"),
+        )
+        .required("write invalid kind");
         assert!(matches!(
             read_snapshot_manifest(&snapshot),
             Err(UndoError::Validation { field: "kind", .. })
@@ -4740,21 +4808,46 @@ mod tests {
         let root = test_root("snapshot-drift-manifest");
         let snapshot = snapshot_path(&root, "event-1", SnapshotLabel::Before).required("path");
         let path = snapshot_manifest_path(&snapshot);
-        let mut json = serde_json::to_value(manifest()).required("serialize old manifest");
+        write_snapshot_manifest(&snapshot, &manifest()).required("write canonical manifest");
+        let mut json: Value =
+            serde_json::from_str(&fs::read_to_string(&path).required("read canonical manifest"))
+                .required("parse canonical manifest");
         json.as_object_mut()
             .required("manifest object")
             .remove("deletedWorktreeFiles");
-        fs::create_dir_all(&snapshot).required("create snapshot");
         fs::write(
             &path,
-            serde_json::to_vec(&json).required("encode old manifest"),
+            serde_json::to_vec(&json).required("encode manifest without deletedWorktreeFiles"),
         )
-        .required("write old manifest");
+        .required("write manifest without deletedWorktreeFiles");
 
-        let parsed = read_snapshot_manifest(&snapshot).required("read old manifest");
+        let parsed = read_snapshot_manifest(&snapshot).required("read canonical manifest");
         assert!(parsed.deleted_worktree_files.is_empty());
         let serialized = serde_json::to_string(&parsed).required("serialize parsed manifest");
         assert!(!serialized.contains("deletedWorktreeFiles"));
+
+        // Legacy array-format manifests are rejected on normal reads until doctor migrates them.
+        let legacy_json = serde_json::to_vec(&manifest()).required("encode array manifest");
+        fs::write(&path, &legacy_json).required("write legacy array manifest");
+        let error = read_snapshot_manifest(&snapshot)
+            .required_err("normal read must reject legacy array manifest");
+        assert!(error.to_string().contains("sd doctor fix"));
+
+        let ws_paths = crate::workspace_paths::WorkspacePaths::new(&root);
+        assert_eq!(
+            inspect_legacy_undo_snapshot_manifests(&ws_paths)
+                .required("detect legacy snapshot manifest"),
+            vec![path.clone()]
+        );
+        assert_eq!(
+            migrate_legacy_undo_snapshot_manifests_for_doctor(&ws_paths)
+                .required("doctor migrates legacy snapshot manifest"),
+            vec![path]
+        );
+        assert_eq!(
+            read_snapshot_manifest(&snapshot).required("read migrated manifest"),
+            manifest()
+        );
         fs::remove_dir_all(root).required("cleanup");
     }
 

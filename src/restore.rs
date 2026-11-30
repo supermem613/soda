@@ -1632,14 +1632,17 @@ mod tests {
         let root = test_root("unsafe");
         let snapshot = root.join("snapshot");
         fs::create_dir_all(&snapshot).required("create snapshot");
-        let mut invalid = manifest(&snapshot);
-        invalid.workspace_files[0].rel = "workspace/../escape".to_owned();
         let mut valid = manifest(&snapshot);
         valid.sidequests.clear();
         write_snapshot_manifest(&snapshot, &valid).required("write valid manifest");
+        let manifest_path = snapshot.join("manifest.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest_path).required("read valid manifest"))
+                .required("parse valid manifest");
+        raw["deletedWorktreeFiles"] = serde_json::json!(["../escape"]);
         fs::write(
-            snapshot.join("manifest.json"),
-            serde_json::to_vec(&invalid).required("serialize invalid manifest"),
+            &manifest_path,
+            serde_json::to_vec(&raw).required("serialize invalid manifest"),
         )
         .required("write invalid manifest");
 
@@ -1648,7 +1651,7 @@ mod tests {
             workspace_root: &root.join("workspace"),
             repo_root: &root.join("repo"),
             pending: &PendingState {
-                version: 2,
+                version: 3,
                 changelists: IndexMap::new(),
                 chunk_ownership: None,
                 ownership: None,

@@ -323,14 +323,31 @@ fn review_accepts_a_stored_conflict_side_by_ref_identity() {
             "version": 3,
             "conflicts": [{
                 "path": "first.txt",
-                "currentRef": "refs/heads/main",
-                "otherRef": "refs/heads/topic",
+                "cls": ["default"],
+                "createdAt": "2026-09-30T00:00:00.000Z",
+                "origin": "branch-divergence",
                 "base": "YmVmb3JlCg==",
                 "ours": "cmVzb2x2ZWQK",
                 "theirs": "aW5jb21pbmcK",
-                "baseMode": 33188,
-                "oursMode": 33188,
-                "theirsMode": 33188
+                "baseMode": "100644",
+                "oursMode": "100644",
+                "theirsMode": "100644",
+                "currentRef": {
+                    "ref": "refs/heads/main",
+                    "name": "main",
+                    "kind": "stream",
+                    "location": "local",
+                    "current": true,
+                    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "otherRef": {
+                    "ref": "refs/heads/topic",
+                    "name": "topic",
+                    "kind": "stream",
+                    "location": "local",
+                    "current": false,
+                    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
             }]
         })
         .to_string(),

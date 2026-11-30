@@ -908,7 +908,7 @@ fn status_summary_matches_full_snapshot() {
             .to_string()
     };
     let pending = json!({
-        "version": 2,
+        "version": 3,
         "changelists": {
             "default": {
                 "description": "pending status fixture",
