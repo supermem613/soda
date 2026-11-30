@@ -102,11 +102,19 @@ impl fmt::Display for ShelfManifestError {
                 )
             }
             Self::UnsupportedFormatVersion { path, found } => {
-                write!(
-                    formatter,
-                    "unsupported shelf manifest formatVersion at {}: expected at most {CURRENT_FORMAT_VERSION}, found {found}",
-                    path.display()
-                )
+                if *found < CURRENT_FORMAT_VERSION {
+                    write!(
+                        formatter,
+                        "unsupported shelf manifest formatVersion at {}: expected {CURRENT_FORMAT_VERSION}, found {found}; run `sd doctor fix` to migrate",
+                        path.display()
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "unsupported shelf manifest formatVersion at {}: expected {CURRENT_FORMAT_VERSION}, found {found}",
+                        path.display()
+                    )
+                }
             }
             Self::Write { path, source } => {
                 write!(
@@ -168,7 +176,7 @@ pub fn read_manifest(paths: &WorkspacePaths) -> Result<ShelfManifest, ShelfManif
     let format_version = stored
         .format_version
         .ok_or_else(|| ShelfManifestError::MissingFormatVersion { path: path.clone() })?;
-    if format_version > CURRENT_FORMAT_VERSION {
+    if format_version != CURRENT_FORMAT_VERSION {
         return Err(ShelfManifestError::UnsupportedFormatVersion {
             path,
             found: format_version,
@@ -179,6 +187,59 @@ pub fn read_manifest(paths: &WorkspacePaths) -> Result<ShelfManifest, ShelfManif
         format_version,
         shelves: stored.shelves.unwrap_or_default(),
     })
+}
+
+pub(crate) fn inspect_legacy_shelf_manifest(
+    paths: &WorkspacePaths,
+) -> Result<bool, ShelfManifestError> {
+    let path = paths.shelf_manifest_path();
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(ShelfManifestError::Read { path, source }),
+    };
+    let stored: StoredShelfManifest =
+        serde_json::from_str(&contents).map_err(|source| ShelfManifestError::Parse {
+            path: path.clone(),
+            source,
+        })?;
+    let format_version = stored
+        .format_version
+        .ok_or_else(|| ShelfManifestError::MissingFormatVersion { path: path.clone() })?;
+    if format_version < CURRENT_FORMAT_VERSION {
+        return Ok(true);
+    }
+    if format_version > CURRENT_FORMAT_VERSION {
+        return Err(ShelfManifestError::UnsupportedFormatVersion {
+            path,
+            found: format_version,
+        });
+    }
+    Ok(false)
+}
+
+pub(crate) fn migrate_legacy_shelf_manifest_for_doctor(
+    paths: &WorkspacePaths,
+) -> Result<bool, ShelfManifestError> {
+    if !inspect_legacy_shelf_manifest(paths)? {
+        return Ok(false);
+    }
+    let path = paths.shelf_manifest_path();
+    let contents = fs::read_to_string(&path).map_err(|source| ShelfManifestError::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let stored: StoredShelfManifest =
+        serde_json::from_str(&contents).map_err(|source| ShelfManifestError::Parse {
+            path: path.clone(),
+            source,
+        })?;
+    let migrated = ShelfManifest {
+        format_version: CURRENT_FORMAT_VERSION,
+        shelves: stored.shelves.unwrap_or_default(),
+    };
+    write_manifest(paths, &migrated)?;
+    Ok(true)
 }
 
 pub fn write_manifest(
@@ -393,6 +454,29 @@ mod tests {
         assert!(error
             .to_string()
             .contains(&paths.shelf_manifest_path().display().to_string()));
+        remove_root(&paths);
+    }
+
+    #[test]
+    fn older_format_versions_are_rejected_until_doctor_migrates() {
+        let paths = paths("legacy-v0");
+        let manifest_path = paths.shelf_manifest_path();
+        fs::create_dir_all(manifest_path.parent().required("parent")).required("create dir");
+        fs::write(&manifest_path, r#"{"formatVersion":0,"shelves":{}}"#)
+            .required("write legacy v0 manifest");
+
+        let error = read_manifest(&paths).required_err("normal read must reject v0 manifest");
+        assert!(matches!(
+            error,
+            ShelfManifestError::UnsupportedFormatVersion { found: 0, .. }
+        ));
+        assert!(error.to_string().contains("sd doctor fix"));
+        assert!(inspect_legacy_shelf_manifest(&paths).required("detect v0 manifest"));
+        assert!(migrate_legacy_shelf_manifest_for_doctor(&paths)
+            .required("doctor migrates v0 manifest"));
+
+        let migrated = read_manifest(&paths).required("read migrated v1 manifest");
+        assert_eq!(migrated.format_version, CURRENT_FORMAT_VERSION);
         remove_root(&paths);
     }
 }

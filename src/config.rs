@@ -194,7 +194,11 @@ impl fmt::Display for ConfigError {
                 )
             }
             Self::MissingVersion { path } => {
-                write!(formatter, "config {} is missing version", path.display())
+                write!(
+                    formatter,
+                    "config {} is missing version; run `sd doctor fix` to migrate",
+                    path.display()
+                )
             }
             Self::InvalidVersion { path } => {
                 write!(
@@ -203,11 +207,21 @@ impl fmt::Display for ConfigError {
                     path.display()
                 )
             }
-            Self::UnsupportedVersion { path, found } => write!(
-                formatter,
-                "config {} has unsupported version {found}",
-                path.display()
-            ),
+            Self::UnsupportedVersion { path, found } => {
+                if *found < CONFIG_VERSION {
+                    write!(
+                        formatter,
+                        "config {} has unsupported version {found}; run `sd doctor fix` to migrate",
+                        path.display()
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "config {} has unsupported version {found}",
+                        path.display()
+                    )
+                }
+            }
             Self::InvalidField { path, key, message } => {
                 write!(
                     formatter,
@@ -1014,18 +1028,6 @@ fn parse_config_file(contents: &str, path: &Path) -> Result<ConfigFile, ConfigEr
         path: path.to_owned(),
         source,
     })?;
-    if raw.get("version").is_none() && raw.get("profileDir").is_some() {
-        let routing: LegacyWorkspaceRouting =
-            serde_json::from_value(raw).map_err(|source| ConfigError::Parse {
-                path: path.to_owned(),
-                source,
-            })?;
-        return Ok(ConfigFile {
-            version: CONFIG_VERSION,
-            profile_dir: Some(routing.profile_dir),
-            ..ConfigFile::default()
-        });
-    }
     let version = raw
         .get("version")
         .ok_or_else(|| ConfigError::MissingVersion {
@@ -1046,6 +1048,64 @@ fn parse_config_file(contents: &str, path: &Path) -> Result<ConfigFile, ConfigEr
         source,
     })?;
     Ok(config)
+}
+
+pub(crate) fn inspect_legacy_workspace_routing_config(path: &Path) -> Result<bool, ConfigError> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_owned(),
+                source,
+            })
+        }
+    };
+    let raw: Value = serde_json::from_str(&contents).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    if raw.get("version").is_none() && raw.get("profileDir").is_some() {
+        let _routing: LegacyWorkspaceRouting =
+            serde_json::from_value(raw).map_err(|source| ConfigError::Parse {
+                path: path.to_owned(),
+                source,
+            })?;
+        return Ok(true);
+    }
+    let _ = parse_config_file(&contents, path)?;
+    Ok(false)
+}
+
+pub(crate) fn migrate_legacy_workspace_routing_config_for_doctor(
+    path: &Path,
+) -> Result<bool, ConfigError> {
+    if !inspect_legacy_workspace_routing_config(path)? {
+        return Ok(false);
+    }
+    let contents = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let raw: Value = serde_json::from_str(&contents).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source,
+    })?;
+    let routing: LegacyWorkspaceRouting =
+        serde_json::from_value(raw).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+    let migrated = ConfigFile {
+        version: CONFIG_VERSION,
+        profile_dir: Some(routing.profile_dir),
+        ..ConfigFile::default()
+    };
+    crate::sidecar::write_json_atomic(path, &migrated).map_err(|error| ConfigError::Write {
+        path: path.to_owned(),
+        message: error.to_string(),
+    })?;
+    Ok(true)
 }
 
 #[derive(Deserialize)]
@@ -3026,11 +3086,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn legacy_workspace_routing_survives_native_setting_updates() {
-        let path = Path::new("config.json");
-        let mut config = super::parse_config_file(r#"{"profileDir":"fixture-profile"}"#, path)
-            .required("read legacy routing");
-        super::validate_config_file(&config, path).required("validate legacy routing");
+    fn legacy_workspace_routing_is_rejected_until_doctor_migrates() {
+        let root = fixture_root();
+        let path = root.join("config.json");
+        write_config(&path, r#"{"profileDir":"fixture-profile"}"#);
+
+        let err = super::parse_config_file(r#"{"profileDir":"fixture-profile"}"#, &path)
+            .required_err("normal read must reject versionless routing config");
+        assert!(matches!(err, ConfigError::MissingVersion { .. }));
+        assert!(err.to_string().contains("sd doctor fix"));
+        assert!(
+            super::inspect_legacy_workspace_routing_config(&path).required("detect legacy routing")
+        );
+        assert!(
+            super::migrate_legacy_workspace_routing_config_for_doctor(&path)
+                .required("doctor migrates legacy routing")
+        );
+
+        let migrated_text = fs::read_to_string(&path).required("read migrated config");
+        let mut config =
+            super::parse_config_file(&migrated_text, &path).required("read migrated routing");
+        super::validate_config_file(&config, &path).required("validate migrated routing");
         super::set_config_value(&mut config, ConfigKey::PushBlocked, "true");
         super::set_config_value(&mut config, ConfigKey::CommitBlocked, "true");
         let serialized = serde_json::to_string(&config).required("serialize native settings");
@@ -3038,10 +3114,11 @@ pub(crate) mod tests {
         assert_eq!(value["version"], super::CONFIG_VERSION);
         assert_eq!(value["profileDir"], "fixture-profile");
         let restored =
-            super::parse_config_file(&serialized, path).required("read updated settings");
+            super::parse_config_file(&serialized, &path).required("read updated settings");
         assert_eq!(restored.value(ConfigKey::PushBlocked), Some("true"));
         assert_eq!(restored.value(ConfigKey::CommitBlocked), Some("true"));
         assert_eq!(restored.profile_dir.as_deref(), Some("fixture-profile"));
+        fs::remove_dir_all(root).required("cleanup");
     }
 
     #[test]
@@ -3052,12 +3129,12 @@ pub(crate) mod tests {
             path,
         )
         .required_err("unversioned settings must retain strict validation");
-        assert!(matches!(mixed, ConfigError::Parse { .. }));
+        assert!(matches!(mixed, ConfigError::MissingVersion { .. }));
         let native =
             super::parse_config_file(r#"{"version":null,"profileDir":"fixture-profile"}"#, path)
                 .required_err("native version must not fall back to routing");
         assert!(matches!(native, ConfigError::InvalidVersion { .. }));
-        let invalid = super::parse_config_file(r#"{"profileDir":""}"#, path)
+        let invalid = super::parse_config_file(r#"{"version":1,"profileDir":""}"#, path)
             .required("parse invalid routing shape");
         let error =
             super::validate_config_file(&invalid, path).required_err("reject empty routing path");

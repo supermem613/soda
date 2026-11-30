@@ -56,9 +56,16 @@ impl InterlockProvenance {
             Self::Legacy(metadata) => &metadata.prior_hooks_path,
         }
     }
+
+    pub(crate) fn generation(&self) -> u64 {
+        match self {
+            Self::Native(metadata) => metadata.generation,
+            Self::Legacy(metadata) => metadata.generation,
+        }
+    }
 }
 
-pub(crate) fn read_interlock_provenance(path: &Path) -> Result<InterlockProvenance, SidecarError> {
+pub(crate) fn read_interlock_provenance(path: &Path) -> Result<InterlockMetadata, SidecarError> {
     let text = fs::read_to_string(path).map_err(|source| SidecarError::Read {
         path: path.to_path_buf(),
         source,
@@ -67,6 +74,41 @@ pub(crate) fn read_interlock_provenance(path: &Path) -> Result<InterlockProvenan
 }
 
 pub(crate) fn parse_interlock_provenance(
+    path: &Path,
+    text: &str,
+) -> Result<InterlockMetadata, SidecarError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|source| SidecarError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if value.get("repositoryRoot").is_none()
+        && serde_json::from_value::<LegacyInterlockMetadata>(value.clone()).is_ok()
+    {
+        return Err(SidecarError::Parse {
+            path: path.to_path_buf(),
+            source: serde::de::Error::custom(
+                "legacy Git interlock provenance format is unsupported; run `sd doctor fix` to migrate",
+            ),
+        });
+    }
+    serde_json::from_value(value).map_err(|source| SidecarError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+pub(crate) fn read_interlock_provenance_for_doctor(
+    path: &Path,
+) -> Result<InterlockProvenance, SidecarError> {
+    let text = fs::read_to_string(path).map_err(|source| SidecarError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse_interlock_provenance_for_doctor(path, &text)
+}
+
+pub(crate) fn parse_interlock_provenance_for_doctor(
     path: &Path,
     text: &str,
 ) -> Result<InterlockProvenance, SidecarError> {

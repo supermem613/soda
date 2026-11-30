@@ -504,13 +504,12 @@ impl WorkspaceStore {
             || {
                 let (pending, _) = sidecar::read_pending(&pending_path, pending_fallback.clone())
                     .map_err(MutationError::Sidecar)?;
-                let state_read = sidecar::read_state(&state_path, state_fallback.clone());
-                if let Some(warning) = state_read.warning {
-                    return Err(MutationError::Reconcile(warning));
-                }
+                let (state_before, _) =
+                    sidecar::read_state_strict(&state_path, state_fallback.clone())
+                        .map_err(MutationError::Sidecar)?;
 
                 let mut next_pending = pending.clone();
-                let mut next_state = state_read.value.clone();
+                let mut next_state = state_before.clone();
                 let report = crate::reconcile::reconcile(
                     repository,
                     &mut next_pending,
@@ -523,7 +522,7 @@ impl WorkspaceStore {
                     sidecar::write_pending(&pending_path, &next_pending)
                         .map_err(MutationError::Sidecar)?;
                 }
-                if next_state != state_read.value {
+                if next_state != state_before {
                     sidecar::write_state(&state_path, &next_state)
                         .map_err(MutationError::Sidecar)?;
                 }
@@ -1655,7 +1654,7 @@ impl WorkspaceStore {
         timestamp: &str,
     ) -> Result<(), MutationError> {
         let state_path = self.paths.state_path(&self.worktree);
-        let mut state = sidecar::read_state(
+        let (mut state, _) = sidecar::read_state_strict(
             &state_path,
             WorkspaceState {
                 version: STATE_VERSION,
@@ -1664,7 +1663,7 @@ impl WorkspaceStore {
                 stale_checkout: None,
             },
         )
-        .value;
+        .map_err(MutationError::Sidecar)?;
         state.last_known_head = Some(head.to_owned());
         state.last_reconcile_at = Some(timestamp.to_owned());
         sidecar::write_state(&state_path, &state).map_err(MutationError::Sidecar)?;

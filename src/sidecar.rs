@@ -484,11 +484,21 @@ impl fmt::Display for SidecarError {
                 path,
                 expected,
                 found,
-            } => write!(
-                formatter,
-                "unsupported sidecar version at {}: expected {expected}, found {found}",
-                path.display()
-            ),
+            } => {
+                if *found < *expected {
+                    write!(
+                        formatter,
+                        "unsupported sidecar version at {}: expected {expected}, found {found}; run `sd doctor fix` to migrate",
+                        path.display()
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "unsupported sidecar version at {}: expected {expected}, found {found}",
+                        path.display()
+                    )
+                }
+            }
         }
     }
 }
@@ -1078,13 +1088,7 @@ pub fn read_pending(
     fallback: PendingState,
 ) -> Result<(PendingState, bool), SidecarError> {
     let (mut value, existed) = read_json_strict(path, fallback)?;
-    if value.version == 1 {
-        migrate_pending_legacy(&mut value);
-    } else if value.version == 2 {
-        value.version = PENDING_VERSION;
-    } else {
-        validate_version(path, value.version, PENDING_VERSION)?;
-    }
+    validate_version(path, value.version, PENDING_VERSION)?;
     validate_typescript_ownership(path, &value)?;
     if let Some(repo_root) = pending_repo_root(path) {
         for changelist in value.changelists.values_mut() {
@@ -1095,6 +1099,80 @@ pub fn read_pending(
         }
     }
     Ok((value, existed))
+}
+
+pub(crate) fn inspect_legacy_pending_version(path: &Path) -> Result<Option<u32>, SidecarError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(SidecarError::Read {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    };
+    let mut value: PendingState =
+        serde_json::from_str(&text).map_err(|source| SidecarError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    match value.version {
+        PENDING_VERSION => {
+            validate_typescript_ownership(path, &value)?;
+            Ok(None)
+        }
+        1 => {
+            migrate_pending_legacy(&mut value);
+            validate_typescript_ownership(path, &value)?;
+            Ok(Some(1))
+        }
+        2 => {
+            value.version = PENDING_VERSION;
+            validate_typescript_ownership(path, &value)?;
+            Ok(Some(2))
+        }
+        found => Err(SidecarError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            expected: PENDING_VERSION,
+            found,
+        }),
+    }
+}
+
+pub(crate) fn migrate_legacy_pending_for_doctor(path: &Path) -> Result<bool, SidecarError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(SidecarError::Read {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    };
+    let mut value: PendingState =
+        serde_json::from_str(&text).map_err(|source| SidecarError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    match value.version {
+        PENDING_VERSION => {
+            validate_typescript_ownership(path, &value)?;
+            return Ok(false);
+        }
+        1 => migrate_pending_legacy(&mut value),
+        2 => value.version = PENDING_VERSION,
+        found => {
+            return Err(SidecarError::UnsupportedVersion {
+                path: path.to_path_buf(),
+                expected: PENDING_VERSION,
+                found,
+            });
+        }
+    }
+    write_pending(path, &value)?;
+    Ok(true)
 }
 
 fn pending_repo_root(path: &Path) -> Option<PathBuf> {
@@ -1198,10 +1276,17 @@ pub fn read_state(path: &Path, fallback: WorkspaceState) -> LenientRead<Workspac
     if result.value.version != STATE_VERSION {
         let found = result.value.version;
         result.value = fallback_for_version;
-        let version_warning = format!(
-            "unsupported sidecar version at {}: expected {STATE_VERSION}, found {found}",
-            path.display()
-        );
+        let version_warning = if found < STATE_VERSION {
+            format!(
+                "unsupported sidecar version at {}: expected {STATE_VERSION}, found {found}; run `sd doctor fix` to migrate",
+                path.display()
+            )
+        } else {
+            format!(
+                "unsupported sidecar version at {}: expected {STATE_VERSION}, found {found}",
+                path.display()
+            )
+        };
         result.warning = Some(match result.warning.take() {
             Some(warning) => format!("{warning}; {version_warning}"),
             None => version_warning,
@@ -1210,15 +1295,18 @@ pub fn read_state(path: &Path, fallback: WorkspaceState) -> LenientRead<Workspac
     result
 }
 
+pub fn read_state_strict(
+    path: &Path,
+    fallback: WorkspaceState,
+) -> Result<(WorkspaceState, bool), SidecarError> {
+    let (value, existed) = read_json_strict(path, fallback)?;
+    validate_version(path, value.version, STATE_VERSION)?;
+    Ok((value, existed))
+}
+
 pub fn write_pending(path: &Path, value: &PendingState) -> Result<(), SidecarError> {
     let mut normalized = value.clone();
-    if normalized.version == 1 {
-        migrate_pending_legacy(&mut normalized);
-    } else if normalized.version == 2 {
-        normalized.version = PENDING_VERSION;
-    } else {
-        validate_version(path, normalized.version, PENDING_VERSION)?;
-    }
+    validate_version(path, normalized.version, PENDING_VERSION)?;
     validate_typescript_ownership(path, &normalized)?;
     if let Some(repo_root) = pending_repo_root(path) {
         for changelist in normalized.changelists.values_mut() {
@@ -1552,12 +1640,18 @@ mod tests {
 
         let mut invalid_pending = sample_pending();
         invalid_pending.version = 1;
-        write_pending(&pending_path, &invalid_pending)
-            .required("legacy pending version must migrate");
-        let migrated = fs::read_to_string(&pending_path).required("read migrated pending");
-        let migrated: PendingState =
-            serde_json::from_str(&migrated).required("parse migrated pending");
-        assert_eq!(migrated.version, PENDING_VERSION);
+        let pending_error = write_pending(&pending_path, &invalid_pending)
+            .required_err("legacy pending version must be rejected on write");
+        assert!(matches!(
+            pending_error,
+            SidecarError::UnsupportedVersion { ref path, expected: 3, found: 1 }
+                if path == &pending_path
+        ));
+        assert!(pending_error.to_string().contains("sd doctor fix"));
+        assert_eq!(
+            fs::read(&pending_path).required("read pending sentinel"),
+            b"pending-original"
+        );
 
         let mut invalid_state = sample_state();
         invalid_state.version = 2;
@@ -1576,7 +1670,7 @@ mod tests {
     }
 
     #[test]
-    fn read_pending_accepts_v1_and_v2_and_migrates_to_v3() {
+    fn read_pending_rejects_v1_and_v2_until_doctor_migrates_to_v3() {
         let root = test_path("pending-legacy-migration");
         fs::create_dir_all(&root).required("create test directory");
         let pending_path = root.join("pending.json");
@@ -1594,18 +1688,22 @@ mod tests {
         );
         write_json_atomic(&pending_path, &pending).required("write legacy pending");
 
+        let v1_error = read_pending(&pending_path, sample_pending())
+            .required_err("normal read_pending must reject v1");
+        assert!(v1_error.to_string().contains("sd doctor fix"));
+        assert_eq!(
+            inspect_legacy_pending_version(&pending_path).required("inspect v1"),
+            Some(1)
+        );
+        assert!(migrate_legacy_pending_for_doctor(&pending_path).required("doctor migrates v1"));
+
         let (migrated, existed) =
-            read_pending(&pending_path, sample_pending()).required("read legacy pending");
+            read_pending(&pending_path, sample_pending()).required("read migrated v1 pending");
         assert!(existed);
         assert_eq!(migrated.version, PENDING_VERSION);
         assert!(migrated.chunk_ownership.is_none());
         assert_eq!(migrated.changelists["default"].files.len(), 1);
         assert!(migrated.changelists["second"].files.is_empty());
-
-        write_pending(&pending_path, &migrated).required("write migrated pending");
-        let stored = fs::read_to_string(&pending_path).required("read migrated pending");
-        let stored: PendingState = serde_json::from_str(&stored).required("parse migrated pending");
-        assert_eq!(stored.version, PENDING_VERSION);
 
         let mut v2 = sample_pending();
         v2.version = 2;
@@ -1620,18 +1718,21 @@ mod tests {
             },
         );
         write_json_atomic(&pending_path, &v2).required("write named v2 pending");
+        let v2_error = read_pending(&pending_path, sample_pending())
+            .required_err("normal read_pending must reject v2");
+        assert!(v2_error.to_string().contains("sd doctor fix"));
+        assert_eq!(
+            inspect_legacy_pending_version(&pending_path).required("inspect v2"),
+            Some(2)
+        );
+        assert!(migrate_legacy_pending_for_doctor(&pending_path).required("doctor migrates v2"));
+
         let (upgraded, existed) =
-            read_pending(&pending_path, sample_pending()).required("read named v2 pending");
+            read_pending(&pending_path, sample_pending()).required("read migrated v2 pending");
         assert!(existed);
         assert_eq!(upgraded.version, PENDING_VERSION);
         assert_eq!(upgraded.changelists["default"].files.len(), 1);
         assert_eq!(upgraded.changelists["second"].files.len(), 1);
-        write_pending(&pending_path, &upgraded).required("write upgraded v2 pending");
-        let stored = fs::read_to_string(&pending_path).required("read upgraded v2 pending");
-        let stored: PendingState =
-            serde_json::from_str(&stored).required("parse upgraded v2 pending");
-        assert_eq!(stored.version, PENDING_VERSION);
-        assert_eq!(stored.changelists["second"].files.len(), 1);
 
         remove_test_path(&root);
     }

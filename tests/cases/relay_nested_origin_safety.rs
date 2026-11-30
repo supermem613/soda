@@ -443,11 +443,24 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
         .expect("discover combined root")
         .set_local_config_value("core.hooksPath", &prior_config)
         .expect("select original hooks");
+    let Err(legacy_err) = workspace_init::cli_workspace(&fixture.main, "combined-proof") else {
+        panic!(
+            "Principle #8: normal cli_workspace must reject legacy provenance before doctor fix"
+        );
+    };
+    assert!(
+        legacy_err.to_string().contains("sd doctor fix"),
+        "expected sd doctor fix hint: {legacy_err}"
+    );
+    let repaired = soda_rs::render_at(&fixture.main, ["doctor", "fix"]);
+    assert_eq!(repaired.exit_code, 0, "{}", repaired.stdout);
+    let migrated_metadata =
+        fs::read(workspace.git_interlock_meta_path()).expect("read migrated provenance");
     workspace_init::cli_workspace(&fixture.main, "combined-proof")
-        .expect("admit legacy provenance");
+        .expect("admit migrated provenance after doctor fix");
     assert_eq!(
         soda_rs::hook_protocol::lifecycle_hook_path(&fixture.main, "post-merge")
-            .expect("resolve combined legacy hook"),
+            .expect("resolve migrated hook"),
         Some(prior_hook),
     );
 
@@ -504,7 +517,7 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
     );
     assert_eq!(
         fs::read(workspace.git_interlock_meta_path()).expect("read unchanged provenance"),
-        metadata
+        migrated_metadata
     );
     let main_before = fixture.main_snapshot();
     let receipt =
@@ -530,8 +543,8 @@ fn runs_combined_legacy_hook_diff_diagnose_and_finish_workflow() {
         Some(prior_config),
     );
     assert_eq!(
-        fs::read(workspace.git_interlock_meta_path()).expect("read retained legacy bytes"),
-        metadata
+        fs::read(workspace.git_interlock_meta_path()).expect("read retained migrated bytes"),
+        migrated_metadata
     );
     fixture.cleanup();
 }

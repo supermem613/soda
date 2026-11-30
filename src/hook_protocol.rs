@@ -543,11 +543,14 @@ fn lifecycle_hooks_dir(repo_root: &Path) -> Result<LifecycleHooksResolution, Str
             let repository = crate::git_engine::GitRepository::discover(repo_root)
                 .map_err(|error| error.to_string())?;
             let common_hooks = repository.info().common_git_dir.join("hooks");
-            if crate::interlock::legacy_hooks_dir(repo_root)
+            if crate::interlock::legacy_hooks_dir_for_doctor(repo_root)
                 .map_err(|error| error.to_string())?
                 .is_some()
             {
-                return Ok(LifecycleHooksResolution::Directory(common_hooks));
+                return Err(format!(
+                    "legacy Git interlock without provenance at {} is unsupported; run `sd doctor fix` to migrate",
+                    metadata_path.display()
+                ));
             }
             let configured = repository
                 .local_config_value("core.hooksPath")
@@ -598,7 +601,7 @@ fn is_managed_hooks_path(repo_root: &Path, configured: &str) -> bool {
 
 fn prior_hooks_dir(
     repo_root: &Path,
-    metadata: &crate::interlock_meta::InterlockProvenance,
+    metadata: &crate::interlock_meta::InterlockMetadata,
 ) -> Result<PathBuf, String> {
     let workspace = crate::workspace_paths::WorkspacePaths::from_repo_root(repo_root);
     if !crate::interlock::valid_provenance(
@@ -611,7 +614,7 @@ fn prior_hooks_dir(
             workspace.git_interlock_meta_path().display()
         ));
     }
-    if metadata.prior_hooks_path().is_empty() {
+    if metadata.prior_hooks_path.is_empty() {
         let repository = crate::git_engine::GitRepository::discover(repo_root)
             .map_err(|error| error.to_string())?;
         Ok(repository.info().common_git_dir.join("hooks"))

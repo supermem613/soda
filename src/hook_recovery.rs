@@ -133,7 +133,6 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
         Err(error) => return Err(error),
     };
     let mut adopted = Vec::new();
-    let mut validated_legacy_roots = BTreeSet::new();
     let mut explicitly_disabled_roots = BTreeSet::new();
     let mut issue = None;
     for root in &roots {
@@ -166,10 +165,15 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 false
             }
         };
-        let validated_legacy = if metadata_missing {
-            match interlock::legacy_hooks_dir(&root.repo_root) {
+        let has_legacy_hooks_dir = if metadata_missing {
+            match interlock::legacy_hooks_dir_for_doctor(&root.repo_root) {
                 Ok(Some(_)) => {
-                    validated_legacy_roots.insert(root.repo_root.clone());
+                    issue.get_or_insert_with(|| {
+                        format!(
+                            "legacy Git interlock without provenance at {} is unsupported; run `sd doctor fix` to migrate",
+                            metadata_path.display()
+                        )
+                    });
                     true
                 }
                 Ok(None) => false,
@@ -239,7 +243,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
                 worktree: root.worktree.clone(),
             });
             if !metadata_exists
-                && !validated_legacy
+                && !has_legacy_hooks_dir
                 && !explicitly_disabled_managed
                 && (has_dispatcher || configured_here || inherited_managed)
             {
@@ -258,7 +262,6 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
             if adopted
                 .iter()
                 .any(|worktree| worktree.repo_root == root.repo_root)
-                && !validated_legacy_roots.contains(&root.repo_root)
                 && !explicitly_disabled_roots.contains(&root.repo_root)
             {
                 if let Err(error) = validate_prior_graph(root) {
@@ -1324,7 +1327,7 @@ fn verify_repaired(
         let metadata = read_interlock_provenance(&workspace.git_interlock_meta_path())
             .map_err(|error| error.to_string())?;
         if !interlock::valid_provenance(&metadata, &root.repo_root, &managed)
-            || metadata.prior_hooks_path() != slash(baseline)
+            || metadata.prior_hooks_path != slash(baseline)
         {
             return Err(format!(
                 "repaired provenance did not verify at {}",

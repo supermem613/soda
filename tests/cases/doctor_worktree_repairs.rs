@@ -536,33 +536,24 @@ fn status_refreshes_missing_clean_index_stat_cache_without_staging_content() {
     index.write().expect("persist erased cache");
     drop(index);
 
+    let index_before =
+        fs::read(fixture.main.join(".git").join("index")).expect("read index before");
     let status = require_ok(fixture.run_sd(&fixture.main, &["status", "-s"]));
     assert_eq!(status["data"]["summary"]["changed"], 0, "{status}");
-    let after = Repository::open(&fixture.main)
-        .expect("reopen status-refreshed repository")
-        .index()
-        .expect("read refreshed index")
-        .get_path(Path::new(TRACKED), 0)
-        .expect("refreshed tracked entry");
     assert_eq!(
-        (
-            after.id,
-            after.mode,
-            after.flags,
-            after.flags_extended,
-            after.mtime,
-            after.file_size
-        ),
-        (
-            before.id,
-            before.mode,
-            before.flags,
-            before.flags_extended,
-            before.mtime,
-            before.file_size
-        ),
-        "status must persist stat-only metadata without staging content"
+        fs::read(fixture.main.join(".git").join("index")).expect("read index after"),
+        index_before,
+        "status must stay strictly read-only and must not mutate .git/index"
     );
+    let after = Repository::open(&fixture.main)
+        .expect("reopen repository after status")
+        .index()
+        .expect("read index after status")
+        .get_path(Path::new(TRACKED), 0)
+        .expect("tracked entry after status");
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.mtime, git2::IndexTime::new(0, 0));
+    assert_eq!(after.file_size, 0);
 }
 
 #[test]
@@ -590,23 +581,27 @@ fn status_refreshes_stat_cache_without_changing_staged_content() {
     index.write().expect("persist staged cache erasure");
     drop(index);
 
+    let index_before =
+        fs::read(fixture.main.join(".git").join("index")).expect("read index before");
     let status = require_ok(fixture.run_sd(&fixture.main, &["status", "-s"]));
     assert_eq!(status["data"]["summary"]["changed"], 1, "{status}");
+    assert_eq!(
+        fs::read(fixture.main.join(".git").join("index")).expect("read index after"),
+        index_before,
+        "status must stay strictly read-only and must not mutate .git/index"
+    );
     let after = Repository::open(&fixture.main)
         .expect("reopen staged status fixture")
         .index()
         .expect("read staged status index")
         .get_path(Path::new(TRACKED), 0)
-        .expect("refreshed staged entry");
+        .expect("staged entry after status");
     assert_eq!(
         after.id, staged_id,
         "status must preserve staged blob identity"
     );
-    assert_ne!(after.mtime, git2::IndexTime::new(0, 0));
-    assert_eq!(
-        after.file_size,
-        u32::try_from(staged_bytes.len()).expect("small staged fixture")
-    );
+    assert_eq!(after.mtime, git2::IndexTime::new(0, 0));
+    assert_eq!(after.file_size, 0);
 }
 
 #[test]
@@ -1202,7 +1197,9 @@ fn staged_index_diagnostics_report_deletion_typechange_and_conflicts() {
 #[test]
 fn doctor_fix_reattaches_default_head_without_changing_local_work() {
     let fixture = DoctorRepo::new();
-    require_ok(fixture.run_sd(&fixture.main, &["stream"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "create", "seed"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "switch", "default"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "delete", "seed"]));
     fixture.adopt(&fixture.main);
     let repository = Repository::open(&fixture.main).expect("open default repository");
     let before_head = head(&fixture.main);
@@ -1311,7 +1308,9 @@ fn doctor_accepts_a_healthy_detached_named_stream() {
 #[test]
 fn doctor_fix_preserves_detached_commits_when_the_default_branch_tip_differs() {
     let fixture = DoctorRepo::new();
-    require_ok(fixture.run_sd(&fixture.main, &["stream"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "create", "seed"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "switch", "default"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "delete", "seed"]));
     fixture.adopt(&fixture.main);
     let repository = Repository::open(&fixture.main).expect("open default repository");
     let branch_tip = head(&fixture.main);
@@ -1368,7 +1367,9 @@ fn doctor_fix_preserves_detached_commits_when_the_default_branch_tip_differs() {
 #[test]
 fn doctor_fix_preserves_head_when_the_recorded_default_branch_is_missing() {
     let fixture = DoctorRepo::new();
-    require_ok(fixture.run_sd(&fixture.main, &["stream"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "create", "seed"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "switch", "default"]));
+    require_ok(fixture.run_sd(&fixture.main, &["stream", "delete", "seed"]));
     fixture.adopt(&fixture.main);
     let repository = Repository::open(&fixture.main).expect("open default repository");
     let before_head = head(&fixture.main);

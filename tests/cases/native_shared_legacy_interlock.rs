@@ -354,14 +354,32 @@ fn native_empty_prior_baseline_survives_linked_worktree_adoption() -> TestResult
 fn healthy_legacy_origin_supports_sidequest_commands_without_policy_change() -> TestResult {
     let fixture = Fixture::new()?;
 
+    // Principle #8: normal commands refuse provenance-less legacy hooks until `sd doctor fix`.
+    let pre_doctor = fixture.output(&fixture.origin, &["hooks", "status"])?;
+    assert_eq!(
+        pre_doctor.status.code(),
+        Some(1),
+        "normal hooks status must refuse provenance-less legacy hooks:\n{}",
+        output_text(&pre_doctor)
+    );
+    assert!(
+        output_text(&pre_doctor).contains("sd doctor fix"),
+        "expected `sd doctor fix` hint:\n{}",
+        output_text(&pre_doctor)
+    );
+    journal_refusal_is_explicit(&fixture, "unmigrated linked journal")?;
+
+    // Migrate cleanly through `sd doctor fix`, then verify origin and linked worktree operations.
+    fixture.cli(&fixture.linked, &["doctor", "fix"])?;
+
     let origin_status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
     assert!(
         has_true_field(&origin_status, "healthy"),
-        "origin hooks status must report healthy: {origin_status}"
+        "origin hooks status must report healthy after doctor migration: {origin_status}"
     );
     assert!(
         has_true_field(&origin_status, "protected"),
-        "origin hooks status must report protected: {origin_status}"
+        "origin hooks status must report protected after doctor migration: {origin_status}"
     );
 
     let policy_before = fixture.policy_snapshot()?;

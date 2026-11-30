@@ -2147,9 +2147,9 @@ mod tests {
 
         let listed = fixture
             .stream(&strings(&["list"]))
-            .required("valid list should still initialize stream state");
+            .required("valid list should succeed read-only");
         assert_eq!(listed, json!([{ "name": "default", "current": true }]));
-        assert!(fixture.path.join(".sd").join("streams.json").is_file());
+        assert!(!fixture.path.join(".sd").join("streams.json").exists());
     }
 
     #[test]

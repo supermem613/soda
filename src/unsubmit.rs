@@ -596,7 +596,7 @@ fn resume_transaction(
     }
 
     let state_path = context.workspace.state_path(&context.worktree);
-    let mut state = sidecar::read_state(
+    let (mut state, _) = sidecar::read_state_strict(
         &state_path,
         WorkspaceState {
             version: STATE_VERSION,
@@ -605,7 +605,7 @@ fn resume_transaction(
             stale_checkout: None,
         },
     )
-    .value;
+    .map_err(|error| UnsubmitError::Failed(error.to_string()))?;
     if !phase_at_least(transaction.phase, TransactionPhase::StateUpdated) {
         if state
             .last_known_head

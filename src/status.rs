@@ -169,12 +169,6 @@ fn run_internal(
         diagnostics.push(warning);
     }
 
-    if initialized {
-        if let Err(error) = discovered.refresh_index_stat_cache_for_status() {
-            diagnostics.push(format!("could not refresh index stat cache: {error}"));
-        }
-    }
-
     if expose_phantom_health && initialized && !summary_only {
         match crate::reconcile::phantom_dirty_paths(&discovered) {
             Ok(paths) if !paths.is_empty() => diagnostics.push(format!(
@@ -938,5 +932,105 @@ mod tests {
 
         assert_eq!(count, 0);
         fs::remove_dir_all(workspace.root()).required("cleanup");
+    }
+
+    fn snapshot_tree_bytes(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let rel = path.strip_prefix(base).unwrap_or(&path).to_path_buf();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else if let Ok(bytes) = fs::read(&path) {
+                    out.insert(rel, bytes);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn status_summary_and_opened_do_not_mutate_git_index_or_sd_on_stale_stat_cache() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .required("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-rs-status-readonly-{id}"));
+        fs::create_dir_all(&root).required("create status readonly root");
+
+        let repository = Repository::init(&root).required("init git repo");
+        fs::write(root.join("tracked.txt"), b"hello\n").required("write tracked file");
+        let mut index = repository.index().required("open index");
+        index
+            .add_path(Path::new("tracked.txt"))
+            .required("stage tracked file");
+        let tree_id = index.write_tree().required("write tree");
+        index.write().required("write index");
+        let tree = repository.find_tree(tree_id).required("find tree");
+        let signature = git2::Signature::now("Test", "test@example.invalid").required("sig");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "init", &tree, &[])
+            .required("commit");
+        drop(tree);
+
+        // Initialize `.sd/` metadata so `status` treats the workspace as initialized.
+        crate::workspace_init::initialize_workspace(&root, "2026-11-30T00:00:00Z")
+            .required("initialize workspace");
+
+        // Clear the index stat cache entry to simulate stale index stat metadata.
+        let blob_id = repository.blob(b"hello\n").required("create tracked blob");
+        let stale_entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: blob_id,
+            flags: 0,
+            flags_extended: 0,
+            path: b"tracked.txt".to_vec(),
+        };
+        index.add(&stale_entry).required("write stale index entry");
+        index.write().required("persist stale index");
+        drop(index);
+        drop(repository);
+
+        let index_path = root.join(".git").join("index");
+        let index_before = fs::read(&index_path).required("read index before");
+        let sd_before = snapshot_tree_bytes(&root.join(".sd"));
+
+        let full = run(&[], &root).required("run status");
+        let summary = run(&["-s".to_owned()], &root).required("run status -s");
+        let _opened = run_for_opened(&[], &root).required("run opened");
+
+        assert_eq!(
+            fs::read(&index_path).required("read index after"),
+            index_before,
+            "status / status -s / opened must not mutate .git/index"
+        );
+        assert_eq!(
+            snapshot_tree_bytes(&root.join(".sd")),
+            sd_before,
+            "status / status -s / opened must not mutate .sd/"
+        );
+        assert_eq!(summary["summary"]["head"], full["summary"]["head"]);
+        let rediscovered = GitRepository::discover(&root).required("rediscover repo");
+        assert_eq!(
+            rediscovered
+                .missing_index_stat_paths()
+                .required("missing index stat paths"),
+            vec!["tracked.txt".to_owned()],
+            "status / status -s / opened must leave missing stat cache untouched for doctor/sync"
+        );
+
+        fs::remove_dir_all(&root).required("cleanup");
     }
 }

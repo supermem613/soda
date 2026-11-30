@@ -236,11 +236,16 @@ fn rebind_preserves_authenticated_native_and_legacy_prior_hooks_then_allows_subm
         let blocked = fixture.output(&["submit", "-c", "rebind", "-d", "Before recovery"])?;
         let error: Value = serde_json::from_slice(&blocked.stdout)?;
         assert_eq!(blocked.status.code(), Some(1));
+        let expected_submit_error = if legacy {
+            "legacy Git interlock provenance format is unsupported"
+        } else {
+            "invalid Git interlock provenance"
+        };
         assert!(
             error["error"]
                 .as_str()
                 .ok_or("submit error")?
-                .contains("invalid Git interlock provenance"),
+                .contains(expected_submit_error),
             "{error}"
         );
         let before = fixture.snapshot()?;

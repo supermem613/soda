@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 use crate::git_engine::{GitRepository, GitRepositoryError, GitTreeEntry};
 use crate::sidecar::{self, WorkspaceState, STATE_VERSION};
@@ -69,18 +70,66 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
         })));
     }
 
+    if options.preview {
+        let preview = fetch_target_isolated(&repository, &remote, &target)?;
+        let Some(preview) = preview else {
+            let ahead = repository
+                .count_commits(None)
+                .map_err(|error| RepairError::Failed(error.to_string()))?;
+            return Ok(data(record_with_details(RepairRecordInput {
+                status: "preview",
+                branch: &branch,
+                remote: &remote,
+                target: &target,
+                upstream: &upstream,
+                tip: None,
+                worktree_updated: false,
+                published: false,
+                pushed: false,
+                detail: &RepairDetail {
+                    reason: "default-stream-divergence".to_owned(),
+                    current: Some(ours.to_string()),
+                    incoming: None,
+                    merge_base: None,
+                    ahead,
+                    behind: 0,
+                    publish_plan: format!("{branch} has no remote repair target at {upstream}."),
+                    binding_remote: remote.clone(),
+                    binding_remote_branch: target.clone(),
+                    unioned_paths: Vec::new(),
+                    integrated_paths: Vec::new(),
+                    conflict_paths: Vec::new(),
+                },
+            })));
+        };
+        let detail = inspect_detail(&preview.repository, ours, preview.theirs)?;
+        let action = repair_action(&preview.repository, ours, preview.theirs)?;
+        return Ok(data(record_with_details(RepairRecordInput {
+            status: "preview",
+            branch: &branch,
+            remote: &remote,
+            target: &target,
+            upstream: &upstream,
+            tip: None,
+            worktree_updated: false,
+            published: false,
+            pushed: false,
+            detail: &RepairDetail {
+                publish_plan: publish_plan(options.publish, action, &branch, &upstream),
+                binding_remote: remote.clone(),
+                binding_remote_branch: target.clone(),
+                ..detail
+            },
+        })));
+    }
+
     let theirs = fetch_target(&repository, &remote, &target)?;
     let Some(theirs) = theirs else {
         let ahead = repository
             .count_commits(None)
             .map_err(|error| RepairError::Failed(error.to_string()))?;
-        let status = if options.preview {
-            "preview"
-        } else {
-            "refused"
-        };
         return Ok(data(record_with_details(RepairRecordInput {
-            status,
+            status: "refused",
             branch: &branch,
             remote: &remote,
             target: &target,
@@ -108,26 +157,6 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
 
     let detail = inspect_detail(&repository, ours, theirs)?;
     let action = repair_action(&repository, ours, theirs)?;
-
-    if options.preview {
-        return Ok(data(record_with_details(RepairRecordInput {
-            status: "preview",
-            branch: &branch,
-            remote: &remote,
-            target: &target,
-            upstream: &upstream,
-            tip: None,
-            worktree_updated: false,
-            published: false,
-            pushed: false,
-            detail: &RepairDetail {
-                publish_plan: publish_plan(options.publish, action, &branch, &upstream),
-                binding_remote: remote.clone(),
-                binding_remote_branch: target.clone(),
-                ..detail
-            },
-        })));
-    }
 
     if worktree_is_dirty(&repository)? {
         return Ok(data(refused_record(RefusedRecordInput {
@@ -345,6 +374,105 @@ fn optional_reference(
         Err(error) if is_missing_reference(&error) => Ok(None),
         Err(error) => Err(RepairError::Failed(error.to_string())),
     }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct IsolatedPreviewFetch {
+    repository: GitRepository,
+    theirs: Oid,
+    _guard: TempDirGuard,
+}
+
+fn resolve_isolated_remote_url(repository: &GitRepository, url: &str) -> String {
+    if url.contains("://") {
+        return url.to_owned();
+    }
+    let bytes = url.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let is_scp_like = !is_windows_drive
+        && url.split_once(':').is_some_and(|(host, _)| {
+            !host.is_empty() && !host.contains('/') && !host.contains('\\')
+        });
+    if is_scp_like || Path::new(url).is_absolute() {
+        return url.to_owned();
+    }
+    let base = repository
+        .info()
+        .worktree
+        .as_deref()
+        .unwrap_or(&repository.info().common_git_dir);
+    base.join(url).to_string_lossy().replace('\\', "/")
+}
+
+/// Fetches the target remote branch into a temporary bare repository linked via
+/// `objects/info/alternates` so `sd repair -n` never mutates live tracking refs,
+/// `FETCH_HEAD`, objects, or `.sd/` state.
+fn fetch_target_isolated(
+    repository: &GitRepository,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<IsolatedPreviewFetch>, RepairError> {
+    let remotes = repository
+        .list_remotes()
+        .map_err(|error| RepairError::Failed(error.to_string()))?;
+    let Some(remote_entry) = remotes.into_iter().find(|entry| entry.name == remote) else {
+        return Ok(None);
+    };
+    let remote_url = resolve_isolated_remote_url(repository, &remote_entry.fetch_url);
+
+    let temp_dir = std::env::temp_dir().join(format!("soda-repair-preview-{}", Uuid::new_v4()));
+    let guard = TempDirGuard(temp_dir.clone());
+    let bare = git2::Repository::init_bare(&temp_dir)
+        .map_err(|error| RepairError::Failed(format!("isolated preview init failed: {error}")))?;
+    let alternates_dir = temp_dir.join("objects").join("info");
+    fs::create_dir_all(&alternates_dir).map_err(|error| {
+        RepairError::Failed(format!("isolated preview alternates dir failed: {error}"))
+    })?;
+    let live_objects = repository
+        .info()
+        .common_git_dir
+        .join("objects")
+        .to_string_lossy()
+        .replace('\\', "/");
+    fs::write(
+        alternates_dir.join("alternates"),
+        format!("{live_objects}\n"),
+    )
+    .map_err(|error| {
+        RepairError::Failed(format!("isolated preview alternates write failed: {error}"))
+    })?;
+    bare.remote(remote, &remote_url).map_err(|error| {
+        RepairError::Failed(format!("isolated preview remote setup failed: {error}"))
+    })?;
+    drop(bare);
+
+    let isolated = GitRepository::open(&temp_dir)
+        .map_err(|error| RepairError::Failed(format!("isolated preview open failed: {error}")))?;
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    if let Err(error) = isolated.fetch_remote(remote, &[refspec.as_str()]) {
+        if is_missing_remote_target(&error) {
+            return Ok(None);
+        }
+        return Err(RepairError::Failed(format!(
+            "git fetch {remote} {branch} failed: {error}"
+        )));
+    }
+    let Some(theirs) = optional_reference(&isolated, &format!("refs/remotes/{remote}/{branch}"))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(IsolatedPreviewFetch {
+        repository: isolated,
+        theirs,
+        _guard: guard,
+    }))
 }
 
 fn fetch_target(
@@ -859,11 +987,8 @@ fn update_workspace_state(
         last_reconcile_at: None,
         stale_checkout: None,
     };
-    let state = sidecar::read_state(&path, fallback);
-    if let Some(warning) = state.warning {
-        return Err(RepairError::Failed(warning));
-    }
-    let mut state = state.value;
+    let (mut state, _) = sidecar::read_state_strict(&path, fallback)
+        .map_err(|error| RepairError::Failed(error.to_string()))?;
     state.last_known_head = Some(head.to_string());
     state.last_reconcile_at = Some(timestamp.to_owned());
     sidecar::write_state(&path, &state).map_err(|error| RepairError::Failed(error.to_string()))
@@ -1163,6 +1288,172 @@ mod tests {
         );
         assert!(root.join("local_a.txt").is_file());
         drop(reopened);
+
+        cleanup(&root)?;
+        cleanup(&remote_root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn repair_preview_leaves_tracking_ref_fetch_head_index_and_sd_unchanged() -> Result<(), String>
+    {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-repair-preview-readonly-{id}"));
+        let remote_root =
+            std::env::temp_dir().join(format!("soda-repair-preview-readonly-remote-{id}"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&remote_root);
+
+        let remote = Repository::init_bare(&remote_root).map_err(|error| error.to_string())?;
+        drop(remote);
+
+        let repository = Repository::init(&root).map_err(|error| error.to_string())?;
+        repository
+            .set_head("refs/heads/main")
+            .map_err(|error| error.to_string())?;
+        let signature =
+            Signature::now("Repair Test", "repair@example.invalid").map_err(|e| e.to_string())?;
+        fs::write(root.join("base.txt"), b"base\n").map_err(|e| e.to_string())?;
+        let mut index = repository.index().map_err(|e| e.to_string())?;
+        index
+            .add_path(Path::new("base.txt"))
+            .map_err(|e| e.to_string())?;
+        let base_tree_id = index.write_tree().map_err(|e| e.to_string())?;
+        index.write().map_err(|e| e.to_string())?;
+        let base_tree = repository
+            .find_tree(base_tree_id)
+            .map_err(|e| e.to_string())?;
+        let base_oid = repository
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "base",
+                &base_tree,
+                &[],
+            )
+            .map_err(|e| e.to_string())?;
+        let base_commit = repository
+            .find_commit(base_oid)
+            .map_err(|e| e.to_string())?;
+        let remote_url = remote_root.to_string_lossy().replace('\\', "/");
+        repository
+            .remote("origin", &remote_url)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut origin = repository
+                .find_remote("origin")
+                .map_err(|e| e.to_string())?;
+            origin
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .map_err(|e| e.to_string())?;
+        }
+        repository
+            .reference(
+                "refs/remotes/origin/main",
+                base_oid,
+                true,
+                "seed stale remote tracking ref",
+            )
+            .map_err(|e| e.to_string())?;
+
+        // Push a newer commit to origin without updating local `refs/remotes/origin/main`.
+        fs::write(root.join("remote_new.txt"), b"incoming\n").map_err(|e| e.to_string())?;
+        index
+            .add_path(Path::new("remote_new.txt"))
+            .map_err(|e| e.to_string())?;
+        let incoming_tree_id = index.write_tree().map_err(|e| e.to_string())?;
+        let incoming_tree = repository
+            .find_tree(incoming_tree_id)
+            .map_err(|e| e.to_string())?;
+        let incoming_oid = repository
+            .commit(
+                Some("refs/heads/push-tmp"),
+                &signature,
+                &signature,
+                "incoming",
+                &incoming_tree,
+                &[&base_commit],
+            )
+            .map_err(|e| e.to_string())?;
+        {
+            let mut origin = repository
+                .find_remote("origin")
+                .map_err(|e| e.to_string())?;
+            origin
+                .push(&["+refs/heads/push-tmp:refs/heads/main"], None)
+                .map_err(|e| e.to_string())?;
+        }
+        repository
+            .find_reference("refs/heads/push-tmp")
+            .map_err(|e| e.to_string())?
+            .delete()
+            .map_err(|e| e.to_string())?;
+        let base_obj = repository
+            .find_object(base_oid, None)
+            .map_err(|e| e.to_string())?;
+        repository
+            .reset(&base_obj, git2::ResetType::Hard, None)
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(root.join(".git").join("FETCH_HEAD"));
+        drop(base_obj);
+        drop(incoming_tree);
+        drop(base_commit);
+        drop(base_tree);
+        drop(index);
+        drop(repository);
+
+        crate::workspace_init::initialize_workspace(&root, "2026-11-30T00:00:00Z")
+            .map_err(|e| e.to_string())?;
+        crate::stream::run(&["bind".to_owned(), "origin/main".to_owned()], &root)
+            .map_err(|e| e.to_string())?;
+
+        let tracking_ref_path = root
+            .join(".git")
+            .join("refs")
+            .join("remotes")
+            .join("origin")
+            .join("main");
+        let tracking_before = fs::read(&tracking_ref_path).map_err(|e| e.to_string())?;
+        let index_before = fs::read(root.join(".git").join("index")).map_err(|e| e.to_string())?;
+        let streams_before =
+            fs::read(root.join(".sd").join("streams.json")).map_err(|e| e.to_string())?;
+        assert!(!root.join(".git").join("FETCH_HEAD").exists());
+
+        let result = run(&["-n".to_owned()], &root).map_err(|e| format!("{e:?}"))?;
+        let records = result
+            .as_array()
+            .ok_or_else(|| "repair -n data was not an array".to_owned())?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["status"], Value::String("preview".to_owned()));
+        assert_eq!(
+            records[0]["incoming"],
+            Value::String(incoming_oid.to_string()),
+            "repair -n must inspect remote tip without mutating live tracking ref"
+        );
+
+        assert_eq!(
+            fs::read(&tracking_ref_path).map_err(|e| e.to_string())?,
+            tracking_before,
+            "repair -n must not mutate refs/remotes/origin/main"
+        );
+        assert!(
+            !root.join(".git").join("FETCH_HEAD").exists(),
+            "repair -n must not write .git/FETCH_HEAD"
+        );
+        assert_eq!(
+            fs::read(root.join(".git").join("index")).map_err(|e| e.to_string())?,
+            index_before,
+            "repair -n must not mutate .git/index"
+        );
+        assert_eq!(
+            fs::read(root.join(".sd").join("streams.json")).map_err(|e| e.to_string())?,
+            streams_before,
+            "repair -n must not mutate .sd/streams.json"
+        );
 
         cleanup(&root)?;
         cleanup(&remote_root)?;
