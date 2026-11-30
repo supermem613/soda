@@ -547,10 +547,39 @@ pub enum GitRepositoryError {
     UnsupportedObjectFormat { format: ObjectFormat },
 }
 
+impl GitRepositoryError {
+    pub(crate) fn recovery_hint(&self) -> Option<String> {
+        let Self::Discover(error) = self else {
+            return None;
+        };
+        if error.code != "Owner" {
+            return None;
+        }
+        // The rejected path can be Git metadata rather than the safe.directory key.
+        let path = error
+            .message
+            .strip_prefix("repository path '")
+            .and_then(|path| path.strip_suffix("' is not owned by current user"));
+        let target = path.map_or_else(
+            || "its exact repository path".to_owned(),
+            |path| format!("'{path}'"),
+        );
+        Some(format!(
+            "Verify the repository owner. If you trust this repository, add {target} to safe.directory in your global Git configuration only after confirming it is the worktree root or the Git directory of a bare repository. If the reported path is Git metadata, use the worktree root instead. Then retry."
+        ))
+    }
+}
+
 impl fmt::Display for GitRepositoryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Discover(error) => write!(formatter, "could not discover repository: {error}"),
+            Self::Discover(error) => {
+                write!(formatter, "could not discover repository: {error}")?;
+                if let Some(hint) = self.recovery_hint() {
+                    write!(formatter, ". {hint}")?;
+                }
+                Ok(())
+            }
             Self::Init(error) => write!(formatter, "could not initialize repository: {error}"),
             Self::Head(error) => write!(formatter, "could not read repository HEAD: {error}"),
             Self::Status(error) => write!(formatter, "could not read worktree status: {error}"),
@@ -9251,6 +9280,45 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn repository_owner_rejection_explains_scoped_trust_recovery() {
+        // Recorded native error: POR root-cause-soda-repository-owner-discovery.
+        let error = GitRepositoryError::Discover(super::GitErrorDetails {
+            code: "Owner".to_owned(),
+            message: "repository path 'C:/Users/marcusm/repos/eidos' is not owned by current user"
+                .to_owned(),
+        });
+        let diagnostic = error.to_string();
+        let recovery = "If you trust this repository, add 'C:/Users/marcusm/repos/eidos' to safe.directory in your global Git configuration";
+
+        assert!(
+            diagnostic.contains(recovery),
+            "owner rejection must explain explicit, repository-scoped trust recovery: {diagnostic}"
+        );
+    }
+
+    #[test]
+    fn repository_owner_rejection_requires_the_repository_root_for_metadata_paths() {
+        let error = GitRepositoryError::Discover(super::GitErrorDetails {
+            code: "Owner".to_owned(),
+            message: "repository path 'C:/shared/metadata' is not owned by current user".to_owned(),
+        });
+        let recovery = "Verify the repository owner. If you trust this repository, add 'C:/shared/metadata' to safe.directory in your global Git configuration only after confirming it is the worktree root or the Git directory of a bare repository. If the reported path is Git metadata, use the worktree root instead. Then retry.";
+
+        assert_eq!(error.recovery_hint().as_deref(), Some(recovery));
+    }
+
+    #[test]
+    fn repository_owner_rejection_requests_the_repository_root_when_native_path_is_unknown() {
+        let error = GitRepositoryError::Discover(super::GitErrorDetails {
+            code: "Owner".to_owned(),
+            message: "repository ownership could not be verified".to_owned(),
+        });
+        let recovery = "Verify the repository owner. If you trust this repository, add its exact repository path to safe.directory in your global Git configuration only after confirming it is the worktree root or the Git directory of a bare repository. If the reported path is Git metadata, use the worktree root instead. Then retry.";
+
+        assert_eq!(error.recovery_hint().as_deref(), Some(recovery));
+    }
 
     struct TestRepository {
         path: PathBuf,
