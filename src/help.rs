@@ -462,8 +462,8 @@ fn schema_error(error: crate::schema::SchemaError) -> String {
 fn command_route(command: &str) -> &'static str {
     match command {
         "opened" | "status" | "diff" | "chunks" | "conflicts" => "worktree",
-        "change" | "abort" | "chunk" | "continue" | "assign" | "move" | "resolve" | "revert"
-        | "shelf" | "submit" | "unsubmit" => "change",
+        "change" | "abort" | "chunk" | "continue" | "assign" | "move" | "remove" | "resolve"
+        | "revert" | "shelf" | "submit" | "unsubmit" => "change",
         "reword" | "describe" | "annotate" | "filelog" | "history" | "files" | "label"
         | "labels" | "print" | "redo" | "undo" => "history",
         "apply" | "materialize" | "pack" | "tdiff" | "vdiff" => "artifacts",
@@ -514,6 +514,7 @@ fn top_level_usage(command: &str) -> Option<&'static str> {
         "push" => "push [options] [branch]",
         "recovery" => "recovery [options] [op]",
         "redo" => "redo [options] <eventId>",
+        "remove" => "remove [-k] [-n] [-c <cl>] <path...>",
         "repair" => "repair [options]",
         "report" => "report [options] [op] [zip]",
         "resolve" => "resolve [options] <file>",

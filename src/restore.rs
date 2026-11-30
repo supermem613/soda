@@ -204,6 +204,52 @@ pub fn restore_snapshot_payload_with_options(
             .validate_stream_refs(&restored_stream_refs)
             .map_err(SnapshotRestoreError::Git)?;
     }
+    let mut preserved_keep_local: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    {
+        let mut keep_local_paths = std::collections::BTreeSet::<PathBuf>::new();
+        for changelist in input.pending.changelists.values() {
+            for file in &changelist.files {
+                if file.action == crate::remove_ops::UNTRACK_ACTION {
+                    let declared = PathBuf::from(&file.workspace_path);
+                    let target = if declared.is_absolute() {
+                        declared
+                    } else {
+                        input.repo_root.join(declared)
+                    };
+                    keep_local_paths.insert(target);
+                }
+            }
+        }
+        for reference in &manifest.workspace_files {
+            if reference.rel.ends_with("/pending.json") || reference.rel == "workspace/pending.json"
+            {
+                let candidate = input.snapshot_dir.join(&reference.rel);
+                if let Ok((restored_pending, _)) = crate::sidecar::read_pending(
+                    &candidate,
+                    crate::workspace::default_pending_state("restore-keep-local"),
+                ) {
+                    for changelist in restored_pending.changelists.values() {
+                        for file in &changelist.files {
+                            if file.action == crate::remove_ops::UNTRACK_ACTION {
+                                let declared = PathBuf::from(&file.workspace_path);
+                                let target = if declared.is_absolute() {
+                                    declared
+                                } else {
+                                    input.repo_root.join(declared)
+                                };
+                                keep_local_paths.insert(target);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for path in keep_local_paths {
+            if let Ok(bytes) = fs::read(&path) {
+                preserved_keep_local.push((path, bytes));
+            }
+        }
+    }
     let git_state_restored = match (manifest.head.as_deref(), manifest.ref_name.as_deref()) {
         (Some(head), ref_name) => {
             let repository =
@@ -217,9 +263,30 @@ pub fn restore_snapshot_payload_with_options(
                 || current.head.as_deref() != Some(head)
                 || current.head_name.as_deref() != ref_name
             {
-                repository
-                    .restore_head(head, ref_name)
-                    .map_err(SnapshotRestoreError::Git)?;
+                // Move kept-local untracked files out of checkout's way so safe checkout
+                // does not reject overwriting them, then always restore exact local bytes.
+                let mut cleared = Vec::with_capacity(preserved_keep_local.len());
+                for (path, _) in &preserved_keep_local {
+                    if path.exists() {
+                        if let Err(source) = fs::remove_file(path) {
+                            for (restored_path, bytes) in &preserved_keep_local {
+                                if cleared.contains(restored_path) {
+                                    let _ = fs::write(restored_path, bytes);
+                                }
+                            }
+                            return Err(io_error(path, source));
+                        }
+                        cleared.push(path.clone());
+                    }
+                }
+                let head_result = repository.restore_head(head, ref_name);
+                for (path, bytes) in &preserved_keep_local {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
+                    }
+                    fs::write(path, bytes).map_err(|source| io_error(path, source))?;
+                }
+                head_result.map_err(SnapshotRestoreError::Git)?;
             }
             true
         }

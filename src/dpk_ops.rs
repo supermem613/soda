@@ -491,6 +491,13 @@ fn run_apply(args: &[String], repo_root: &Path) -> Result<Value, DpkOpsError> {
         crate::snapshot::assert_native_ownership_supported(state)
             .map_err(WorkspaceStoreError::Reconcile)?;
         for step in &plan {
+            if has_pending_untrack(state, &context.repo_root, &step.rel_path) {
+                return Err(DpkOpsError::Invalid(format!(
+                    "{} has a pending keep-local removal (untrack); submit or revert it before applying a DPK",
+                    step.rel_path
+                ))
+                .into_store_error());
+            }
             if pending_owner(state, &context.repo_root, &step.rel_path).is_some() {
                 return Err(DpkOpsError::Invalid(format!(
                     "{} is already opened in a changelist",
@@ -1177,6 +1184,11 @@ fn preflight_apply(
                 "duplicate DPK target {rel_path}"
             )));
         }
+        if has_pending_untrack(pending, &context.repo_root, &rel_path) {
+            return Err(DpkOpsError::Invalid(format!(
+                "{rel_path} has a pending keep-local removal (untrack); submit or revert it before applying a DPK"
+            )));
+        }
         if pending_owner(pending, &context.repo_root, &rel_path).is_some() {
             return Err(DpkOpsError::Invalid(format!(
                 "{rel_path} is already opened in a changelist"
@@ -1643,11 +1655,38 @@ fn safe_relative_path(value: &str) -> Result<String, DpkOpsError> {
     Ok(components.join("/"))
 }
 
+fn has_pending_untrack(pending: &PendingState, repo_root: &Path, rel_path: &str) -> bool {
+    let target = normalize_workspace_path(rel_path);
+    pending
+        .changelists
+        .values()
+        .flat_map(|cl| cl.files.iter())
+        .any(|opened| {
+            if opened.action != crate::remove_ops::UNTRACK_ACTION {
+                return false;
+            }
+            let candidate = Path::new(&opened.workspace_path);
+            let rel = if candidate.is_absolute() {
+                candidate
+                    .strip_prefix(repo_root)
+                    .map(|stripped| stripped.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| opened.workspace_path.replace('\\', "/"))
+            } else {
+                opened.workspace_path.replace('\\', "/")
+            };
+            normalize_workspace_path(&rel) == target
+        })
+}
+
 fn parse_action(value: &str) -> Result<DpkAction, DpkOpsError> {
     match value {
         "edit" => Ok(DpkAction::Edit),
         "add" => Ok(DpkAction::Add),
         "delete" => Ok(DpkAction::Delete),
+        crate::remove_ops::UNTRACK_ACTION => Err(DpkOpsError::Invalid(
+            "keep-local removals (untrack) cannot be packed into a DPK; submit or revert them first"
+                .to_owned(),
+        )),
         "branch" | "integrate" => Err(DpkOpsError::Invalid(format!(
             "unsupported DPK action {value}"
         ))),

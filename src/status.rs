@@ -233,7 +233,9 @@ fn run_internal(
         .flat_map(|changelist| changelist.files.iter())
         .filter(|file| {
             let path = workspace_path(&repo_root, &file.workspace_path);
-            file.action != "delete" && !repo_root.join(path).exists()
+            file.action != "delete"
+                && file.action != crate::remove_ops::UNTRACK_ACTION
+                && !repo_root.join(path).exists()
         })
         .count();
     let (added, changed, deleted) = count_actions(&files);
@@ -648,6 +650,35 @@ fn project_files(
                     "action": "move",
                     "path": new_path,
                     "oldPath": old_path,
+                    "type": file_type,
+                    "auto": opened.auto.unwrap_or(false),
+                }),
+            );
+        }
+    }
+
+    // Project keep-local removals as pending deletes while suppressing native worktree status
+    // so retained local bytes (including edits) do not surface as duplicate edits.
+    for (changelist, value) in &pending.changelists {
+        for opened in &value.files {
+            if opened.action != crate::remove_ops::UNTRACK_ACTION {
+                continue;
+            }
+            let path = workspace_path_preserving_case(repo_root, &opened.workspace_path);
+            suppressed_native_exact.insert(path.clone());
+            suppressed_native_exact.insert(workspace_path(repo_root, &opened.workspace_path));
+            let file_type = if opened.file_type.is_empty() {
+                "text"
+            } else {
+                opened.file_type.as_str()
+            };
+            files_by_path.insert(
+                path.clone(),
+                json!({
+                    "cl": changelist,
+                    "action": "delete",
+                    "keepLocal": true,
+                    "path": path,
                     "type": file_type,
                     "auto": opened.auto.unwrap_or(false),
                 }),

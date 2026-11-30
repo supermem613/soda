@@ -438,7 +438,7 @@ pub fn collect_pending_worktree_entries(
 
     for changelist in pending.changelists.values() {
         for file in &changelist.files {
-            if file.action == "delete" {
+            if file.action == "delete" || file.action == crate::remove_ops::UNTRACK_ACTION {
                 continue;
             }
 

@@ -513,7 +513,7 @@ fn is_consumed_opened(
     };
     let head_blob = repository.lookup_blob_at(head, Path::new(relative))?;
     match file.action.as_str() {
-        "delete" => Ok(head_blob.is_none()),
+        "delete" | "untrack" => Ok(head_blob.is_none()),
         "move" => {
             let Some(head_blob) = head_blob else {
                 return Ok(false);

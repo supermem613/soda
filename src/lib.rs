@@ -39,6 +39,7 @@ pub mod progress;
 pub mod reconcile;
 pub mod recovery;
 pub mod remote_sync;
+pub mod remove_ops;
 pub mod repair;
 pub mod report;
 pub mod resolution_cache;
@@ -787,7 +788,9 @@ fn render_preprocessed_at<P: AsRef<Path>>(
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
-        is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
+        is_workspace_command(command)
+            && !matches!(command.as_str(), "journal" | "uninit")
+            && !(command == "remove" && staging_read_only)
     }) {
         RuntimeJournalCapture::start_with_repository(
             repo_root.as_ref(),
@@ -1114,7 +1117,11 @@ fn manages_staged_index(args: &[String], read_only: bool) -> bool {
         return true;
     }
     match (args[0].as_str(), args.get(1).map(String::as_str)) {
-        ("submit" | "resolve" | "revert" | "merge" | "abort" | "continue" | "conflicts", _)
+        (
+            "submit" | "resolve" | "revert" | "remove" | "merge" | "abort" | "continue"
+            | "conflicts",
+            _,
+        )
         | ("doctor", Some("fix")) => false,
         ("stream", Some("bind")) => false,
         ("recovery", Some("import")) => false,
@@ -2149,6 +2156,7 @@ const WORKSPACE_COMMANDS: &[&str] = &[
     "change",
     "reword",
     "move",
+    "remove",
     "revert",
     "undo",
     "redo",
@@ -2245,6 +2253,7 @@ fn run_workspace_command(
             | "repair"
             | "labels"
             | "print"
+            | "remove"
             | "status"
             | "update"
     ) {
@@ -2255,6 +2264,7 @@ fn run_workspace_command(
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
         "move" => run_move(args, repo_root, journal_event_id),
+        "remove" => run_remove(args, repo_root, journal_event_id),
         "revert" => run_revert(args, repo_root, journal_event_id),
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),
@@ -2758,14 +2768,22 @@ fn prepare_pending_for_history_restore(
 ) -> PendingState {
     let mut pending_for_restore = pending.clone();
     for changelist in pending_for_restore.changelists.values_mut() {
-        for file in &mut changelist.files {
+        changelist.files.retain_mut(|file| {
             let path = state_relative_path(repo_root, &file.workspace_path);
-            let was_in_source = source_worktree_paths.iter().any(|source| source == &path);
-            let is_in_target = target_worktree_paths.iter().any(|target| target == &path);
+            let was_in_source = source_worktree_paths
+                .iter()
+                .any(|source| normalize_workspace_path(source) == path);
+            let is_in_target = target_worktree_paths
+                .iter()
+                .any(|target| normalize_workspace_path(target) == path);
+            if file.action == "delete" && is_in_target {
+                return false;
+            }
             if file.action == "add" && was_in_source && !is_in_target {
                 file.action = "delete".to_owned();
             }
-        }
+            true
+        });
     }
     pending_for_restore
 }
@@ -3075,6 +3093,130 @@ fn run_move(
     ))
 }
 
+fn run_remove(
+    args: &[String],
+    repo_root: &Path,
+    journal_event_id: Option<&str>,
+) -> Result<Value, CliCommandError> {
+    let parsed = crate::remove_ops::parse_args(args).map_err(|error| match error {
+        crate::remove_ops::RemoveError::Invalid(message) => CliCommandError::Invalid(message),
+        crate::remove_ops::RemoveError::Failed(message) => CliCommandError::Failed(message),
+    })?;
+    if parsed.dry_run {
+        let context = crate::workspace_init::readonly_workspace(repo_root)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let pending_path =
+            crate::workspace_paths::WorkspacePaths::new(context.store.workspace_root())
+                .pending_path(&context.worktree);
+        let (pending, _) = crate::sidecar::read_pending(
+            &pending_path,
+            crate::workspace::default_pending_state("1970-01-01T00:00:00.000Z"),
+        )
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        let plan = crate::remove_ops::plan_remove(&context, &pending, repo_root, &parsed).map_err(
+            |error| match error {
+                crate::remove_ops::RemoveError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::remove_ops::RemoveError::Failed(message) => CliCommandError::Failed(message),
+            },
+        )?;
+        return Ok(crate::remove_ops::render_output(&plan, true, None));
+    }
+
+    let timestamp = timestamp_now()?;
+    crate::workspace_init::transaction_barrier(repo_root, timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let context = workspace_context(repo_root)?;
+    reconcile_auto_discovered_files_with_lock(&context, &timestamp)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let before_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let plan = crate::remove_ops::plan_remove(&context, &before_state, repo_root, &parsed)
+        .map_err(|error| match error {
+            crate::remove_ops::RemoveError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::remove_ops::RemoveError::Failed(message) => CliCommandError::Failed(message),
+        })?;
+
+    let snapshot_paths = crate::remove_ops::snapshot_paths(&plan);
+    let event_id = journal_event_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let before = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::Before,
+        &timestamp,
+        &before_state,
+        &snapshot_paths,
+    )?;
+
+    let backups = match crate::remove_ops::execute_plain_disk_deletes(&context.repo_root, &plan) {
+        Ok(backups) => backups,
+        Err(error) => {
+            cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+            return Err(match error {
+                crate::remove_ops::RemoveError::Invalid(message) => {
+                    CliCommandError::Invalid(message)
+                }
+                crate::remove_ops::RemoveError::Failed(message) => CliCommandError::Failed(message),
+            });
+        }
+    };
+
+    if let Err(error) = crate::remove_ops::apply_pending_removes(&context, &plan, &timestamp) {
+        let _ = crate::remove_ops::restore_disk_backups(&backups);
+        cleanup_history_snapshot(Path::new(&before.file)).map_err(CliCommandError::Failed)?;
+        return Err(match error {
+            crate::remove_ops::RemoveError::Invalid(message) => CliCommandError::Invalid(message),
+            crate::remove_ops::RemoveError::Failed(message) => CliCommandError::Failed(message),
+        });
+    }
+
+    let after_state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let after = capture_revert_snapshot(
+        &context,
+        &event_id,
+        SnapshotLabel::After,
+        &timestamp,
+        &after_state,
+        &snapshot_paths,
+    )?;
+    let retention = read_undo_retention(context.store.workspace_root())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    record_successful_mutation_with_retention(
+        context.store.undo_history_path(),
+        context.store.undo_lock_path(),
+        context.store.undo_snapshot_root(),
+        UndoOperation {
+            extra: BTreeMap::new(),
+            event_id: event_id.clone(),
+            command: "remove".to_owned(),
+            argv: args.to_vec(),
+            worktree: context.worktree.clone(),
+            status: UndoStatus::Ok,
+            recorded_at: timestamp.clone(),
+            before,
+            after,
+            worktree_extra: Some(json!(snapshot_paths)),
+            stash: None,
+        },
+        &timestamp,
+        retention,
+    )
+    .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(crate::remove_ops::render_output(
+        &plan,
+        false,
+        Some(&event_id),
+    ))
+}
+
 fn run_revert(
     args: &[String],
     repo_root: &Path,
@@ -3209,6 +3351,9 @@ fn run_revert(
             .map_err(|error| CliCommandError::Failed(error.to_string()))?;
     let mut target_paths = Vec::with_capacity(planned_targets.len() * 2);
     for target in &planned_targets {
+        if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+            continue;
+        }
         target_paths.push(git_relative_path(repo_root, &target.file.workspace_path));
         if let Some(moved_from) = target.file.moved_from.as_deref() {
             target_paths.push(git_relative_path(repo_root, moved_from));
@@ -3280,12 +3425,33 @@ fn run_revert(
     let records = targets
         .into_iter()
         .map(|target| {
-            json!({
-                "path": state_relative_path(repo_root, &target.target.file.workspace_path),
-                "action": "reverted",
-                "cl": target.target.changelist,
-                "was": target.target.file.action,
-            })
+            let is_untrack = target.target.file.action == crate::remove_ops::UNTRACK_ACTION;
+            let mut record = serde_json::Map::new();
+            record.insert(
+                "path".to_owned(),
+                json!(if is_untrack {
+                    normalize_workspace_path_preserving_case(&git_relative_path(
+                        repo_root,
+                        &target.target.file.workspace_path,
+                    ))
+                } else {
+                    state_relative_path(repo_root, &target.target.file.workspace_path)
+                }),
+            );
+            record.insert("action".to_owned(), json!("reverted"));
+            record.insert("cl".to_owned(), json!(target.target.changelist));
+            record.insert(
+                "was".to_owned(),
+                json!(if is_untrack {
+                    "delete"
+                } else {
+                    target.target.file.action.as_str()
+                }),
+            );
+            if is_untrack {
+                record.insert("keepLocal".to_owned(), json!(true));
+            }
+            Value::Object(record)
         })
         .collect::<Vec<_>>();
     Ok(json!(records))
@@ -3421,7 +3587,7 @@ fn history_move_output(
 }
 
 fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
-    if !matches!(operation.command.as_str(), "revert" | "move") {
+    if !matches!(operation.command.as_str(), "revert" | "move" | "remove") {
         return false;
     }
     let Ok(before) = read_snapshot_manifest(&operation.before.file) else {
@@ -3444,7 +3610,13 @@ fn preserves_unscoped_revert_worktree(operation: &UndoOperation) -> bool {
         .map(str::to_owned)
         .chain(after.deleted_worktree_files)
         .collect::<BTreeSet<_>>();
-    !before_paths.is_empty() && before_paths == after_paths
+    if before_paths != after_paths {
+        return false;
+    }
+    if before_paths.is_empty() {
+        return operation.worktree_extra == Some(json!([]));
+    }
+    true
 }
 
 fn run_history_move(
@@ -3748,12 +3920,15 @@ fn reconcile_auto_discovered_submit_files_forced(
     })?;
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
     let mut moved_from_paths = BTreeSet::new();
+    let mut untrack_paths = BTreeSet::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
             if file.action == "move" {
                 if let Some(moved_from) = file.moved_from.as_deref() {
                     moved_from_paths.insert(normalize_workspace_path(moved_from));
                 }
+            } else if file.action == crate::remove_ops::UNTRACK_ACTION {
+                untrack_paths.insert(normalize_workspace_path(&file.workspace_path));
             }
         }
     }
@@ -3768,7 +3943,7 @@ fn reconcile_auto_discovered_submit_files_forced(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
-        if moved_from_paths.contains(&normalized_path) {
+        if moved_from_paths.contains(&normalized_path) || untrack_paths.contains(&normalized_path) {
             continue;
         }
         let status = if forced_paths.contains(&normalized_path) {
@@ -4058,11 +4233,29 @@ fn run_submit(
                 .assert_submit_allowed(&submitted_depot_paths)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let mut paths = Vec::with_capacity(targets.len() * 2);
+            let mut snapshot_paths = Vec::with_capacity(targets.len() * 2);
             for target in &targets {
-                paths.push(git_relative_path(repo_root, &target.file.workspace_path));
+                let rel = git_relative_path(repo_root, &target.file.workspace_path);
+                if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+                    match context.repository.is_path_ignored(&rel) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return Err(CliCommandError::Invalid(format!(
+                                "cannot submit keep-local removal '{rel}': path is not ignored"
+                            )));
+                        }
+                        Err(error) => return Err(CliCommandError::Failed(error.to_string())),
+                    }
+                    paths.push(rel);
+                    continue;
+                }
+                paths.push(rel.clone());
+                snapshot_paths.push(rel);
                 if target.file.action == "move" {
                     if let Some(moved_from) = target.file.moved_from.as_deref() {
-                        paths.push(git_relative_path(repo_root, moved_from));
+                        let old_rel = git_relative_path(repo_root, moved_from);
+                        paths.push(old_rel.clone());
+                        snapshot_paths.push(old_rel);
                     }
                 }
             }
@@ -4149,6 +4342,7 @@ fn run_submit(
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let matches_head = match target.file.action.as_str() {
                         "delete" => head_bytes.is_none() && worktree_bytes.is_none(),
+                        crate::remove_ops::UNTRACK_ACTION => head_bytes.is_none(),
                         "move" => {
                             let old_rel = git_relative_path(
                                 repo_root,
@@ -4286,6 +4480,11 @@ fn run_submit(
                 ));
                 if target.file.action == "delete" {
                     deleted_paths.push(path.clone());
+                    changes.push(crate::git_engine::GitCommitFile::Delete { path });
+                    continue;
+                }
+                if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+                    // Remove from Git tree and index without deleting the retained local file.
                     changes.push(crate::git_engine::GitCommitFile::Delete { path });
                     continue;
                 }
@@ -4448,7 +4647,7 @@ fn run_submit(
                 state,
                 &before_snapshot_path,
                 &timestamp,
-                Some(paths.as_slice()),
+                Some(snapshot_paths.as_slice()),
             )
             .map_err(CliCommandError::Failed)?;
             let commit = context
@@ -4648,10 +4847,16 @@ fn run_submit(
                         .repository
                         .read_worktree_bytes(&path)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-                    let consumed = match (&head_bytes, &worktree_bytes) {
-                        (None, None) => true,
-                        (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
-                        _ => false,
+                    let consumed = if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+                        head_bytes.is_none()
+                    } else {
+                        match (&head_bytes, &worktree_bytes) {
+                            (None, None) => true,
+                            (Some(head_bytes), Some(worktree_bytes)) => {
+                                head_bytes == worktree_bytes
+                            }
+                            _ => false,
+                        }
                     };
                     if consumed {
                         Ok(Some(target.file.workspace_path.clone()))
@@ -4722,7 +4927,7 @@ fn run_submit(
                 state,
                 &after_snapshot_path,
                 &timestamp,
-                Some(paths.as_slice()),
+                Some(snapshot_paths.as_slice()),
             )
             .map_err(|error| {
                 CliCommandError::Failed(format!(
@@ -5813,7 +6018,8 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
     let mut pending_paths = BTreeSet::new();
     for (name, value) in &state.changelists {
         for file in &value.files {
-            let path = if file.action == "move" {
+            let is_untrack = file.action == crate::remove_ops::UNTRACK_ACTION;
+            let path = if file.action == "move" || is_untrack {
                 normalize_workspace_path_preserving_case(&git_relative_path(
                     repo_root,
                     &file.workspace_path,
@@ -5822,6 +6028,9 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 state_relative_path(repo_root, &file.workspace_path)
             };
             pending_paths.insert(path.clone());
+            if is_untrack {
+                pending_paths.insert(state_relative_path(repo_root, &file.workspace_path));
+            }
             if changelist.is_some_and(|requested| requested != name)
                 || !crate::workspace_ops::file_visible_for_changelist_from_repository(
                     &state,
@@ -5833,11 +6042,15 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
             {
                 continue;
             }
-            let action = status["files"]
-                .as_array()
-                .and_then(|files| files.iter().find(|file| file["path"] == path))
-                .and_then(|file| file["action"].as_str())
-                .unwrap_or(&file.action);
+            let action = if is_untrack {
+                "delete"
+            } else {
+                status["files"]
+                    .as_array()
+                    .and_then(|files| files.iter().find(|file| file["path"] == path))
+                    .and_then(|file| file["action"].as_str())
+                    .unwrap_or(&file.action)
+            };
             let file_type = opened_workspace_type(repo_root, action, &path, &file.file_type)?;
             let mut record = serde_json::Map::new();
             record.insert("path".to_owned(), json!(path));
@@ -5855,6 +6068,9 @@ fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandErro
                 json!(if action == "add" { "1" } else { "head" }),
             );
             record.insert("action".to_owned(), json!(action));
+            if is_untrack {
+                record.insert("keepLocal".to_owned(), json!(true));
+            }
             record.insert("type".to_owned(), json!(file_type));
             files_by_cl
                 .entry(name.clone())
@@ -6158,6 +6374,12 @@ fn build_shelf_archive(
 
     let mut records = Vec::with_capacity(files.len());
     for file in files {
+        if file.action == crate::remove_ops::UNTRACK_ACTION {
+            return Err(format!(
+                "{} - keep-local removals (untrack) cannot be shelved; submit or revert them first",
+                file.depot_path
+            ));
+        }
         let relative =
             repo_relative_argument_preserving_case(&context.repo_root, &file.workspace_path)
                 .map_err(|error| match error {
