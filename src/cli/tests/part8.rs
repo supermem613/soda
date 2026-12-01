@@ -93,7 +93,8 @@ fn runtime_journal_append_failures_are_surfaced_without_replacing_command_result
     let output = render_at(root, ["status"]);
     assert_eq!(
         output.exit_code, SUCCESS_EXIT_CODE,
-        "journal append failures must not replace the successful command result"
+        "journal append failures must not replace the successful command result: stdout={} stderr={}",
+        output.stdout, output.stderr
     );
     let response: Value =
         serde_json::from_str(&output.stdout).required("parse retained status command result");
@@ -451,5 +452,29 @@ fn every_schema_catalog_command_and_sidequest_review_dispatch() {
     assert_eq!(
         parsed["data"][0]["reviewCommands"],
         serde_json::json!(["sd diff -s review-target", "sd vdiff -s review-target"])
+    );
+}
+
+#[test]
+fn render_at_explicit_home_flag_does_not_leak_to_global_home_slot() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let scoped_home = root.join("isolated-home");
+    fs::create_dir_all(&scoped_home).required("create isolated home");
+    let before = crate::config::explicit_home_dir();
+
+    let output = render_at(
+        root,
+        vec![
+            "--home".to_owned(),
+            scoped_home.to_string_lossy().into_owned(),
+            "status".to_owned(),
+        ],
+    );
+    assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
+    assert_eq!(
+        crate::config::explicit_home_dir(),
+        before,
+        "in-process render_at --home must not leak into process-global explicit_home_dir"
     );
 }

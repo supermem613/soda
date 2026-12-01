@@ -218,10 +218,11 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let args = match preprocess_public_args(&raw_args) {
-        Ok(args) => args,
+    let (args, explicit_home) = match preprocess_public_args_inner(&raw_args) {
+        Ok(parsed) => parsed,
         Err(error) => return public_flag_error(&raw_args, &error, started_at),
     };
+    let _home_guard = explicit_home.map(crate::config::ScopedHomeDirGuard::new);
     render_non_interactive_preprocessed_at(repo_root, args, started_at)
 }
 
@@ -896,14 +897,6 @@ pub fn extract_explicit_home(args: &[String]) -> Result<(Vec<String>, Option<Pat
         index += 1;
     }
     Ok((remaining, explicit_home))
-}
-
-pub(crate) fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
-    let (remaining, explicit_home) = preprocess_public_args_inner(args)?;
-    if let Some(home) = explicit_home {
-        crate::config::set_explicit_home_dir(Some(home));
-    }
-    Ok(remaining)
 }
 
 pub(crate) fn preprocess_public_args_inner(

@@ -82,10 +82,11 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let args = match cli::preprocess_public_args(&raw_args) {
-        Ok(args) => args,
+    let (args, explicit_home) = match cli::preprocess_public_args_inner(&raw_args) {
+        Ok(parsed) => parsed,
         Err(error) => return cli::public_flag_error(&raw_args, &error, started_at),
     };
+    let _home_guard = explicit_home.map(self::config::ScopedHomeDirGuard::new);
     let repo_root = match std::env::current_dir() {
         Ok(path) => path,
         Err(error) => {
@@ -165,10 +166,11 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let args = match cli::preprocess_public_args(&raw_args) {
-        Ok(args) => args,
+    let (args, explicit_home) = match cli::preprocess_public_args_inner(&raw_args) {
+        Ok(parsed) => parsed,
         Err(error) => return cli::public_flag_error(&raw_args, &error, started_at),
     };
+    let _home_guard = explicit_home.map(self::config::ScopedHomeDirGuard::new);
     render_preprocessed_at(repo_root, args, started_at)
 }
 

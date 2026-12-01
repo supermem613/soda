@@ -329,6 +329,9 @@ fn normalize_runtime_state(value: &mut Value, repo: &StateRepo) {
                 normalized = normalized.replace(path.as_str(), "<machine-path>");
                 normalized = normalized.replace(&path.replace('\\', "/"), "<machine-path>");
             }
+            if normalized.starts_with("<machine-path>") {
+                normalized = normalized.replace('\\', "/");
+            }
             *text = normalized;
         }
         _ => {}
@@ -347,6 +350,16 @@ fn normalized_runtime_state(mut value: Value, repo: &StateRepo) -> Value {
 // - single-writer status/opened/logical_state snapshots
 // - continuation with a second changelist preserving both owners
 // - invalid assign failing before mutating Git or durable .sd state
+
+#[test]
+fn normalize_runtime_state_folds_machine_path_separators() {
+    let repo = StateRepo::new();
+    let mut windows_value = json!({ "workspacePath": "<machine-path>\\tracked.txt" });
+    let mut unix_value = json!({ "workspacePath": "<machine-path>/tracked.txt" });
+    normalize_runtime_state(&mut windows_value, &repo);
+    normalize_runtime_state(&mut unix_value, &repo);
+    assert_eq!(windows_value, unix_value);
+}
 
 #[test]
 fn captured_runtime_state_handoffs_match_frozen_reference() {
