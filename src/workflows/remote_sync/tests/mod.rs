@@ -972,7 +972,9 @@ struct HttpsGitServer {
 #[derive(Clone, Copy)]
 enum HttpsAuthBehavior {
     Accept,
+    #[cfg(windows)]
     Reject,
+    #[cfg(windows)]
     Redirect,
     RejectUpdate,
 }
@@ -1205,9 +1207,11 @@ fn serve_https_git_request(
         }
     }
 
-    if let Some(challenge) =
-        challenge.filter(|_| !authenticated || matches!(auth_behavior, HttpsAuthBehavior::Reject))
-    {
+    #[cfg(windows)]
+    let reject_auth = matches!(auth_behavior, HttpsAuthBehavior::Reject);
+    #[cfg(not(windows))]
+    let reject_auth = false;
+    if let Some(challenge) = challenge.filter(|_| !authenticated || reject_auth) {
         write!(
             stream,
             "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1222,6 +1226,7 @@ fn serve_https_git_request(
         return Ok(());
     }
 
+    #[cfg(windows)]
     if authenticated && matches!(auth_behavior, HttpsAuthBehavior::Redirect) {
         let port = stream.sock.local_addr()?.port();
         write!(

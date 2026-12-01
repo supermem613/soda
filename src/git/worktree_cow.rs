@@ -785,7 +785,7 @@ fn donor_gitattributes_clean(
 
 fn has_disqualifying_attribute(repo: &Repository, rel_path: &Path) -> bool {
     let flags = AttrCheckFlags::INDEX_ONLY;
-    for attr in ["filter", "ident", "working-tree-encoding"] {
+    for attr in ["filter", "ident", "working-tree-encoding", "text", "eol"] {
         match repo.get_attr_bytes(rel_path, attr, flags) {
             Ok(raw) => match AttrValue::from_bytes(raw) {
                 AttrValue::Unspecified | AttrValue::False => {}
@@ -1423,6 +1423,57 @@ mod tests {
             non_skipped_dirty,
             Vec::new(),
             "materialized sparse entries must be clean"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn skips_cow_clone_when_gitattributes_requires_eol_conversion() -> TestResult {
+        let root_dir = TestDir::new("eol-disqualify")?;
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repo = Repository::init_opts(root_dir.path(), &options)?;
+        let mut config = repo.config()?;
+        config.set_str("user.name", "Soda CoW Test")?;
+        config.set_str("user.email", "soda-cow@example.invalid")?;
+        config.set_bool("core.autocrlf", false)?;
+
+        let file_path = root_dir.path().join("file.txt");
+        fs::write(&file_path, b"base\0\n")?;
+        fs::write(root_dir.path().join(".gitattributes"), b"* text eol=crlf\n")?;
+        let older = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file_path)?
+            .set_modified(older)?;
+
+        let mut index = repo.index()?;
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        let tree_id = index.write_tree()?;
+        let tree = repo.find_tree(tree_id)?;
+        let sig = git2::Signature::now("Soda CoW Test", "soda-cow@example.invalid")?;
+        let head_oid = repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])?;
+
+        let wt_dir = TestDir::new("eol-disqualify-wt")?;
+        let wt_path = wt_dir.path().join("child");
+        let linked = register_empty_worktree(&repo, "eol-disqualify-wt", &wt_path)?;
+        let backend = FakeRefsBackend::new_refs(&[(root_dir.path(), 7, true), (&wt_path, 7, true)]);
+
+        let _report = materialize_worktree_with_backend(
+            &repo,
+            &linked,
+            &wt_path,
+            head_oid,
+            None,
+            |oid, _rel| blob_bytes(&repo, oid),
+            &backend,
+        )?;
+
+        assert_eq!(
+            fs::read(wt_path.join("file.txt"))?,
+            b"base\0\r\n",
+            "worktree_cow must not bypass .gitattributes text/eol conversion by cloning unconverted donor bytes"
         );
         Ok(())
     }

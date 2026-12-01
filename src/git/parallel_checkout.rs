@@ -1025,17 +1025,21 @@ fn parse_attr_file(bytes: &[u8]) -> Option<Vec<ParsedAttrRule>> {
 }
 
 fn is_safe_path_component(component: &str) -> bool {
-    if component.is_empty()
+    let common_safe = !(component.is_empty()
         || component == "."
         || component == ".."
         || component.eq_ignore_ascii_case(".git")
         || component.contains('\0')
-        || component.contains('/')
+        || component.contains('/'));
+    #[cfg(not(windows))]
     {
-        return false;
+        common_safe
     }
     #[cfg(windows)]
     {
+        if !common_safe {
+            return false;
+        }
         if component.contains('\\')
             || component.contains(':')
             || component.ends_with('.')
@@ -1045,7 +1049,7 @@ fn is_safe_path_component(component: &str) -> bool {
         }
         let stem = component.split('.').next().unwrap_or(component);
         let upper = stem.to_ascii_uppercase();
-        if matches!(
+        !(matches!(
             upper.as_str(),
             "CON"
                 | "PRN"
@@ -1069,12 +1073,8 @@ fn is_safe_path_component(component: &str) -> bool {
                 | "LPT7"
                 | "LPT8"
                 | "LPT9"
-        ) || upper.starts_with("GIT~")
-        {
-            return false;
-        }
+        ) || upper.starts_with("GIT~"))
     }
-    true
 }
 
 fn resolve_target_path(

@@ -20,6 +20,7 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
+#[cfg(windows)]
 pub(crate) fn canonical_existing_path(path: &Path) -> PathBuf {
     let normalized = normalize_path(path);
     if let Ok(canonical) = fs::canonicalize(&normalized) {
@@ -46,6 +47,7 @@ pub(crate) fn canonical_existing_path(path: &Path) -> PathBuf {
     normalized
 }
 
+#[cfg(windows)]
 fn strip_windows_verbatim(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {

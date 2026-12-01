@@ -62,6 +62,7 @@ enum TraceEvent<'a> {
     },
     #[serde(rename_all = "camelCase")]
     CertificateCheck { host: &'a str, outcome: &'a str },
+    #[cfg(windows)]
     #[serde(rename_all = "camelCase")]
     WinhttpRetry {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,6 +239,7 @@ impl TransportTrace {
         self.record(TraceEvent::CertificateCheck { host, outcome });
     }
 
+    #[cfg(windows)]
     pub(crate) fn winhttp_retry(&self, url: Option<&str>) {
         self.record(TraceEvent::WinhttpRetry {
             url: url.map(redact_url),

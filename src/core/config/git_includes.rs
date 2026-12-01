@@ -544,11 +544,19 @@ pub(super) fn gitdir_condition_matches(
     let real_git_dir = gix_path::realpath(git_dir)
         .map_err(|error| ConfigError::Git(format!("could not resolve Git directory: {error}")))?;
     let real_git_dir_text = real_git_dir.to_string_lossy().replace('\\', "/");
-    if git_glob_matches(pattern.as_bytes(), real_git_dir_text.as_bytes(), mode) {
-        return Ok(true);
+    #[cfg(not(windows))]
+    {
+        Ok(git_glob_matches(
+            pattern.as_bytes(),
+            real_git_dir_text.as_bytes(),
+            mode,
+        ))
     }
     #[cfg(windows)]
     {
+        if git_glob_matches(pattern.as_bytes(), real_git_dir_text.as_bytes(), mode) {
+            return Ok(true);
+        }
         let canonical_git_dir = crate::workspace_paths::canonical_existing_path(git_dir)
             .to_string_lossy()
             .replace('\\', "/");
@@ -566,8 +574,8 @@ pub(super) fn gitdir_condition_matches(
                 }
             }
         }
+        Ok(false)
     }
-    Ok(false)
 }
 
 #[cfg(windows)]
