@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+#[cfg(windows)]
 use soda_windows::process::{query_process, ProcessQuery};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashSet};
@@ -1107,22 +1108,22 @@ pub(crate) fn process_start_time_secs(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
     }
+    #[cfg(windows)]
     match query_process(pid) {
-        ProcessQuery::Alive { start_time_secs } => Some(start_time_secs),
-        ProcessQuery::NotRunning => None,
-        ProcessQuery::Fallback => {
-            let mut system = System::new();
-            let process_id = Pid::from_u32(pid);
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::Some(&[process_id]),
-                true,
-                ProcessRefreshKind::nothing(),
-            );
-            system
-                .process(process_id)
-                .map(|process| process.start_time())
-        }
+        ProcessQuery::Alive { start_time_secs } => return Some(start_time_secs),
+        ProcessQuery::NotRunning => return None,
+        ProcessQuery::Fallback => {}
     }
+    let mut system = System::new();
+    let process_id = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[process_id]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    system
+        .process(process_id)
+        .map(|process| process.start_time())
 }
 
 pub(crate) fn is_process_alive(pid: u32) -> bool {

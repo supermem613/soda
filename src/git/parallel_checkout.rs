@@ -6,7 +6,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+#[cfg(windows)]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use git2::build::CheckoutBuilder;
 use git2::{IndexEntry, IndexTime, ObjectType, Oid, Repository, TreeWalkMode, TreeWalkResult};
@@ -1270,7 +1272,9 @@ fn checkout_error_details(error: git2::Error) -> ParallelCheckoutErrorDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Required, RequiredErr};
+    use crate::test_support::Required;
+    #[cfg(windows)]
+    use crate::test_support::RequiredErr;
     use std::path::PathBuf;
 
     fn unique_temp_dir(label: &str) -> PathBuf {

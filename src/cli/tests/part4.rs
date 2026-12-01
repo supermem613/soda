@@ -874,7 +874,7 @@ fn quality_submit_retains_mode_only_change() {
     let entry = tree
         .get_path(Path::new("src/main.rs"))
         .required("read mode-only submit tree entry");
-    assert_eq!(entry.mode(), 0o100755);
+    assert_eq!(entry.filemode(), 0o100755);
     assert_eq!(
         fs::read(&mode_path).required("read mode-only submitted worktree"),
         b"a\nb\nc\n"

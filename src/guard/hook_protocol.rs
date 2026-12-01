@@ -772,6 +772,7 @@ fn resolve_posix_shell_from(
         #[cfg(not(windows))]
         let shell_names = ["sh", "bash"];
 
+        #[cfg(windows)]
         let mut git_sibling_candidates = Vec::new();
         for dir in std::env::split_paths(path_env) {
             for shell_name in shell_names {
@@ -788,6 +789,7 @@ fn resolve_posix_shell_from(
                 }
             }
         }
+        #[cfg(windows)]
         for candidate in git_sibling_candidates {
             if is_valid_posix_shell_interpreter(&candidate) {
                 return Ok(candidate);

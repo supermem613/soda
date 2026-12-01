@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use super::part4::legacy_case_submit_repository;
 use super::*;
 
