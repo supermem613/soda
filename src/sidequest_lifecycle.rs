@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 
 use crate::git_engine::{GitRepository, GitRepositoryError};
 use crate::sidequest_registry::{
-    mutate_global_sidequests, read_global_sidequests, SidequestStoreError,
+    mutate_global_sidequests, read_global_sidequests, try_mutate_global_sidequests, SidequestEntry,
+    SidequestMutateError, SidequestStoreError,
 };
 
 #[derive(Debug)]
@@ -15,16 +16,25 @@ pub enum SidequestLifecycleError {
     InvalidInput(String),
     Missing(String),
     CheckFailed(Box<crate::sidequest_process::CheckFailed>),
+    ReclaimRetained {
+        message: String,
+        results: Vec<Value>,
+    },
     Store(SidequestStoreError),
     Git(GitRepositoryError),
-    Io { path: PathBuf, detail: String },
+    Io {
+        path: PathBuf,
+        detail: String,
+    },
 }
 
 impl fmt::Display for SidequestLifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Disabled => formatter.write_str(crate::config::SIDEQUEST_DISABLED_MESSAGE),
-            Self::InvalidInput(message) | Self::Missing(message) => formatter.write_str(message),
+            Self::InvalidInput(message)
+            | Self::Missing(message)
+            | Self::ReclaimRetained { message, .. } => formatter.write_str(message),
             Self::CheckFailed(error) => formatter.write_str(&error.message()),
             Self::Store(error) => error.fmt(formatter),
             Self::Git(error) => error.fmt(formatter),
@@ -42,6 +52,7 @@ impl std::error::Error for SidequestLifecycleError {
             | Self::InvalidInput(_)
             | Self::Missing(_)
             | Self::CheckFailed(_)
+            | Self::ReclaimRetained { .. }
             | Self::Io { .. } => None,
         }
     }
@@ -70,7 +81,7 @@ pub fn run(
 
     match verb.as_str() {
         "abandon" => abandon(args, repo_root, home_dir),
-        "reclaim" => reclaim(home_dir),
+        "reclaim" => reclaim(args, repo_root, home_dir),
         "recover" => recover(args, repo_root, home_dir),
         "close" => close(args, home_dir),
         "refresh" | "finish" => fold(args, repo_root, home_dir),
@@ -112,35 +123,466 @@ fn abandon(
         repository.worktree_remove_force(&entry.path)?;
     }
 
-    mutate_global_sidequests(home_dir, |registry| {
-        registry.sidequests.remove(&name);
-    })?;
+    remove_entry_if_same(home_dir, &entry)?;
     Ok(json!({ "name": name, "status": "abandoned" }))
 }
 
-fn reclaim(home_dir: &Path) -> Result<Value, SidequestLifecycleError> {
-    let registry = read_global_sidequests(home_dir)?;
-    let mut candidates = Vec::new();
-    for entry in registry.sidequests.values() {
-        if entry.state == "orphaned" && !path_exists(Path::new(&entry.path))? {
-            candidates.push(entry.name.clone());
+fn remove_entry_if_same(
+    home_dir: &Path,
+    expected: &SidequestEntry,
+) -> Result<(), SidequestLifecycleError> {
+    try_mutate_global_sidequests(home_dir, |registry| {
+        match registry.sidequests.get(&expected.name) {
+            Some(current) if current.same_instance(expected) => {
+                registry.sidequests.remove(&expected.name);
+                Ok(())
+            }
+            Some(_) => Err(SidequestLifecycleError::InvalidInput(format!(
+                "sidequest {} was replaced concurrently; refusing to remove newer registration",
+                expected.name
+            ))),
+            None => Ok(()),
+        }
+    })
+    .map_err(|error| match error {
+        SidequestMutateError::Store(store) => SidequestLifecycleError::Store(store),
+        SidequestMutateError::Rejected(rejected) => rejected,
+    })
+}
+
+enum ReclaimScope {
+    Global,
+    Repo { identity: String },
+    Hidden,
+}
+
+fn resolve_reclaim_scope(
+    repo_root: Option<&Path>,
+) -> Result<ReclaimScope, SidequestLifecycleError> {
+    let Some(root) = repo_root else {
+        return Ok(ReclaimScope::Global);
+    };
+    match crate::workspace_init::try_repo_identity(root) {
+        Ok(Some(identity)) => Ok(ReclaimScope::Repo {
+            identity: identity.into_inner(),
+        }),
+        Ok(None) => Ok(ReclaimScope::Hidden),
+        // Outside any Git repository, reclaim walks the global registry context.
+        Err(crate::workspace_init::WorkspaceInitError::Discovery(_)) => Ok(ReclaimScope::Global),
+        Err(error) => Err(SidequestLifecycleError::InvalidInput(error.to_string())),
+    }
+}
+
+fn entry_in_reclaim_scope(entry: &SidequestEntry, scope: &ReclaimScope) -> bool {
+    match scope {
+        ReclaimScope::Global => true,
+        ReclaimScope::Hidden => false,
+        ReclaimScope::Repo { identity } => entry
+            .repo_identity
+            .as_deref()
+            .is_some_and(|stored| crate::workspace_init::same_repo_identity(stored, identity)),
+    }
+}
+
+fn parse_reclaim_args(args: &[String]) -> Result<Option<String>, SidequestLifecycleError> {
+    let mut name = None;
+    for arg in args.iter().skip(1) {
+        if arg.starts_with('-') {
+            return Err(SidequestLifecycleError::InvalidInput(format!(
+                "unknown reclaim option {arg}"
+            )));
+        }
+        if arg.trim().is_empty() {
+            return Err(SidequestLifecycleError::InvalidInput(
+                "sidequest reclaim name must not be empty".to_owned(),
+            ));
+        }
+        if name.replace(arg.clone()).is_some() {
+            return Err(SidequestLifecycleError::InvalidInput(
+                "sidequest reclaim accepts at most one name".to_owned(),
+            ));
+        }
+    }
+    Ok(name)
+}
+
+fn reclaim_item(name: &str, path: &str, status: &str, reason: Option<String>) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("name".to_owned(), json!(name));
+    object.insert("path".to_owned(), json!(path));
+    object.insert("status".to_owned(), json!(status));
+    if let Some(reason) = reason {
+        object.insert("reason".to_owned(), json!(reason));
+    }
+    Value::Object(object)
+}
+
+enum VerifiedOrphan {
+    EmptyDir,
+    FinishHusk(GitRepository),
+    Worktree(GitRepository),
+}
+
+fn verify_orphan_directory(entry: &SidequestEntry, path: &Path) -> Result<VerifiedOrphan, String> {
+    let read_dir = fs::read_dir(path).map_err(|error| {
+        format!(
+            "could not read orphan directory {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut entry_names = Vec::new();
+    for item in read_dir {
+        let item = item.map_err(|error| {
+            format!(
+                "could not enumerate orphan directory {}: {error}",
+                path.display()
+            )
+        })?;
+        entry_names.push(item.file_name());
+    }
+    if entry_names.is_empty() {
+        return Ok(VerifiedOrphan::EmptyDir);
+    }
+
+    let dot_git = path.join(".git");
+    let dot_git_meta = fs::symlink_metadata(&dot_git).map_err(|_| {
+        "orphan directory is not a verified sidequest worktree for this repository".to_owned()
+    })?;
+    if dot_git_meta.file_type().is_symlink() || !dot_git_meta.is_file() {
+        return Err(
+            "orphan directory is not a verified sidequest worktree for this repository".to_owned(),
+        );
+    }
+    let dot_git_text = fs::read_to_string(&dot_git)
+        .map_err(|error| format!("could not read orphan .git pointer: {error}"))?;
+    let Some(raw_gitdir) = dot_git_text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Err(
+            "orphan directory is not a verified sidequest worktree for this repository".to_owned(),
+        );
+    };
+    let resolved_gitdir = {
+        let candidate = Path::new(raw_gitdir);
+        if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            path.join(candidate)
+        }
+    };
+    let repository = GitRepository::discover(&entry.repo_root).map_err(|error| {
+        format!(
+            "could not verify owning repository {}: {error}",
+            entry.repo_root
+        )
+    })?;
+    let worktrees_admin_dir =
+        crate::interlock::normalize_path(&repository.info().common_git_dir.join("worktrees"));
+    let normalized_gitdir = crate::interlock::normalize_path(&resolved_gitdir);
+    if !path_is_descendant(&normalized_gitdir, &worktrees_admin_dir) {
+        return Err(
+            "orphan directory does not belong to the registered owning repository".to_owned(),
+        );
+    }
+    let is_husk_only = entry_names.len() == 1 && entry_names[0] == ".git";
+    if is_husk_only {
+        Ok(VerifiedOrphan::FinishHusk(repository))
+    } else {
+        Ok(VerifiedOrphan::Worktree(repository))
+    }
+}
+
+fn path_is_descendant(candidate: &Path, parent: &Path) -> bool {
+    let candidate_norm = normalize_comparable_components(candidate);
+    let parent_norm = normalize_comparable_components(parent);
+    if candidate_norm.len() <= parent_norm.len() {
+        return false;
+    }
+    candidate_norm
+        .iter()
+        .zip(parent_norm.iter())
+        .all(|(left, right)| left == right)
+}
+
+fn path_is_same_or_descendant(candidate: &Path, ancestor: &Path) -> bool {
+    let candidate_norm = normalize_comparable_components(candidate);
+    let ancestor_norm = normalize_comparable_components(ancestor);
+    if candidate_norm.len() < ancestor_norm.len() {
+        return false;
+    }
+    candidate_norm
+        .iter()
+        .zip(ancestor_norm.iter())
+        .all(|(left, right)| left == right)
+}
+
+fn normalize_comparable_components(path: &Path) -> Vec<String> {
+    let normalized = crate::interlock::normalize_path(path);
+    normalized
+        .components()
+        .map(|component| {
+            let text = component.as_os_str().to_string_lossy();
+            if cfg!(windows) {
+                text.to_ascii_lowercase()
+            } else {
+                text.into_owned()
+            }
+        })
+        .collect()
+}
+
+fn is_pinned_workspace(orphan_path: &Path, repo_root: Option<&Path>) -> bool {
+    if let Some(root) = repo_root {
+        if path_is_same_or_descendant(root, orphan_path) {
+            return true;
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if path_is_same_or_descendant(&cwd, orphan_path) {
+            return true;
+        }
+    }
+    false
+}
+
+fn clear_readonly_flag(path: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(permissions.mode() | 0o200);
+            }
+            #[cfg(not(unix))]
+            {
+                permissions.set_readonly(!permissions.readonly());
+            }
+            let _ = fs::set_permissions(path, permissions);
+        }
+    }
+}
+
+fn remove_orphan_registry_entry(
+    home_dir: &Path,
+    expected: &SidequestEntry,
+) -> Result<(), SidequestLifecycleError> {
+    mutate_global_sidequests(home_dir, |registry| {
+        if registry
+            .sidequests
+            .get(&expected.name)
+            .is_some_and(|current| current.same_instance(expected) && current.state == "orphaned")
+        {
+            registry.sidequests.remove(&expected.name);
+        }
+    })?;
+    Ok(())
+}
+
+fn reclaim_orphan_entry(
+    entry: &SidequestEntry,
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(Value, bool), SidequestLifecycleError> {
+    let path = Path::new(&entry.path);
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Ok((
+                reclaim_item(
+                    &entry.name,
+                    &entry.path,
+                    "retained",
+                    Some(format!("could not inspect orphan path: {error}")),
+                ),
+                true,
+            ));
+        }
+    };
+
+    let Some(metadata) = metadata else {
+        remove_orphan_registry_entry(home_dir, entry)?;
+        return Ok((
+            reclaim_item(&entry.name, &entry.path, "removed", None),
+            false,
+        ));
+    };
+
+    if metadata.file_type().is_symlink() {
+        return Ok((
+            reclaim_item(
+                &entry.name,
+                &entry.path,
+                "retained",
+                Some("orphan path is a symbolic link and was not deleted".to_owned()),
+            ),
+            true,
+        ));
+    }
+    if !metadata.is_dir() {
+        return Ok((
+            reclaim_item(
+                &entry.name,
+                &entry.path,
+                "retained",
+                Some("orphan path is not a directory".to_owned()),
+            ),
+            true,
+        ));
+    }
+    if is_pinned_workspace(path, repo_root) {
+        return Ok((
+            reclaim_item(
+                &entry.name,
+                &entry.path,
+                "retained",
+                Some("sidequest directory is pinned by the current workspace".to_owned()),
+            ),
+            true,
+        ));
+    }
+
+    let verified = match verify_orphan_directory(entry, path) {
+        Ok(verified) => verified,
+        Err(reason) => {
+            return Ok((
+                reclaim_item(&entry.name, &entry.path, "retained", Some(reason)),
+                true,
+            ));
+        }
+    };
+
+    let mut removal_error: Option<String> = None;
+    match verified {
+        VerifiedOrphan::EmptyDir => {
+            clear_readonly_flag(path);
+            if let Err(error) = fs::remove_dir(path) {
+                removal_error = Some(format!("could not remove empty orphan directory: {error}"));
+            }
+        }
+        VerifiedOrphan::FinishHusk(repository) => {
+            if let Err(error) = repository.worktree_remove_force(path) {
+                removal_error = Some(error.to_string());
+            }
+            if path_exists(path)? {
+                // Finish husks whose Git worktree admin metadata was already pruned still contain
+                // only `.git`. Remove `.git` and the empty husk directory cleanly.
+                let dot_git = path.join(".git");
+                clear_readonly_flag(&dot_git);
+                if let Err(error) = fs::remove_file(&dot_git) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        removal_error = Some(format!("could not remove husk .git file: {error}"));
+                    }
+                }
+                clear_readonly_flag(path);
+                if let Err(error) = fs::remove_dir(path) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        removal_error =
+                            Some(format!("could not remove orphan husk directory: {error}"));
+                    }
+                }
+            }
+        }
+        VerifiedOrphan::Worktree(repository) => {
+            if let Err(error) = repository.worktree_remove_force(path) {
+                removal_error = Some(error.to_string());
+            }
         }
     }
 
-    let mut removed = Vec::new();
-    mutate_global_sidequests(home_dir, |registry| {
-        for name in &candidates {
-            if registry
-                .sidequests
-                .get(name)
-                .is_some_and(|entry| entry.state == "orphaned")
-            {
-                registry.sidequests.remove(name);
-                removed.push(name.clone());
+    if path_exists(path)? {
+        let reason = removal_error.unwrap_or_else(|| {
+            "orphan directory still exists after removal attempt and may be pinned".to_owned()
+        });
+        return Ok((
+            reclaim_item(&entry.name, &entry.path, "retained", Some(reason)),
+            true,
+        ));
+    }
+
+    remove_orphan_registry_entry(home_dir, entry)?;
+    Ok((
+        reclaim_item(&entry.name, &entry.path, "removed", None),
+        false,
+    ))
+}
+
+fn reclaim(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestLifecycleError> {
+    let target_name = parse_reclaim_args(args)?;
+    let scope = resolve_reclaim_scope(repo_root)?;
+    let registry = read_global_sidequests(home_dir)?;
+
+    let mut results = Vec::new();
+    let mut retained_count = 0usize;
+
+    if let Some(name) = target_name {
+        match registry.sidequests.get(&name) {
+            None => {
+                results.push(reclaim_item(
+                    &name,
+                    "",
+                    "skipped",
+                    Some("not a registered sidequest".to_owned()),
+                ));
+            }
+            Some(entry) if !entry_in_reclaim_scope(entry, &scope) => {
+                results.push(reclaim_item(
+                    &entry.name,
+                    &entry.path,
+                    "skipped",
+                    Some("sidequest belongs to another repository".to_owned()),
+                ));
+            }
+            Some(entry) if entry.state != "orphaned" => {
+                results.push(reclaim_item(
+                    &entry.name,
+                    &entry.path,
+                    "skipped",
+                    Some(format!(
+                        "sidequest state is '{}', not 'orphaned'",
+                        entry.state
+                    )),
+                ));
+            }
+            Some(entry) => {
+                let (item, retained) = reclaim_orphan_entry(entry, repo_root, home_dir)?;
+                if retained {
+                    retained_count += 1;
+                }
+                results.push(item);
             }
         }
-    })?;
-    Ok(json!(removed))
+    } else {
+        for entry in registry.sidequests.values() {
+            if !entry_in_reclaim_scope(entry, &scope) || entry.state != "orphaned" {
+                continue;
+            }
+            let (item, retained) = reclaim_orphan_entry(entry, repo_root, home_dir)?;
+            if retained {
+                retained_count += 1;
+            }
+            results.push(item);
+        }
+    }
+
+    if retained_count > 0 {
+        return Err(SidequestLifecycleError::ReclaimRetained {
+            message: format!(
+                "retained {retained_count} orphaned sidequest(s) that could not be safely removed"
+            ),
+            results,
+        });
+    }
+
+    Ok(Value::Array(results))
 }
 
 fn require_sidequests_enabled(
@@ -183,8 +625,10 @@ fn recover(
         .to_string();
 
     mutate_global_sidequests(home_dir, |registry| {
-        if let Some(entry) = registry.sidequests.get_mut(&name) {
-            entry.base_sha = resolved.clone();
+        if let Some(current) = registry.sidequests.get_mut(&name) {
+            if current.same_instance(&entry) {
+                current.base_sha = resolved.clone();
+            }
         }
     })?;
     Ok(json!({
@@ -197,12 +641,16 @@ fn recover(
 fn close(args: &[String], home_dir: &Path) -> Result<Value, SidequestLifecycleError> {
     let name = required_name(args, "close")?;
     let registry = read_global_sidequests(home_dir)?;
-    if !registry.sidequests.contains_key(&name) {
-        return Err(no_such_sidequest(&name));
-    }
+    let entry = registry
+        .sidequests
+        .get(&name)
+        .cloned()
+        .ok_or_else(|| no_such_sidequest(&name))?;
     mutate_global_sidequests(home_dir, |registry| {
-        if let Some(entry) = registry.sidequests.get_mut(&name) {
-            entry.state = "orphaned".to_owned();
+        if let Some(current) = registry.sidequests.get_mut(&name) {
+            if current.same_instance(&entry) {
+                current.state = "orphaned".to_owned();
+            }
         }
     })?;
     Ok(json!({ "name": name, "status": "orphaned" }))
@@ -406,6 +854,7 @@ mod tests {
 
     fn entry(name: &str, path: &Path, state: &str) -> SidequestEntry {
         SidequestEntry {
+            entry_id: Some(format!("entry-{name}")),
             name: name.to_owned(),
             path: path.to_string_lossy().into_owned(),
             wt_name: name.to_owned(),
@@ -456,20 +905,60 @@ mod tests {
     fn reclaim_removes_missing_orphans_but_keeps_active_entries(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let home = temp_home("reclaim")?;
+        let orphan_path = home.join("missing-orphan");
         seed(
             &home,
             vec![
-                entry("orphan", &home.join("missing-orphan"), "orphaned"),
+                entry("orphan", &orphan_path, "orphaned"),
                 entry("active", &home.join("missing-active"), "active"),
             ],
         )?;
 
         let result = run(&args(&["reclaim"]), None, &home)?;
 
-        assert_eq!(result, json!(["orphan"]));
+        assert_eq!(
+            result,
+            json!([{
+                "name": "orphan",
+                "path": orphan_path.to_string_lossy(),
+                "status": "removed",
+            }])
+        );
         let registry = read_global_sidequests(&home)?;
         assert!(registry.sidequests.contains_key("active"));
         assert!(!registry.sidequests.contains_key("orphan"));
+        Ok(())
+    }
+
+    #[test]
+    fn abandon_cas_refuses_to_remove_concurrently_replaced_entry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let home = temp_home("abandon-cas")?;
+        let mut stale = entry("alpha", &home.join("old-path"), "active");
+        stale.entry_id = Some("entry-old".to_owned());
+        let mut replacement = entry("alpha", &home.join("new-path"), "active");
+        replacement.entry_id = Some("entry-new".to_owned());
+        seed(&home, vec![replacement.clone()])?;
+
+        let error = match remove_entry_if_same(&home, &stale) {
+            Ok(()) => {
+                return Err(std::io::Error::other(
+                    "stale abandon unexpectedly deleted replacement entry",
+                )
+                .into())
+            }
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("replaced concurrently"));
+        let stored = read_global_sidequests(&home)?;
+        assert_eq!(
+            stored
+                .sidequests
+                .get("alpha")
+                .and_then(|e| e.entry_id.as_deref()),
+            Some("entry-new")
+        );
         Ok(())
     }
 

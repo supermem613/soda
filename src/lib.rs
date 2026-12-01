@@ -1354,9 +1354,16 @@ fn without_soda_prefix(message: String) -> String {
 
 enum SidequestCommandFailure {
     Disabled,
-    Invalid { message: String, hint: &'static str },
+    Invalid {
+        message: String,
+        hint: &'static str,
+    },
     Failed(String),
     CheckFailed(Box<crate::sidequest_process::CheckFailed>),
+    ReclaimRetained {
+        message: String,
+        results: Vec<Value>,
+    },
 }
 
 fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Option<&'a str> {
@@ -1368,6 +1375,7 @@ fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Option<&'a str>
             | "diagnose"
             | "inspect"
             | "abandon"
+            | "reclaim"
             | "close"
             | "recover"
             | "refresh"
@@ -1551,6 +1559,10 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                         crate::sidequest_lifecycle::SidequestLifecycleError::CheckFailed(error) => {
                             SidequestCommandFailure::CheckFailed(error)
                         }
+                        crate::sidequest_lifecycle::SidequestLifecycleError::ReclaimRetained {
+                            message,
+                            results,
+                        } => SidequestCommandFailure::ReclaimRetained { message, results },
                         error => SidequestCommandFailure::Failed(error.to_string()),
                     }
                 })
@@ -1639,6 +1651,28 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
                     &format!("soda: {}", error.message()),
                     &error.hint(),
                     &detail,
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: COMMAND_ERROR_EXIT_CODE,
+            }
+        }
+        Err(SidequestCommandFailure::ReclaimRetained { message, results }) => {
+            let mut detail = serde_json::json!({
+                "command": "sidequest",
+                "results": results,
+            });
+            if disabled {
+                if let Some(map) = detail.as_object_mut() {
+                    map.insert("enabled".to_owned(), Value::Bool(false));
+                }
+            }
+            CliOutput {
+                stdout: error_envelope_with_detail(
+                    "sidequest",
+                    &format!("soda: {message}"),
+                    "Inspect retained orphaned sidequests and rerun 'sd sidequest reclaim' after resolving the pin or directory conflict.",
+                    &detail.to_string(),
                     started_at.elapsed().as_millis(),
                 ),
                 stderr: String::new(),

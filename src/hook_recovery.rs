@@ -210,7 +210,10 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
             .local_config_value("core.hooksPath")
             .map_err(|error| error.to_string())?;
         let configured_here = configured.as_deref().is_some_and(|value| {
-            paths_equal(&absolute_config_path(&root.repo_root, value), &hooks_dir)
+            interlock::is_managed_hooks_path_for(
+                &absolute_config_path(&root.repo_root, value),
+                &hooks_dir,
+            )
         });
         let explicitly_disabled_managed = if metadata_missing {
             match interlock::inspect_git_interlock(&root.repo_root) {
@@ -229,11 +232,7 @@ pub fn diagnose(repo_root: &Path) -> Result<Diagnosis, String> {
         } else {
             false
         };
-        let has_dispatcher = hooks_exist
-            && ["pre-commit", "reference-transaction", "pre-push"]
-                .iter()
-                .any(|name| hooks_dir.join(name).exists())
-            || hooks_exist && hooks_dir.join("prior.path").exists();
+        let has_dispatcher = hooks_exist && interlock::has_managed_dispatcher(&hooks_dir);
         let inherited_managed = configured
             .as_deref()
             .is_some_and(|value| managed_path_for(Path::new(value)).is_some());
@@ -644,7 +643,7 @@ fn affected_worktrees(roots: &[Root]) -> Vec<AffectedWorktree> {
 }
 
 fn validate_prior_graph(root: &Root) -> Result<(), String> {
-    let managed = WorkspacePaths::from_repo_root(&root.repo_root).git_interlock_hooks_dir();
+    let managed = interlock::active_managed_hooks_path(&root.repo_root);
     interlock::resolve_adopted_prior_hooks_path(&root.repo_root, &slash(&managed))
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -1285,7 +1284,7 @@ fn verify_repaired(
         .map_err(|error| format!("cannot verify selected managed hooks: {error}"))?;
     let selected = absolute_config_path(current_root, &selected);
     if !affected.iter().any(|worktree| {
-        paths_equal(
+        interlock::is_managed_hooks_path_for(
             &selected,
             &WorkspacePaths::from_repo_root(&worktree.repo_root).git_interlock_hooks_dir(),
         )
@@ -1334,8 +1333,9 @@ fn verify_repaired(
                 root.repo_root.display()
             ));
         }
+        let active_dir = &metadata.resolved_managed_path;
         for name in ["pre-commit", "reference-transaction", "pre-push"] {
-            let path = workspace.git_interlock_hooks_dir().join(name);
+            let path = active_dir.join(name);
             let body = fs::read_to_string(&path)
                 .map_err(|error| format!("managed guard missing at {}: {error}", path.display()))?;
             let expected = match name {
@@ -1350,7 +1350,7 @@ fn verify_repaired(
                 ));
             }
         }
-        let pointer = workspace.git_interlock_hooks_dir().join("prior.path");
+        let pointer = active_dir.join("prior.path");
         let pointer_value = fs::read_to_string(&pointer).map_err(|error| {
             format!(
                 "managed prior pointer missing at {}: {error}",
@@ -1430,7 +1430,16 @@ fn verify_preserved(before: &CapturedState, after: &CapturedState) -> Result<(),
                     | "git-hooks/reference-transaction"
                     | "git-hooks/pre-push"
                     | "git-hooks/prior.path"
-            )
+            ) || path
+                .strip_prefix("git-hooks/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(gen_dir, file)| {
+                    interlock::is_generation_dir_name(gen_dir)
+                        && matches!(
+                            file,
+                            "pre-commit" | "reference-transaction" | "pre-push" | "prior.path"
+                        )
+                })
         });
         !allowed_hook && !payload.path.ends_with("/common-config")
     };
@@ -1493,11 +1502,7 @@ fn safe_relative_path(path: &str) -> Result<PathBuf, String> {
 }
 
 fn managed_path_for(path: &Path) -> Option<PathBuf> {
-    (path.file_name().is_some_and(|name| name == "git-hooks")
-        && path
-            .parent()
-            .is_some_and(|parent| parent.file_name().is_some_and(|name| name == ".sd")))
-    .then(|| path.to_path_buf())
+    interlock::managed_hooks_owner(path).map(|_| path.to_path_buf())
 }
 
 fn absolute_config_path(root: &Path, value: &str) -> PathBuf {

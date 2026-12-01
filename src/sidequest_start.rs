@@ -12,7 +12,8 @@ use crate::config::{ConfigKey, ConfigResolver};
 use crate::git_engine::GitRepository;
 use crate::path_policy::resolve_repo_worktree_path;
 use crate::sidequest_registry::{
-    mutate_global_sidequests, read_global_sidequests, sidequests_root, SidequestEntry,
+    mutate_global_sidequests, sidequests_root, try_mutate_global_sidequests, SidequestEntry,
+    SidequestMutateError,
 };
 use crate::stream::{
     register_sidequest_stream_with_context, register_sidequest_worktree_with_context,
@@ -91,13 +92,6 @@ pub fn run(
             "stream {name} already exists"
         )));
     }
-    let existing = read_global_sidequests(home_dir)
-        .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
-    if existing.sidequests.contains_key(name) {
-        return Err(SidequestStartError::Invalid(format!(
-            "a sidequest named {name} already exists"
-        )));
-    }
     validate_sparse_paths(repo_root, &options.sparse_paths)?;
 
     let configured_root = if options.root.as_deref().is_some_and(|root| !root.is_empty()) {
@@ -148,227 +142,363 @@ pub fn run(
             })
         }
     }
-    fs::create_dir_all(&chosen_root).map_err(|error| SidequestStartError::Io {
-        path: chosen_root,
-        detail: error.to_string(),
-    })?;
 
-    let mut created_stream_ref = false;
-    let (context, base_sha, stream, origin_stream, origin_ref, state, metadata) =
-        if let Some(from_stream) = options.from_stream.as_deref() {
-            let inherited = read_stream(repo_root, from_stream)?;
-            let remote_branch = inherited
-                .get("remoteBranch")
-                .and_then(Value::as_str)
-                .filter(|branch| !branch.is_empty());
-            if remote_branch.is_none() {
-                return Err(SidequestStartError::Invalid(format!(
-                    "stream {from_stream} is not PR-backed"
-                )));
-            }
-            let source_ref = match stream_source_ref(&inherited) {
-                Some(source_ref) => source_ref,
-                None => {
-                    return Err(SidequestStartError::Invalid(format!(
-                        "stream {from_stream} is not PR-backed"
-                    )))
-                }
-            };
-            let reference = repository
-                .resolve_reference(&format!("refs/sd/streams/{from_stream}"))
-                .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
-            let target = reference.target.ok_or_else(|| {
-                SidequestStartError::Stream(format!(
-                    "stream {from_stream} does not point directly to a commit"
-                ))
-            })?;
-            let context = cli_workspace_from_repository(repository, timestamp.clone())
-                .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
-            let mut inherited_metadata = options.metadata.clone();
-            inherited_metadata.insert("pr.sourceRef".to_owned(), source_ref);
-            (
-                context,
-                target.to_string(),
-                from_stream.to_owned(),
-                from_stream.to_owned(),
-                format!("refs/sd/streams/{from_stream}"),
-                "published".to_owned(),
-                if inherited_metadata.is_empty() {
-                    None
-                } else {
-                    Some(inherited_metadata)
-                },
-            )
-        } else {
-            let context = cli_workspace_from_repository(repository, timestamp.clone())
-                .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
-            let base_sha = register_sidequest_stream_with_context(&context, name, &timestamp)
-                .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
-            created_stream_ref = true;
-            let resolved_origin_ref = origin_ref(&context.repository, &origin_stream);
-            (
-                context,
-                base_sha,
-                name.to_owned(),
-                origin_stream.clone(),
-                resolved_origin_ref,
-                "active".to_owned(),
-                if options.metadata.is_empty() {
-                    None
-                } else {
-                    Some(options.metadata.clone())
-                },
-            )
-        };
-    let target = Oid::from_str(&base_sha).map_err(|error| {
-        SidequestStartError::Stream(format!(
-            "stream {stream} returned an invalid tip {base_sha}: {error}"
-        ))
-    })?;
-    let sparse_path_refs: Vec<&str> = options.sparse_paths.iter().map(String::as_str).collect();
-    let sparse_arg = (!sparse_path_refs.is_empty()).then_some(sparse_path_refs.as_slice());
-    let (cow_report, child_repository) = match context
-        .repository
-        .worktree_add_detached_cow_with_repository(&worktree_path, target, sparse_arg)
-    {
-        Ok(result) => result,
-        Err(error) => {
-            let start_error = SidequestStartError::Repository(error.to_string());
-            let stream_cleanup = if created_stream_ref {
-                context
-                    .repository
-                    .delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
-            } else {
-                Ok(())
-            };
-            return match stream_cleanup {
-                Ok(()) => Err(start_error),
-                Err(stream_error) => Err(SidequestStartError::Repository(format!(
-                    "{start_error}; could not delete failed stream reference: {stream_error}"
-                ))),
-            };
-        }
-    };
-
-    {
-        let preparation = register_sidequest_worktree_with_context(
-            &context,
-            &child_repository,
-            &stream,
-            &timestamp,
-        )
-        .map_err(|error| SidequestStartError::Stream(error.to_string()));
-        if let Err(error) = preparation {
-            drop(child_repository);
-            let worktree_cleanup = context.repository.worktree_remove_force(&worktree_path);
-            let stream_cleanup = if created_stream_ref {
-                context
-                    .repository
-                    .delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
-            } else {
-                Ok(())
-            };
-            return match (worktree_cleanup, stream_cleanup) {
-                (Ok(()), Ok(())) => Err(error),
-                (Err(worktree_error), Ok(())) => Err(SidequestStartError::Repository(format!(
-                    "{error}; could not remove failed sidequest worktree: {worktree_error}"
-                ))),
-                (Ok(()), Err(stream_error)) => Err(SidequestStartError::Repository(format!(
-                    "{error}; could not delete failed stream reference: {stream_error}"
-                ))),
-                (Err(worktree_error), Err(stream_error)) => {
-                    Err(SidequestStartError::Repository(format!(
-                        "{error}; could not remove failed sidequest worktree: {worktree_error}; \
-                         could not delete failed stream reference: {stream_error}"
-                    )))
-                }
-            };
-        }
-    }
-
-    let repo_identity = ensure_repo_identity_for_repository(&context.repository)
+    let repo_identity = ensure_repo_identity_for_repository(&repository)
         .map_err(|error| SidequestStartError::Repository(error.to_string()))?
         .into_inner();
-    let skip_setup_inline = options.setup_mode.as_deref() == Some("off");
-    let mut entry = SidequestEntry {
+    let entry_id = uuid::Uuid::new_v4().to_string();
+    let reservation = SidequestEntry {
+        entry_id: Some(entry_id.clone()),
         name: name.to_owned(),
         path: worktree_path.to_string_lossy().into_owned(),
         wt_name: name.to_owned(),
-        origin_wt_name: origin_worktree,
+        origin_wt_name: origin_worktree.clone(),
         repo_root: repo_root.to_string_lossy().into_owned(),
-        repo_identity: Some(repo_identity),
-        stream,
+        repo_identity: Some(repo_identity.clone()),
+        stream: options
+            .from_stream
+            .clone()
+            .unwrap_or_else(|| name.to_owned()),
         origin_stream: origin_stream.clone(),
-        origin_ref,
-        base_sha: base_sha.clone(),
+        origin_ref: String::new(),
+        base_sha: String::new(),
         owner: options.owner.clone(),
-        state,
-        created_at: timestamp,
+        state: "starting".to_owned(),
+        created_at: timestamp.clone(),
         merged_commit: None,
         setup: None,
-        cow: Some(cow_report.clone()),
-        metadata,
+        cow: None,
+        metadata: None,
     };
-    let result_stream = entry.stream.clone();
-    let result_origin_stream = entry.origin_stream.clone();
-    let setup = if skip_setup_inline {
-        // When setup is explicitly off, run_setup performs no I/O and cannot fail, so
-        // recording its skipped outcome in the initial registry write avoids a second fsync.
-        let setup = crate::sidequest_process::run_setup(
-            &worktree_path,
-            options.setup_mode.as_deref(),
-            &options.sparse_paths,
-        );
-        entry.setup = Some(setup.status().to_owned());
-        entry
-            .metadata
-            .get_or_insert_with(BTreeMap::new)
-            .insert("setup.reason".to_owned(), setup.reason().to_owned());
-        mutate_global_sidequests(home_dir, |registry| {
-            registry.sidequests.insert(name.to_owned(), entry);
-        })
-        .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
-        setup
-    } else {
-        mutate_global_sidequests(home_dir, |registry| {
-            registry.sidequests.insert(name.to_owned(), entry);
-        })
-        .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
+    reserve_sidequest_start(home_dir, name, &worktree_path, reservation)?;
 
-        // Setup runs only after the registry write. A skipped or failed bootstrap
-        // must not delete the worktree or the registry entry.
-        let setup = crate::sidequest_process::run_setup(
-            &worktree_path,
-            options.setup_mode.as_deref(),
-            &options.sparse_paths,
-        );
-        let setup_status = setup.status().to_owned();
-        let setup_reason = setup.reason().to_owned();
-        mutate_global_sidequests(home_dir, |registry| {
-            if let Some(entry) = registry.sidequests.get_mut(name) {
-                entry.setup = Some(setup_status.clone());
-                let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
-                metadata.insert("setup.reason".to_owned(), setup_reason.clone());
+    let start_result = (|| -> Result<Value, SidequestStartError> {
+        fs::create_dir_all(&chosen_root).map_err(|error| SidequestStartError::Io {
+            path: chosen_root,
+            detail: error.to_string(),
+        })?;
+
+        let mut created_stream_ref = false;
+        let (context, base_sha, stream, origin_stream, origin_ref, state, metadata) =
+            if let Some(from_stream) = options.from_stream.as_deref() {
+                let inherited = read_stream(repo_root, from_stream)?;
+                let remote_branch = inherited
+                    .get("remoteBranch")
+                    .and_then(Value::as_str)
+                    .filter(|branch| !branch.is_empty());
+                if remote_branch.is_none() {
+                    return Err(SidequestStartError::Invalid(format!(
+                        "stream {from_stream} is not PR-backed"
+                    )));
+                }
+                let source_ref = match stream_source_ref(&inherited) {
+                    Some(source_ref) => source_ref,
+                    None => {
+                        return Err(SidequestStartError::Invalid(format!(
+                            "stream {from_stream} is not PR-backed"
+                        )))
+                    }
+                };
+                let reference = repository
+                    .resolve_reference(&format!("refs/sd/streams/{from_stream}"))
+                    .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+                let target = reference.target.ok_or_else(|| {
+                    SidequestStartError::Stream(format!(
+                        "stream {from_stream} does not point directly to a commit"
+                    ))
+                })?;
+                let context = cli_workspace_from_repository(repository, timestamp.clone())
+                    .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+                let mut inherited_metadata = options.metadata.clone();
+                inherited_metadata.insert("pr.sourceRef".to_owned(), source_ref);
+                (
+                    context,
+                    target.to_string(),
+                    from_stream.to_owned(),
+                    from_stream.to_owned(),
+                    format!("refs/sd/streams/{from_stream}"),
+                    "published".to_owned(),
+                    if inherited_metadata.is_empty() {
+                        None
+                    } else {
+                        Some(inherited_metadata)
+                    },
+                )
+            } else {
+                let context = cli_workspace_from_repository(repository, timestamp.clone())
+                    .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+                let base_sha = register_sidequest_stream_with_context(&context, name, &timestamp)
+                    .map_err(|error| SidequestStartError::Stream(error.to_string()))?;
+                created_stream_ref = true;
+                let resolved_origin_ref = origin_ref(&context.repository, &origin_stream);
+                (
+                    context,
+                    base_sha,
+                    name.to_owned(),
+                    origin_stream.clone(),
+                    resolved_origin_ref,
+                    "active".to_owned(),
+                    if options.metadata.is_empty() {
+                        None
+                    } else {
+                        Some(options.metadata.clone())
+                    },
+                )
+            };
+        let target = Oid::from_str(&base_sha).map_err(|error| {
+            SidequestStartError::Stream(format!(
+                "stream {stream} returned an invalid tip {base_sha}: {error}"
+            ))
+        })?;
+        let sparse_path_refs: Vec<&str> = options.sparse_paths.iter().map(String::as_str).collect();
+        let sparse_arg = (!sparse_path_refs.is_empty()).then_some(sparse_path_refs.as_slice());
+        let (cow_report, child_repository) = match context
+            .repository
+            .worktree_add_detached_cow_with_repository(&worktree_path, target, sparse_arg)
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let start_error = SidequestStartError::Repository(error.to_string());
+                let stream_cleanup = if created_stream_ref {
+                    context
+                        .repository
+                        .delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
+                } else {
+                    Ok(())
+                };
+                return match stream_cleanup {
+                    Ok(()) => Err(start_error),
+                    Err(stream_error) => Err(SidequestStartError::Repository(format!(
+                        "{start_error}; could not delete failed stream reference: {stream_error}"
+                    ))),
+                };
             }
-        })
-        .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
-        setup
-    };
+        };
 
-    let mut response = json!({
-        "name": name,
-        "path": worktree_path.to_string_lossy(),
-        "stream": result_stream,
-        "originStream": result_origin_stream,
-        "owner": options.owner,
-        "base": base_sha,
-        "status": "started",
-        "cow": cow_report,
-    });
-    if let Value::Object(fields) = &mut response {
-        fields.extend(setup.response_fields());
+        {
+            let preparation = register_sidequest_worktree_with_context(
+                &context,
+                &child_repository,
+                &stream,
+                &timestamp,
+            )
+            .map_err(|error| SidequestStartError::Stream(error.to_string()));
+            if let Err(error) = preparation {
+                drop(child_repository);
+                return Err(cleanup_failed_start_artifacts(
+                    &context.repository,
+                    &worktree_path,
+                    created_stream_ref.then_some((stream.as_str(), target)),
+                    error,
+                ));
+            }
+        }
+        drop(child_repository);
+
+        let skip_setup_inline = options.setup_mode.as_deref() == Some("off");
+        let mut entry = SidequestEntry {
+            entry_id: Some(entry_id.clone()),
+            name: name.to_owned(),
+            path: worktree_path.to_string_lossy().into_owned(),
+            wt_name: name.to_owned(),
+            origin_wt_name: origin_worktree,
+            repo_root: repo_root.to_string_lossy().into_owned(),
+            repo_identity: Some(repo_identity),
+            stream: stream.clone(),
+            origin_stream: origin_stream.clone(),
+            origin_ref,
+            base_sha: base_sha.clone(),
+            owner: options.owner.clone(),
+            state,
+            created_at: timestamp,
+            merged_commit: None,
+            setup: None,
+            cow: Some(cow_report.clone()),
+            metadata,
+        };
+        let result_stream = entry.stream.clone();
+        let result_origin_stream = entry.origin_stream.clone();
+        let setup = if skip_setup_inline {
+            // When setup is explicitly off, run_setup performs no I/O and cannot fail, so
+            // recording its skipped outcome in the initial registry write avoids a second fsync.
+            let setup = crate::sidequest_process::run_setup(
+                &worktree_path,
+                options.setup_mode.as_deref(),
+                &options.sparse_paths,
+            );
+            entry.setup = Some(setup.status().to_owned());
+            entry
+                .metadata
+                .get_or_insert_with(BTreeMap::new)
+                .insert("setup.reason".to_owned(), setup.reason().to_owned());
+            if let Err(error) = finalize_sidequest_start(home_dir, name, &entry_id, entry) {
+                return Err(cleanup_failed_start_artifacts(
+                    &context.repository,
+                    &worktree_path,
+                    created_stream_ref.then_some((stream.as_str(), target)),
+                    error,
+                ));
+            }
+            setup
+        } else {
+            if let Err(error) = finalize_sidequest_start(home_dir, name, &entry_id, entry) {
+                return Err(cleanup_failed_start_artifacts(
+                    &context.repository,
+                    &worktree_path,
+                    created_stream_ref.then_some((stream.as_str(), target)),
+                    error,
+                ));
+            }
+
+            // Setup runs only after the registry write. A skipped or failed bootstrap
+            // must not delete the worktree or the registry entry.
+            let setup = crate::sidequest_process::run_setup(
+                &worktree_path,
+                options.setup_mode.as_deref(),
+                &options.sparse_paths,
+            );
+            let setup_status = setup.status().to_owned();
+            let setup_reason = setup.reason().to_owned();
+            mutate_global_sidequests(home_dir, |registry| {
+                if let Some(entry) = registry.sidequests.get_mut(name) {
+                    if entry.entry_id.as_deref() == Some(entry_id.as_str()) {
+                        entry.setup = Some(setup_status.clone());
+                        let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
+                        metadata.insert("setup.reason".to_owned(), setup_reason.clone());
+                    }
+                }
+            })
+            .map_err(|error| SidequestStartError::Registry(error.to_string()))?;
+            setup
+        };
+
+        let mut response = json!({
+            "name": name,
+            "path": worktree_path.to_string_lossy(),
+            "stream": result_stream,
+            "originStream": result_origin_stream,
+            "owner": options.owner,
+            "base": base_sha,
+            "status": "started",
+            "cow": cow_report,
+        });
+        if let Value::Object(fields) = &mut response {
+            fields.extend(setup.response_fields());
+        }
+        Ok(Value::Array(vec![response]))
+    })();
+
+    if let Err(error) = start_result {
+        if let Err(rollback_error) = release_sidequest_reservation(home_dir, name, &entry_id) {
+            return Err(SidequestStartError::Registry(format!(
+                "{error}; could not release failed sidequest reservation: {rollback_error}"
+            )));
+        }
+        return Err(error);
     }
-    Ok(Value::Array(vec![response]))
+    start_result
+}
+
+fn reserve_sidequest_start(
+    home_dir: &Path,
+    name: &str,
+    worktree_path: &Path,
+    reservation: SidequestEntry,
+) -> Result<(), SidequestStartError> {
+    let normalized_worktree = crate::interlock::normalize_path(worktree_path);
+    try_mutate_global_sidequests(home_dir, |registry| {
+        if registry.sidequests.contains_key(name) {
+            return Err(SidequestStartError::Invalid(format!(
+                "a sidequest named {name} already exists"
+            )));
+        }
+        if let Some(existing) = registry.sidequests.values().find(|entry| {
+            crate::interlock::paths_equal(
+                &crate::interlock::normalize_path(Path::new(&entry.path)),
+                &normalized_worktree,
+            )
+        }) {
+            return Err(SidequestStartError::Invalid(format!(
+                "sidequest path is already reserved by {}: {}",
+                existing.name,
+                worktree_path.display()
+            )));
+        }
+        registry.sidequests.insert(name.to_owned(), reservation);
+        Ok(())
+    })
+    .map_err(|error| match error {
+        SidequestMutateError::Store(store) => SidequestStartError::Registry(store.to_string()),
+        SidequestMutateError::Rejected(rejected) => rejected,
+    })
+}
+
+fn finalize_sidequest_start(
+    home_dir: &Path,
+    name: &str,
+    entry_id: &str,
+    entry: SidequestEntry,
+) -> Result<(), SidequestStartError> {
+    try_mutate_global_sidequests(home_dir, |registry| {
+        let matches = registry
+            .sidequests
+            .get(name)
+            .is_some_and(|current| current.entry_id.as_deref() == Some(entry_id));
+        if !matches {
+            return Err(SidequestStartError::Registry(format!(
+                "sidequest reservation for {name} was replaced concurrently"
+            )));
+        }
+        registry.sidequests.insert(name.to_owned(), entry);
+        Ok(())
+    })
+    .map_err(|error| match error {
+        SidequestMutateError::Store(store) => SidequestStartError::Registry(store.to_string()),
+        SidequestMutateError::Rejected(rejected) => rejected,
+    })
+}
+
+fn release_sidequest_reservation(
+    home_dir: &Path,
+    name: &str,
+    entry_id: &str,
+) -> Result<(), String> {
+    mutate_global_sidequests(home_dir, |registry| {
+        if registry.sidequests.get(name).is_some_and(|entry| {
+            entry.entry_id.as_deref() == Some(entry_id) && entry.state == "starting"
+        }) {
+            registry.sidequests.remove(name);
+        }
+    })
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+fn cleanup_failed_start_artifacts(
+    repository: &GitRepository,
+    worktree_path: &Path,
+    created_stream: Option<(&str, Oid)>,
+    error: SidequestStartError,
+) -> SidequestStartError {
+    let worktree_cleanup = repository.worktree_remove_force(worktree_path);
+    let stream_cleanup = if let Some((stream, target)) = created_stream {
+        repository.delete_reference(&format!("refs/sd/streams/{stream}"), Some(target))
+    } else {
+        Ok(())
+    };
+    match (worktree_cleanup, stream_cleanup) {
+        (Ok(()), Ok(())) => error,
+        (Err(worktree_error), Ok(())) => SidequestStartError::Repository(format!(
+            "{error}; could not remove failed sidequest worktree: {worktree_error}"
+        )),
+        (Ok(()), Err(stream_error)) => SidequestStartError::Repository(format!(
+            "{error}; could not delete failed stream reference: {stream_error}"
+        )),
+        (Err(worktree_error), Err(stream_error)) => SidequestStartError::Repository(format!(
+            "{error}; could not remove failed sidequest worktree: {worktree_error}; \
+             could not delete failed stream reference: {stream_error}"
+        )),
+    }
 }
 
 struct StartOptions {
@@ -672,6 +802,7 @@ fn timestamp_now() -> Result<String, SidequestStartError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidequest_registry::read_global_sidequests;
     use crate::workspace_init::ensure_repo_identity;
     use git2::{IndexAddOption, Repository, Signature};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -895,6 +1026,7 @@ mod tests {
 
     fn sample_entry(name: &str) -> SidequestEntry {
         SidequestEntry {
+            entry_id: None,
             name: name.to_owned(),
             path: format!(r"C:\sidequests\{name}"),
             wt_name: name.to_owned(),

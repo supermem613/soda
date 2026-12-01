@@ -204,9 +204,10 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<Value, RepairError> {
     if published {
         crate::config::require_push_allowed(&repository)
             .map_err(|error| RepairError::Failed(error.to_string()))?;
-        let refspec = format!("refs/heads/{branch}:refs/heads/{target}");
+        let target_ref = format!("refs/heads/{target}");
+        let refspec = format!("refs/heads/{branch}:{target_ref}");
         repository
-            .push_remote(&remote, &[refspec.as_str()])
+            .push_remote_pinned(&remote, &[refspec.as_str()], &target_ref, ours, None)
             .map_err(|error| {
                 RepairError::Failed(format!("git push {remote} {target} failed: {error}"))
             })?;

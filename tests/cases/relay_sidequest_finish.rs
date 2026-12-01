@@ -367,6 +367,7 @@ fn sidequest_entry(
     base: Oid,
 ) -> SidequestEntry {
     SidequestEntry {
+        entry_id: None,
         name: name.to_owned(),
         path: path.to_string_lossy().into_owned(),
         wt_name: name.to_owned(),

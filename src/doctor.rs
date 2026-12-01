@@ -2803,31 +2803,26 @@ fn protect_selected_sidequest_hooks(
             {
                 return Err("a selected Git hook dispatcher still uses the sidequest".to_owned());
             }
-            if path.file_name().is_none_or(|name| name != "git-hooks")
-                || path
-                    .parent()
-                    .and_then(Path::file_name)
-                    .is_none_or(|name| name != ".sd")
-            {
+            let Some(owner) = interlock::managed_hooks_owner(&path) else {
                 break;
-            }
+            };
             if !visited.insert(crate::workspace::normalize_workspace_path(
                 &normalized.to_string_lossy(),
             )) {
                 return Err("a selected hook chain contains a cycle".to_owned());
             }
-            let owner = path
-                .parent()
-                .and_then(Path::parent)
-                .ok_or("invalid hook dispatcher owner")?;
             let provenance = crate::interlock_meta::read_interlock_provenance(
                 &owner.join(".sd").join("git-hooks-meta.json"),
             )
             .map_err(|error| error.to_string())?;
-            if !interlock::valid_provenance(&provenance, owner, &path) {
+            if !interlock::valid_provenance(
+                &provenance,
+                &owner,
+                &owner.join(".sd").join("git-hooks"),
+            ) {
                 return Err("a selected hook chain has unverified provenance".to_owned());
             }
-            path = interlock::provenance_prior_path(&provenance, owner);
+            path = interlock::provenance_prior_path(&provenance, &owner);
         }
     }
     Ok(())
@@ -2853,22 +2848,43 @@ fn validate_orphan_contents(root: &Path, registered: bool) -> Result<(), String>
                 .to_string_lossy()
                 .replace('\\', "/");
             let kind = entry.file_type().map_err(|error| error.to_string())?;
-            if kind.is_dir() && matches!(relative.as_str(), ".sd" | ".sd/git-hooks") {
+            if kind.is_dir()
+                && (matches!(relative.as_str(), ".sd" | ".sd/git-hooks")
+                    || relative.strip_prefix(".sd/git-hooks/").is_some_and(|name| {
+                        !name.contains('/') && interlock::is_generation_dir_name(name)
+                    }))
+            {
                 directories.push(path);
                 continue;
             }
             if !kind.is_file() {
                 return Err(format!("unverified sidequest data at {}", path.display()));
             }
+            let hook_file_name =
+                relative.strip_prefix(".sd/git-hooks/").and_then(|rest| {
+                    match rest.split_once('/') {
+                        Some((gen_dir, file))
+                            if interlock::is_generation_dir_name(gen_dir)
+                                && !file.contains('/') =>
+                        {
+                            Some(file)
+                        }
+                        None => Some(rest),
+                        _ => None,
+                    }
+                });
             match relative.as_str() {
                 ".git" if registered => {}
-                ".sd/git-hooks-meta.json" | ".sd/git-hooks/prior.path" => has_hooks = true,
+                ".sd/git-hooks-meta.json" => has_hooks = true,
                 ".sd/git-hooks/.lock"
                     if entry.metadata().map_err(|error| error.to_string())?.len() == 0 => {}
-                ".sd/git-hooks/pre-commit"
-                | ".sd/git-hooks/reference-transaction"
-                | ".sd/git-hooks/pre-push" => {
-                    let (verb, guidance) = if relative.ends_with("pre-push") {
+                _ if hook_file_name == Some("prior.path") => has_hooks = true,
+                _ if matches!(
+                    hook_file_name,
+                    Some("pre-commit" | "reference-transaction" | "pre-push")
+                ) =>
+                {
+                    let (verb, guidance) = if hook_file_name == Some("pre-push") {
                         ("push", "sd push")
                     } else {
                         ("commit", "sd submit")
@@ -2893,7 +2909,7 @@ fn validate_orphan_contents(root: &Path, registered: bool) -> Result<(), String>
         if !interlock::valid_provenance(&provenance, root, &hooks) {
             return Err("sidequest hook provenance is not authentic".to_owned());
         }
-        let pointer = hooks.join("prior.path");
+        let pointer = provenance.resolved_managed_path.join("prior.path");
         match fs::read_to_string(&pointer) {
             Ok(pointer)
                 if interlock::paths_equal(

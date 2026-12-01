@@ -137,6 +137,21 @@ impl Fixture {
     }
 
     fn managed_hooks_dir(root: &Path) -> PathBuf {
+        if let Ok(repository) = Repository::open(root) {
+            if let Ok(config) = repository.config() {
+                if let Ok(configured) = config.get_string("core.hooksPath") {
+                    let path = PathBuf::from(&configured);
+                    let resolved = if path.is_absolute() {
+                        path
+                    } else {
+                        root.join(path)
+                    };
+                    if resolved.is_dir() {
+                        return resolved;
+                    }
+                }
+            }
+        }
         root.join(".sd").join("git-hooks")
     }
 
@@ -198,6 +213,19 @@ impl Fixture {
                 modified: metadata.modified()?,
             });
             manifest.push(name);
+        }
+        let managed_root = self.origin.join(".sd").join("git-hooks");
+        if managed_dir != managed_root {
+            let lock_path = managed_root.join(".lock");
+            if lock_path.is_file() {
+                let metadata = fs::metadata(&lock_path)?;
+                managed_files.push(ManagedFileSnapshot {
+                    name: ".lock".to_owned(),
+                    bytes: fs::read(&lock_path)?,
+                    modified: metadata.modified()?,
+                });
+                manifest.push(".lock".to_owned());
+            }
         }
         manifest.sort();
         managed_files.sort_by(|left, right| left.name.cmp(&right.name));

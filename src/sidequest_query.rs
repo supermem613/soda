@@ -573,6 +573,7 @@ mod tests {
 
     fn sample(name: &str, repo_root: &str) -> SidequestEntry {
         SidequestEntry {
+            entry_id: None,
             name: name.to_owned(),
             path: format!("{repo_root}\\sidequest\\{name}"),
             wt_name: name.to_owned(),
