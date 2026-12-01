@@ -12,6 +12,9 @@ use std::path::Path;
 /// Windows requires each `FSCTL_DUPLICATE_EXTENTS_TO_FILE` request to stay below 4 GiB.
 pub const MAX_CLONE_BYTES: u64 = (4 << 30) - (1 << 20);
 
+/// Fixed 64 KiB buffer for chunked donor byte verification (matches ReFS 64 KiB cluster size).
+pub const COMPARE_CHUNK_BYTES: usize = 64 * 1024;
+
 /// Volume capabilities and identity used to decide whether two paths share a ReFS volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VolumeInfo {
@@ -281,6 +284,24 @@ mod platform {
         Ok(bytes)
     }
 
+    pub fn open_file_matches_bytes(file: &File, expected: &[u8]) -> io::Result<bool> {
+        let mut buf = vec![0u8; super::COMPARE_CHUNK_BYTES];
+        let mut offset = 0usize;
+        while offset < expected.len() {
+            let want = (expected.len() - offset).min(buf.len());
+            let read = file.seek_read(&mut buf[..want], offset as u64)?;
+            if read == 0 {
+                return Ok(false);
+            }
+            if buf[..read] != expected[offset..offset + read] {
+                return Ok(false);
+            }
+            offset += read;
+        }
+        let mut extra = [0u8; 1];
+        Ok(file.seek_read(&mut extra, expected.len() as u64)? == 0)
+    }
+
     fn populate_cloned_destination(
         source: &File,
         destination: &File,
@@ -517,6 +538,10 @@ mod platform {
     pub fn read_open_file_all(_file: &File, _expected_length: u64) -> io::Result<Vec<u8>> {
         Err(unsupported())
     }
+
+    pub fn open_file_matches_bytes(_file: &File, _expected: &[u8]) -> io::Result<bool> {
+        Err(unsupported())
+    }
 }
 
 /// Probes the volume backing `path` (following mount points) for block-cloning support and serial.
@@ -547,6 +572,11 @@ pub fn clone_open_file(source: &File, destination: &Path) -> io::Result<(CloneOu
 /// Reads all `expected_length` bytes from an open file handle using positional reads.
 pub fn read_open_file_all(file: &File, expected_length: u64) -> io::Result<Vec<u8>> {
     platform::read_open_file_all(file, expected_length)
+}
+
+/// Compares an open file handle against `expected` in fixed 64 KiB chunks, stopping on first mismatch.
+pub fn open_file_matches_bytes(file: &File, expected: &[u8]) -> io::Result<bool> {
+    platform::open_file_matches_bytes(file, expected)
 }
 
 #[cfg(test)]
@@ -620,6 +650,18 @@ mod tests {
         assert_eq!(
             read_open_file_all(&source_handle, stat.file_size).expect("read bytes"),
             payload
+        );
+        assert!(open_file_matches_bytes(&source_handle, &payload).expect("exact match"));
+        let mut mutated = payload.clone();
+        mutated[0] ^= 0xff;
+        assert!(!open_file_matches_bytes(&source_handle, &mutated).expect("head mismatch"));
+        let mut tail_mutated = payload.clone();
+        let last = tail_mutated.len() - 1;
+        tail_mutated[last] ^= 0xff;
+        assert!(!open_file_matches_bytes(&source_handle, &tail_mutated).expect("tail mismatch"));
+        assert!(
+            !open_file_matches_bytes(&source_handle, &payload[..payload.len() - 1])
+                .expect("shorter expected must fail")
         );
 
         let dest_path = dir.join("cloned.bin");

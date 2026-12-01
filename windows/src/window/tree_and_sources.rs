@@ -72,6 +72,11 @@ impl State {
         }
     }
 
+    pub(super) fn bump_files_revision(&self) {
+        self.files_revision
+            .set(self.files_revision.get().wrapping_add(1).max(1));
+    }
+
     pub(super) fn toggle_ignore_whitespace(&self) -> windows::core::Result<()> {
         {
             let mut files = self.files.borrow_mut();
@@ -92,6 +97,7 @@ impl State {
                 self.compare_whitespace(&mut files);
             }
         }
+        self.bump_files_revision();
         self.pending_change_edge.replace(None);
         self.folds.replace(FoldState::default());
         self.rebuild_file_tree()?;
@@ -241,6 +247,7 @@ impl State {
                 file.notice = Some(format!("Loading — {}", file.path));
             }
         }
+        self.bump_files_revision();
         self.live_confirmed.replace(None);
         let identity = self.live_identities.borrow().get(index).cloned();
         live.send_source(SourceLiveCommand::Select {
@@ -322,14 +329,52 @@ impl State {
         let mut navigation = Vec::new();
         {
             let files = self.files.borrow();
+            let revision = self.files_revision.get();
+            let files_ptr = files.as_ptr() as usize;
+            let mut cache = self.tree_change_edges.borrow_mut();
+            let cache_valid = cache.revision == revision
+                && cache.files_ptr == files_ptr
+                && cache.entries.len() == files.len()
+                && cache.entries.iter().zip(files.iter()).all(|(entry, file)| {
+                    entry.rows_ptr == file.rows.as_ptr() as usize
+                        && entry.rows_len == file.rows.len()
+                        && entry.has_notice == file.notice.is_some()
+                });
+            if !cache_valid {
+                cache.revision = revision;
+                cache.files_ptr = files_ptr;
+                cache.entries.clear();
+                cache.entries.reserve(files.len());
+                for file in files.iter() {
+                    let (first, last) = if file.notice.is_some() {
+                        (None, None)
+                    } else {
+                        let mut changes = file.change_rows();
+                        let first = changes.next();
+                        let last = changes.last().or(first);
+                        (first, last)
+                    };
+                    cache.entries.push(CachedFileEdgeEntry {
+                        rows_ptr: file.rows.as_ptr() as usize,
+                        rows_len: file.rows.len(),
+                        has_notice: file.notice.is_some(),
+                        first,
+                        last,
+                    });
+                }
+                #[cfg(test)]
+                {
+                    cache.recomputations += 1;
+                }
+            }
             while let Some(index) = pending.pop() {
                 if let Some(file) = rows[index].file {
-                    let mut changes = files[file]
-                        .change_rows()
-                        .filter(|_| files[file].notice.is_none());
-                    let first = changes.next();
-                    let last = changes.last().or(first);
-                    navigation.push(FileNavigation { file, first, last });
+                    let entry = cache.entries[file];
+                    navigation.push(FileNavigation {
+                        file,
+                        first: entry.first,
+                        last: entry.last,
+                    });
                 }
                 pending.extend(children[index].iter().rev().copied());
             }
@@ -859,6 +904,7 @@ impl State {
             let mut files = adopt.files;
             self.compare_whitespace(&mut files);
             *self.files.borrow_mut() = files;
+            self.bump_files_revision();
             self.live_loading.set(adopt.loading);
             if !adopt.loading || adopt.error.is_some() {
                 let _ = self.stop_refresh_spinner();

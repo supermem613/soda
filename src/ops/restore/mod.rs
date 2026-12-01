@@ -186,8 +186,120 @@ pub fn restore_snapshot_payload_with_options(
     let manifest = read_snapshot_manifest(input.snapshot_dir)?;
     assert_snapshot_ownership_supported(input.snapshot_dir, &manifest)
         .map_err(SnapshotRestoreError::Ownership)?;
+    restore_snapshot_payload_with_manifest(input, &manifest, preserve_unscoped_worktree)
+}
+
+struct PlannedCopy {
+    source: PathBuf,
+    destination: PathBuf,
+}
+
+struct ValidatedRestorePlan {
+    workspace_copies: Vec<PlannedCopy>,
+    worktree_copies: Vec<PlannedCopy>,
+    sidequests_source: Option<PathBuf>,
+}
+
+fn plan_payload_copy(
+    snapshot_dir: &Path,
+    reference: &crate::undo::UndoSnapshotRef,
+    prefix: &str,
+    destination_root: &Path,
+) -> Result<PlannedCopy, SnapshotRestoreError> {
+    validate_archive_path(&reference.rel)?;
+    let relative = reference
+        .rel
+        .strip_prefix(prefix)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| SnapshotRestoreError::InvalidReference {
+            rel: reference.rel.clone(),
+            reason: "reference has an unexpected archive prefix",
+        })?;
+    let source = join_archive_path(snapshot_dir, &reference.rel);
+    if !source.is_file() {
+        let error = io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("snapshot payload is missing: {}", source.display()),
+        );
+        return Err(io_error(&source, error));
+    }
+    let destination = join_archive_path(destination_root, relative);
+    Ok(PlannedCopy {
+        source,
+        destination,
+    })
+}
+
+fn validate_restore_plan(
+    input: &SnapshotRestoreInput<'_>,
+    manifest: &crate::undo::SnapshotManifest,
+) -> Result<ValidatedRestorePlan, SnapshotRestoreError> {
+    for relative in &manifest.deleted_worktree_files {
+        validate_archive_path(relative)?;
+    }
+    let mut workspace_copies = Vec::with_capacity(manifest.workspace_files.len());
+    for reference in &manifest.workspace_files {
+        workspace_copies.push(plan_payload_copy(
+            input.snapshot_dir,
+            reference,
+            "workspace/",
+            input.workspace_root,
+        )?);
+    }
+    let mut worktree_copies = Vec::with_capacity(manifest.worktree_files.len());
+    for reference in &manifest.worktree_files {
+        worktree_copies.push(plan_payload_copy(
+            input.snapshot_dir,
+            reference,
+            "worktree/",
+            input.repo_root,
+        )?);
+    }
+    let sidequests_source = match input.sidequests_path {
+        Some(_) => match manifest
+            .sidequests
+            .iter()
+            .find(|reference| reference.rel == "sidequests.json")
+        {
+            Some(reference) => {
+                validate_archive_path(&reference.rel)?;
+                let source = join_archive_path(input.snapshot_dir, &reference.rel);
+                if !source.is_file() {
+                    let error = io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!(
+                            "snapshot sidequests payload is missing: {}",
+                            source.display()
+                        ),
+                    );
+                    return Err(io_error(&source, error));
+                }
+                Some(source)
+            }
+            None => None,
+        },
+        None => None,
+    };
+    Ok(ValidatedRestorePlan {
+        workspace_copies,
+        worktree_copies,
+        sidequests_source,
+    })
+}
+
+fn restore_snapshot_payload_with_manifest(
+    input: &SnapshotRestoreInput<'_>,
+    manifest: &crate::undo::SnapshotManifest,
+    preserve_unscoped_worktree: bool,
+) -> Result<SnapshotRestoreReport, SnapshotRestoreError> {
+    if manifest.head.is_none() && manifest.ref_name.is_some() {
+        return Err(SnapshotRestoreError::InvalidGitState {
+            reason: "a reference name requires a recorded HEAD",
+        });
+    }
+    let plan = validate_restore_plan(input, manifest)?;
     let current_stream_refs = read_stream_refs(&input.workspace_root.join("streams.json"))?;
-    let restored_stream_refs = read_snapshot_stream_refs(input.snapshot_dir, &manifest)?;
+    let restored_stream_refs = read_snapshot_stream_refs(input.snapshot_dir, manifest)?;
     let git_repository = if manifest.head.is_some()
         || !current_stream_refs.is_empty()
         || !restored_stream_refs.is_empty()
@@ -244,13 +356,8 @@ pub fn restore_snapshot_payload_with_options(
         }
     }
 
-    for reference in &manifest.workspace_files {
-        copy_payload_ref(
-            input.snapshot_dir,
-            reference,
-            "workspace/",
-            input.workspace_root,
-        )?;
+    for copy in &plan.workspace_copies {
+        copy_bytes(&copy.source, &copy.destination)?;
     }
     let stream_refs_restored = match &git_repository {
         Some(repository) => repository
@@ -258,30 +365,18 @@ pub fn restore_snapshot_payload_with_options(
             .map_err(SnapshotRestoreError::Git)?,
         None => 0,
     };
-    for reference in &manifest.worktree_files {
-        copy_payload_ref(input.snapshot_dir, reference, "worktree/", input.repo_root)?;
+    for copy in &plan.worktree_copies {
+        copy_bytes(&copy.source, &copy.destination)?;
     }
 
     let deleted_worktree_files =
         manifest_deleted_worktree_files + remove_pending_deletes(input.repo_root, input.pending)?;
-    let sidequests_restored = match input.sidequests_path {
-        Some(destination) => match manifest
-            .sidequests
-            .iter()
-            .find(|reference| reference.rel == "sidequests.json")
-        {
-            Some(reference) => {
-                restore_scoped_sidequests(
-                    input.snapshot_dir,
-                    reference,
-                    destination,
-                    input.repo_root,
-                )?;
-                true
-            }
-            None => false,
-        },
-        None => false,
+    let sidequests_restored = match (input.sidequests_path, plan.sidequests_source.as_deref()) {
+        (Some(destination), Some(source)) => {
+            restore_scoped_sidequests_from_source(source, destination, input.repo_root)?;
+            true
+        }
+        _ => false,
     };
 
     Ok(SnapshotRestoreReport {
@@ -326,8 +421,12 @@ pub fn restore_history_transaction_with_options(
             .attach_drift_snapshot(current_snapshot)
             .map_err(HistoryRestoreExecutionError::History)?;
     }
-    let report = restore_snapshot_payload_with_options(input, preserve_unscoped_worktree)
-        .map_err(HistoryRestoreExecutionError::Snapshot)?;
+    let report = restore_snapshot_payload_with_manifest(
+        input,
+        &transaction.plan().manifest,
+        preserve_unscoped_worktree,
+    )
+    .map_err(HistoryRestoreExecutionError::Snapshot)?;
     let operation = transaction
         .complete_after_restore()
         .map_err(HistoryRestoreExecutionError::History)?;
@@ -388,41 +487,20 @@ fn capture_current_drift_snapshot(
     })
 }
 
-fn copy_payload_ref(
-    snapshot_dir: &Path,
-    reference: &crate::undo::UndoSnapshotRef,
-    prefix: &str,
-    destination_root: &Path,
-) -> Result<(), SnapshotRestoreError> {
-    validate_archive_path(&reference.rel)?;
-    let relative = reference
-        .rel
-        .strip_prefix(prefix)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| SnapshotRestoreError::InvalidReference {
-            rel: reference.rel.clone(),
-            reason: "reference has an unexpected archive prefix",
-        })?;
-    let source = join_archive_path(snapshot_dir, &reference.rel);
-    let destination = join_archive_path(destination_root, relative);
-    copy_bytes(&source, &destination)
-}
-
-fn restore_scoped_sidequests(
-    snapshot_dir: &Path,
-    reference: &crate::undo::UndoSnapshotRef,
+fn restore_scoped_sidequests_from_source(
+    source: &Path,
     destination: &Path,
     repo_root: &Path,
 ) -> Result<(), SnapshotRestoreError> {
-    restore_scoped_sidequests_with_options(
-        snapshot_dir,
-        reference,
+    restore_scoped_sidequests_source_with_options(
+        source,
         destination,
         repo_root,
         crate::locks::LockOptions::default(),
     )
 }
 
+#[cfg(test)]
 fn restore_scoped_sidequests_with_options(
     snapshot_dir: &Path,
     reference: &crate::undo::UndoSnapshotRef,
@@ -432,8 +510,17 @@ fn restore_scoped_sidequests_with_options(
 ) -> Result<(), SnapshotRestoreError> {
     validate_archive_path(&reference.rel)?;
     let source = join_archive_path(snapshot_dir, &reference.rel);
-    let bytes = fs::read(&source).map_err(|error| io_error(&source, error))?;
-    let snapshot_registry = parse_sidequests_registry(&source, &bytes)?;
+    restore_scoped_sidequests_source_with_options(&source, destination, repo_root, options)
+}
+
+fn restore_scoped_sidequests_source_with_options(
+    source: &Path,
+    destination: &Path,
+    repo_root: &Path,
+    options: crate::locks::LockOptions,
+) -> Result<(), SnapshotRestoreError> {
+    let bytes = fs::read(source).map_err(|error| io_error(source, error))?;
+    let snapshot_registry = parse_sidequests_registry(source, &bytes)?;
     let profile_dir = destination.parent().unwrap_or_else(|| Path::new("."));
     let resource = crate::locks::LockResource::global_sidequest_registry(profile_dir);
     let mut lock = crate::locks::acquire_resource(&resource, options)
@@ -458,7 +545,7 @@ fn restore_scoped_sidequests_with_options(
             .get("sidequests")
             .and_then(Value::as_object)
             .ok_or_else(|| SnapshotRestoreError::Sidequests {
-                path: source.clone(),
+                path: source.to_path_buf(),
                 reason: "registry sidequests must be a JSON object".to_owned(),
             })?;
         for (name, entry) in snapshot_sidequests {
@@ -616,11 +703,10 @@ fn stream_refs_from_bytes(
 }
 
 fn copy_bytes(source: &Path, destination: &Path) -> Result<(), SnapshotRestoreError> {
-    let bytes = fs::read(source).map_err(|error| io_error(source, error))?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
     }
-    fs::write(destination, bytes).map_err(|source| io_error(destination, source))?;
+    fs::copy(source, destination).map_err(|error| io_error(destination, error))?;
     Ok(())
 }
 

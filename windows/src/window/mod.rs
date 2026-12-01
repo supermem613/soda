@@ -824,10 +824,29 @@ struct StatusFootprint {
     height: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedFileEdgeEntry {
+    rows_ptr: usize,
+    rows_len: usize,
+    has_notice: bool,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+#[derive(Default)]
+struct CachedTreeChangeEdges {
+    revision: u64,
+    files_ptr: usize,
+    entries: Vec<CachedFileEdgeEntry>,
+    #[cfg(test)]
+    recomputations: usize,
+}
+
 struct State {
     frame: HWND,
     repository: Option<std::path::PathBuf>,
     files: RefCell<Vec<TextFile>>,
+    files_revision: Cell<u64>,
     selected: Cell<usize>,
     selected_change: Cell<Option<usize>>,
     split: Cell<bool>,
@@ -835,6 +854,7 @@ struct State {
     tree_items: RefCell<Vec<HTREEITEM>>,
     tree_rows: RefCell<Vec<shell::TreeRow>>,
     file_navigation: RefCell<Vec<FileNavigation>>,
+    tree_change_edges: RefCell<CachedTreeChangeEdges>,
     toolbar: HWND,
     control_tooltips: RefCell<Option<ControlTooltips>>,
     pane_tooltip_text: RefCell<Option<String>>,

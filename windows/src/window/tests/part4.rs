@@ -1312,3 +1312,29 @@ fn wm_copydata_never_writes_caller_path_and_is_disabled_without_test_probe(
     }
     Ok(())
 }
+
+#[test]
+fn rebuild_file_tree_caches_change_edges_until_files_revision_changes() -> Result<(), String> {
+    with_renderer(|state| {
+        state.rebuild_file_tree()?;
+        let initial = state.tree_change_edges.borrow().recomputations;
+        assert!(initial >= 1);
+
+        state.rebuild_file_tree()?;
+        state.rebuild_file_tree()?;
+        assert_eq!(
+            state.tree_change_edges.borrow().recomputations,
+            initial,
+            "repeated tree rebuilds without file changes must reuse cached change edges"
+        );
+
+        state.bump_files_revision();
+        state.rebuild_file_tree()?;
+        assert_eq!(
+            state.tree_change_edges.borrow().recomputations,
+            initial + 1,
+            "bumping files_revision must recompute cached change edges"
+        );
+        Ok(())
+    })
+}

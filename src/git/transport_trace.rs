@@ -176,14 +176,12 @@ impl TransportTrace {
             op_id: &self.operation_id,
             payload,
         };
-        let Ok(line) = serde_json::to_string(&record) else {
+        let Ok(mut line) = serde_json::to_vec(&record) else {
             return;
         };
+        line.push(b'\n');
         if let Ok(mut file) = self.writer.lock() {
-            let _ = file.write_all(line.as_bytes());
-            let _ = file.write_all(b"\n");
-            // Flush immediately so a stalled or interrupted transport call keeps every
-            // preceding event on disk.
+            let _ = file.write_all(&line);
             let _ = file.flush();
         }
     }
@@ -555,5 +553,40 @@ mod tests {
             redact_text("connect('https://alice:pw@example.com/repo.git?sig=123')"),
             "connect('https://***@example.com/repo.git?<redacted>')"
         );
+    }
+
+    #[test]
+    fn concurrent_trace_records_write_intact_ndjson_lines() {
+        use crate::test_support::Required;
+
+        let dir = std::env::temp_dir().join(format!(
+            "soda-trace-concurrent-{}-{}",
+            std::process::id(),
+            unix_timestamp_ms()
+        ));
+        std::fs::create_dir_all(&dir).required("create temp trace dir");
+        let path = dir.join("concurrent.ndjson");
+        let trace = TransportTrace::open_path(path.clone()).required("open concurrent trace");
+        let mut handles = Vec::new();
+        for worker in 0..4usize {
+            let trace = std::sync::Arc::clone(&trace);
+            handles.push(std::thread::spawn(move || {
+                for step in 0..25usize {
+                    trace.checkout_progress(worker * 100 + step, 400);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().required("trace worker joins");
+        }
+        let raw = std::fs::read_to_string(&path).required("read concurrent trace");
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 100);
+        for line in lines {
+            let parsed: serde_json::Value =
+                serde_json::from_str(line).required("each NDJSON line must parse cleanly");
+            assert_eq!(parsed["event"], "checkout_progress");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

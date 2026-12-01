@@ -1378,3 +1378,56 @@ fn restore_scoped_sidequests_uses_canonical_global_registry_lock() {
     ));
     held.release().required("release canonical registry lock");
 }
+
+#[test]
+fn restore_validates_plan_before_mutating_head_or_deleting_files() {
+    let fixture = GitFixture::new("restore-prevalidation");
+    let first_head = fixture.first_head.to_string();
+    let second_head = fixture.second_head.to_string();
+    let snapshot = fixture.root.join("snapshot");
+    let workspace = fixture.root.join("workspace");
+    fs::create_dir_all(&snapshot).required("create snapshot dir");
+    fs::create_dir_all(&workspace).required("create workspace dir");
+    fs::write(workspace.join("keep.json"), b"keep-me").required("write workspace file");
+    fs::write(fixture.root.join("extra.txt"), b"must-survive").required("write worktree file");
+
+    let mut bad_manifest = git_manifest(&snapshot, &first_head, Some("refs/heads/main"));
+    bad_manifest.deleted_worktree_files = vec!["extra.txt".to_owned()];
+    bad_manifest.worktree_files = vec![UndoSnapshotRef {
+        file: snapshot.to_string_lossy().into_owned(),
+        rel: "worktree/missing.txt".to_owned(),
+        state_hash: "missing".to_owned(),
+    }];
+    let error = super::restore_snapshot_payload_with_manifest(
+        &SnapshotRestoreInput {
+            snapshot_dir: &snapshot,
+            workspace_root: &workspace,
+            repo_root: &fixture.root,
+            pending: &empty_pending(),
+            sidequests_path: None,
+        },
+        &bad_manifest,
+        false,
+    )
+    .required_err("missing payload must fail during pre-validation");
+    assert!(matches!(error, SnapshotRestoreError::Io { .. }));
+    let repository = Repository::open(&fixture.root).required("open fixture repo");
+    let current_head = repository
+        .head()
+        .required("fixture head")
+        .target()
+        .required("head target")
+        .to_string();
+    assert_eq!(
+        current_head, second_head,
+        "HEAD must not mutate on failed plan"
+    );
+    assert!(
+        fixture.root.join("extra.txt").is_file(),
+        "manifest-deleted file must remain untouched on failed plan"
+    );
+    assert!(
+        workspace.join("keep.json").is_file(),
+        "workspace files must remain untouched on failed plan"
+    );
+}

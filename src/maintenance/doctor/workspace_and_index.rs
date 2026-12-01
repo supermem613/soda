@@ -1349,7 +1349,7 @@ pub(super) fn recover_git_interlock_with_fresh_baseline(
 }
 
 pub(super) fn semantic_recovery_check(repo_root: &Path, _fix: bool) -> Check {
-    if GitRepository::discover(repo_root).is_err() {
+    if repo_context(repo_root).is_err() {
         return Check::ok("semantic-recovery", "not in a repo; skipped");
     }
     let scan = match crate::recovery::run(&["scan".to_owned()], repo_root) {

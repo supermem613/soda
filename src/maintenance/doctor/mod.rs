@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use git2::Oid;
@@ -136,49 +138,59 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
         });
     }
 
-    let git_index = git_index_check(repo_root, fix);
+    let _session = DoctorContextScope::enter(repo_root);
+    let record_step = |check: Check| -> Check {
+        if fix && (!check.records.is_empty() || !check.ok) {
+            invalidate_doctor_context();
+        }
+        check
+    };
+
+    let git_index = record_step(git_index_check(repo_root, fix));
     let stat_cache = if git_index.ok {
-        index_stat_cache_check(repo_root, fix)
+        record_step(index_stat_cache_check(repo_root, fix))
     } else {
         Check::ok("index-stat-cache", "deferred until the index is repaired")
     };
     let inspect_contents = git_index.ok && stat_cache.ok;
     let mut checks = vec![git_index, stat_cache];
     crate::progress::phase("Checking repository health");
-    checks.extend(stream_diagnostics(repo_root, fix));
+    for check in stream_diagnostics(repo_root, fix) {
+        checks.push(record_step(check));
+    }
 
     checks.push(node_check());
-    checks.push(profile_sd_structure_check(repo_root, fix));
-    checks.push(repo_sd_structure_check(repo_root, fix));
-    checks.push(registered_temp_residue_check(repo_root, fix));
-    checks.push(undo_hygiene_check(repo_root, fix));
-    checks.push(persistent_state_schema_check(repo_root, fix));
-    checks.push(repo_meta_check(repo_root, fix));
-    checks.push(repo_identity_check(repo_root, fix));
-    checks.push(workspace_fs_parity_check(repo_root, fix));
-    checks.push(sidequest_identity_check(repo_root, fix));
-    checks.push(sidequest_metadata_check(repo_root, fix));
-    checks.push(sidequest_integrity_check(repo_root, fix));
-    checks.push(sidequest_root_check(repo_root, fix));
-    checks.push(worktree_ledger_check(repo_root, fix));
-    checks.push(git_worktrees_check(repo_root, fix));
-    checks.push(perf_reports_check(repo_root, fix));
-    checks.push(stale_opened_check(repo_root, fix));
-    checks.push(sidecar_opened_check(repo_root, fix));
-    checks.push(missing_workspace_opened_check(repo_root, fix));
-    checks.push(ownership_transition_check(repo_root, fix));
+    checks.push(record_step(profile_sd_structure_check(repo_root, fix)));
+    checks.push(record_step(repo_sd_structure_check(repo_root, fix)));
+    checks.push(record_step(registered_temp_residue_check(repo_root, fix)));
+    checks.push(record_step(undo_hygiene_check(repo_root, fix)));
+    checks.push(record_step(persistent_state_schema_check(repo_root, fix)));
+    checks.push(record_step(repo_meta_check(repo_root, fix)));
+    checks.push(record_step(repo_identity_check(repo_root, fix)));
+    checks.push(record_step(workspace_fs_parity_check(repo_root, fix)));
+    checks.push(record_step(sidequest_identity_check(repo_root, fix)));
+    checks.push(record_step(sidequest_metadata_check(repo_root, fix)));
+    checks.push(record_step(sidequest_integrity_check(repo_root, fix)));
+    checks.push(record_step(sidequest_root_check(repo_root, fix)));
+    checks.push(record_step(worktree_ledger_check(repo_root, fix)));
+    checks.push(record_step(git_worktrees_check(repo_root, fix)));
+    checks.push(record_step(perf_reports_check(repo_root, fix)));
+    checks.push(record_step(stale_opened_check(repo_root, fix)));
+    checks.push(record_step(sidecar_opened_check(repo_root, fix)));
+    checks.push(record_step(missing_workspace_opened_check(repo_root, fix)));
+    checks.push(record_step(ownership_transition_check(repo_root, fix)));
     if inspect_contents {
-        checks.push(phantom_dirty_check(repo_root, fix));
+        checks.push(record_step(phantom_dirty_check(repo_root, fix)));
     }
-    checks.push(case_collision_check(repo_root, fix));
-    checks.push(ignored_opened_check(repo_root, fix));
-    checks.push(git_interlock_check(
+    checks.push(record_step(case_collision_check(repo_root, fix)));
+    checks.push(record_step(ignored_opened_check(repo_root, fix)));
+    checks.push(record_step(git_interlock_check(
         repo_root,
         fix,
         hook_baseline.as_deref(),
         hook_backup.as_deref(),
-    ));
-    checks.push(semantic_recovery_check(repo_root, fix));
+    )));
+    checks.push(record_step(semantic_recovery_check(repo_root, fix)));
 
     let mut data = Vec::new();
     for check in checks {
@@ -472,7 +484,62 @@ fn timestamp() -> String {
     format!("{}.{:03}Z", duration.as_secs(), duration.subsec_millis())
 }
 
-fn repo_context(repo_root: &Path) -> Result<RepoContext, String> {
+struct DoctorSessionCache {
+    repo_root: PathBuf,
+    cached: Option<Result<Rc<RepoContext>, String>>,
+    opens: usize,
+}
+
+thread_local! {
+    static DOCTOR_CONTEXT: RefCell<Option<DoctorSessionCache>> = const { RefCell::new(None) };
+    #[cfg(test)]
+    static LAST_DOCTOR_REPO_OPENS: RefCell<usize> = const { RefCell::new(0) };
+}
+
+struct DoctorContextScope {
+    previous: Option<DoctorSessionCache>,
+}
+
+impl DoctorContextScope {
+    fn enter(repo_root: &Path) -> Self {
+        let previous = DOCTOR_CONTEXT.with(|slot| {
+            slot.borrow_mut().replace(DoctorSessionCache {
+                repo_root: repo_root.to_path_buf(),
+                cached: None,
+                opens: 0,
+            })
+        });
+        Self { previous }
+    }
+}
+
+impl Drop for DoctorContextScope {
+    fn drop(&mut self) {
+        let finished = DOCTOR_CONTEXT.with(|slot| {
+            let current = slot.borrow_mut().take();
+            if let Some(previous) = self.previous.take() {
+                *slot.borrow_mut() = Some(previous);
+            }
+            current
+        });
+        #[cfg(test)]
+        if let Some(cache) = finished {
+            LAST_DOCTOR_REPO_OPENS.with(|opens| *opens.borrow_mut() = cache.opens);
+        }
+        #[cfg(not(test))]
+        let _ = finished;
+    }
+}
+
+fn invalidate_doctor_context() {
+    DOCTOR_CONTEXT.with(|slot| {
+        if let Some(cache) = slot.borrow_mut().as_mut() {
+            cache.cached = None;
+        }
+    });
+}
+
+fn open_repo_context(repo_root: &Path) -> Result<Rc<RepoContext>, String> {
     let repository = GitRepository::discover(repo_root).map_err(|error| error.to_string())?;
     let worktree = if repository.info().git_dir == repository.info().common_git_dir {
         "main".to_owned()
@@ -486,10 +553,29 @@ fn repo_context(repo_root: &Path) -> Result<RepoContext, String> {
             .ok_or_else(|| "could not derive the linked worktree name".to_owned())?
             .to_owned()
     };
-    Ok(RepoContext {
+    Ok(Rc::new(RepoContext {
         repository,
         workspace: WorkspacePaths::from_repo_root(repo_root),
         worktree,
+    }))
+}
+
+fn repo_context(repo_root: &Path) -> Result<Rc<RepoContext>, String> {
+    DOCTOR_CONTEXT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if let Some(cache) = guard.as_mut() {
+            if cache.repo_root == repo_root {
+                if let Some(result) = &cache.cached {
+                    return result.clone();
+                }
+                cache.opens += 1;
+                let result = open_repo_context(repo_root);
+                cache.cached = Some(result.clone());
+                return result;
+            }
+        }
+        drop(guard);
+        open_repo_context(repo_root)
     })
 }
 
