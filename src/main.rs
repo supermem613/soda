@@ -12,74 +12,83 @@ fn main() -> ExitCode {
     soda_rs::config::set_explicit_home_dir(explicit_home);
     if matches!(args.as_slice(), [command, worker, ..] if command == "vdiff" && worker == "--__native-vdiff-worker")
     {
-        let mut ready_path = None;
-        let mut capture_path = None;
-        let mut source_args = Vec::new();
-        let mut index = 2;
-        while index < args.len() {
-            match args[index].as_str() {
-                "--__ready-file" if ready_path.is_none() => {
-                    index += 1;
-                    let Some(path) = args.get(index) else {
+        #[cfg(not(windows))]
+        {
+            return write_cli_diagnostic("sd vdiff native worker is only supported on Windows", 1);
+        }
+        #[cfg(windows)]
+        {
+            let mut ready_path = None;
+            let mut capture_path = None;
+            let mut source_args = Vec::new();
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--__ready-file" if ready_path.is_none() => {
+                        index += 1;
+                        let Some(path) = args.get(index) else {
+                            return write_cli_diagnostic(
+                                "sd vdiff native worker: missing ready file path",
+                                1,
+                            );
+                        };
+                        ready_path = Some(std::path::PathBuf::from(path));
+                    }
+                    "--__capture-file" if capture_path.is_none() => {
+                        index += 1;
+                        let Some(path) = args.get(index) else {
+                            return write_cli_diagnostic(
+                                "sd vdiff native worker: missing capture file path",
+                                1,
+                            );
+                        };
+                        capture_path = Some(std::path::PathBuf::from(path));
+                    }
+                    "--__source-arg" => {
+                        index += 1;
+                        let Some(argument) = args.get(index) else {
+                            return write_cli_diagnostic(
+                                "sd vdiff native worker: missing source argument",
+                                1,
+                            );
+                        };
+                        source_args.push(argument.clone());
+                    }
+                    argument => {
                         return write_cli_diagnostic(
-                            "sd vdiff native worker: missing ready file path",
+                            format!(
+                                "sd vdiff native worker: unsupported private argument {argument}"
+                            ),
                             1,
                         );
-                    };
-                    ready_path = Some(std::path::PathBuf::from(path));
+                    }
                 }
-                "--__capture-file" if capture_path.is_none() => {
-                    index += 1;
-                    let Some(path) = args.get(index) else {
-                        return write_cli_diagnostic(
-                            "sd vdiff native worker: missing capture file path",
-                            1,
-                        );
-                    };
-                    capture_path = Some(std::path::PathBuf::from(path));
-                }
-                "--__source-arg" => {
-                    index += 1;
-                    let Some(argument) = args.get(index) else {
-                        return write_cli_diagnostic(
-                            "sd vdiff native worker: missing source argument",
-                            1,
-                        );
-                    };
-                    source_args.push(argument.clone());
-                }
-                argument => {
+                index += 1;
+            }
+            let Some(ready_path) = ready_path else {
+                return write_cli_diagnostic("sd vdiff native worker: missing ready file path", 1);
+            };
+            let working_dir = match std::env::current_dir() {
+                Ok(path) => path,
+                Err(error) => {
                     return write_cli_diagnostic(
-                        format!("sd vdiff native worker: unsupported private argument {argument}"),
+                        format!(
+                            "sd vdiff native worker: cannot determine the working directory: {error}"
+                        ),
                         1,
                     );
                 }
+            };
+            if let Err(error) = soda_rs::run_native_vdiff_worker(
+                &working_dir,
+                &source_args,
+                &ready_path,
+                capture_path.as_deref(),
+            ) {
+                return write_cli_diagnostic(format!("sd vdiff native worker: {error}"), 1);
             }
-            index += 1;
+            return ExitCode::SUCCESS;
         }
-        let Some(ready_path) = ready_path else {
-            return write_cli_diagnostic("sd vdiff native worker: missing ready file path", 1);
-        };
-        let working_dir = match std::env::current_dir() {
-            Ok(path) => path,
-            Err(error) => {
-                return write_cli_diagnostic(
-                    format!(
-                        "sd vdiff native worker: cannot determine the working directory: {error}"
-                    ),
-                    1,
-                );
-            }
-        };
-        if let Err(error) = soda_rs::run_native_vdiff_worker(
-            &working_dir,
-            &source_args,
-            &ready_path,
-            capture_path.as_deref(),
-        ) {
-            return write_cli_diagnostic(format!("sd vdiff native worker: {error}"), 1);
-        }
-        return ExitCode::SUCCESS;
     }
     if args
         .iter()
