@@ -8,7 +8,10 @@ use git2::{ObjectType, Oid, Repository, Status, StatusOptions};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::dpk::{encode_archive, read_archive, DpkAction, DpkFileType, DpkManifest, DpkRecord};
+use crate::dpk::{
+    verify_archive_matches_manifest, write_archive_to_writer, DpkAction, DpkFileType, DpkManifest,
+    DpkRecord,
+};
 use crate::dpk_transform::{is_text, DpkOpsError};
 use crate::git_engine::{GitFileMode, GitRepository};
 use crate::path_policy::resolve_filesystem_artifact_path;
@@ -708,18 +711,19 @@ fn publish(
     check: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let temporary = output.with_file_name(format!(".soda-pack-{}.tmp", Uuid::new_v4()));
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
         .map_err(failed)?;
     let result = (|| {
-        let bytes = encode_archive(manifest).map_err(failed)?;
-        file.write_all(&bytes).map_err(failed)?;
+        let mut buffered =
+            write_archive_to_writer(std::io::BufWriter::new(file), manifest).map_err(failed)?;
+        buffered.flush().map_err(failed)?;
+        let file = buffered.into_inner().map_err(failed)?;
         file.sync_all().map_err(failed)?;
         drop(file);
-        let decoded = read_archive(&temporary).map_err(failed)?;
-        if decoded.manifest != *manifest {
+        if !verify_archive_matches_manifest(&temporary, manifest).map_err(failed)? {
             return Err(invalid(
                 "sidequest DPK verification did not preserve its manifest and payloads",
             ));

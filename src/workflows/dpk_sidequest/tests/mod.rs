@@ -1,4 +1,5 @@
 use super::*;
+use crate::dpk::{encode_archive, read_archive};
 use crate::sidequest_registry::mutate_global_sidequests;
 use crate::test_support::{Required, RequiredErr};
 use crate::{render_at, sidequest_start, workspace_init};

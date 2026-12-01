@@ -1,13 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub const JOURNAL_SCHEMA_VERSION: u8 = 1;
 pub const DEFAULT_RING_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_OUTPUT_PREVIEW_MAX_BYTES: usize = 32 * 1024;
+/// Normal `End` record with 32 KiB preview + metadata serializes to ~36 KiB; 64 KiB bounds total line size.
+pub const DEFAULT_RECORD_MAX_BYTES: usize = 64 * 1024;
+/// Reverse-read chunk size for tail reads (`read_latest` / small `limit`) without loading a full 4 MiB segment.
+const TAIL_READ_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JournalStatus {
@@ -240,26 +244,20 @@ fn append_record_inner(
     limits: JournalLimits,
 ) -> io::Result<(String, Option<String>)> {
     fs::create_dir_all(dir)?;
-    let record = capped_record(record, limits.output_preview_max_bytes);
-    let mut line = serde_json::to_vec(&record).map_err(invalid_data)?;
-    line.push(b'\n');
+    let line = serialize_bounded_record(record, limits.output_preview_max_bytes)?;
 
-    let segments = segment_names(dir)?;
+    let mut segments = segment_entries(dir)?;
     let (active_number, active_size, has_active) = match segments.last() {
-        Some(name) => {
-            let path = dir.join(name);
-            let size = fs::metadata(path)?.len();
-            (segment_number(name)?, size, true)
-        }
+        Some((name, size)) => (segment_number(name)?, *size, true),
         None => (1, 0, false),
     };
 
-    let selected_number = if has_active
+    let rotate = has_active
         && active_size
             .checked_add(line.len() as u64)
             .map(|size| size > limits.segment_max_bytes)
-            .unwrap_or(true)
-    {
+            .unwrap_or(true);
+    let selected_number = if rotate {
         active_number.checked_add(1).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -281,9 +279,17 @@ fn append_record_inner(
     writer.flush()?;
     drop(writer);
 
-    let eviction_error = evict_segments(dir, &selected_name, limits.ring_max_bytes)
-        .err()
-        .map(|error| error.to_string());
+    let written_bytes = line.len() as u64;
+    if rotate || !has_active {
+        segments.push((selected_name.clone(), written_bytes));
+    } else if let Some((_, size)) = segments.last_mut() {
+        *size = size.saturating_add(written_bytes);
+    }
+
+    let eviction_error =
+        evict_segments_from_entries(dir, &mut segments, &selected_name, limits.ring_max_bytes)
+            .err()
+            .map(|error| error.to_string());
     Ok((selected_name, eviction_error))
 }
 
@@ -302,29 +308,14 @@ pub fn read_records(dir: impl AsRef<Path>, limit: isize) -> JournalReadReport {
         }
     };
 
+    let target = limit as usize;
     for name in names.into_iter().rev() {
-        if report.records.len() >= limit as usize {
+        if report.records.len() >= target {
             break;
         }
         let path = dir.as_ref().join(name);
-        let contents = match fs::read_to_string(path) {
-            Ok(contents) => contents,
-            Err(error) => {
-                record_io_error(&mut report.io_error, error);
-                continue;
-            }
-        };
-        for line in contents.lines().rev() {
-            if report.records.len() >= limit as usize {
-                break;
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str(line) {
-                Ok(record) => report.records.push(record),
-                Err(_) => report.skipped_lines += 1,
-            }
+        if let Err(error) = read_segment_records_rev(&path, target, &mut report) {
+            record_io_error(&mut report.io_error, error);
         }
     }
 
@@ -337,6 +328,199 @@ pub fn read_latest(dir: impl AsRef<Path>) -> JournalLatestReport {
         record: report.records.into_iter().next(),
         skipped_lines: report.skipped_lines,
         io_error: report.io_error,
+    }
+}
+
+fn read_segment_records_rev(
+    path: &Path,
+    target: usize,
+    report: &mut JournalReadReport,
+) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    let mut remaining = file.metadata()?.len();
+    let mut carry: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; TAIL_READ_CHUNK_BYTES];
+
+    while remaining > 0 && report.records.len() < target {
+        let to_read = remaining.min(chunk.len() as u64) as usize;
+        remaining -= to_read as u64;
+        file.seek(SeekFrom::Start(remaining))?;
+        file.read_exact(&mut chunk[..to_read])?;
+
+        let mut combined;
+        let window: &[u8] = if carry.is_empty() {
+            &chunk[..to_read]
+        } else {
+            combined = Vec::with_capacity(to_read + carry.len());
+            combined.extend_from_slice(&chunk[..to_read]);
+            combined.extend_from_slice(&carry);
+            carry.clear();
+            &combined
+        };
+
+        let mut end = window.len();
+        let mut search = end;
+        while search > 0 && report.records.len() < target {
+            if let Some(nl_pos) = window[..search].iter().rposition(|&b| b == b'\n') {
+                parse_journal_line(&window[nl_pos + 1..end], report);
+                end = nl_pos;
+                search = nl_pos;
+            } else {
+                break;
+            }
+        }
+
+        if report.records.len() >= target {
+            break;
+        }
+        if remaining == 0 {
+            parse_journal_line(&window[..end], report);
+        } else if end > 0 {
+            carry.extend_from_slice(&window[..end]);
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_journal_line(raw: &[u8], report: &mut JournalReadReport) {
+    let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+    if trimmed.iter().all(|b| b.is_ascii_whitespace()) {
+        return;
+    }
+    match std::str::from_utf8(trimmed)
+        .ok()
+        .and_then(|line| serde_json::from_str::<JournalRecord>(line).ok())
+    {
+        Some(record) => report.records.push(record),
+        None => report.skipped_lines += 1,
+    }
+}
+
+fn serialize_bounded_record(
+    record: &JournalRecord,
+    output_preview_max_bytes: usize,
+) -> io::Result<Vec<u8>> {
+    let mut bounded = capped_record(record, output_preview_max_bytes);
+    let mut line = serde_json::to_vec(&bounded).map_err(invalid_data)?;
+    line.push(b'\n');
+    if line.len() <= DEFAULT_RECORD_MAX_BYTES {
+        return Ok(line);
+    }
+
+    let excess = line.len().saturating_sub(DEFAULT_RECORD_MAX_BYTES);
+    shrink_record_fields(&mut bounded, excess);
+    let mut line = serde_json::to_vec(&bounded).map_err(invalid_data)?;
+    line.push(b'\n');
+    if line.len() > DEFAULT_RECORD_MAX_BYTES {
+        shrink_record_fields_minimal(&mut bounded);
+        line = serde_json::to_vec(&bounded).map_err(invalid_data)?;
+        line.push(b'\n');
+    }
+    Ok(line)
+}
+
+fn shrink_record_fields(record: &mut JournalRecord, mut excess: usize) {
+    match record {
+        JournalRecord::End {
+            output_preview,
+            error_message,
+            error,
+            ..
+        } => {
+            if excess > 0 {
+                if let Some(preview) = output_preview.as_mut() {
+                    let target = preview.len().saturating_sub(excess);
+                    let shrunk = truncate_utf8(preview, target);
+                    excess = excess.saturating_sub(preview.len().saturating_sub(shrunk.len()));
+                    *preview = shrunk;
+                }
+            }
+            if excess > 0 {
+                if let Some(message) = error_message.as_mut() {
+                    let target = message.len().saturating_sub(excess).max(256);
+                    let shrunk = truncate_utf8(message, target);
+                    excess = excess.saturating_sub(message.len().saturating_sub(shrunk.len()));
+                    *message = shrunk;
+                }
+            }
+            if excess > 0 {
+                if let Some(meta) = error.as_mut() {
+                    if let Some(message) = meta.message.as_mut() {
+                        let target = message.len().saturating_sub(excess).max(256);
+                        *message = truncate_utf8(message, target);
+                    }
+                }
+            }
+        }
+        JournalRecord::Begin { argv, .. } => {
+            shrink_argv(argv, excess);
+        }
+        JournalRecord::Sentinel { argv, reason, .. } => {
+            if excess > 0 && reason.len() > 256 {
+                let target = reason.len().saturating_sub(excess).max(256);
+                let shrunk = truncate_utf8(reason, target);
+                excess = excess.saturating_sub(reason.len().saturating_sub(shrunk.len()));
+                *reason = shrunk;
+            }
+            shrink_argv(argv, excess);
+        }
+    }
+}
+
+fn shrink_record_fields_minimal(record: &mut JournalRecord) {
+    match record {
+        JournalRecord::End {
+            output_preview,
+            error_message,
+            error,
+            ..
+        } => {
+            if let Some(preview) = output_preview.as_mut() {
+                *preview = truncate_utf8(preview, 256);
+            }
+            if let Some(message) = error_message.as_mut() {
+                *message = truncate_utf8(message, 256);
+            }
+            if let Some(meta) = error.as_mut() {
+                if let Some(message) = meta.message.as_mut() {
+                    *message = truncate_utf8(message, 256);
+                }
+                meta.extra.clear();
+            }
+        }
+        JournalRecord::Begin { argv, .. } => {
+            argv.truncate(16);
+            for arg in argv.iter_mut() {
+                *arg = truncate_utf8(arg, 128);
+            }
+        }
+        JournalRecord::Sentinel { argv, reason, .. } => {
+            *reason = truncate_utf8(reason, 256);
+            argv.truncate(16);
+            for arg in argv.iter_mut() {
+                *arg = truncate_utf8(arg, 128);
+            }
+        }
+    }
+}
+
+fn shrink_argv(argv: &mut Vec<String>, mut excess: usize) {
+    for arg in argv.iter_mut().rev() {
+        if excess == 0 {
+            break;
+        }
+        if arg.len() > 128 {
+            let target = arg.len().saturating_sub(excess).max(128);
+            let shrunk = truncate_utf8(arg, target);
+            excess = excess.saturating_sub(arg.len().saturating_sub(shrunk.len()));
+            *arg = shrunk;
+        }
+    }
+    while excess > 0 && argv.len() > 16 {
+        if let Some(dropped) = argv.pop() {
+            excess = excess.saturating_sub(dropped.len() + 3);
+        }
     }
 }
 
@@ -364,6 +548,23 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
         .take_while(|(index, character)| index + character.len_utf8() <= max_bytes)
         .map(|(_, character)| character)
         .collect()
+}
+
+fn segment_entries(dir: &Path) -> io::Result<Vec<(String, u64)>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_segment_name(&name) {
+            entries.push((name, metadata.len()));
+        }
+    }
+    entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    Ok(entries)
 }
 
 fn segment_names(dir: &Path) -> io::Result<Vec<String>> {
@@ -402,24 +603,26 @@ fn segment_name(number: u64) -> io::Result<String> {
     Ok(format!("{number:010}.ndjson"))
 }
 
-fn evict_segments(dir: &Path, active_name: &str, ring_max_bytes: u64) -> io::Result<()> {
-    let mut names = segment_names(dir)?;
+fn evict_segments_from_entries(
+    dir: &Path,
+    segments: &mut Vec<(String, u64)>,
+    active_name: &str,
+    ring_max_bytes: u64,
+) -> io::Result<()> {
     let mut total = 0u64;
-    for name in &names {
+    for (_, size) in segments.iter() {
         total = total
-            .checked_add(fs::metadata(dir.join(name))?.len())
+            .checked_add(*size)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "journal size overflow"))?;
     }
 
-    while total > ring_max_bytes && names.len() > 1 {
-        let oldest = names.remove(0);
+    while total > ring_max_bytes && segments.len() > 1 {
+        let (oldest, size) = segments.remove(0);
         if oldest == active_name {
-            names.push(oldest);
+            segments.push((oldest, size));
             break;
         }
-        let path = dir.join(&oldest);
-        let size = fs::metadata(&path)?.len();
-        fs::remove_file(path)?;
+        fs::remove_file(dir.join(&oldest))?;
         total = total.saturating_sub(size);
     }
     Ok(())
@@ -634,5 +837,47 @@ mod tests {
         assert!(outcome.error.is_some());
         fs::remove_dir_all(file_path.parent().required("file has a parent"))
             .required("temporary directory can be removed");
+    }
+
+    #[test]
+    fn tail_read_latest_handles_multi_chunk_segment_and_bounds_oversized_records() {
+        let dir = temp_dir("tail-and-bound");
+        let limits = JournalLimits::default();
+        let big_reason = "x".repeat(DEFAULT_RECORD_MAX_BYTES * 2);
+        let big = JournalRecord::Sentinel {
+            v: JOURNAL_SCHEMA_VERSION,
+            ts: "2026-01-01T00:00:00Z".to_owned(),
+            command: "status".to_owned(),
+            argv: vec!["sd".to_owned(), "status".to_owned()],
+            cwd: "/repo".to_owned(),
+            pid: 1,
+            event_id: "evt-big".to_owned(),
+            reason: big_reason,
+        };
+        let outcome = append_record(&dir, &big, limits);
+        assert!(outcome.persisted);
+        let seg_path = dir.join(outcome.segment.required("segment name"));
+        let seg_size = fs::metadata(&seg_path).required("segment metadata").len();
+        assert!(
+            seg_size <= DEFAULT_RECORD_MAX_BYTES as u64,
+            "oversized record must be bounded to {DEFAULT_RECORD_MAX_BYTES} bytes, got {seg_size}"
+        );
+
+        let padding_record = sentinel_with_reason(&"p".repeat(1024));
+        for _ in 0..140 {
+            assert!(append_record(&dir, &padding_record, limits).persisted);
+        }
+        let newest = sentinel_with_reason("tail-newest");
+        assert!(append_record(&dir, &newest, limits).persisted);
+        assert!(
+            fs::metadata(&seg_path).required("segment metadata").len()
+                > (TAIL_READ_CHUNK_BYTES * 2) as u64
+        );
+
+        let latest = read_latest(&dir);
+        assert_eq!(latest.record, Some(newest));
+        assert_eq!(latest.skipped_lines, 0);
+        assert!(latest.io_error.is_none());
+        fs::remove_dir_all(dir).required("temporary directory can be removed");
     }
 }

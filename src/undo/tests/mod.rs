@@ -1102,4 +1102,47 @@ fn undo_mid_cleanup_failure_keeps_committed_history_and_queues_remaining_root() 
     fs::remove_dir_all(root).required("cleanup");
 }
 
+#[test]
+fn snapshot_manifest_persists_total_bytes_and_retention_reads_it_in_o1() {
+    let root = test_root("manifest-persisted-total-bytes");
+    let snapshot = root.join("snap-1");
+    fs::create_dir_all(snapshot.join("worktree")).required("create worktree dir");
+    fs::write(snapshot.join("worktree").join("a.txt"), vec![b'x'; 256]).required("write payload");
+    let mut snapshot_manifest = manifest();
+    snapshot_manifest.workspace_files.clear();
+    snapshot_manifest.sidequests.clear();
+    snapshot_manifest.worktree_files = vec![UndoSnapshotRef {
+        file: snapshot.to_string_lossy().into_owned(),
+        rel: "worktree/a.txt".to_owned(),
+        state_hash: "h".to_owned(),
+    }];
+    write_snapshot_manifest(&snapshot, &snapshot_manifest).required("write manifest");
+
+    let persisted = super::manifest::read_persisted_snapshot_bytes(&snapshot)
+        .required("totalBytes persisted in manifest");
+    assert!(persisted > 256);
+
+    // Even if an unreferenced stray file is dropped into the directory, O(1) measurement reads
+    // the persisted manifest total instead of walking the snapshot directory tree.
+    fs::write(
+        snapshot.join("worktree").join("stray.bin"),
+        vec![b'y'; 4096],
+    )
+    .required("write stray file");
+    let measured = super::retention::measure_snapshot_tree(&snapshot, u64::MAX)
+        .required("measure snapshot tree from manifest");
+    assert_eq!(measured.bytes, persisted);
+
+    // Legacy manifests without totalBytes fall back to directory walk.
+    let legacy = root.join("snap-legacy");
+    fs::create_dir_all(legacy.join("worktree")).required("create legacy dir");
+    fs::write(legacy.join("worktree").join("b.txt"), vec![b'z'; 300]).required("write legacy file");
+    fs::write(legacy.join("manifest.json"), br#"{"version":1}"#).required("write legacy manifest");
+    let legacy_measured = super::retention::measure_snapshot_tree(&legacy, u64::MAX)
+        .required("fallback walk for legacy snapshot");
+    assert!(legacy_measured.bytes >= 300);
+
+    fs::remove_dir_all(root).required("cleanup");
+}
+
 mod more;

@@ -323,8 +323,45 @@ pub fn write_snapshot_manifest(
     value["workspaceFiles"] = Value::from(manifest.workspace_files.len());
     value["worktreeFiles"] = Value::from(manifest.worktree_files.len());
     value["sidequests"] = Value::from(sidequests);
+    if let Some(root) = path.parent() {
+        if let Some(payload_bytes) = measure_declared_payload_bytes(root, manifest) {
+            value["totalBytes"] = Value::from(payload_bytes);
+            if let Ok(serialized) = serde_json::to_vec_pretty(&value) {
+                value["totalBytes"] =
+                    Value::from(payload_bytes.saturating_add(serialized.len() as u64 + 1));
+            }
+        }
+    }
     sidecar::write_json_atomic(&path, &value)?;
     Ok(())
+}
+
+fn measure_declared_payload_bytes(root: &Path, manifest: &SnapshotManifest) -> Option<u64> {
+    let mut total = 0u64;
+    for reference in manifest
+        .workspace_files
+        .iter()
+        .chain(manifest.worktree_files.iter())
+        .chain(manifest.sidequests.iter())
+    {
+        let target = reference
+            .rel
+            .split('/')
+            .fold(root.to_path_buf(), |acc, part| acc.join(part));
+        let meta = fs::metadata(&target).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        total = total.saturating_add(meta.len());
+    }
+    Some(total)
+}
+
+pub(super) fn read_persisted_snapshot_bytes(snapshot: &Path) -> Option<u64> {
+    let manifest_path = snapshot_manifest_path(snapshot);
+    let raw = fs::read(&manifest_path).ok()?;
+    let value: Value = serde_json::from_slice(&raw).ok()?;
+    value.get("totalBytes").and_then(Value::as_u64)
 }
 
 pub(super) fn validate_history(path: &Path, history: &UndoHistory) -> Result<(), UndoError> {

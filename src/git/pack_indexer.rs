@@ -23,6 +23,15 @@ const PARALLEL_WRITEPACK_PRIORITY: i32 = 10;
 // without letting memory grow unbounded on multi-gigabyte packs.
 const STREAM_CHANNEL_CAPACITY: usize = 32;
 
+/// Cap individual gix-pack delta-tree and decoded-object allocations at 512 MiB:
+/// gix-pack allocates `num_objects / 2 * size_of::<Item>()` (~24–32 B/obj), so 512 MiB
+/// accommodates ~10M-object packs and 512 MiB blobs while rejecting malformed multi-GiB headers.
+const DEFAULT_PACK_ALLOC_LIMIT_BYTES: usize = 512 * 1024 * 1024;
+
+/// Cap retained recycled chunk capacity so one large transport write does not pin
+/// oversized heap memory in the chunk pool across the rest of the pack stream.
+const MAX_RECYCLED_CHUNK_CAPACITY: usize = 256 * 1024;
+
 // Polling cadence on the libgit2 thread while waiting for parallel delta resolution so
 // progress callbacks and cancellation stay responsive without busy-spinning.
 const COMMIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -240,17 +249,36 @@ impl NestedProgress for AtomicPackProgress {
 
 struct ChannelBufReader {
     rx: Receiver<Vec<u8>>,
+    recycle_tx: SyncSender<Vec<u8>>,
     buf: Vec<u8>,
     pos: usize,
 }
 
 impl ChannelBufReader {
-    fn new(rx: Receiver<Vec<u8>>) -> Self {
+    fn new(rx: Receiver<Vec<u8>>, recycle_tx: SyncSender<Vec<u8>>) -> Self {
         Self {
             rx,
+            recycle_tx,
             buf: Vec::new(),
             pos: 0,
         }
+    }
+
+    fn recycle_current_buf(&mut self) {
+        if self.buf.capacity() == 0 {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.buf);
+        if old.capacity() <= MAX_RECYCLED_CHUNK_CAPACITY {
+            old.clear();
+            let _ = self.recycle_tx.try_send(old);
+        }
+    }
+}
+
+impl Drop for ChannelBufReader {
+    fn drop(&mut self) {
+        self.recycle_current_buf();
     }
 }
 
@@ -267,6 +295,7 @@ impl Read for ChannelBufReader {
 impl BufRead for ChannelBufReader {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         while self.pos >= self.buf.len() {
+            self.recycle_current_buf();
             match self.rx.recv() {
                 Ok(chunk) if chunk.is_empty() => continue,
                 Ok(chunk) => {
@@ -292,6 +321,7 @@ type WorkerResult = Result<gix_pack::bundle::write::Outcome, String>;
 
 struct ActiveWorker {
     tx: Option<SyncSender<Vec<u8>>>,
+    recycle_rx: Receiver<Vec<u8>>,
     done_rx: Receiver<WorkerResult>,
     handle: Option<JoinHandle<()>>,
     should_interrupt: Arc<AtomicBool>,
@@ -300,6 +330,7 @@ struct ActiveWorker {
 
 struct ParallelPackWritepack {
     pack_dir: PathBuf,
+    alloc_limit_bytes: usize,
     received_bytes: usize,
     header_buf: [u8; 12],
     header_len: usize,
@@ -310,8 +341,13 @@ struct ParallelPackWritepack {
 
 impl ParallelPackWritepack {
     fn new(pack_dir: PathBuf) -> Self {
+        Self::with_alloc_limit(pack_dir, DEFAULT_PACK_ALLOC_LIMIT_BYTES)
+    }
+
+    fn with_alloc_limit(pack_dir: PathBuf, alloc_limit_bytes: usize) -> Self {
         Self {
             pack_dir,
+            alloc_limit_bytes,
             received_bytes: 0,
             header_buf: [0u8; 12],
             header_len: 0,
@@ -362,19 +398,27 @@ impl ParallelPackWritepack {
     fn ensure_worker(&mut self) -> Result<&mut ActiveWorker, Error> {
         if self.worker.is_none() {
             let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(STREAM_CHANNEL_CAPACITY);
+            let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<u8>>(STREAM_CHANNEL_CAPACITY);
             let (done_tx, done_rx) = mpsc::sync_channel::<WorkerResult>(1);
             let should_interrupt = Arc::new(AtomicBool::new(false));
             let counters = Arc::new(SharedPackCounters::new());
 
             let worker_dir = self.pack_dir.clone();
+            let alloc_limit_bytes = self.alloc_limit_bytes;
             let worker_interrupt = Arc::clone(&should_interrupt);
             let worker_counters = Arc::clone(&counters);
 
             let handle = thread::Builder::new()
                 .name("sd-pack-indexer".to_owned())
                 .spawn(move || {
-                    let result =
-                        run_gix_pack_indexer(rx, &worker_dir, &worker_interrupt, worker_counters);
+                    let result = run_gix_pack_indexer(
+                        rx,
+                        recycle_tx,
+                        &worker_dir,
+                        alloc_limit_bytes,
+                        &worker_interrupt,
+                        worker_counters,
+                    );
                     let _ = done_tx.send(result);
                 })
                 .map_err(|err| {
@@ -387,6 +431,7 @@ impl ParallelPackWritepack {
 
             return Ok(self.worker.insert(ActiveWorker {
                 tx: Some(tx),
+                recycle_rx,
                 done_rx,
                 handle: Some(handle),
                 should_interrupt,
@@ -471,8 +516,16 @@ impl OdbWritepack for ParallelPackWritepack {
                 Ordering::Relaxed,
             );
         }
+        let mut chunk = match worker.recycle_rx.try_recv() {
+            Ok(mut reused) => {
+                reused.clear();
+                reused.extend_from_slice(data);
+                reused
+            }
+            Err(_) => data.to_vec(),
+        };
         let send_failed = match &worker.tx {
-            Some(tx) => tx.send(data.to_vec()).is_err(),
+            Some(tx) => tx.send(std::mem::take(&mut chunk)).is_err(),
             None => true,
         };
         if send_failed {
@@ -589,17 +642,19 @@ impl OdbWritepack for ParallelPackWritepack {
 
 fn run_gix_pack_indexer(
     rx: Receiver<Vec<u8>>,
+    recycle_tx: SyncSender<Vec<u8>>,
     pack_dir: &Path,
+    alloc_limit_bytes: usize,
     should_interrupt: &AtomicBool,
     counters: Arc<SharedPackCounters>,
 ) -> WorkerResult {
-    let mut reader = ChannelBufReader::new(rx);
+    let mut reader = ChannelBufReader::new(rx, recycle_tx);
     let mut progress_root = AtomicPackProgress::root(counters);
     let options = gix_pack::bundle::write::Options {
         thread_limit: None,
         iteration_mode: gix_pack::data::input::Mode::Verify,
         index_version: gix_pack::index::Version::default(),
-        alloc_limit_bytes: None,
+        alloc_limit_bytes: Some(alloc_limit_bytes),
         compression: Default::default(),
     };
     gix_pack::Bundle::write_to_directory(
@@ -933,6 +988,47 @@ mod tests {
         assert!(
             leftover.is_empty(),
             "cancelled pack ingestion must not leave temp or partial pack files behind"
+        );
+    }
+
+    #[test]
+    fn pack_indexer_enforces_configured_alloc_limit_and_recycles_chunk_buffers() {
+        let src_dir = TempDir::new("limit-src");
+        let dst_dir = TempDir::new("limit-dst");
+        let DeltaPackFixture { pack_bytes, .. } = build_delta_pack_repo(src_dir.path());
+        let pack_dir = dst_dir.path().join("pack");
+        fs::create_dir_all(&pack_dir).required("create pack dir");
+
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let (recycle_tx, recycle_rx) = std::sync::mpsc::sync_channel(4);
+        let first_chunk = vec![1u8; 4096];
+        let first_ptr = first_chunk.as_ptr();
+        tx.send(first_chunk).required("send first chunk");
+        tx.send(vec![2u8; 4096]).required("send second chunk");
+        drop(tx);
+        let mut reader = super::ChannelBufReader::new(rx, recycle_tx);
+        let mut sink = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut sink).required("read chunks");
+        drop(reader);
+        let mut recycled_ptrs = Vec::new();
+        while let Ok(buf) = recycle_rx.try_recv() {
+            recycled_ptrs.push(buf.as_ptr());
+        }
+        assert!(
+            recycled_ptrs.contains(&first_ptr),
+            "consumed chunk buffer should be recycled for reuse"
+        );
+
+        use git2::OdbWritepack;
+        let mut writer =
+            super::ParallelPackWritepack::with_alloc_limit(pack_dir.clone(), 16 * 1024);
+        let mut progress = git2::WritepackProgress::default();
+        let mut report = |_: &git2::WritepackProgress| true;
+        let append_res = writer.append(&pack_bytes, &mut progress, &mut report);
+        let commit_res = writer.commit(&mut progress, &mut report);
+        assert!(
+            append_res.is_err() || commit_res.is_err(),
+            "pack containing >1 MiB blob must fail when alloc_limit_bytes is 16 KiB"
         );
     }
 }

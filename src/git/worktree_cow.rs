@@ -99,11 +99,8 @@ pub trait CowBackend {
         relative_path: &Path,
     ) -> io::Result<Self::FileHandle>;
     fn stat_open_file(&self, file: &Self::FileHandle) -> io::Result<CowFileStat>;
-    fn read_open_file_all(
-        &self,
-        file: &Self::FileHandle,
-        expected_size: u64,
-    ) -> io::Result<Vec<u8>>;
+    fn open_file_matches_bytes(&self, file: &Self::FileHandle, expected: &[u8])
+        -> io::Result<bool>;
     fn clone_open_file(
         &self,
         source: &Self::FileHandle,
@@ -156,12 +153,12 @@ impl CowBackend for NativeCowBackend {
         })
     }
 
-    fn read_open_file_all(
+    fn open_file_matches_bytes(
         &self,
         file: &Self::FileHandle,
-        expected_size: u64,
-    ) -> io::Result<Vec<u8>> {
-        soda_windows::cow::read_open_file_all(file, expected_size)
+        expected: &[u8],
+    ) -> io::Result<bool> {
+        soda_windows::cow::open_file_matches_bytes(file, expected)
     }
 
     fn clone_open_file(
@@ -231,11 +228,11 @@ impl CowBackend for NativeCowBackend {
         ))
     }
 
-    fn read_open_file_all(
+    fn open_file_matches_bytes(
         &self,
         _file: &Self::FileHandle,
-        _expected_size: u64,
-    ) -> io::Result<Vec<u8>> {
+        _expected: &[u8],
+    ) -> io::Result<bool> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Windows ReFS block cloning is unavailable on this platform",
@@ -316,9 +313,14 @@ where
         })
         .collect();
 
-    // Update the index flags up front so any index-based attribute lookup sees the
-    // exact target tree before donor eligibility checks run.
-    apply_index_entries(&mut index, &mut all_entries, sparse_paths)?;
+    stage_index_entries(&mut index, &mut all_entries, sparse_paths)?;
+    let has_target_gitattributes = all_entries
+        .iter()
+        .any(|entry| is_gitattributes_path(&entry.path));
+    if selected_indices.is_empty() || (backend.is_supported_platform() && has_target_gitattributes)
+    {
+        index.write()?;
+    }
 
     let report = if !backend.is_supported_platform() {
         checkout_selected_entries(linked_repo, &mut index, &all_entries, &selected_indices)?;
@@ -533,10 +535,10 @@ where
         }
     }
 
-    // Write the complete index with cloned stat entries BEFORE checking out
-    // fallback paths so libgit2 only touches the explicit fallback paths.
-    apply_index_entries(index, all_entries, sparse_paths)?;
-    if !fallback_indices.is_empty() {
+    stage_index_entries(index, all_entries, sparse_paths)?;
+    if fallback_indices.is_empty() {
+        index.write()?;
+    } else {
         checkout_selected_entries(linked_repo, index, all_entries, &fallback_indices)?;
     }
 
@@ -657,10 +659,9 @@ where
     if expected.len() as u64 != donor_stat.file_size {
         return false;
     }
-    let Ok(actual) = backend.read_open_file_all(donor_file, donor_stat.file_size) else {
-        return false;
-    };
-    actual == expected
+    backend
+        .open_file_matches_bytes(donor_file, &expected)
+        .unwrap_or(false)
 }
 
 fn collect_candidate_donors(source_repo: &Repository, worktree_path: &Path) -> Vec<PathBuf> {
@@ -796,7 +797,7 @@ fn has_disqualifying_attribute(repo: &Repository, rel_path: &Path) -> bool {
     false
 }
 
-fn apply_index_entries(
+fn stage_index_entries(
     index: &mut git2::Index,
     all_entries: &mut [IndexEntry],
     sparse_paths: Option<&[&str]>,
@@ -813,7 +814,7 @@ fn apply_index_entries(
         }
         index.add(entry)?;
     }
-    index.write()
+    Ok(())
 }
 
 fn checkout_selected_entries(
@@ -1073,12 +1074,28 @@ mod tests {
             })
         }
 
-        fn read_open_file_all(
+        fn open_file_matches_bytes(
             &self,
             file: &Self::FileHandle,
-            _expected_size: u64,
-        ) -> io::Result<Vec<u8>> {
-            fs::read(file)
+            expected: &[u8],
+        ) -> io::Result<bool> {
+            use std::io::Read;
+            let mut reader = fs::File::open(file)?;
+            let mut buf = [0u8; 64 * 1024];
+            let mut offset = 0usize;
+            while offset < expected.len() {
+                let want = (expected.len() - offset).min(buf.len());
+                let read = reader.read(&mut buf[..want])?;
+                if read == 0 {
+                    return Ok(false);
+                }
+                if buf[..read] != expected[offset..offset + read] {
+                    return Ok(false);
+                }
+                offset += read;
+            }
+            let mut extra = [0u8; 1];
+            Ok(reader.read(&mut extra)? == 0)
         }
 
         fn clone_open_file(

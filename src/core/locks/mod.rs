@@ -8,8 +8,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::thread;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -21,8 +20,13 @@ pub const LOCK_RETRY_BACKOFF_FACTOR: f64 = 1.2;
 pub const LOCK_RETRY_MIN_MS: u64 = 20;
 pub const LOCK_RETRY_MAX_MS: u64 = 200;
 
+struct InProcessLockTable {
+    held: Mutex<HashSet<String>>,
+    released: Condvar,
+}
+
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
-static HELD_LOCKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static HELD_LOCKS: OnceLock<InProcessLockTable> = OnceLock::new();
 static CURRENT_PROCESS_IDENTITY: OnceLock<CurrentProcessIdentity> = OnceLock::new();
 
 #[derive(Debug)]
@@ -47,8 +51,11 @@ fn current_process_identity() -> &'static CurrentProcessIdentity {
     })
 }
 
-fn held_locks() -> &'static Mutex<HashSet<String>> {
-    HELD_LOCKS.get_or_init(|| Mutex::new(HashSet::new()))
+fn held_locks() -> &'static InProcessLockTable {
+    HELD_LOCKS.get_or_init(|| InProcessLockTable {
+        held: Mutex::new(HashSet::new()),
+        released: Condvar::new(),
+    })
 }
 
 /// Canonical lock scope ranks. Multi-lock callers acquire resources in this fixed
@@ -929,20 +936,63 @@ pub fn read_owner_record(owner_path: &Path) -> Option<LockOwnerRecord> {
 
 fn try_claim_in_process_lock(key: &str) -> bool {
     let mut held = held_locks()
+        .held
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     held.insert(key.to_owned())
 }
 
-fn release_in_process_lock(key: &str) {
-    let mut held = held_locks()
+fn wait_for_in_process_lock(key: &str, timeout: Duration) -> bool {
+    let table = held_locks();
+    let guard = table
+        .held
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    held.remove(key);
+    let (mut guard, _) = table
+        .released
+        .wait_timeout_while(guard, timeout, |held| held.contains(key))
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.insert(key.to_owned())
+}
+
+fn wait_backoff(timeout: Duration) {
+    if timeout.is_zero() {
+        return;
+    }
+    static BACKOFF_WAIT: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
+    let (mutex, condvar) = BACKOFF_WAIT.get_or_init(|| (Mutex::new(()), Condvar::new()));
+    let deadline = std::time::Instant::now() + timeout;
+    let mut guard = mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        let (next, result) = condvar
+            .wait_timeout(guard, remaining)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard = next;
+        if result.timed_out() {
+            break;
+        }
+    }
+}
+
+fn release_in_process_lock(key: &str) {
+    let table = held_locks();
+    let mut held = table
+        .held
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if held.remove(key) {
+        table.released.notify_all();
+    }
 }
 
 fn is_in_process_lock_held(key: &str) -> bool {
     let held = held_locks()
+        .held
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     held.contains(key)
@@ -1405,9 +1455,10 @@ impl LockGuard {
                         owner: read_owner_record(&owner_path).map(Box::new),
                     });
                 }
-                thread::sleep(retry_delay(&options, retries));
-                retries += 1;
-                continue;
+                if !wait_for_in_process_lock(&lock_key, retry_delay(&options, retries)) {
+                    retries += 1;
+                    continue;
+                }
             }
 
             // Open without truncating or unlinking so concurrent contenders on the
@@ -1473,7 +1524,7 @@ impl LockGuard {
                             owner: read_owner_record(&owner_path).map(Box::new),
                         });
                     }
-                    thread::sleep(retry_delay(&options, retries));
+                    wait_backoff(retry_delay(&options, retries));
                     retries += 1;
                 }
                 Err(TryLockError::Error(source)) => {

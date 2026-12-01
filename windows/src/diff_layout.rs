@@ -301,6 +301,13 @@ fn common_words(
     );
 }
 
+/// Measured on Windows x64 debug builds: 100 tokens (10,000 cells) = 0.74 ms,
+/// 500 tokens (250,000 cells) = 7.87 ms, 2,000 tokens (4,000,000 cells) = 146 ms,
+/// 20,000 tokens (>15 s stall). Capping the trimmed middle DP grid at 262,144 cells
+/// (512x512 tokens) keeps normal source lines exact while bounding worst-case minified
+/// lines within a 16 ms frame budget via prefix/suffix fallback.
+const MAX_WORD_LCS_CELLS: usize = 262_144;
+
 fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let old_ranges = word_ranges(old);
     let new_ranges = word_ranges(new);
@@ -317,13 +324,12 @@ fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
         .zip(new_words[prefix..].iter().rev())
         .take_while(|(old, new)| old == new)
         .count();
+    let old_mid = &old_words[prefix..old_words.len() - suffix];
+    let new_mid = &new_words[prefix..new_words.len() - suffix];
     let mut common = Vec::new();
-    common_words(
-        &old_words[prefix..old_words.len() - suffix],
-        &new_words[prefix..new_words.len() - suffix],
-        (prefix, prefix),
-        &mut common,
-    );
+    if old_mid.len().saturating_mul(new_mid.len()) <= MAX_WORD_LCS_CELLS {
+        common_words(old_mid, new_mid, (prefix, prefix), &mut common);
+    }
     let mut old_changed = vec![true; old_ranges.len()];
     let mut new_changed = vec![true; new_ranges.len()];
     old_changed[..prefix].fill(false);
@@ -926,5 +932,34 @@ mod tests {
         assert_eq!(highlights.len(), 2);
         assert!(highlights[0].is_empty());
         assert!(highlights[1].is_empty());
+    }
+
+    #[test]
+    fn word_lcs_caps_large_lines_within_interactive_frame_budget() {
+        let make_line = |prefix: &str, count: usize, tag: &str, suffix: &str| {
+            let mut out = String::from(prefix);
+            for i in 0..count {
+                out.push_str(&format!("{tag}{i} "));
+            }
+            out.push_str(suffix);
+            out
+        };
+
+        // 20,000 tokens (10,000 words + 10,000 spaces) on each side.
+        let old = make_line("keep_head ", 10_000, "a", "keep_tail");
+        let new = make_line("keep_head ", 10_000, "b", "keep_tail");
+        let started = std::time::Instant::now();
+        let (left, right) = changed_words(&old, &new);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "20,000-token word diff exceeded interactive budget: {elapsed:?}"
+        );
+        assert_eq!(left.len(), 1);
+        assert_eq!(right.len(), 1);
+        assert_eq!(&old[..left[0].start], "keep_head ");
+        assert_eq!(&old[left[0].end..], " keep_tail");
+        assert_eq!(&new[..right[0].start], "keep_head ");
+        assert_eq!(&new[right[0].end..], " keep_tail");
     }
 }

@@ -1224,3 +1224,27 @@ fn doctor_migrates_legacy_config_shelf_undo_and_interlock() {
 
     fs::remove_dir_all(root).required("remove legacy-config-shelf-undo-interlock fixture");
 }
+
+#[test]
+fn doctor_reuses_single_repo_context_in_readonly_run_and_invalidates_after_fix() {
+    let root = test_repo("doctor-shared-context");
+    let _ = run(&[], &root).required("read-only doctor run");
+    let readonly_opens = super::LAST_DOCTOR_REPO_OPENS.with(|opens| *opens.borrow());
+    assert_eq!(
+        readonly_opens, 1,
+        "read-only doctor run must discover the Git repository once across all checks"
+    );
+
+    let paths = WorkspacePaths::from_repo_root(&root);
+    let legacy_disabled = paths.git_interlock_hooks_dir().join(".disabled");
+    fs::create_dir_all(paths.git_interlock_hooks_dir()).required("create hooks dir");
+    fs::write(&legacy_disabled, "trigger fix\n").required("write legacy .disabled marker");
+
+    let _ = run(&["fix".to_owned()], &root).required("fix doctor run");
+    let fix_opens = super::LAST_DOCTOR_REPO_OPENS.with(|opens| *opens.borrow());
+    assert!(
+        fix_opens >= 2,
+        "doctor fix run must invalidate cached repo context after a repair (opens={fix_opens})"
+    );
+    fs::remove_dir_all(root).required("remove doctor-shared-context fixture");
+}

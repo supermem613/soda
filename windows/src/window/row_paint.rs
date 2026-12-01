@@ -227,19 +227,9 @@ impl State {
                     }
                     self.measured_paint.replace(Some(paint));
                     let offset = self.scroll_y.get() as f32 * dip_from_px;
-                    let mut visible_range: Option<(usize, usize)> = None;
-                    if let Some(paint) = self.measured_paint.borrow().as_ref() {
-                        for row in &paint.rows {
-                            if row.bottom <= offset || row.top >= offset + height_dip {
-                                continue;
-                            }
-                            let run = &paint.layouts[row.run];
-                            let start = run.start;
-                            let end = start + run.text.text().len();
-                            visible_range =
-                                Some((visible_range.map_or(start, |range| range.0), end));
-                        }
-                    }
+                    let visible_range = self.measured_paint.borrow().as_ref().and_then(|paint| {
+                        viewport_visible_range(&paint.rows, &paint.layouts, offset, height_dip)
+                    });
                     let mut snapshot = self.visible.lock().map_err(|error| {
                         windows::core::Error::new(
                             windows::core::HRESULT(0x80004005u32 as i32),
@@ -1186,4 +1176,25 @@ impl State {
         }
         Ok(marks)
     }
+}
+
+pub(super) fn viewport_visible_range(
+    rows: &[RowPaint],
+    layouts: &[LayoutRun],
+    offset: f32,
+    height: f32,
+) -> Option<(usize, usize)> {
+    let first = rows.partition_point(|row| row.bottom <= offset);
+    let end = rows.partition_point(|row| row.top < offset + height);
+    if first >= end {
+        return None;
+    }
+    let mut visible_range: Option<(usize, usize)> = None;
+    for row in &rows[first..end] {
+        let run = &layouts[row.run];
+        let start = run.start;
+        let end = start + run.text.text().len();
+        visible_range = Some((visible_range.map_or(start, |range| range.0), end));
+    }
+    visible_range
 }

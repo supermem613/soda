@@ -420,8 +420,8 @@ pub fn evict_undo_history(
 }
 
 pub(super) struct MeasuredSnapshotBytes {
-    bytes: u64,
-    exceeded: bool,
+    pub(super) bytes: u64,
+    pub(super) exceeded: bool,
 }
 
 pub(super) fn measure_operation_snapshot_bytes(
@@ -468,6 +468,14 @@ pub(super) fn measure_snapshot_tree(
             bytes: 0,
             exceeded: false,
         });
+    }
+    if path.is_dir() {
+        if let Some(bytes) = manifest::read_persisted_snapshot_bytes(path) {
+            return Ok(MeasuredSnapshotBytes {
+                bytes,
+                exceeded: bytes > remaining_bytes,
+            });
+        }
     }
     let mut pending = vec![path.to_path_buf()];
     let mut bytes: u64 = 0;

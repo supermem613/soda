@@ -763,10 +763,14 @@ pub(super) fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
         }
         Err(error) => return error_check("sidequest-integrity", error),
     };
-    let origin = match GitRepository::discover(repo_root) {
-        Ok(repository) => repository,
-        Err(error) => return repository_error_check("sidequest-integrity", error),
+    let origin_context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => match GitRepository::discover(repo_root) {
+            Ok(_) => return error_check("sidequest-integrity", "could not inspect repository"),
+            Err(error) => return repository_error_check("sidequest-integrity", error),
+        },
     };
+    let origin = &origin_context.repository;
     let records: Vec<_> = registry
         .sidequests
         .values()
@@ -808,10 +812,11 @@ pub(super) fn sidequest_integrity_check(repo_root: &Path, _fix: bool) -> Check {
 }
 
 pub(super) fn git_worktrees_check(repo_root: &Path, fix: bool) -> Check {
-    let repository = match GitRepository::discover(repo_root) {
-        Ok(repository) => repository,
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
         Err(_) => return Check::ok("git-worktrees", "not in a repo; skipped"),
     };
+    let repository = &context.repository;
     let prunable = match repository.prunable_worktrees() {
         Ok(prunable) => prunable,
         Err(error) => return error_check("git-worktrees", error),
