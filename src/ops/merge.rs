@@ -18,7 +18,8 @@ use crate::stream::{self, DEFAULT_STREAM};
 pub use crate::transaction_markers::MergeTransaction;
 use crate::transaction_markers::{
     read_merge_transaction, validate_merge_conflict_store, validate_merge_restart_transaction,
-    validate_merge_transaction_graph, MERGE_TRANSACTION_VERSION, STREAM_REF_PREFIX,
+    validate_merge_transaction_graph, MERGE_TRANSACTION_RESOLUTION_VERSION,
+    MERGE_TRANSACTION_VERSION, STREAM_REF_PREFIX,
 };
 use crate::workspace::DEFAULT_CHANGELIST;
 use crate::workspace_init::WorkspaceContext;
@@ -41,6 +42,12 @@ impl fmt::Display for MergeError {
 }
 
 impl std::error::Error for MergeError {}
+
+impl From<crate::git_engine::GitRepositoryError> for MergeError {
+    fn from(error: crate::git_engine::GitRepositoryError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 struct StreamsState {
@@ -334,6 +341,90 @@ pub fn inspect_active_transaction(
     read_transaction(&paths.merge_transaction_path(worktree))
 }
 
+pub(crate) fn accept_dependent_resolution(
+    repository: &GitRepository,
+    paths: &WorkspacePaths,
+    worktree: &str,
+    relative: &str,
+    store: &conflicts::CarriedConflictStore,
+) -> Result<bool, MergeError> {
+    let path = paths.merge_transaction_path(worktree);
+    let Some(mut transaction) = read_transaction(&path)? else {
+        return Ok(false);
+    };
+    validate_transaction_state(repository, &transaction, store)?;
+    if transaction.touched_paths.is_empty() {
+        transaction.touched_paths = union_changed_paths(
+            repository,
+            parse_oid(&transaction.base, "merge base")?,
+            parse_oid(&transaction.current_commit, "merge current commit")?,
+            parse_oid(&transaction.incoming_commit, "merge incoming commit")?,
+        )?;
+    }
+    if !transaction
+        .touched_paths
+        .iter()
+        .any(|path| path == relative)
+        && !transaction
+            .conflict_paths
+            .iter()
+            .any(|path| path == relative)
+    {
+        return Ok(false);
+    }
+    validate_resolution_mode(repository, relative)?;
+    if repository
+        .read_worktree_bytes(Path::new(relative))
+        .map_err(|error| MergeError::Failed(error.to_string()))?
+        .as_deref()
+        .is_some_and(conflicts::contains_conflict_marker)
+    {
+        return Err(MergeError::Failed(format!(
+            "conflict markers remain in {relative}; edit them before resolving"
+        )));
+    }
+    if !transaction
+        .accepted_paths()
+        .iter()
+        .any(|path| path == relative)
+    {
+        transaction.resolution_paths.push(relative.to_owned());
+        transaction.resolution_paths.sort();
+        transaction.version = MERGE_TRANSACTION_RESOLUTION_VERSION;
+        sidecar::write_json_atomic(&path, &transaction)
+            .map_err(|error| MergeError::Failed(error.to_string()))?;
+    }
+    Ok(true)
+}
+
+fn validate_resolution_mode(repository: &GitRepository, relative: &str) -> Result<(), MergeError> {
+    if let Some(entry) = repository
+        .list_index_entries()?
+        .into_iter()
+        .find(|entry| entry.path == relative && entry.stage == 0)
+    {
+        if !matches!(entry.mode, 0o100644 | 0o100755) {
+            return Err(MergeError::Failed(format!(
+                "unsupported merge resolution mode {:o} at {relative}; preserve the path and resolve its file type before retrying",
+                entry.mode
+            )));
+        }
+    }
+    let root = repository.info().worktree.as_deref().ok_or_else(|| {
+        MergeError::Failed("merge resolution requires a non-bare repository".to_owned())
+    })?;
+    match fs::symlink_metadata(root.join(relative)) {
+        Ok(metadata) if !metadata.file_type().is_file() => Err(MergeError::Failed(format!(
+            "unsupported merge resolution file type at {relative}; only regular files and deletions are supported"
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(MergeError::Failed(format!(
+            "could not inspect merge resolution {relative}: {error}"
+        ))),
+    }
+}
+
 pub fn assert_no_active_merge(context: &WorkspaceContext) -> Result<(), MergeError> {
     let paths = WorkspacePaths::new(context.store.workspace_root());
     let transaction_path = paths.merge_transaction_path(&context.worktree);
@@ -439,6 +530,7 @@ pub fn record_sidequest_refresh(input: SidequestRefreshInput<'_>) -> Result<(), 
             .iter()
             .map(|conflict| conflict.path.clone())
             .collect(),
+        resolution_paths: Vec::new(),
         target_ref: stream_ref.to_owned(),
         source_stream: None,
         touched_paths: Vec::new(),
@@ -652,6 +744,7 @@ fn start_locked(
             .iter()
             .map(|conflict| conflict.path.clone())
             .collect(),
+        resolution_paths: Vec::new(),
         target_ref: current_ref,
         source_stream: Some(source.to_owned()),
         touched_paths: result.touched_paths.clone(),
@@ -826,7 +919,8 @@ fn continue_merge_locked(
             staged.join(", ")
         )));
     }
-    for path in &transaction.conflict_paths {
+    for path in &transaction.accepted_paths() {
+        validate_resolution_mode(&context.repository, path)?;
         let bytes = context
             .repository
             .read_worktree_bytes(Path::new(path))
@@ -855,13 +949,38 @@ fn continue_merge_locked(
         .repository
         .require_commit_allowed()
         .map_err(|error| MergeError::Failed(error.to_string()))?;
-    replay_clean_transaction(context, &transaction)?;
-    if matches!(
-        transaction.origin.as_str(),
-        "remote-pull" | "sidequest-refresh" | "stream-merge"
-    ) {
+    let tree = context.repository.with_index_transaction(|| {
+        let staged = context
+            .repository
+            .list_index_entries()?
+            .into_iter()
+            .filter(|entry| (1..=3).contains(&entry.stage))
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        if !staged.is_empty() {
+            return Err(MergeError::Failed(format!(
+                "cannot continue; unresolved index stages remain in {}",
+                staged.join(", ")
+            )));
+        }
+        context.repository.advance_unchanged_index_paths(
+            context.repository.commit_tree_id(parse_oid(
+                &transaction.current_commit,
+                "current merge commit",
+            )?)?,
+            parse_oid(&transaction.partial_tree, "merge partial tree")?,
+            &transaction.accepted_paths(),
+        )?;
+        replay_clean_transaction(context, &transaction)?;
         stage_resolved_transaction(context, &transaction)?;
-    }
+        context
+            .repository
+            .write_tree_with_index_paths(
+                parse_oid(&transaction.partial_tree, "merge partial tree")?,
+                &transaction.accepted_paths(),
+            )
+            .map_err(MergeError::from)
+    })?;
 
     let current = parse_oid(&transaction.current_commit, "current merge commit")?;
     let incoming = parse_oid(&transaction.incoming_commit, "incoming merge commit")?;
@@ -875,10 +994,6 @@ fn continue_merge_locked(
             transaction.target_ref
         )));
     }
-    let tree = context
-        .repository
-        .write_tree()
-        .map_err(|error| MergeError::Failed(error.to_string()))?;
     let signature = if transaction.origin == "sidequest-refresh" {
         let home = crate::config::platform_home_dir()
             .map_err(|error| MergeError::Failed(error.to_string()))?;
@@ -935,7 +1050,7 @@ fn continue_merge_locked(
             if !branch.is_empty() {
                 context
                     .repository
-                    .checkout_branch(branch)
+                    .attach_branch(branch, commit)
                     .map_err(|error| MergeError::Failed(error.to_string()))?;
             }
         }
@@ -943,7 +1058,7 @@ fn continue_merge_locked(
     if transaction.origin == "sidequest-refresh" {
         context
             .repository
-            .checkout_detached(commit)
+            .set_head_detached(commit)
             .map_err(|error| MergeError::Failed(error.to_string()))?;
         if let Some(name) = transaction.sidequest_name.as_deref() {
             let home = crate::config::platform_home_dir()
@@ -1127,6 +1242,8 @@ fn recover_completed_remote_pull(
         branch,
         candidate,
         candidate_tree,
+        parse_oid(&transaction.partial_tree, "merge partial tree")?,
+        &transaction.accepted_paths(),
         || clear_state(paths, &context.worktree, transaction_path),
     )?;
     if !proved {
@@ -1145,32 +1262,44 @@ fn finalize_completed_remote_pull_index<A>(
     branch: &str,
     candidate: Oid,
     candidate_tree: Oid,
+    partial_tree: Oid,
+    resolution_paths: &[String],
     after_recovery: A,
 ) -> Result<bool, MergeError>
 where
     A: FnOnce() -> Result<(), MergeError>,
 {
     // The retained-index proof and branch mutation share one acquired index.lock.
-    let proved = repository
-        .with_index_transaction(|| -> Result<bool, crate::git_engine::GitRepositoryError> {
-            let staged = repository
-                .list_index_entries()?
-                .into_iter()
-                .filter(|entry| (1..=3).contains(&entry.stage))
-                .map(|entry| entry.path)
-                .collect::<Vec<_>>();
-            if !staged.is_empty() {
-                return Ok(false);
-            }
-            let retained_tree = repository.write_tree()?;
-            if candidate_tree != retained_tree {
-                return Ok(false);
-            }
-            repository.read_tree(candidate_tree)?;
-            repository.attach_branch(branch, candidate)?;
-            Ok(true)
-        })
-        .map_err(|error| MergeError::Failed(error.to_string()))?;
+    let proved = repository.with_index_transaction(|| -> Result<bool, MergeError> {
+        let staged = repository
+            .list_index_entries()?
+            .into_iter()
+            .filter(|entry| (1..=3).contains(&entry.stage))
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        if !staged.is_empty() {
+            return Ok(false);
+        }
+        let retained_tree =
+            repository.write_tree_with_index_paths(partial_tree, resolution_paths)?;
+        if candidate_tree != retained_tree {
+            return Ok(false);
+        }
+        let current = repository
+            .commit_parents(candidate)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                MergeError::Failed("completed merge has no current parent".to_owned())
+            })?;
+        repository.advance_unchanged_index_paths(
+            repository.commit_tree_id(current)?,
+            candidate_tree,
+            resolution_paths,
+        )?;
+        repository.attach_branch(branch, candidate)?;
+        Ok(true)
+    })?;
     if !proved {
         return Ok(false);
     }
@@ -1201,32 +1330,21 @@ fn replay_clean_transaction(
             "merge transaction evidence no longer matches the recorded merge result".to_owned(),
         ));
     }
+    let accepted = transaction.accepted_paths();
+    let unaccepted = transaction
+        .touched_paths
+        .iter()
+        .filter(|path| !accepted.contains(path))
+        .cloned()
+        .collect::<Vec<_>>();
     let index_tree = context
         .repository
-        .write_tree()
-        .map_err(|error| MergeError::Failed(error.to_string()))?;
-    let current_tree = context
-        .repository
-        .commit_tree_id(current)
+        .write_tree_with_index_paths(expected_partial, &unaccepted)
         .map_err(|error| MergeError::Failed(error.to_string()))?;
     if index_tree != expected_partial {
-        if index_tree != current_tree {
-            return Err(MergeError::Failed(
-                "merge index changed while recovering a clean merge transaction".to_owned(),
-            ));
-        }
-        context
-            .repository
-            .read_tree(expected_partial)
-            .map_err(|error| MergeError::Failed(error.to_string()))?;
-    }
-    for write in &result.writes {
-        materialize_write(
-            &context.repo_root,
-            &write.path,
-            write.bytes.as_deref(),
-            write.mode,
-        )?;
+        return Err(MergeError::Failed(
+            "merge index changed while recovering a clean merge transaction; preserve the edits or accept reviewed transaction paths with 'sd resolve <path>'".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -1379,16 +1497,12 @@ fn stage_resolved_transaction(
     context: &WorkspaceContext,
     transaction: &MergeTransaction,
 ) -> Result<(), MergeError> {
-    if transaction.conflict_paths.is_empty() {
+    let accepted = transaction.accepted_paths();
+    if accepted.is_empty() {
         return Ok(());
     }
-    let partial = parse_oid(&transaction.partial_tree, "merge partial tree")?;
-    let current = parse_oid(&transaction.current_commit, "merge current commit")?;
-    context
-        .repository
-        .read_tree(partial)
-        .map_err(|error| MergeError::Failed(error.to_string()))?;
-    for path in &transaction.conflict_paths {
+    for path in &accepted {
+        validate_resolution_mode(&context.repository, path)?;
         let relative = Path::new(path);
         match context
             .repository
@@ -1396,16 +1510,9 @@ fn stage_resolved_transaction(
             .map_err(|error| MergeError::Failed(error.to_string()))?
         {
             Some(_) => {
-                let mode = context
-                    .repository
-                    .tree_path(current, relative)
-                    .map_err(|error| MergeError::Failed(error.to_string()))?
-                    .map(|entry| entry.mode)
-                    .filter(|mode| *mode != 0o40000)
-                    .unwrap_or(0o100644);
                 context
                     .repository
-                    .add_worktree_path(relative, mode)
+                    .stage_path(relative)
                     .map_err(|error| MergeError::Failed(error.to_string()))?;
             }
             None => {
@@ -1824,6 +1931,8 @@ mod tests {
             "main",
             candidate,
             candidate_tree_id,
+            candidate_tree_id,
+            &["conflicted.txt".to_owned()],
             || {
                 cleanup_called = true;
                 fs::remove_file(&cleanup_marker).map_err(|error| {

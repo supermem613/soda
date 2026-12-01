@@ -6,6 +6,7 @@ mod inspect;
 mod maintenance;
 mod ops;
 mod pack;
+pub mod remove_ops;
 mod review;
 mod state;
 pub mod undo;

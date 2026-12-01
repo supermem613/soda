@@ -9,7 +9,7 @@
 Path arguments follow three command-specific families:
 
 - **Opened-file selectors** (`sd assign`, `sd diff`, `sd chunks`, `sd revert`): resolve `.`, `...`, globs, and `dir/...` against opened files under the invocation directory.
-- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd rewind`): resolve the same selectors against tracked files in Git.
+- **Tracked-file selectors** (`sd files`, `sd print`, `sd filelog`, `sd remove`, `sd rewind`): resolve the same selectors against tracked files in Git.
 - **Single-file paths** (`sd chunk`, `sd resolve`, `sd materialize`, `sd annotate`): require one concrete repository file and reject multi-file selectors with guidance.
 
 ## Setup and adoption
@@ -55,6 +55,7 @@ Soda tracks multiple named, stackable changelists over one working tree with chu
 | `sd change delete <name>` | Delete a named pending changelist. |
 | `sd assign -c <cl> <paths...>` | Move opened files between pending changelists. |
 | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` | Move or rename files or directories across disk and pending state, including case-only renames. |
+| `sd remove [-k] [-n] [-c <cl>] <path...>` | Remove tracked files from disk and tracking, or keep local bytes (`-k`, ignore rule required) until submit. |
 | `sd chunk -c <cl> <file:start-end>` | Assign changed line ranges of a file to a changelist. |
 | `sd submit [-c <cl>] -d "<msg>"` | Submit a pending changelist as a Git commit without touching other changelists. |
 | `sd unsubmit` | Reopen the last local submit, or the verified unpublished range, back into a pending changelist. |
@@ -91,8 +92,8 @@ Conflicts are stored as structured records rather than aborting a rebase into a 
 | Command | Summary |
 | --- | --- |
 | `sd conflicts` | List carried conflicts recorded by a stream pull or merge. |
-| `sd resolve <path> <-u|-i|-b>` | Clear a carried conflict after reconciling the file. |
-| `sd continue` | Continue the active conflict transaction once all conflicts are resolved. |
+| `sd resolve <path> [-u|-i|-b]` | Accept an edited conflict file, select a conflict side, or accept an edited dependent file touched by the active merge. |
+| `sd continue` | Continue the resolved transaction while retaining unrelated staged and working edits uncommitted. |
 | `sd abort` | Abort the active conflict transaction and restore the pre-transaction worktree. |
 | `sd merge <stream>` | Merge a local stream into the current stream. |
 | `sd merge abort` | Abort an in-flight merge and restore pre-merge state. |

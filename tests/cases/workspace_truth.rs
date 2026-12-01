@@ -989,3 +989,76 @@ fn automatic_owners_are_live_until_explicit_same_owner_assign() {
     );
     assert_eq!(snapshot(&protected_paths), protected_before);
 }
+
+#[test]
+fn remove_selector_recursive_preview_from_subdirectory() {
+    let workspace = Workspace::new();
+    fs::create_dir_all(workspace.root.join("src/scratch"))
+        .expect("create recursive selector directory");
+    fs::create_dir_all(workspace.root.join("src/scratch-old"))
+        .expect("create recursive selector sibling");
+    fs::write(workspace.root.join(".gitignore"), "/src/scratch/*.local\n")
+        .expect("write recursive selector ignore rule");
+    fs::write(workspace.root.join("src/scratch/a.txt"), b"a\n")
+        .expect("write recursive selector first file");
+    fs::write(workspace.root.join("src/scratch/b.txt"), b"b\n")
+        .expect("write recursive selector second file");
+    fs::write(
+        workspace.root.join("src/scratch-old/sibling.txt"),
+        b"sibling\n",
+    )
+    .expect("write recursive selector sibling file");
+    workspace.commit_worktree(&[], "commit recursive selector fixture");
+    fs::write(
+        workspace.root.join("src/scratch/untracked.local"),
+        b"ignored\n",
+    )
+    .expect("write recursive selector ignored file");
+
+    let (code, stdout, stderr) = crate::support::native_cli::run_in_process_cli(
+        &workspace.root.join("src"),
+        &workspace.home,
+        ["remove", "-n", "scratch/...", "scratch/a.txt"],
+    );
+    let result: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| {
+        panic!("parse remove recursive preview JSON: {error}\nstdout={stdout}\nstderr={stderr}")
+    });
+    assert_eq!(
+        code, 0,
+        "remove recursive preview must succeed: {result}\nstdout={stdout}\nstderr={stderr}"
+    );
+    assert_eq!(result["ok"], true, "remove recursive preview: {result}");
+    assert_eq!(
+        result["data"]["files"],
+        serde_json::json!(["src/scratch/a.txt", "src/scratch/b.txt"]),
+        "remove recursive preview files: {result}"
+    );
+    assert_eq!(result["data"]["dryRun"], true);
+}
+
+#[test]
+fn remove_selector_empty_operand_is_invalid() {
+    let workspace = Workspace::new();
+    let (code, stdout, stderr) = crate::support::native_cli::run_in_process_cli(
+        &workspace.root,
+        &workspace.home,
+        ["remove", "-n", ""],
+    );
+    let result: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| {
+        panic!("parse remove empty operand JSON: {error}\nstdout={stdout}\nstderr={stderr}")
+    });
+    assert_eq!(
+        result["error"], "soda: remove path must not be empty",
+        "remove empty operand: {result}"
+    );
+    assert_eq!(
+        code,
+        i32::from(soda_rs::INVALID_INPUT_EXIT_CODE),
+        "remove empty operand exit code: {result}"
+    );
+    assert_eq!(result["ok"], false, "remove empty operand: {result}");
+    assert_eq!(
+        result["command"], "remove",
+        "remove empty operand: {result}"
+    );
+}

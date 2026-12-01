@@ -7,6 +7,9 @@ Soda provides two `.dpk`-backed snapshot mechanisms outside Git history:
 - **Shelves (`sd shelf`)**: local repo-managed snapshots under
   `.sd/shelves/<id>.dpk` for quick context switching.
 
+Keep-local pending entries from `sd remove -k` cannot be packed into `.dpk`
+archives or saved to shelves.
+
 ## Portable packs (`sd pack`)
 
 ```text

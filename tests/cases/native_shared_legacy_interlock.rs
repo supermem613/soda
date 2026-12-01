@@ -379,6 +379,93 @@ fn native_empty_prior_baseline_survives_linked_worktree_adoption() -> TestResult
 }
 
 #[test]
+fn doctor_fix_accepts_shared_legacy_hooks_without_local_workspace() -> TestResult {
+    let fixture = Fixture::new()?;
+    let policy_before = fixture.policy_snapshot()?;
+    let linked_workspace = fixture.linked.join(".sd");
+    let linked_hooks = Fixture::managed_hooks_dir(&fixture.linked);
+    fs::remove_file(linked_hooks.join(".lock"))?;
+    fs::remove_dir(&linked_hooks)?;
+    fs::remove_dir(&linked_workspace)?;
+
+    let repaired = fixture.output(&fixture.origin, &["doctor", "fix"])?;
+    assert_eq!(
+        repaired.status.code(),
+        Some(0),
+        "doctor fix must accept verified shared legacy guards when the linked checkout has no local workspace:\n{}",
+        output_text(&repaired)
+    );
+    let linked_status = fixture.cli(&fixture.linked, &["hooks", "status"])?;
+    assert_eq!(linked_status["healthy"], true);
+    assert_eq!(linked_status["protected"], true);
+    assert_eq!(
+        fixture.policy_snapshot()?,
+        policy_before,
+        "doctor fix must preserve the shared configuration, guard bytes, and provenance"
+    );
+    Ok(())
+}
+
+#[test]
+fn sidequest_finish_preserves_healthy_legacy_origin_hooks() -> TestResult {
+    assert_finish_preserves_legacy_origin("legacy-finish-merge", true)
+}
+
+#[test]
+fn empty_sidequest_finish_preserves_healthy_legacy_origin_hooks() -> TestResult {
+    assert_finish_preserves_legacy_origin("legacy-finish-empty", false)
+}
+
+fn assert_finish_preserves_legacy_origin(name: &str, with_commit: bool) -> TestResult {
+    let fixture = Fixture::new()?;
+    let started = fixture.cli(&fixture.origin, &["sidequest", "start", name, "-s", "off"])?;
+    let sidequest = PathBuf::from(started[0]["path"].as_str().ok_or("sidequest path")?);
+    let expected_bytes = if with_commit {
+        fs::write(sidequest.join("tracked.txt"), "finished legacy edit\n")?;
+        fixture.cli(
+            &sidequest,
+            &["submit", "-d", "Preserve the legacy origin policy"],
+        )?;
+        b"finished legacy edit\n".as_slice()
+    } else {
+        b"original\n".as_slice()
+    };
+    let policy_before = fixture.policy_snapshot()?;
+
+    let finished = fixture.output(&fixture.origin, &["sidequest", "finish", name])?;
+    assert_eq!(
+        finished.status.code(),
+        Some(0),
+        "finish must preserve healthy origin-owned legacy hooks without inventing provenance:\n{}",
+        output_text(&finished)
+    );
+    let response: Value = serde_json::from_slice(&finished.stdout)?;
+    let receipt = &response["data"][0];
+    assert_eq!(receipt["status"], "finished");
+    assert_eq!(receipt["cleanup"], "pruned");
+    let repository = Repository::open(&fixture.origin)?;
+    assert_eq!(
+        repository.head()?.peel_to_commit()?.id().to_string(),
+        receipt["commit"].as_str().ok_or("finished commit")?,
+        "the finish receipt must identify the origin commit"
+    );
+    assert_eq!(
+        fs::read(fixture.origin.join("tracked.txt"))?,
+        expected_bytes
+    );
+    let status = fixture.cli(&fixture.origin, &["hooks", "status"])?;
+    assert_eq!(status["healthy"], true);
+    assert_eq!(status["protected"], true);
+    assert_eq!(status["isManaged"], true);
+    assert_eq!(
+        fixture.policy_snapshot()?,
+        policy_before,
+        "finish must preserve the origin hook configuration, guard bytes, and provenance"
+    );
+    Ok(())
+}
+
+#[test]
 fn healthy_legacy_origin_supports_sidequest_commands_without_policy_change() -> TestResult {
     let fixture = Fixture::new()?;
 

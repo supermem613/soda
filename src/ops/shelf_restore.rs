@@ -332,6 +332,21 @@ fn preflight_file(
 ) -> Result<PlannedFile, String> {
     let path = depot_to_repo_relative(&file.depot_path);
     validate_repo_relative_path(&path)?;
+    let folded = normalize_workspace_path(&path);
+    if pending
+        .changelists
+        .values()
+        .flat_map(|cl| cl.files.iter())
+        .any(|opened| {
+            opened.action == crate::remove_ops::UNTRACK_ACTION
+                && normalize_workspace_path(&opened.workspace_path) == folded
+        })
+    {
+        return Err(format!(
+            "{} - has a pending keep-local removal (untrack); submit or revert it before restoring a shelf",
+            file.depot_path
+        ));
+    }
     let path_ref = Path::new(&path);
     let absolute = context.repo_root.join(path_ref);
     let current = read_current_file(&absolute)?;

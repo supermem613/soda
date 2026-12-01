@@ -91,6 +91,8 @@ mod relay_recovery_regressions;
 mod relay_sidequest_diagnose;
 #[path = "cases/relay_sidequest_finish.rs"]
 mod relay_sidequest_finish;
+#[path = "cases/remove_cmd.rs"]
+mod remove_cmd;
 #[path = "cases/review_app.rs"]
 mod review_app;
 #[path = "cases/review_captured_input.rs"]

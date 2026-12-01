@@ -86,6 +86,19 @@
     },
     {
       "path": [
+        "remove"
+      ],
+      "help": "Usage: sd remove [-k] [-n] [-c <cl>] <path...>\n\nRemove tracked files or recursively select tracked descendants for removal\n\nScratchpad/... or dir/... selects all tracked descendants with -k or plain\nmode. Plain mode refuses changed or shared work, has no forced deletion, no\nrecursive deletion of untracked bytes, and no immediate commit. -k preserves\nbytes, requires an ignore rule, and stages no Git change.\n\nOptions:\n  -k       preserve bytes, require an ignore rule, and stage no Git change\n  -n       dry run; print planned removals without modifying disk or pending state\n  -c <cl>  assign removals to target changelist\n  -h       display help for command\n\nExamples:\n  sd remove file.txt\n  sd remove Scratchpad/\n  sd remove -k dir/\n",
+      "arguments": [
+        {
+          "name": "path",
+          "required": true,
+          "variadic": true
+        }
+      ]
+    },
+    {
+      "path": [
         "revert"
       ],
       "help": "Usage: sd revert [options] [files...]\n\nDiscard pending changes for file(s)\n\nOptions:\n  -c <cl>  filter by changelist\n  -a       revert all opened files (use with -c to limit to one CL)\n  -f       force-resolve a case collision by rewriting HEAD to drop the\n           colliding index entry\n  -h       display help for command\n",

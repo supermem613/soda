@@ -1166,6 +1166,19 @@ fn resolve_locked(
         .iter()
         .any(|entry| entry.path == relative && (1..=3).contains(&entry.stage));
     if !unresolved {
+        if let (Choice::Worktree, Some(paths), Some(worktree)) =
+            (&request.choice, cache_paths, worktree)
+        {
+            if merge::accept_dependent_resolution(repository, paths, worktree, relative, &store)
+                .map_err(|error| ResolveError::Failed(error.to_string()))?
+            {
+                return Ok(json!([{
+                    "status": "resolved",
+                    "path": relative,
+                    "accepted": "worktree",
+                }]));
+            }
+        }
         return Err(ResolveError::Failed(format!(
             "no unresolved index conflict at {relative}"
         )));

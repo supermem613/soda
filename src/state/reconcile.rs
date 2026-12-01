@@ -604,7 +604,7 @@ fn classify_retirement_candidate(
     };
     let head_blob = repository.lookup_blob_at(head, Path::new(relative))?;
     match file.action.as_str() {
-        "delete" => Ok(if head_blob.is_none() {
+        "delete" | "untrack" => Ok(if head_blob.is_none() {
             RetirementCheck::Consumed
         } else {
             RetirementCheck::Keep
