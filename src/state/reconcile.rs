@@ -126,6 +126,26 @@ pub fn phantom_dirty_paths(repository: &GitRepository) -> Result<Vec<String>, Re
     Ok(observe_worktree(repository, true)?.phantom_paths)
 }
 
+pub(crate) fn phantom_dirty_paths_for_candidates(
+    repository: &GitRepository,
+    candidate_paths: &[&str],
+) -> Result<Vec<String>, ReconcileError> {
+    if candidate_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(head) = repository.info().head.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let head = parse_commit_id("HEAD", head)?;
+    let real_paths = repository.worktree_diff_paths_scoped(head, candidate_paths)?;
+    Ok(candidate_paths
+        .iter()
+        .copied()
+        .filter(|path| !real_paths.contains(*path))
+        .map(str::to_owned)
+        .collect())
+}
+
 type HeadReconciliation = (DriftKind, Option<String>, Option<String>, Option<String>);
 
 fn reconcile_head(
@@ -148,9 +168,10 @@ fn reconcile_head(
         (Some(before), Some(after)) => {
             let before_oid = parse_commit_id("lastKnownHEAD", before)?;
             let after_oid = parse_commit_id("HEAD", after)?;
-            if repository.is_ancestor(before_oid, after_oid)? {
+            let (before_ahead, after_ahead) = repository.ahead_behind(before_oid, after_oid)?;
+            if before_ahead == 0 {
                 (DriftKind::FastForwardAdvanced, None)
-            } else if repository.is_ancestor(after_oid, before_oid)? {
+            } else if after_ahead == 0 {
                 (
                     DriftKind::FastForwardRewound,
                     Some(format!(
@@ -480,6 +501,12 @@ fn file_mode_from_tree(mode: i32) -> GitFileMode {
     }
 }
 
+enum RetirementCheck {
+    Keep,
+    Consumed,
+    NeedsWorktreeDiff,
+}
+
 fn retire_consumed_opened(
     pending: &mut PendingState,
     repository: &GitRepository,
@@ -489,20 +516,53 @@ fn retire_consumed_opened(
     let head = head
         .map(|value| parse_commit_id("HEAD", value))
         .transpose()?;
+    let mut checks: Vec<Vec<(Option<String>, RetirementCheck)>> =
+        Vec::with_capacity(pending.changelists.len());
+    let mut diff_candidates: BTreeSet<String> = BTreeSet::new();
+
+    for changelist in pending.changelists.values() {
+        let mut cl_checks = Vec::with_capacity(changelist.files.len());
+        for file in &changelist.files {
+            let Some(relative) = repository_relative_path(repository, &file.workspace_path) else {
+                cl_checks.push((None, RetirementCheck::Keep));
+                continue;
+            };
+            let check = classify_retirement_candidate(repository, head, &relative, file)?;
+            if matches!(check, RetirementCheck::NeedsWorktreeDiff) {
+                diff_candidates.insert(relative.clone());
+            }
+            cl_checks.push((Some(relative), check));
+        }
+        checks.push(cl_checks);
+    }
+
+    let dirty_candidates = match (head, diff_candidates.is_empty()) {
+        (Some(head), false) => {
+            let candidate_refs: Vec<&str> = diff_candidates.iter().map(String::as_str).collect();
+            repository.worktree_diff_paths_scoped(head, &candidate_refs)?
+        }
+        _ => BTreeSet::new(),
+    };
+
     let mut consumed = Vec::new();
     let mut now_changed = false;
     let mut updated_changelists = BTreeSet::new();
     let mut assignments_to_drop = Vec::new();
 
-    for (cl_name, changelist) in &mut pending.changelists {
+    for ((cl_name, changelist), cl_checks) in pending.changelists.iter_mut().zip(checks) {
         let files = std::mem::take(&mut changelist.files);
         let mut retained = Vec::with_capacity(files.len());
-        for file in files {
-            let Some(relative) = repository_relative_path(repository, &file.workspace_path) else {
-                retained.push(file);
-                continue;
+        for (file, (relative, check)) in files.into_iter().zip(cl_checks) {
+            let retired = match (relative, check) {
+                (Some(relative), RetirementCheck::Consumed) => Some(relative),
+                (Some(relative), RetirementCheck::NeedsWorktreeDiff)
+                    if !dirty_candidates.contains(&relative) =>
+                {
+                    Some(relative)
+                }
+                _ => None,
             };
-            if is_consumed_opened(repository, head, &relative, &file)? {
+            if let Some(relative) = retired {
                 consumed.push(relative);
                 assignments_to_drop.push((file.depot_path.clone(), cl_name.clone()));
                 now_changed = true;
@@ -533,65 +593,64 @@ fn retire_consumed_opened(
     Ok(consumed)
 }
 
-fn is_consumed_opened(
+fn classify_retirement_candidate(
     repository: &GitRepository,
     head: Option<Oid>,
     relative: &str,
     file: &OpenedFile,
-) -> Result<bool, ReconcileError> {
+) -> Result<RetirementCheck, ReconcileError> {
     let Some(head) = head else {
-        return Ok(false);
+        return Ok(RetirementCheck::Keep);
     };
     let head_blob = repository.lookup_blob_at(head, Path::new(relative))?;
     match file.action.as_str() {
-        "delete" => Ok(head_blob.is_none()),
+        "delete" => Ok(if head_blob.is_none() {
+            RetirementCheck::Consumed
+        } else {
+            RetirementCheck::Keep
+        }),
         "move" => {
-            let Some(head_blob) = head_blob else {
-                return Ok(false);
+            let Some(_head_blob) = head_blob else {
+                return Ok(RetirementCheck::Keep);
             };
             if let Some(moved_from) = file.moved_from.as_deref() {
                 if repository
                     .lookup_blob_at(head, Path::new(moved_from))?
                     .is_some()
                 {
-                    return Ok(false);
+                    return Ok(RetirementCheck::Keep);
                 }
             }
             if !matches!(
                 repository.read_worktree_file_mode(Path::new(relative))?,
                 GitFileMode::Regular | GitFileMode::Executable
             ) {
-                return Ok(false);
+                return Ok(RetirementCheck::Keep);
             }
-            let _ = head_blob;
-            Ok(!repository
-                .worktree_diff_paths_scoped(head, &[relative])?
-                .contains(relative))
+            Ok(RetirementCheck::NeedsWorktreeDiff)
         }
         "add" | "edit" => {
             let Some(head_blob) = head_blob else {
-                return Ok(false);
+                return Ok(RetirementCheck::Keep);
             };
             if !matches!(
                 repository.read_worktree_file_mode(Path::new(relative))?,
                 GitFileMode::Regular | GitFileMode::Executable
             ) {
-                return Ok(false);
+                return Ok(RetirementCheck::Keep);
             }
             if file.action == "edit" {
                 let Some(have_rev) = parse_blob_revision(&file.have_rev) else {
-                    return Ok(false);
+                    return Ok(RetirementCheck::Keep);
                 };
                 if have_rev == head || have_rev == head_blob {
-                    return Ok(false);
+                    return Ok(RetirementCheck::Keep);
                 }
             }
             // Only retirement candidates need content comparison. Unrelated files may be busy.
-            Ok(!repository
-                .worktree_diff_paths_scoped(head, &[relative])?
-                .contains(relative))
+            Ok(RetirementCheck::NeedsWorktreeDiff)
         }
-        _ => Ok(false),
+        _ => Ok(RetirementCheck::Keep),
     }
 }
 

@@ -966,12 +966,27 @@ fn materialization_blocker(
 }
 
 impl CheckoutConversion {
+    #[cfg(test)]
     fn apply(
         &self,
         root: &Path,
         path: &Path,
         canonical: Oid,
         input: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let mut pool = crate::checkout_filter::FilterSessionPool::new();
+        let output = self.apply_with_pool(root, path, canonical, input, &mut pool)?;
+        pool.finish().map_err(GitRepositoryError::CheckoutForm)?;
+        Ok(output)
+    }
+
+    fn apply_with_pool(
+        &self,
+        root: &Path,
+        path: &Path,
+        canonical: Oid,
+        input: &[u8],
+        filter_pool: &mut crate::checkout_filter::FilterSessionPool,
     ) -> Result<Vec<u8>, GitRepositoryError> {
         let mut bytes = if self.ident {
             let mut bytes = Vec::new();
@@ -1014,8 +1029,14 @@ impl CheckoutConversion {
             }
         }
         match &self.driver {
-            Some(driver) => driver
-                .apply(root, path, &bytes, gix_filter::driver::Operation::Smudge)
+            Some(driver) => filter_pool
+                .apply(
+                    driver,
+                    root,
+                    path,
+                    &bytes,
+                    gix_filter::driver::Operation::Smudge,
+                )
                 .map_err(GitRepositoryError::CheckoutForm),
             None => Ok(bytes),
         }

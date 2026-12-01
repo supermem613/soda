@@ -443,7 +443,6 @@ fn remote_commands_report_progress_phases() -> Result<(), Box<dyn std::error::Er
             "Inspecting workspace",
             "Fetching remote changes",
             "Comparing local and remote history",
-            "Fetching remote changes",
             "Comparing local and remote history",
             "Running pre-push hooks",
             "Pushing local changes",

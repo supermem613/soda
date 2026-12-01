@@ -281,6 +281,21 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))
     }
 
+    pub fn ahead_behind(
+        &self,
+        local: Oid,
+        upstream: Oid,
+    ) -> Result<(usize, usize), GitRepositoryError> {
+        self.commit_start(local)?;
+        self.commit_start(upstream)?;
+        if local == upstream {
+            return Ok((0, 0));
+        }
+        self._repository
+            .graph_ahead_behind(local, upstream)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+    }
+
     pub fn rev_list_count(&self, from: Oid, to: Oid) -> Result<usize, GitRepositoryError> {
         self.commit_start(from)?;
         self.commit_start(to)?;

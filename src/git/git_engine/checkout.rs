@@ -1,4 +1,136 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
+
+struct CheckoutConversionCache {
+    local_autocrlf: AutoCrlfPolicy,
+    local_core_eol: Option<CoreEolPolicy>,
+    effective_autocrlf: AutoCrlfPolicy,
+    effective_core_eol: Option<CoreEolPolicy>,
+    filter_drivers: HashMap<String, crate::checkout_filter::Driver>,
+}
+
+impl CheckoutConversionCache {
+    fn load(repo: &GitRepository) -> Result<Self, GitRepositoryError> {
+        let local_autocrlf =
+            AutoCrlfPolicy::parse_config(repo.local_config_value("core.autocrlf")?.as_deref())
+                .map_err(GitRepositoryError::CheckoutForm)?;
+        let local_core_eol =
+            CoreEolPolicy::parse_config(repo.local_config_value("core.eol")?.as_deref())
+                .map_err(GitRepositoryError::CheckoutForm)?;
+        let effective_autocrlf =
+            AutoCrlfPolicy::parse_config(repo.config_value("core.autocrlf")?.as_deref())
+                .map_err(GitRepositoryError::CheckoutForm)?;
+        let effective_core_eol =
+            CoreEolPolicy::parse_config(repo.config_value("core.eol")?.as_deref())
+                .map_err(GitRepositoryError::CheckoutForm)?;
+        Ok(Self {
+            local_autocrlf,
+            local_core_eol,
+            effective_autocrlf,
+            effective_core_eol,
+            filter_drivers: HashMap::new(),
+        })
+    }
+
+    fn smudge_driver(
+        &mut self,
+        repo: &GitRepository,
+        name: &str,
+    ) -> Result<crate::checkout_filter::Driver, GitRepositoryError> {
+        if let Some(driver) = self.filter_drivers.get(name) {
+            return Ok(driver.clone());
+        }
+        let process = repo
+            .config_value(&format!("filter.{name}.process"))?
+            .filter(|command| !command.is_empty());
+        let command = match &process {
+            Some(command) => Some(command.clone()),
+            None => repo
+                .config_value(&format!("filter.{name}.smudge"))?
+                .filter(|command| !command.is_empty()),
+        };
+        let config = repo
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let required = match config.get_bool(&format!("filter.{name}.required")) {
+            Ok(value) => value,
+            Err(error) if error.code() == ErrorCode::NotFound => false,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        let driver = crate::checkout_filter::Driver {
+            name: name.to_owned(),
+            command,
+            process: process.is_some(),
+            required,
+        };
+        self.filter_drivers.insert(name.to_owned(), driver.clone());
+        Ok(driver)
+    }
+}
+
+fn collect_path_ancestors(paths: impl IntoIterator<Item = PathBuf>) -> HashSet<PathBuf> {
+    let mut ancestors = HashSet::new();
+    for path in paths {
+        let mut cursor: Option<&Path> = Some(path.as_path());
+        while let Some(current) = cursor {
+            if current.as_os_str().is_empty() {
+                break;
+            }
+            if !ancestors.insert(current.to_path_buf()) {
+                break;
+            }
+            cursor = current.parent();
+        }
+    }
+    ancestors
+}
+
+fn materialization_remove_batch(
+    preparation: &Repository,
+    tree: &git2::Tree<'_>,
+    root: &Path,
+    paths: &[&Path],
+) -> Result<(), GitRepositoryError> {
+    let mut existing = Vec::new();
+    for &path in paths {
+        match std::fs::symlink_metadata(root.join(path)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(worktree_file_error(path, error)),
+            Ok(_) => existing.push(path),
+        }
+    }
+    if existing.is_empty() {
+        return Ok(());
+    }
+    let mut options = CheckoutBuilder::new();
+    options
+        .force()
+        .disable_filters(true)
+        .update_index(false)
+        .refresh(false)
+        .disable_pathspec_match(true)
+        .remove_untracked(true);
+    for &path in &existing {
+        options.path(path);
+    }
+    preparation
+        .checkout_tree(tree.as_object(), Some(&mut options))
+        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+    for path in existing {
+        match std::fs::symlink_metadata(root.join(path)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(worktree_file_error(path, error)),
+            Ok(_) => {
+                return Err(GitRepositoryError::Head(GitErrorDetails {
+                    code: "CheckoutPreparation".to_owned(),
+                    message: format!("native checkout did not remove {}", path.display()),
+                }));
+            }
+        }
+    }
+    Ok(())
+}
 
 impl GitRepository {
     pub fn update_reference_cas(
@@ -679,18 +811,77 @@ impl GitRepository {
         self.materialize_checkout(target, path, None)
     }
 
+    #[cfg(test)]
     pub(super) fn checkout_conversion(
         &self,
         path: &Path,
         flags: AttrCheckFlags,
     ) -> Result<CheckoutConversion, GitRepositoryError> {
-        self.checkout_form_policy_with_flags(path, flags)?;
+        let mut cache = CheckoutConversionCache::load(self)?;
+        self.checkout_conversion_cached(path, flags, &mut cache)
+    }
+
+    fn checkout_conversion_cached(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+        cache: &mut CheckoutConversionCache,
+    ) -> Result<CheckoutConversion, GitRepositoryError> {
+        validate_checkout_form_path(path)?;
         let encoding = self.checkout_encoding_with_flags(path, flags)?;
-        let (eol, eol_config) = self
-            .checkout_eol_inputs(path, flags, false)?
-            .resolve_gix_eol();
-        let driver =
-            self.checkout_filter_driver(path, flags, gix_filter::driver::Operation::Smudge)?;
+        match checkout_form_attribute(&self._repository, path, "diff", flags)? {
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True | AttrValue::String(_) => {}
+            AttrValue::Bytes(diff) => {
+                return Err(malformed_checkout_attribute_bytes("diff", diff));
+            }
+        }
+        let filter_name = match checkout_form_attribute(&self._repository, path, "filter", flags)? {
+            AttrValue::String(name) => Some(name.to_owned()),
+            AttrValue::Bytes(bytes) => {
+                return Err(malformed_checkout_attribute_bytes("filter", bytes));
+            }
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
+        };
+        let eol_attr = match checkout_form_attribute(&self._repository, path, "eol", flags)? {
+            AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
+            AttrValue::False => CheckoutEolAttr::Unset,
+            AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
+            AttrValue::String(value) => {
+                CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+            }
+            AttrValue::Bytes(value) => {
+                return Err(malformed_checkout_attribute_bytes("eol", value));
+            }
+        };
+        let text_attr = match checkout_form_attribute(&self._repository, path, "text", flags)? {
+            AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
+            AttrValue::True => CheckoutTextAttr::Set,
+            AttrValue::False => CheckoutTextAttr::Unset,
+            AttrValue::String(value) => {
+                CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+            }
+            AttrValue::Bytes(value) => {
+                return Err(malformed_checkout_attribute_bytes("text", value));
+            }
+        };
+        let _policy = CheckoutEolInputs {
+            text: text_attr,
+            eol: eol_attr,
+            autocrlf: cache.local_autocrlf,
+            core_eol: cache.local_core_eol,
+        }
+        .resolve_checkout_form_policy(encoding);
+        let (eol, eol_config) = CheckoutEolInputs {
+            text: text_attr,
+            eol: eol_attr,
+            autocrlf: cache.effective_autocrlf,
+            core_eol: cache.effective_core_eol,
+        }
+        .resolve_gix_eol();
+        let driver = match filter_name {
+            Some(name) => Some(cache.smudge_driver(self, &name)?),
+            None => None,
+        };
         Ok(CheckoutConversion {
             ident: matches!(
                 checkout_form_attribute(&self._repository, path, "ident", flags)?,
@@ -800,10 +991,8 @@ impl GitRepository {
             .worktree
             .as_deref()
             .ok_or_else(|| index_input_error("checkout requires a working tree"))?;
-        let native = open_native_repository(&self.info.git_dir)
-            .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
-        let original = self
-            ._repository
+        let native = &self._repository;
+        let original = native
             .index()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         let tree = native
@@ -824,15 +1013,17 @@ impl GitRepository {
                 .add(&entry)
                 .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
         }
-        let attributes = match attribute_commit {
-            Some(commit) => self.checkout_form_reader_at(commit)?,
-            None => Self::discover(&self.info.git_dir)?,
+        let attributes_owned = match attribute_commit {
+            Some(commit) => Some(self.checkout_form_reader_at(commit)?),
+            None => None,
         };
+        let attributes = attributes_owned.as_ref().unwrap_or(self);
         let attribute_flags = if attribute_commit.is_some() {
             AttrCheckFlags::INDEX_ONLY
         } else {
             AttrCheckFlags::default()
         };
+        let mut conversion_cache = CheckoutConversionCache::load(attributes)?;
         // Resolve all source policies before a selected .gitattributes can change.
         let mut leaves = Vec::new();
         let mut blockers = BTreeSet::new();
@@ -851,7 +1042,7 @@ impl GitRepository {
             None
         };
         let selection = materialization_batch_selection(
-            &native,
+            native,
             sparse_index.as_mut().unwrap_or(&mut target_index),
             scope,
         );
@@ -872,7 +1063,7 @@ impl GitRepository {
                     selected
                         .add(&entry)
                         .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-                    materialization_selection(&native, &mut selected, &path)?
+                    materialization_selection(native, &mut selected, &path)?
                         == CheckoutSelection::Selected
                 }
             };
@@ -883,7 +1074,11 @@ impl GitRepository {
                 blockers.insert(blocker);
             }
             let conversion = if matches!(entry.mode, 0o100644 | 0o100755) {
-                Some(attributes.checkout_conversion(&path, attribute_flags)?)
+                Some(attributes.checkout_conversion_cached(
+                    &path,
+                    attribute_flags,
+                    &mut conversion_cache,
+                )?)
             } else {
                 None
             };
@@ -894,6 +1089,7 @@ impl GitRepository {
             });
         }
         selection?;
+        let leaf_ancestors = collect_path_ancestors(leaves.iter().map(|leaf| leaf.path.clone()));
         let mut deletions = BTreeSet::new();
         let mut baseline =
             git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -907,8 +1103,7 @@ impl GitRepository {
         for entry in original.iter().chain(baseline.iter()) {
             let path = materialization_path(&entry)?;
             if path.starts_with(scope) && target_index.get_path(&path, 0).is_none() {
-                if entry.mode == 0o160000 && leaves.iter().any(|leaf| leaf.path.starts_with(&path))
-                {
+                if entry.mode == 0o160000 && leaf_ancestors.contains(&path) {
                     blockers.insert(path.clone());
                 }
                 deletions.insert(path);
@@ -917,28 +1112,13 @@ impl GitRepository {
         if leaves.is_empty() && deletions.is_empty() && sparse.is_none() {
             return Ok(());
         }
-        let (preparation, writer, metadata) = {
+        let (writer, metadata) = {
             let open = || {
                 open_native_repository(&self.info.git_dir)
                     .map_err(|error| GitRepositoryError::Discover(error_details(error)))
             };
-            (open()?, open()?, open()?)
+            (open()?, open()?)
         };
-        let preparation_odb = preparation
-            .odb()
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        let _preparation_memory = preparation_odb
-            .add_new_mempack_backend(3)
-            .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        // Literal native scope excludes every path outside the removal target.
-        let empty_tree = preparation
-            .find_tree(
-                preparation
-                    .treebuilder(None)
-                    .and_then(|builder| builder.write())
-                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?,
-            )
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let mut writer_original = materialization_scratch(&original, None)?;
         writer
             .set_index(&mut writer_original)
@@ -949,6 +1129,15 @@ impl GitRepository {
         let writer_memory = writer_odb
             .add_new_mempack_backend(3)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        // Literal native scope excludes every path outside the removal target.
+        fn empty_tree_on(repo: &Repository) -> Result<git2::Tree<'_>, GitRepositoryError> {
+            let id = repo
+                .treebuilder(None)
+                .and_then(|builder| builder.write())
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            repo.find_tree(id)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))
+        }
         let metadata_odb = metadata
             .odb()
             .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -975,13 +1164,20 @@ impl GitRepository {
         // Pre-stage every blob read and smudge/encoding conversion before mutating
         // or deleting any live worktree path so filter failures leave the worktree intact.
         let mut prepared_leaves = Vec::with_capacity(leaves.len());
+        let mut filter_pool = crate::checkout_filter::FilterSessionPool::new();
         for leaf in leaves {
             let nonregular = leaf.conversion.is_none();
             let converted = if let Some(conversion) = leaf.conversion {
                 let blob = native
                     .find_blob(leaf.entry.id)
                     .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                Some(conversion.apply(root, &leaf.path, leaf.entry.id, blob.content())?)
+                Some(conversion.apply_with_pool(
+                    root,
+                    &leaf.path,
+                    leaf.entry.id,
+                    blob.content(),
+                    &mut filter_pool,
+                )?)
             } else {
                 None
             };
@@ -992,11 +1188,15 @@ impl GitRepository {
                 nonregular,
             });
         }
+        filter_pool
+            .finish()
+            .map_err(GitRepositoryError::CheckoutForm)?;
         if let Some(selected) = sparse {
+            let empty_tree = empty_tree_on(&writer)?;
             for entry in original.iter() {
                 let path = materialization_path(&entry)?;
                 if !selected.contains(&path) && target_index.get_path(&path, 0).is_some() {
-                    preparation
+                    writer
                         .checkout_tree(
                             empty_tree.as_object(),
                             Some(&mut materialization_options(&path)),
@@ -1006,10 +1206,7 @@ impl GitRepository {
             }
         }
         for path in &deletions {
-            if prepared_leaves
-                .iter()
-                .any(|leaf| leaf.path.starts_with(path))
-            {
+            if leaf_ancestors.contains(path) {
                 continue;
             }
             native
@@ -1019,8 +1216,11 @@ impl GitRepository {
                 )
                 .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         }
-        for path in &blockers {
-            materialization_remove(&preparation, &empty_tree, root, path)?;
+        if !blockers.is_empty() {
+            let empty_tree = empty_tree_on(&writer)?;
+            for path in &blockers {
+                materialization_remove(&writer, &empty_tree, root, path)?;
+            }
         }
         let publication_source = if scope.as_os_str().is_empty() {
             &target_index
@@ -1035,46 +1235,131 @@ impl GitRepository {
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             }
         }
+
+        let mut regular_leaves = Vec::new();
+        let mut nonregular_leaves = Vec::new();
         for leaf in prepared_leaves {
-            let mut entry = leaf.entry;
-            let canonical = entry.id;
-            let nonregular = leaf.nonregular;
-            if !nonregular {
-                materialization_remove(&preparation, &empty_tree, root, &leaf.path)?;
+            if leaf.nonregular {
+                nonregular_leaves.push(leaf);
+            } else {
+                regular_leaves.push(leaf);
             }
-            {
+        }
+
+        if !regular_leaves.is_empty() {
+            let mut scratch = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let mut batch: Vec<(PathBuf, Oid, git2::IndexEntry)> = Vec::new();
+            let mut batch_lower_paths: HashSet<String> = HashSet::new();
+
+            let flush_regular_batch = |batch: &mut Vec<(PathBuf, Oid, git2::IndexEntry)>,
+                                       scratch: &mut git2::Index,
+                                       metadata_index: &mut git2::Index,
+                                       publication: &mut git2::Index|
+             -> Result<(), GitRepositoryError> {
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                let remove_paths: Vec<&Path> = batch.iter().map(|(p, _, _)| p.as_path()).collect();
+                let empty_tree = empty_tree_on(&writer)?;
+                materialization_remove_batch(&writer, &empty_tree, root, &remove_paths)?;
+                scratch
+                    .clear()
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                let mut options = CheckoutBuilder::new();
+                options
+                    .force()
+                    .disable_filters(true)
+                    .update_index(false)
+                    .refresh(false)
+                    .disable_pathspec_match(true);
+                for (path, _, entry) in batch.iter() {
+                    scratch
+                        .add(entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    options.path(path);
+                }
+                writer
+                    .checkout_index(Some(scratch), Some(&mut options))
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                for (path, canonical, _) in batch.drain(..) {
+                    // Keep native index capabilities (notably core.filemode), on a
+                    // target-backed handle distinct from the original-index writer.
+                    metadata_index
+                        .add_path(&path)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    let mut entry = metadata_index
+                        .get_path(&path, 0)
+                        .ok_or_else(|| index_input_error("native checkout metadata is missing"))?;
+                    entry.id = canonical;
+                    metadata_index
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                    publication
+                        .add(&entry)
+                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                }
+                scratch
+                    .clear()
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                writer_memory
+                    .reset()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                metadata_memory
+                    .reset()
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+                Ok(())
+            };
+
+            for leaf in regular_leaves {
+                let lower = leaf.path.to_string_lossy().to_ascii_lowercase();
+                if !batch_lower_paths.insert(lower.clone()) {
+                    flush_regular_batch(
+                        &mut batch,
+                        &mut scratch,
+                        &mut metadata_index,
+                        &mut publication,
+                    )?;
+                    batch_lower_paths.clear();
+                    batch_lower_paths.insert(lower);
+                }
+                let mut entry = leaf.entry;
+                let canonical = entry.id;
                 if let Some(bytes) = leaf.converted {
                     entry.id = writer_odb
                         .write(git2::ObjectType::Blob, &bytes)
                         .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
                 }
-                if nonregular {
-                    let writer_tree = writer
+                batch.push((leaf.path, canonical, entry));
+            }
+            flush_regular_batch(
+                &mut batch,
+                &mut scratch,
+                &mut metadata_index,
+                &mut publication,
+            )?;
+        }
+
+        let mut writer_tree = None;
+        for leaf in nonregular_leaves {
+            let mut entry = leaf.entry;
+            let canonical = entry.id;
+            let resolved_tree = match writer_tree.as_ref() {
+                Some(existing) => existing,
+                None => {
+                    let loaded = writer
                         .find_tree(tree.id())
                         .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                    writer
-                        .checkout_tree(
-                            writer_tree.as_object(),
-                            Some(&mut materialization_options(&leaf.path)),
-                        )
-                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-                } else {
-                    let mut scratch = git2::Index::new()
-                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-                    scratch
-                        .add(&entry)
-                        .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
-                    writer
-                        .checkout_index(
-                            Some(&mut scratch),
-                            Some(&mut materialization_options(&leaf.path)),
-                        )
-                        .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+                    writer_tree.insert(loaded)
                 }
-            }
+            };
+            writer
+                .checkout_tree(
+                    resolved_tree.as_object(),
+                    Some(&mut materialization_options(&leaf.path)),
+                )
+                .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
             if entry.mode != 0o160000 {
-                // Keep native index capabilities (notably core.filemode), on a
-                // target-backed handle distinct from the original-index writer.
                 metadata_index
                     .add_path(&leaf.path)
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
@@ -1086,8 +1371,6 @@ impl GitRepository {
                     .add(&entry)
                     .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
             }
-            // Temporary writer indexes have left scope. Every retained index now
-            // contains canonical IDs before either private backend is cleared.
             writer_memory
                 .reset()
                 .map_err(|error| GitRepositoryError::Head(error_details(error)))?;

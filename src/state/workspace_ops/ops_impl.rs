@@ -723,29 +723,44 @@ pub fn assign_chunk(
     if opened.is_some() {
         require_changelist(state, fallback_cl)?;
     }
-    let segments = change_segments(head, work);
-    let segment = segments
-        .get(index)
-        .ok_or(WorkspaceOpError::InvalidChunkIndex {
+    let aligned = crate::chunks::align_lines(head, work);
+    let mut change_count = 0usize;
+    let mut target = None;
+    for segment in &aligned {
+        if let crate::chunks::DiffSegment::Change {
+            head_start,
+            head_lines,
+            new_lines,
+            ..
+        } = segment
+        {
+            if change_count == index {
+                target = Some((*head_start, head_lines.as_slice(), new_lines.as_slice()));
+            }
+            change_count += 1;
+        }
+    }
+    let (segment_head_start, segment_head_lines, segment_new_lines) =
+        target.ok_or(WorkspaceOpError::InvalidChunkIndex {
             index,
-            available: segments.len(),
+            available: change_count,
         })?;
     let head_start =
-        u64::try_from(segment.head_start).map_err(|_| WorkspaceOpError::InvalidChunkIndex {
+        u64::try_from(segment_head_start).map_err(|_| WorkspaceOpError::InvalidChunkIndex {
             index,
-            available: segments.len(),
+            available: change_count,
         })?;
-    let head_lines = u64::try_from(segment.head_lines.len()).map_err(|_| {
+    let head_lines = u64::try_from(segment_head_lines.len()).map_err(|_| {
         WorkspaceOpError::InvalidChunkIndex {
             index,
-            available: segments.len(),
+            available: change_count,
         }
     })?;
     let assignment = ChunkAssignment {
         head_start,
         head_lines,
         cl: changelist.to_owned(),
-        sig: Some(chunk_signature(&segment.head_lines, &segment.new_lines)),
+        sig: Some(chunk_signature(segment_head_lines, segment_new_lines)),
     };
 
     let ownership = state.chunk_ownership.get_or_insert_with(BTreeMap::new);
@@ -776,13 +791,17 @@ pub fn assign_chunk(
         .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
     changelist_state.updated_at = timestamp.to_owned();
 
-    chunk_views(head, work, assignments_for(state, depot_path), fallback_cl)
-        .into_iter()
-        .nth(index)
-        .ok_or(WorkspaceOpError::InvalidChunkIndex {
-            index,
-            available: segments.len(),
-        })
+    crate::chunks::chunk_views_from_segments(
+        &aligned,
+        assignments_for(state, depot_path),
+        fallback_cl,
+    )
+    .into_iter()
+    .nth(index)
+    .ok_or(WorkspaceOpError::InvalidChunkIndex {
+        index,
+        available: change_count,
+    })
 }
 
 pub fn assign_chunks(
@@ -795,21 +814,73 @@ pub fn assign_chunks(
     timestamp: &str,
 ) -> Result<usize, WorkspaceOpError> {
     require_changelist(state, changelist)?;
-    let count = change_segments(head, work).len();
-    for index in 0..count {
-        assign_chunk(
-            state,
-            ChunkAssignmentRequest {
-                depot_path,
-                head,
-                work,
-                index,
-                changelist,
-                fallback_cl,
-                timestamp,
-            },
-        )?;
+    let segments = change_segments(head, work);
+    let count = segments.len();
+    if count == 0 {
+        return Ok(0);
     }
+    let opened = state
+        .changelists
+        .values()
+        .flat_map(|value| &value.files)
+        .find(|file| file.depot_path == depot_path)
+        .cloned();
+    if opened.is_some() {
+        require_changelist(state, fallback_cl)?;
+    }
+
+    let mut new_assignments = Vec::with_capacity(count);
+    let mut replaced_anchors = std::collections::HashSet::with_capacity(count);
+    for (index, segment) in segments.iter().enumerate() {
+        let head_start =
+            u64::try_from(segment.head_start).map_err(|_| WorkspaceOpError::InvalidChunkIndex {
+                index,
+                available: count,
+            })?;
+        let head_lines = u64::try_from(segment.head_lines.len()).map_err(|_| {
+            WorkspaceOpError::InvalidChunkIndex {
+                index,
+                available: count,
+            }
+        })?;
+        replaced_anchors.insert((head_start, head_lines));
+        new_assignments.push(ChunkAssignment {
+            head_start,
+            head_lines,
+            cl: changelist.to_owned(),
+            sig: Some(chunk_signature(&segment.head_lines, &segment.new_lines)),
+        });
+    }
+
+    let ownership = state.chunk_ownership.get_or_insert_with(BTreeMap::new);
+    let assignments = ownership.entry(depot_path.to_owned()).or_default();
+    assignments
+        .retain(|existing| !replaced_anchors.contains(&(existing.head_start, existing.head_lines)));
+    assignments.extend(new_assignments);
+
+    if let Some(mut file) = opened {
+        file.auto = Some(false);
+        file.opened_at = timestamp.to_owned();
+        for name in [fallback_cl, changelist] {
+            let value = state
+                .changelists
+                .get_mut(name)
+                .ok_or_else(|| WorkspaceOpError::MissingChangelist(name.to_owned()))?;
+            if !value
+                .files
+                .iter()
+                .any(|entry| entry.depot_path == depot_path)
+            {
+                value.files.push(file.clone());
+                value.updated_at = timestamp.to_owned();
+            }
+        }
+    }
+    let changelist_state = state
+        .changelists
+        .get_mut(changelist)
+        .ok_or_else(|| WorkspaceOpError::MissingChangelist(changelist.to_owned()))?;
+    changelist_state.updated_at = timestamp.to_owned();
     Ok(count)
 }
 
