@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 #[path = "support/test_resource.rs"]
 mod test_resource;
 

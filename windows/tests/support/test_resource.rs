@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Native test desktop availability guard.
 //! This guard serializes native UI tests and allows them to terminate successfully
 //! when Windows has no input desktop.

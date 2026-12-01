@@ -1813,4 +1813,25 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn windows_integration_tests_are_cfg_windows_gated() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        for relative in [
+            "windows/tests/integration.rs",
+            "windows/tests/support/test_resource.rs",
+        ] {
+            let content = fs::read_to_string(root.join(relative))
+                .unwrap_or_else(|error| panic!("read {relative}: {error}"));
+            let has_gate = content
+                .lines()
+                .any(|line| line.trim() == "#![cfg(windows)]");
+            assert!(
+                has_gate,
+                "{relative} must declare `#![cfg(windows)]` so Linux CI can compile workspace tests (guards run 46708998126)"
+            );
+        }
+    }
 }

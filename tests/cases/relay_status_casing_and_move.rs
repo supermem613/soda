@@ -35,6 +35,13 @@ impl TestRepository {
         }
 
         let repository = Repository::init(&self.root).map_err(io::Error::other)?;
+        let mut config = repository.config().map_err(io::Error::other)?;
+        config
+            .set_str("user.name", "Soda relay fixture")
+            .map_err(io::Error::other)?;
+        config
+            .set_str("user.email", "relay-fixture@example.invalid")
+            .map_err(io::Error::other)?;
         let mut index = repository.index().map_err(io::Error::other)?;
         for (relative, _) in initial_files {
             index
