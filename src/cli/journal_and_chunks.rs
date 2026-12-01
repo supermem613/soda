@@ -530,6 +530,9 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
     }
     crate::workspace::validate_changelist_name(target)
         .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    let _ = crate::config::migrate_legacy_workspace_routing_config_for_doctor(
+        &repo_root.join(".sd").join("config.json"),
+    );
 
     let context = workspace_context(repo_root)?;
     let mut state = context
@@ -539,9 +542,26 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
     let mut stored_paths = Vec::new();
     let mut records = Vec::new();
     for argument in file_arguments {
-        let requested_path = repo_relative_argument(repo_root, argument)?;
+        let canonical_path = repo_relative_argument_preserving_case(repo_root, argument)?;
+        let requested_path = normalize_workspace_path(&canonical_path);
+        let status = crate::status::run_for_opened(&[], repo_root).ok();
+        let native_move = status
+            .as_ref()
+            .and_then(|status| status["files"].as_array())
+            .and_then(|files| {
+                files.iter().find(|file| {
+                    file["action"].as_str() == Some("move")
+                        && file["path"]
+                            .as_str()
+                            .is_some_and(|path| normalize_workspace_path(path) == requested_path)
+                })
+            })
+            .and_then(|file| {
+                let old_path = file["oldPath"].as_str()?.to_owned();
+                Some((old_path, file.clone()))
+            });
         if opened_entry(&state, repo_root, &requested_path).is_none() {
-            auto_open_for_assign(&context, &requested_path)?;
+            auto_open_for_assign(&context, &canonical_path)?;
             state = context
                 .store
                 .read(timestamp_now()?)
@@ -554,10 +574,59 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 "file is not opened: {requested_path}"
             )));
         };
+
+        if let Some((old_path, _native_move)) = native_move {
+            let old_normalized = normalize_workspace_path(&old_path);
+            let explicit_move = state.changelists.values().any(|change| {
+                change.files.iter().any(|file| {
+                    file.action == "move"
+                        && file.moved_from.as_deref().is_some_and(|from| {
+                            normalize_workspace_path(from) == old_normalized
+                                && normalize_workspace_path(&file.workspace_path) == requested_path
+                        })
+                })
+            });
+            if !explicit_move {
+                let explicitly_owned_elsewhere = state.changelists.iter().any(|(name, change)| {
+                    name != DEFAULT_CHANGELIST
+                        && name != target
+                        && change.files.iter().any(|file| {
+                            normalize_workspace_path(&file.workspace_path) == old_normalized
+                                || file.moved_from.as_deref().is_some_and(|from| {
+                                    normalize_workspace_path(from) == old_normalized
+                                })
+                        })
+                });
+                if !explicitly_owned_elsewhere {
+                    let source_opened = state.changelists.values().any(|change| {
+                        change.files.iter().any(|file| {
+                            normalize_workspace_path(&file.workspace_path) == old_normalized
+                                || file.moved_from.as_deref().is_some_and(|from| {
+                                    normalize_workspace_path(from) == old_normalized
+                                })
+                        })
+                    });
+                    if !source_opened {
+                        auto_open_for_assign(&context, &old_path)?;
+                        state = context
+                            .store
+                            .read(timestamp_now()?)
+                            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+                    }
+                    if let Some((_source, source_stored_path, _depot_path)) =
+                        opened_entry(&state, repo_root, &old_normalized)
+                    {
+                        if !stored_paths.contains(&source_stored_path) {
+                            stored_paths.push(source_stored_path);
+                        }
+                    }
+                }
+            }
+        }
         if stored_paths.contains(&stored_path) {
             continue;
         }
-        stored_paths.push(stored_path);
+        stored_paths.push(stored_path.clone());
         if source == *target {
             if let Some((name, _)) = state.changelists.iter().find(|(name, change)| {
                 *name != target
@@ -587,8 +656,9 @@ pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, Cli
         } else {
             "assigned"
         };
+        let returned_path = state_relative_path_preserving_case(repo_root, &stored_path);
         let mut record = serde_json::Map::new();
-        record.insert("path".to_owned(), json!(requested_path));
+        record.insert("path".to_owned(), json!(returned_path));
         record.insert("action".to_owned(), json!(action));
         record.insert("cl".to_owned(), json!(target));
         if source != *target {
@@ -608,15 +678,68 @@ pub(super) fn auto_open_for_assign(
     requested_path: &str,
 ) -> Result<(), CliCommandError> {
     let repository = context.repository.native_repository();
-    let status = repository
-        .status_file(Path::new(requested_path))
-        .map_err(|error| {
-            CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
-        })?;
-    if status.is_empty() {
+    let status_file_status =
+        repository
+            .status_file(Path::new(requested_path))
+            .map_err(|error| {
+                CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+            })?;
+    if status_file_status.is_empty() {
         return Ok(());
     }
-    let action = if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true);
+    let statuses = repository
+        .statuses(Some(&mut options))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let requested_normalized = normalize_workspace_path(requested_path);
+    let mut status = status_file_status;
+    let mut canonical_requested = normalize_workspace_path_preserving_case(requested_path);
+    let mut moved_from = None;
+    for entry in statuses.iter() {
+        let raw_status = entry.status();
+        let entry_status_matches = entry
+            .path()
+            .is_ok_and(|path| normalize_workspace_path(path) == requested_normalized);
+        let rename_delta = if raw_status.contains(Status::WT_RENAMED) {
+            entry.index_to_workdir()
+        } else if raw_status.contains(Status::INDEX_RENAMED) {
+            entry.head_to_index()
+        } else {
+            None
+        };
+        let rename_matches = rename_delta.as_ref().is_some_and(|delta| {
+            delta.new_file().path().is_some_and(|path| {
+                normalize_workspace_path(&path.to_string_lossy()) == requested_normalized
+            })
+        });
+        if entry_status_matches || rename_matches {
+            status = raw_status;
+            if let Some(delta) = rename_delta {
+                canonical_requested = delta
+                    .new_file()
+                    .path()
+                    .and_then(|path| path.to_str())
+                    .map(normalize_workspace_path_preserving_case)
+                    .unwrap_or(canonical_requested);
+                moved_from = delta
+                    .old_file()
+                    .path()
+                    .and_then(|path| path.to_str())
+                    .map(normalize_workspace_path_preserving_case);
+            } else if let Ok(path) = entry.path() {
+                canonical_requested = normalize_workspace_path_preserving_case(path);
+            }
+            break;
+        }
+    }
+    let action = if status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
+        "move"
+    } else if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
         "add"
     } else if status.intersects(Status::INDEX_DELETED | Status::WT_DELETED) {
         "delete"
@@ -626,33 +749,36 @@ pub(super) fn auto_open_for_assign(
     let file_type = if action == "delete" {
         "text".to_owned()
     } else {
-        classify_workspace_file(context.repo_root.join(requested_path))
+        classify_workspace_file(context.repo_root.join(&canonical_requested))
             .map_err(|error| CliCommandError::Failed(error.to_string()))?
             .as_str()
             .to_owned()
     };
-    let (workspace_path, have_rev) = if action == "add" {
-        (requested_path.to_owned(), "0".to_owned())
+    let (workspace_path, have_rev) = if action == "move" {
+        (canonical_requested.clone(), "0".to_owned())
+    } else if action == "add" {
+        (canonical_requested.clone(), "0".to_owned())
     } else {
         let head = context.repository.head_commit().map_err(|error| {
             CliCommandError::Failed(format!("could not read HEAD for {requested_path}: {error}"))
         })?;
         match context
             .repository
-            .lookup_blob_at(head, requested_path)
+            .lookup_blob_at(head, &canonical_requested)
             .map_err(|error| {
                 CliCommandError::Failed(format!(
                     "could not read {requested_path} revision: {error}"
                 ))
             })? {
-            Some(oid) => (requested_path.to_owned(), oid.to_string()),
+            Some(oid) => (canonical_requested.clone(), oid.to_string()),
             None => {
                 let entries = context.repository.list_tree(head).map_err(|error| {
                     CliCommandError::Failed(format!("could not resolve {requested_path}: {error}"))
                 })?;
                 let mut matches = entries.into_iter().filter(|entry| {
                     entry.kind == Some(git2::ObjectType::Blob)
-                        && normalize_workspace_path(&entry.path) == requested_path
+                        && normalize_workspace_path(&entry.path)
+                            == normalize_workspace_path(&canonical_requested)
                 });
                 let entry = matches.next().ok_or_else(|| {
                     CliCommandError::Failed(format!("HEAD has no file matching '{requested_path}'"))
@@ -662,7 +788,10 @@ pub(super) fn auto_open_for_assign(
                         "multiple HEAD paths match '{requested_path}'"
                     )));
                 }
-                (entry.path, entry.oid.to_string())
+                (
+                    normalize_workspace_path_preserving_case(&entry.path),
+                    entry.oid.to_string(),
+                )
             }
         }
     };
@@ -673,13 +802,16 @@ pub(super) fn auto_open_for_assign(
             DEFAULT_CHANGELIST,
             OpenedFile {
                 workspace_path,
-                depot_path: format!("//depot/{requested_path}"),
+                depot_path: format!(
+                    "//depot/{}",
+                    normalize_workspace_path_preserving_case(&canonical_requested)
+                ),
                 action: action.to_owned(),
                 file_type,
                 have_rev,
                 opened_at: timestamp.clone(),
                 auto: Some(true),
-                moved_from: None,
+                moved_from,
             },
             &timestamp,
         )
@@ -990,18 +1122,20 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
     for (name, value) in &state.changelists {
         for file in &value.files {
             let is_untrack = file.action == crate::remove_ops::UNTRACK_ACTION;
-            let path = if file.action == "move" || is_untrack {
-                normalize_workspace_path_preserving_case(&git_relative_path(
-                    repo_root,
-                    &file.workspace_path,
-                ))
-            } else {
-                state_relative_path(repo_root, &file.workspace_path)
-            };
-            pending_paths.insert(path.clone());
-            if is_untrack {
-                pending_paths.insert(state_relative_path(repo_root, &file.workspace_path));
-            }
+            let canonical_path =
+                state_relative_path_preserving_case(repo_root, &file.workspace_path);
+            let normalized_path = state_relative_path(repo_root, &file.workspace_path);
+            pending_paths.insert(normalized_path.clone());
+            let status_match = status["files"].as_array().and_then(|files| {
+                files.iter().find(|status_file| {
+                    status_file["path"].as_str().is_some_and(|status_path| {
+                        normalize_workspace_path(status_path) == normalized_path
+                    })
+                })
+            });
+            let path = status_match
+                .and_then(|status_file| status_file["path"].as_str())
+                .unwrap_or(&canonical_path);
             if changelist.is_some_and(|requested| requested != name)
                 || !crate::workspace_ops::file_visible_for_changelist_from_repository(
                     &state,
@@ -1016,9 +1150,7 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
             let action = if is_untrack {
                 "delete"
             } else {
-                status["files"]
-                    .as_array()
-                    .and_then(|files| files.iter().find(|file| file["path"] == path))
+                status_match
                     .and_then(|file| file["action"].as_str())
                     .unwrap_or(&file.action)
             };
@@ -1052,7 +1184,7 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
     for file in status["files"].as_array().cloned().unwrap_or_default() {
         if file["path"]
             .as_str()
-            .is_some_and(|path| pending_paths.contains(path))
+            .is_some_and(|path| pending_paths.contains(&normalize_workspace_path(path)))
         {
             continue;
         }
@@ -1084,16 +1216,20 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 file["type"].as_str().unwrap_or("")
             },
         )?;
+        let mut record = json!({
+            "path": file["path"],
+            "cl": file_changelist,
+            "rev": if action == "add" { "1" } else { "head" },
+            "action": action,
+            "type": file_type,
+        });
+        if let Some(old_path) = file["oldPath"].as_str() {
+            record["oldPath"] = json!(old_path);
+        }
         files_by_cl
             .entry(file_changelist.to_owned())
             .or_default()
-            .push(json!({
-                "path": file["path"],
-                "cl": file_changelist,
-                "rev": if action == "add" { "1" } else { "head" },
-                "action": action,
-                "type": file_type,
-            }));
+            .push(record);
     }
 
     let mut changelists = Vec::new();

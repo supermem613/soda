@@ -36,6 +36,7 @@ impl std::error::Error for StatusError {}
 #[derive(Clone, Debug)]
 struct NativeFile {
     path: String,
+    old_path: Option<String>,
     action: &'static str,
     file_type: String,
     conflicted: bool,
@@ -526,6 +527,19 @@ fn read_native_files(
     let mut phantom_candidates = Vec::new();
     for entry in statuses.iter() {
         let raw_status = entry.status();
+        let old_path = if raw_status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
+            let delta = if raw_status.contains(Status::WT_RENAMED) {
+                entry.index_to_workdir()
+            } else {
+                entry.head_to_index()
+            };
+            delta
+                .and_then(|delta| delta.old_file().path().map(Path::to_path_buf))
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .map(|path| normalize_workspace_path_preserving_case(&path))
+        } else {
+            None
+        };
         let path = if raw_status.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED) {
             let delta = if raw_status.contains(Status::WT_RENAMED) {
                 entry.index_to_workdir()
@@ -604,6 +618,7 @@ fn read_native_files(
         };
         files.push(NativeFile {
             path,
+            old_path,
             action: native_action(status),
             file_type,
             conflicted: status.contains(Status::CONFLICTED),
@@ -762,16 +777,17 @@ fn project_files(
                 )
             },
         );
-        files_by_path.insert(
-            file.path.clone(),
-            json!({
-                "cl": changelist,
-                "action": file.action,
-                "path": file.path,
-                "type": file_type,
-                "auto": auto,
-            }),
-        );
+        let mut record = json!({
+            "cl": changelist,
+            "action": file.action,
+            "path": file.path,
+            "type": file_type,
+            "auto": auto,
+        });
+        if let Some(ref old_path) = file.old_path {
+            record["oldPath"] = json!(old_path);
+        }
+        files_by_path.insert(file.path.clone(), record);
     }
     let mut files: Vec<Value> = files_by_path.into_values().collect();
     files.sort_by(|left, right| {
@@ -998,6 +1014,7 @@ mod tests {
         .required("carried conflict fixture")];
         let native = ["tracked.txt", "index-only.txt"].map(|path| NativeFile {
             path: path.to_owned(),
+            old_path: None,
             action: "edit",
             file_type: "text".to_owned(),
             conflicted: true,

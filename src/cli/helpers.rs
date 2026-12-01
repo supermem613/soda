@@ -71,6 +71,13 @@ pub(super) fn state_relative_path(repo_root: &Path, workspace_path: &str) -> Str
     normalize_workspace_path(&git_relative_path(repo_root, workspace_path))
 }
 
+pub(super) fn state_relative_path_preserving_case(
+    repo_root: &Path,
+    workspace_path: &str,
+) -> String {
+    normalize_workspace_path_preserving_case(&git_relative_path(repo_root, workspace_path))
+}
+
 pub(super) fn collect_git_tree_path_keys(
     repository: &Repository,
     tree: &git2::Tree<'_>,
