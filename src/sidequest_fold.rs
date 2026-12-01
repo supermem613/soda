@@ -324,7 +324,7 @@ fn finish(
     if stream_tip == origin_tip || repository.is_ancestor(stream_tip, origin_tip)? {
         ensure_origin_fold_is_clean(&repository, &name, from_inside, &[])?;
         restore_origin_git_interlock(&origin_path)?;
-        record_finish_bypass(home_dir, &name, bypass.as_deref())?;
+        record_finish_bypass(home_dir, &entry, bypass.as_deref())?;
         let status = prune_sidequest(PruneSidequestInput {
             repository: &repository,
             stream_ref: &stream_ref,
@@ -332,7 +332,7 @@ fn finish(
             sidequest_exists,
             sidequest_path,
             home_dir,
-            name: &name,
+            entry: &entry,
             merged_commit: origin_tip.to_string(),
             from_inside,
         })?;
@@ -385,7 +385,7 @@ fn finish(
     if let Some(branch) = entry.origin_ref.strip_prefix("refs/heads/") {
         repository.attach_branch(branch, merged_commit)?;
     }
-    record_finish_bypass(home_dir, &name, bypass.as_deref())?;
+    record_finish_bypass(home_dir, &entry, bypass.as_deref())?;
     let status = prune_sidequest(PruneSidequestInput {
         repository: &repository,
         stream_ref: &stream_ref,
@@ -393,7 +393,7 @@ fn finish(
         sidequest_exists,
         sidequest_path,
         home_dir,
-        name: &name,
+        entry: &entry,
         merged_commit: merged_commit.to_string(),
         from_inside,
     })?;
@@ -603,7 +603,7 @@ struct PruneSidequestInput<'a> {
     sidequest_exists: bool,
     sidequest_path: &'a Path,
     home_dir: &'a Path,
-    name: &'a str,
+    entry: &'a SidequestEntry,
     merged_commit: String,
     from_inside: bool,
 }
@@ -616,46 +616,57 @@ fn prune_sidequest(input: PruneSidequestInput<'_>) -> Result<&'static str, Sideq
         sidequest_exists,
         sidequest_path,
         home_dir,
-        name,
+        entry,
         merged_commit,
         from_inside,
     } = input;
     repository.delete_reference(stream_ref, Some(stream_tip))?;
     if !sidequest_exists {
-        remove_registry_entry(home_dir, name)?;
+        remove_registry_entry(home_dir, entry)?;
         return Ok("pruned");
     }
     // A finish started inside the sidequest cannot delete its own cwd. Empty the
     // checkout, keep `.git`, and leave an orphaned husk for a later reclaim.
     if from_inside {
         hollow_worktree(sidequest_path);
-        mark_orphaned(home_dir, name, merged_commit)?;
+        mark_orphaned(home_dir, entry, merged_commit)?;
         return Ok("orphaned");
     }
     if repository.worktree_remove_force(sidequest_path).is_err() || path_exists(sidequest_path)? {
-        mark_orphaned(home_dir, name, merged_commit)?;
+        mark_orphaned(home_dir, entry, merged_commit)?;
         return Ok("orphaned");
     }
-    remove_registry_entry(home_dir, name)?;
+    remove_registry_entry(home_dir, entry)?;
     Ok("pruned")
 }
 
-fn remove_registry_entry(home_dir: &Path, name: &str) -> Result<(), SidequestFoldError> {
+fn remove_registry_entry(
+    home_dir: &Path,
+    expected: &SidequestEntry,
+) -> Result<(), SidequestFoldError> {
     mutate_global_sidequests(home_dir, |registry| {
-        registry.sidequests.remove(name);
+        if registry
+            .sidequests
+            .get(&expected.name)
+            .is_some_and(|current| current.same_instance(expected))
+        {
+            registry.sidequests.remove(&expected.name);
+        }
     })?;
     Ok(())
 }
 
 fn mark_orphaned(
     home_dir: &Path,
-    name: &str,
+    expected: &SidequestEntry,
     merged_commit: String,
 ) -> Result<(), SidequestFoldError> {
     mutate_global_sidequests(home_dir, |registry| {
-        if let Some(entry) = registry.sidequests.get_mut(name) {
-            entry.state = "orphaned".to_owned();
-            entry.merged_commit = Some(merged_commit);
+        if let Some(entry) = registry.sidequests.get_mut(&expected.name) {
+            if entry.same_instance(expected) {
+                entry.state = "orphaned".to_owned();
+                entry.merged_commit = Some(merged_commit);
+            }
         }
     })?;
     Ok(())
@@ -759,6 +770,7 @@ fn record_refresh(home_dir: &Path, name: &str, base_sha: &str) -> Result<(), Sid
     let entry = registry
         .sidequests
         .get(name)
+        .cloned()
         .ok_or_else(|| no_such_sidequest(name))?;
     crate::stream::record_refreshed_sidequest(
         Path::new(&entry.repo_root),
@@ -766,8 +778,10 @@ fn record_refresh(home_dir: &Path, name: &str, base_sha: &str) -> Result<(), Sid
         &entry.stream,
     )?;
     mutate_global_sidequests(home_dir, |registry| {
-        if let Some(entry) = registry.sidequests.get_mut(name) {
-            entry.base_sha = base_sha.to_owned();
+        if let Some(current) = registry.sidequests.get_mut(name) {
+            if current.same_instance(&entry) {
+                current.base_sha = base_sha.to_owned();
+            }
         }
     })?;
     Ok(())
@@ -1158,16 +1172,18 @@ fn finish_receipt(
 
 fn record_finish_bypass(
     home_dir: &Path,
-    name: &str,
+    expected: &SidequestEntry,
     bypass: Option<&str>,
 ) -> Result<(), SidequestFoldError> {
     let Some(note) = bypass else {
         return Ok(());
     };
     mutate_global_sidequests(home_dir, |registry| {
-        if let Some(entry) = registry.sidequests.get_mut(name) {
-            let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
-            metadata.insert("finishCheck.bypass".to_owned(), note.to_owned());
+        if let Some(entry) = registry.sidequests.get_mut(&expected.name) {
+            if entry.same_instance(expected) {
+                let metadata = entry.metadata.get_or_insert_with(BTreeMap::new);
+                metadata.insert("finishCheck.bypass".to_owned(), note.to_owned());
+            }
         }
     })?;
     Ok(())
@@ -1290,6 +1306,7 @@ mod tests {
 
             let name = "alpha".to_owned();
             let entry = SidequestEntry {
+                entry_id: None,
                 name: name.clone(),
                 path: sidequest.to_string_lossy().into_owned(),
                 wt_name: name.clone(),

@@ -146,6 +146,7 @@ impl Fixture {
             registry.sidequests.insert(
                 "teams".to_owned(),
                 SidequestEntry {
+                    entry_id: None,
                     name: "teams".to_owned(),
                     path: teams_worktree.to_string_lossy().into_owned(),
                     wt_name: "teams".to_owned(),

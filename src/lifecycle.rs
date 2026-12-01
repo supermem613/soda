@@ -747,8 +747,8 @@ pub(crate) mod tests {
                 "test clock is before Unix epoch",
             )
             .as_nanos();
-            let root = PathBuf::from("target")
-                .join("lifecycle-tests")
+            let root = std::env::temp_dir()
+                .join("soda-lifecycle-tests")
                 .join(format!("{name}-{unique}"));
             checked_test_result(fs::create_dir_all(&root), "create lifecycle test root");
             let root =

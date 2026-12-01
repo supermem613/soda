@@ -356,6 +356,13 @@ impl PartialOrd for LockResource {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LockFileIdentity {
+    pub device_id: u64,
+    pub file_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LockOwnerRecord {
     pub schema_version: u32,
     pub resource: String,
@@ -367,6 +374,8 @@ pub struct LockOwnerRecord {
     pub command: String,
     pub acquired_at_ms: u64,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_file_id: Option<LockFileIdentity>,
 }
 
 impl LockOwnerRecord {
@@ -383,6 +392,7 @@ impl LockOwnerRecord {
             command: identity.command.clone(),
             acquired_at_ms: unix_millis_u64(),
             token: token.into(),
+            lock_file_id: None,
         }
     }
 
@@ -573,11 +583,112 @@ pub enum GitIndexAcquireError {
     Io { path: PathBuf, source: io::Error },
 }
 
+#[cfg(windows)]
+fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
+    let identity = soda_windows::file_id::file_identity_from_file(file)?;
+    Ok(LockFileIdentity {
+        device_id: identity.volume_serial,
+        file_id: identity.file_id,
+    })
+}
+
+#[cfg(windows)]
+pub fn lock_file_identity(lock_path: &Path) -> io::Result<LockFileIdentity> {
+    let identity = soda_windows::file_id::file_identity_no_follow(lock_path)?;
+    Ok(LockFileIdentity {
+        device_id: identity.volume_serial,
+        file_id: identity.file_id,
+    })
+}
+
+#[cfg(windows)]
+fn delete_git_lock_if_identity_matches(
+    lock_path: &Path,
+    expected: &LockFileIdentity,
+) -> io::Result<bool> {
+    let win_expected = soda_windows::file_id::WindowsFileIdentity {
+        volume_serial: expected.device_id,
+        file_id: expected.file_id.clone(),
+    };
+    soda_windows::file_id::delete_if_identity_matches(lock_path, &win_expected)
+}
+
+#[cfg(unix)]
+fn unix_identity_from_metadata(metadata: &fs::Metadata) -> LockFileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    let birthtime = metadata
+        .created()
+        .ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| format!(":b{}", duration.as_nanos()))
+        .unwrap_or_default();
+    LockFileIdentity {
+        device_id: metadata.dev(),
+        file_id: format!("ino:{:016x}{birthtime}", metadata.ino()),
+    }
+}
+
+#[cfg(unix)]
+fn lock_file_identity_from_file(file: &File) -> io::Result<LockFileIdentity> {
+    Ok(unix_identity_from_metadata(&file.metadata()?))
+}
+
+#[cfg(unix)]
+pub fn lock_file_identity(lock_path: &Path) -> io::Result<LockFileIdentity> {
+    let metadata = fs::symlink_metadata(lock_path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "lock path is not a regular file",
+        ));
+    }
+    Ok(unix_identity_from_metadata(&metadata))
+}
+
+#[cfg(unix)]
+fn delete_git_lock_if_identity_matches(
+    lock_path: &Path,
+    expected: &LockFileIdentity,
+) -> io::Result<bool> {
+    let actual = match lock_file_identity(lock_path) {
+        Ok(identity) => identity,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if &actual != expected {
+        return Ok(false);
+    }
+    match fs::remove_file(lock_path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     let owner_path = git_lock_owner_path(lock_path);
     let Some(owner) = read_owner_record(&owner_path) else {
         return GitLockOwnership::Foreign;
     };
+    // Require positive proof that the live index.lock is the exact file instance
+    // recorded by this sidecar. Missing or mismatched identity fails closed as
+    // Foreign so a stale Soda sidecar can never unlink a raw Git lock.
+    let Some(expected_file_id) = owner.lock_file_id.as_ref() else {
+        return GitLockOwnership::Foreign;
+    };
+    let Ok(metadata) = fs::symlink_metadata(lock_path) else {
+        return GitLockOwnership::Foreign;
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return GitLockOwnership::Foreign;
+    }
+    let Ok(actual_file_id) = lock_file_identity(lock_path) else {
+        return GitLockOwnership::Foreign;
+    };
+    if &actual_file_id != expected_file_id {
+        return GitLockOwnership::Foreign;
+    }
+
     let identity = current_process_identity();
     if owner.host != identity.host {
         return GitLockOwnership::HostMismatch(owner);
@@ -600,21 +711,38 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     }
 }
 
-pub fn write_git_lock_owner(lock_path: &Path) -> Result<LockOwnerRecord, io::Error> {
+fn write_git_lock_owner_with_identity(
+    lock_path: &Path,
+    file_identity: LockFileIdentity,
+) -> Result<LockOwnerRecord, io::Error> {
     let git_dir = lock_path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let resource = LockResource::git_index(git_dir);
-    let owner = LockOwnerRecord::current(&resource, new_owner_token());
+    let mut owner = LockOwnerRecord::current(&resource, new_owner_token());
+    owner.lock_file_id = Some(file_identity);
     let payload = serde_json::to_vec_pretty(&owner)
         .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))?;
     fs::write(git_lock_owner_path(lock_path), payload)?;
     Ok(owner)
 }
 
+pub fn write_git_lock_owner(lock_path: &Path) -> Result<LockOwnerRecord, io::Error> {
+    let file_identity = lock_file_identity(lock_path)?;
+    write_git_lock_owner_with_identity(lock_path, file_identity)
+}
+
 pub fn remove_git_lock_owner(lock_path: &Path) {
     let _ = fs::remove_file(git_lock_owner_path(lock_path));
+}
+
+pub fn remove_owned_git_index_lock(lock_path: &Path, owner: &LockOwnerRecord) -> io::Result<()> {
+    let Some(expected) = owner.lock_file_id.as_ref() else {
+        return Ok(());
+    };
+    let _ = delete_git_lock_if_identity_matches(lock_path, expected)?;
+    Ok(())
 }
 
 pub fn release_git_lock_owner(lock_path: &Path, expected_token: &str) {
@@ -630,9 +758,6 @@ pub fn release_git_lock_owner(lock_path: &Path, expected_token: &str) {
 fn reclaim_dead_soda_git_lock_locked(
     lock_path: &Path,
 ) -> Result<Option<LockOwnerRecord>, io::Error> {
-    let GitLockOwnership::SodaDead(owner) = classify_git_lock_owner(lock_path) else {
-        return Ok(None);
-    };
     let metadata = match fs::symlink_metadata(lock_path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -644,12 +769,19 @@ fn reclaim_dead_soda_git_lock_locked(
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Ok(None);
     }
-    match fs::remove_file(lock_path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    let GitLockOwnership::SodaDead(owner) = classify_git_lock_owner(lock_path) else {
+        return Ok(None);
+    };
+    let Some(expected_file_id) = owner.lock_file_id.as_ref() else {
+        return Ok(None);
+    };
+    if !delete_git_lock_if_identity_matches(lock_path, expected_file_id)? {
+        return Ok(None);
     }
-    remove_git_lock_owner(lock_path);
+    let owner_path = git_lock_owner_path(lock_path);
+    if read_owner_record(&owner_path).is_some_and(|current| current.token == owner.token) {
+        let _ = fs::remove_file(owner_path);
+    }
     Ok(Some(owner))
 }
 
@@ -722,7 +854,9 @@ pub fn acquire_git_index_lock(
         }
     };
 
-    match write_git_lock_owner(lock_path) {
+    let owner_result = lock_file_identity_from_file(&file)
+        .and_then(|file_identity| write_git_lock_owner_with_identity(lock_path, file_identity));
+    match owner_result {
         Ok(owner) => Ok((file, owner)),
         Err(source) => {
             drop(file);
@@ -1943,6 +2077,7 @@ mod tests {
         fs::write(&lock_path, b"lock-after-reboot").required("reseed index.lock");
         let mut rebooted = live;
         rebooted.boot_time_secs = rebooted.boot_time_secs.saturating_sub(3600);
+        rebooted.lock_file_id = Some(lock_file_identity(&lock_path).required("reboot file id"));
         fs::write(
             git_lock_owner_path(&lock_path),
             serde_json::to_vec_pretty(&rebooted).required("serialize rebooted owner"),
@@ -1967,10 +2102,11 @@ mod tests {
 
         let root = test_root("git-lock-concurrent-reclaim");
         let lock_path = root.join("index.lock");
+        fs::write(&lock_path, b"dead soda lock").required("seed dead index.lock");
         let mut dead = LockOwnerRecord::current(&LockResource::git_index(&root), "dead-token");
         dead.pid = u32::MAX;
         dead.boot_time_secs = 1;
-        fs::write(&lock_path, b"dead soda lock").required("seed dead index.lock");
+        dead.lock_file_id = Some(lock_file_identity(&lock_path).required("dead lock file id"));
         fs::write(
             git_lock_owner_path(&lock_path),
             serde_json::to_vec_pretty(&dead).required("serialize dead owner"),
@@ -2046,5 +2182,91 @@ mod tests {
         assert_eq!(fast, sysinfo_start);
         assert!(is_process_alive(pid));
         assert!(!is_process_alive(0));
+    }
+
+    #[test]
+    fn stale_soda_sidecar_does_not_unlink_fresh_foreign_git_index_lock() {
+        let root = test_root("git-lock-foreign-replacement");
+        let lock_path = root.join("index.lock");
+
+        // Soda creates index.lock, writes owner sidecar, then disappears leaving
+        // a dead sidecar behind.
+        fs::write(&lock_path, b"old-soda-lock").required("seed old soda index.lock");
+        let mut dead = write_git_lock_owner(&lock_path).required("write old soda owner");
+        dead.pid = u32::MAX;
+        dead.boot_time_secs = 1;
+        fs::write(
+            git_lock_owner_path(&lock_path),
+            serde_json::to_vec_pretty(&dead).required("serialize dead owner"),
+        )
+        .required("write dead owner");
+
+        // Old lock is gone; raw Git creates a fresh index.lock at the same path.
+        fs::remove_file(&lock_path).required("remove old soda lock");
+        fs::write(&lock_path, b"raw-git-live-lock").required("seed foreign index.lock");
+
+        assert_eq!(
+            classify_git_lock_owner(&lock_path),
+            GitLockOwnership::Foreign,
+            "stale sidecar for a different file instance must classify as Foreign"
+        );
+        assert!(
+            reclaim_dead_soda_git_lock(&lock_path)
+                .required("reclaim check")
+                .is_none(),
+            "stale sidecar must never reclaim a foreign replacement index.lock"
+        );
+        assert_eq!(
+            fs::read(&lock_path).required("read foreign index.lock"),
+            b"raw-git-live-lock"
+        );
+        assert!(
+            matches!(
+                acquire_git_index_lock(&lock_path),
+                Err(GitIndexAcquireError::Locked(_))
+            ),
+            "acquire must fail closed against foreign replacement index.lock"
+        );
+        assert_eq!(
+            fs::read(&lock_path).required("read foreign index.lock after acquire"),
+            b"raw-git-live-lock"
+        );
+
+        fs::remove_dir_all(root).required("cleanup");
+    }
+
+    #[test]
+    fn dead_soda_sidecar_without_file_identity_fails_closed() {
+        let root = test_root("git-lock-missing-file-id");
+        let lock_path = root.join("index.lock");
+        fs::write(&lock_path, b"foreign-git-lock").required("seed index.lock");
+
+        // Sidecar has dead PID but no lock file identity proof.
+        let mut dead = LockOwnerRecord::current(&LockResource::git_index(&root), "no-id-token");
+        dead.pid = u32::MAX;
+        dead.boot_time_secs = 1;
+        fs::write(
+            git_lock_owner_path(&lock_path),
+            serde_json::to_vec_pretty(&dead).required("serialize dead owner"),
+        )
+        .required("write dead owner");
+
+        assert_eq!(
+            classify_git_lock_owner(&lock_path),
+            GitLockOwnership::Foreign,
+            "owner sidecar without file identity must fail closed as Foreign"
+        );
+        assert!(
+            reclaim_dead_soda_git_lock(&lock_path)
+                .required("reclaim check")
+                .is_none(),
+            "owner sidecar without file identity must not unlink index.lock"
+        );
+        assert_eq!(
+            fs::read(&lock_path).required("read surviving index.lock"),
+            b"foreign-git-lock"
+        );
+
+        fs::remove_dir_all(root).required("cleanup");
     }
 }

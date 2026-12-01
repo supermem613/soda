@@ -123,6 +123,8 @@ mod runtime_state;
 mod sdk_checkout_materialization;
 #[path = "cases/sidequest_dpk_backup.rs"]
 mod sidequest_dpk_backup;
+#[path = "cases/sidequest_reservation_reclaim.rs"]
+mod sidequest_reservation_reclaim;
 #[path = "cases/ssh_mapping_sdk.rs"]
 mod ssh_mapping_sdk;
 #[path = "cases/stale_worktree_interlock.rs"]

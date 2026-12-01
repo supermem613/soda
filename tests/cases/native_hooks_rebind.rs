@@ -97,14 +97,42 @@ impl Fixture {
         }
         fixture.write_metadata(&metadata)?;
         fs::write(
-            fixture
-                .root
-                .join(".sd")
-                .join("git-hooks")
-                .join("prior.path"),
+            fixture.active_hooks_dir()?.join("prior.path"),
             format!("{}\n", fixture.prior.to_string_lossy().replace('\\', "/")),
         )?;
         Ok(fixture)
+    }
+
+    fn active_hooks_dir(&self) -> TestResult<PathBuf> {
+        let managed_root = self.root.join(".sd").join("git-hooks");
+        if let Ok(repository) = Repository::open(&self.root) {
+            if let Ok(config) = repository.config() {
+                if let Ok(configured) = config.get_string("core.hooksPath") {
+                    let path = PathBuf::from(&configured);
+                    let resolved = if path.is_absolute() {
+                        path
+                    } else {
+                        self.root.join(path)
+                    };
+                    if resolved.is_dir() && resolved.starts_with(&managed_root) {
+                        return Ok(resolved);
+                    }
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir(&managed_root) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with("gen-"))
+                {
+                    return Ok(entry.path());
+                }
+            }
+        }
+        Ok(managed_root)
     }
 
     fn metadata_path(&self) -> PathBuf {
@@ -142,25 +170,34 @@ impl Fixture {
     }
 
     fn snapshot(&self) -> TestResult<Vec<Vec<u8>>> {
-        [
+        let active_hooks = self.active_hooks_dir()?;
+        let mut paths: Vec<PathBuf> = [
             ".git/HEAD",
             ".git/refs/heads/main",
             ".git/index",
             ".git/config",
             ".sd/worktrees/main/pending.json",
             ".sd/worktrees/main/state.json",
-            ".sd/git-hooks/pre-commit",
-            ".sd/git-hooks/reference-transaction",
-            ".sd/git-hooks/pre-push",
-            ".sd/git-hooks/prior.path",
             "tracked.txt",
         ]
         .into_iter()
-        .map(|path| {
-            fs::read(self.root.join(path))
-                .map_err(|error| format!("snapshot {path}: {error}").into())
-        })
-        .collect()
+        .map(|path| self.root.join(path))
+        .collect();
+        for name in [
+            "pre-commit",
+            "reference-transaction",
+            "pre-push",
+            "prior.path",
+        ] {
+            paths.push(active_hooks.join(name));
+        }
+        paths
+            .into_iter()
+            .map(|path| {
+                fs::read(&path)
+                    .map_err(|error| format!("snapshot {}: {error}", path.display()).into())
+            })
+            .collect()
     }
 
     fn rejected(&self, backup: &str, expected: &str) -> TestResult {
@@ -377,11 +414,7 @@ fn mismatched_prior_pointer_and_generation_overflow_keep_the_original_state() ->
             fixture.write_metadata(&metadata)?;
         } else {
             fs::write(
-                fixture
-                    .root
-                    .join(".sd")
-                    .join("git-hooks")
-                    .join("prior.path"),
+                fixture.active_hooks_dir()?.join("prior.path"),
                 "different-hooks\n",
             )?;
         }
@@ -405,13 +438,7 @@ fn empty_prior_setting_keeps_the_current_default_hook_policy() -> TestResult {
     metadata["resolvedHooksPath"] = json!(fixture.original.to_string_lossy().replace('\\', "/"));
     sign(&mut metadata, true)?;
     fixture.write_metadata(&metadata)?;
-    fs::remove_file(
-        fixture
-            .root
-            .join(".sd")
-            .join("git-hooks")
-            .join("prior.path"),
-    )?;
+    fs::remove_file(fixture.active_hooks_dir()?.join("prior.path"))?;
     let probe = fixture.root.join(".git").join("hooks").join("probe");
     fs::write(&probe, "current default hook\n")?;
     let original = fs::read(fixture.metadata_path())?;
@@ -438,8 +465,15 @@ fn authenticated_captured_path_aliases_keep_the_original_binding_and_prior_hooks
     for legacy in [true, false] {
         let fixture = Fixture::new(legacy)?;
         let mut metadata: Value = serde_json::from_slice(&fs::read(fixture.metadata_path())?)?;
+        let gen_suffix = metadata["currentConfig"]
+            .as_str()
+            .and_then(|value| std::path::Path::new(value).file_name())
+            .and_then(|name| name.to_str())
+            .filter(|name| name.starts_with("gen-"))
+            .map(|name| format!("/{name}"))
+            .unwrap_or_default();
         metadata["currentConfig"] = json!(format!(
-            "{}/.sd/unused/../git-hooks",
+            "{}/.sd/unused/../git-hooks{gen_suffix}",
             fixture.original.to_string_lossy().replace('\\', "/"),
         ));
         sign(&mut metadata, legacy)?;

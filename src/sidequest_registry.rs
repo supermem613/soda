@@ -45,6 +45,8 @@ impl std::error::Error for SidequestStoreError {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidequestEntry {
+    #[serde(rename = "entryId", default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     pub name: String,
     pub path: String,
     #[serde(rename = "wtName")]
@@ -75,6 +77,30 @@ pub struct SidequestEntry {
     pub cow: Option<WorktreeCowReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
+}
+
+impl SidequestEntry {
+    /// Returns true when two registry rows represent the same sidequest instance.
+    /// Immutable `entry_id` prevents a stale `abandon`/`finish`/`reclaim` from
+    /// modifying or deleting a newly created sidequest that reused the same name.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        match (self.entry_id.as_deref(), other.entry_id.as_deref()) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => {
+                self.created_at == other.created_at
+                    && self.path == other.path
+                    && self.repo_root == other.repo_root
+                    && self.base_sha == other.base_sha
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SidequestMutateError<E> {
+    Store(SidequestStoreError),
+    Rejected(E),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +271,56 @@ where
     })
 }
 
+pub fn try_mutate_global_sidequests<T, E, F>(
+    home_dir: &Path,
+    mutate: F,
+) -> Result<T, SidequestMutateError<E>>
+where
+    F: FnOnce(&mut SidequestRegistry) -> Result<T, E>,
+{
+    let profile = profile_dir(home_dir);
+    fs::create_dir_all(&profile).map_err(|error| {
+        SidequestMutateError::Store(SidequestStoreError::Io {
+            path: profile.clone(),
+            detail: error.to_string(),
+        })
+    })?;
+    let resource = locks::LockResource::global_sidequest_registry(&profile);
+    locks::run_guarded_resource(
+        &resource,
+        LockOptions::default(),
+        || -> Result<T, SidequestMutateError<E>> {
+            let mut registry =
+                read_profile_sidequests_unlocked(&profile).map_err(SidequestMutateError::Store)?;
+            let value = mutate(&mut registry).map_err(SidequestMutateError::Rejected)?;
+            registry.version = REGISTRY_VERSION;
+            for entry in registry.sidequests.values_mut() {
+                if entry.metadata.as_ref().is_some_and(BTreeMap::is_empty) {
+                    entry.metadata = None;
+                }
+            }
+            sidecar::write_json_atomic(&profile.join("sidequests.json"), &registry).map_err(
+                |error| {
+                    SidequestMutateError::Store(SidequestStoreError::Io {
+                        path: profile.join("sidequests.json"),
+                        detail: error.to_string(),
+                    })
+                },
+            )?;
+            Ok(value)
+        },
+    )
+    .map_err(|error| match error {
+        locks::GuardedError::Operation(inner) => inner,
+        locks::GuardedError::Acquire(error) | locks::GuardedError::Compromised(error) => {
+            SidequestMutateError::Store(SidequestStoreError::Lock(error.to_string()))
+        }
+        locks::GuardedError::Release(error) => {
+            SidequestMutateError::Store(SidequestStoreError::Lock(error.to_string()))
+        }
+    })
+}
+
 pub(crate) fn mutate_profile_sidequests<F>(
     profile: &Path,
     mutate: F,
@@ -323,6 +399,7 @@ pub fn migrate_repo_sidequests(
         folded.insert(
             name.clone(),
             SidequestEntry {
+                entry_id: None,
                 name: entry.name,
                 path,
                 wt_name: entry.wt_name,
@@ -499,6 +576,7 @@ mod tests {
 
     fn sample(name: &str) -> SidequestEntry {
         SidequestEntry {
+            entry_id: None,
             name: name.to_owned(),
             path: format!("C:/sq/{name}"),
             wt_name: name.to_owned(),

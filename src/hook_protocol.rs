@@ -593,10 +593,7 @@ fn is_managed_hooks_path(repo_root: &Path, configured: &str) -> bool {
     } else {
         repo_root.join(configured)
     });
-    path.file_name().is_some_and(|name| name == "git-hooks")
-        && path
-            .parent()
-            .is_some_and(|parent| parent.file_name().is_some_and(|name| name == ".sd"))
+    crate::interlock::managed_hooks_owner(&path).is_some()
 }
 
 fn prior_hooks_dir(

@@ -216,7 +216,8 @@ fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestR
 
     // Capture current host from a live owner record, then synthesize a proved-dead owner.
     let template = LockOwnerRecord::current(&LockResource::directory(&git_dir), "template");
-    let dead_owner = LockOwnerRecord {
+    fs::write(&index_lock, b"stale dead soda lock")?;
+    let mut dead_owner = LockOwnerRecord {
         schema_version: LOCK_OWNER_SCHEMA_VERSION,
         resource: "git-index".to_owned(),
         scope: LockScopeKind::GitIndex,
@@ -227,8 +228,8 @@ fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestR
         command: "sd submit".to_owned(),
         acquired_at_ms: template.acquired_at_ms,
         token: "dead-owner-token-1".to_owned(),
+        lock_file_id: Some(soda_rs::locks::lock_file_identity(&index_lock)?),
     };
-    fs::write(&index_lock, b"stale dead soda lock")?;
     fs::write(&soda_owner_path, serde_json::to_vec_pretty(&dead_owner)?)?;
 
     // Normal Soda Git index transaction must auto-reclaim dead Soda lock once and clean up sidecar.
@@ -246,6 +247,7 @@ fn dead_soda_git_index_lock_is_reclaimed_by_normal_command_and_doctor() -> TestR
     // Brand-new dead Soda index.lock must be diagnosed and reclaimed by `sd doctor fix`
     // immediately without waiting for doctor.indexLockStaleHours.
     fs::write(&index_lock, b"fresh dead soda lock")?;
+    dead_owner.lock_file_id = Some(soda_rs::locks::lock_file_identity(&index_lock)?);
     fs::write(&soda_owner_path, serde_json::to_vec_pretty(&dead_owner)?)?;
     let diagnosis = run_sd_cli(&repo_dir, &home_dir, &["doctor"])?;
     let diag_records = diagnosis["data"]
@@ -297,6 +299,7 @@ fn live_soda_git_index_lock_fails_closed_even_when_older_than_stale_hours() -> T
     live_owner.resource = "git-index".to_owned();
     live_owner.scope = LockScopeKind::GitIndex;
     fs::write(&index_lock, b"live soda lock sentinel")?;
+    live_owner.lock_file_id = Some(soda_rs::locks::lock_file_identity(&index_lock)?);
     OpenOptions::new()
         .write(true)
         .open(&index_lock)?

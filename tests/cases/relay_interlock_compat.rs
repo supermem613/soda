@@ -69,8 +69,6 @@ struct Fixture {
     temp_dir: OwnedTempDir,
     repo_root: PathBuf,
     profile_dir: PathBuf,
-    managed_hooks_dir: PathBuf,
-    managed_config: String,
     prior_hooks_dir: PathBuf,
     metadata_path: PathBuf,
     legacy_metadata: Vec<u8>,
@@ -165,8 +163,6 @@ impl Fixture {
             temp_dir,
             repo_root,
             profile_dir,
-            managed_hooks_dir,
-            managed_config,
             prior_hooks_dir,
             metadata_path,
             legacy_metadata,
@@ -314,12 +310,18 @@ fn repairs_legacy_context(fixture: &Fixture) -> TestResult {
 
     let inspection = soda_rs::interlock::inspect_git_interlock(&fixture.repo_root)?;
     assert!(inspection.healthy);
+    let active_hooks_dir = inspection.hooks_dir.clone();
+    assert!(
+        active_hooks_dir.starts_with(fixture.repo_root.join(".sd").join("git-hooks")),
+        "migrated hooks dir must live under .sd/git-hooks: {}",
+        active_hooks_dir.display()
+    );
     let configured_path = inspection.configured_hooks_path.as_deref().map(slash_path);
     assert_eq!(
         configured_path.as_deref(),
-        Some(fixture.managed_config.as_str())
+        Some(slash_path(&active_hooks_dir).as_str())
     );
-    let prior_pointer = fs::read(fixture.managed_hooks_dir.join("prior.path"))?;
+    let prior_pointer = fs::read(active_hooks_dir.join("prior.path"))?;
     let expected_prior_pointer = format!("{}\n", slash_path(&fixture.prior_hooks_dir));
     assert_eq!(prior_pointer.as_slice(), expected_prior_pointer.as_bytes());
 

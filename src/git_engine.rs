@@ -2112,7 +2112,13 @@ impl GitRepository {
         refspecs: &[&str],
         provider: Option<GitCredentialProvider>,
     ) -> Result<(), GitRepositoryError> {
-        self.push_remote_authenticated_with_lease(remote_name, refspecs, provider, None)
+        self.push_remote_authenticated_with_expectations(
+            remote_name,
+            refspecs,
+            provider,
+            None,
+            None,
+        )
     }
 
     pub fn push_remote_with_lease(
@@ -2124,20 +2130,41 @@ impl GitRepository {
     ) -> Result<(), GitRepositoryError> {
         let provider =
             self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
-        self.push_remote_authenticated_with_lease(
+        self.push_remote_authenticated_with_expectations(
             remote_name,
             refspecs,
             provider,
             Some((target_ref.to_owned(), expected)),
+            None,
         )
     }
 
-    fn push_remote_authenticated_with_lease(
+    pub fn push_remote_pinned(
+        &self,
+        remote_name: &str,
+        refspecs: &[&str],
+        target_ref: &str,
+        expected_dst: Oid,
+        lease: Option<Oid>,
+    ) -> Result<(), GitRepositoryError> {
+        let provider =
+            self.configured_credential_provider_for_remote(remote_name, Direction::Push)?;
+        self.push_remote_authenticated_with_expectations(
+            remote_name,
+            refspecs,
+            provider,
+            lease.map(|expected| (target_ref.to_owned(), expected)),
+            Some((target_ref.to_owned(), expected_dst)),
+        )
+    }
+
+    fn push_remote_authenticated_with_expectations(
         &self,
         remote_name: &str,
         refspecs: &[&str],
         mut provider: Option<GitCredentialProvider>,
         lease: Option<(String, Oid)>,
+        pinned_dst: Option<(String, Oid)>,
     ) -> Result<(), GitRepositoryError> {
         if remote_name.is_empty() {
             return Err(empty_remote_name_error());
@@ -2156,7 +2183,7 @@ impl GitRepository {
             remote_name,
             refspecs,
             provider,
-            lease,
+            PushGuards { lease, pinned_dst },
             ssh.map(|ssh| ssh.trust),
             trace,
         )
@@ -8789,15 +8816,21 @@ fn fetch_remote_with_provider(
     final_result
 }
 
+struct PushGuards {
+    lease: Option<(String, Oid)>,
+    pinned_dst: Option<(String, Oid)>,
+}
+
 fn push_remote_with_provider(
     remote: &mut git2::Remote<'_>,
     remote_name: &str,
     refspecs: &[&str],
     provider: Option<GitCredentialProvider>,
-    lease: Option<(String, Oid)>,
+    guards: PushGuards,
     trust: Option<ssh_transport::SshTrust>,
     trace: Option<std::sync::Arc<crate::transport_trace::TransportTrace>>,
 ) -> Result<(), GitRepositoryError> {
+    let PushGuards { lease, pinned_dst } = guards;
     let remote_url = remote
         .pushurl()
         .ok()
@@ -8830,12 +8863,34 @@ fn push_remote_with_provider(
             None => Ok(()),
         }
     });
-    if let Some((target_ref, expected)) = lease {
+    if lease.is_some() || pinned_dst.is_some() {
         callbacks.push_negotiation(move |updates| {
+            let mut saw_pinned_target = false;
             for update in updates {
-                if update.dst_refname()? == target_ref && update.src() != expected {
+                let dst_ref = update.dst_refname()?;
+                if let Some((ref target_ref, expected)) = lease {
+                    if dst_ref == target_ref && update.src() != expected {
+                        return Err(git2::Error::from_str(&format!(
+                            "{target_ref} moved since it was fetched; the lease refused the force"
+                        )));
+                    }
+                }
+                if let Some((ref target_ref, expected_dst)) = pinned_dst {
+                    if dst_ref == target_ref {
+                        saw_pinned_target = true;
+                        if update.dst() != expected_dst {
+                            return Err(git2::Error::from_str(&format!(
+                                "local source ref moved before push; expected {expected_dst}, found {}; rerun sd push",
+                                update.dst()
+                            )));
+                        }
+                    }
+                }
+            }
+            if let Some((ref target_ref, expected_dst)) = pinned_dst {
+                if !saw_pinned_target {
                     return Err(git2::Error::from_str(&format!(
-                        "{target_ref} moved since it was fetched; the lease refused the force"
+                        "local source ref moved before push; expected update to {target_ref} at {expected_dst}; rerun sd push"
                     )));
                 }
             }
@@ -9090,7 +9145,8 @@ where
     match publish {
         Ok(value) => Ok(value),
         Err(error) => {
-            if let Err(cleanup) = std::fs::remove_file(&lock_path) {
+            if let Err(cleanup) = crate::locks::remove_owned_git_index_lock(&lock_path, &lock_owner)
+            {
                 cleanup_errors.push(format!("{}: {cleanup}", lock_path.display()));
             }
             crate::locks::release_git_lock_owner(&lock_path, &lock_owner.token);

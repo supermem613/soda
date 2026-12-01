@@ -2083,19 +2083,18 @@ fn push_ref(
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     crate::progress::phase("Pushing local changes");
     let prefix = if lease.is_some() { "+" } else { "" };
-    let refspec = format!("{prefix}{}:refs/heads/{}", target.source_ref, target.branch);
-    match lease {
-        Some(expected) => context.repository.push_remote_with_lease(
+    let target_ref = format!("refs/heads/{}", target.branch);
+    let refspec = format!("{prefix}{}:{target_ref}", target.source_ref);
+    context
+        .repository
+        .push_remote_pinned(
             &target.remote,
             &[refspec.as_str()],
-            &format!("refs/heads/{}", target.branch),
-            expected,
-        ),
-        None => context
-            .repository
-            .push_remote(&target.remote, &[refspec.as_str()]),
-    }
-    .map_err(git_error)
+            &target_ref,
+            target.ours,
+            lease,
+        )
+        .map_err(git_error)
 }
 
 fn run_pre_push_guard(
@@ -3484,6 +3483,51 @@ mod tests {
             assert!(error.to_string().contains("push.blocked=true"));
             assert_eq!(policy_tip(&bare, "refs/heads/main")?, remote);
             assert_eq!(policy_tip(&client, "refs/heads/main")?, local);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn push_ref_does_not_publish_unapproved_commit_added_after_target_capture(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_temporary, bare, client, root) = push_block_fixture()?;
+        let remote = policy_tip(&bare, "refs/heads/main")?;
+        let approved = commit_file(&client, "approved.txt", "approved\n", "approved");
+        let unapproved = commit_file(&client, "unapproved.txt", "unapproved\n", "unapproved");
+        assert_ne!(approved, unapproved);
+
+        let context = crate::workspace_init::cli_workspace_for_transaction_recovery(
+            &root,
+            "pinned-push-oid",
+        )?;
+        // Target was captured and pre-push approved at `approved`, while local
+        // `refs/heads/main` already moved to `unapproved`.
+        let target = super::StreamTarget {
+            stream: "default".to_owned(),
+            remote: "origin".to_owned(),
+            branch: "main".to_owned(),
+            target_ref: "refs/heads/main".to_owned(),
+            source_ref: "refs/heads/main".to_owned(),
+            ours: approved,
+            last_pushed_tip: Some(remote),
+            lease_allowed: true,
+        };
+
+        let result = super::push_ref(&context, &target, None);
+        let bare_tip = policy_tip(&bare, "refs/heads/main")?;
+        assert_ne!(
+            bare_tip, unapproved,
+            "push must never publish an unapproved commit past target.ours"
+        );
+        match result {
+            Ok(()) => assert_eq!(
+                bare_tip, approved,
+                "successful push must publish the exact hook-approved OID"
+            ),
+            Err(_) => assert_eq!(
+                bare_tip, remote,
+                "refused push must leave the remote branch untouched"
+            ),
         }
         Ok(())
     }

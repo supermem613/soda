@@ -432,8 +432,13 @@ fn positive_provenance_cases() -> TestResult {
     let origin_metadata = fs::read(Fixture::metadata_path(&fixture.root))?;
     let origin_value: Value = serde_json::from_slice(&origin_metadata)?;
     assert_eq!(origin_value["priorHooksPath"], slash_path(&fixture.prior));
+    let origin_active_hooks = PathBuf::from(
+        origin_value["resolvedHooksPath"]
+            .as_str()
+            .ok_or("origin resolvedHooksPath")?,
+    );
     assert_eq!(
-        fs::read(Fixture::hooks_dir(&fixture.root).join("prior.path"))?,
+        fs::read(origin_active_hooks.join("prior.path"))?,
         format!("{}\n", slash_path(&fixture.prior)).as_bytes()
     );
     assert_eq!(
@@ -441,8 +446,15 @@ fn positive_provenance_cases() -> TestResult {
         Some(fixture.prior.join("post-commit"))
     );
 
-    fixture.set_hooks_path(&fixture.linked, &Fixture::hooks_dir(&fixture.linked))?;
-    let native_bytes = fs::read(Fixture::metadata_path(&fixture.linked))?;
+    let linked_metadata_bytes = fs::read(Fixture::metadata_path(&fixture.linked))?;
+    let linked_value: Value = serde_json::from_slice(&linked_metadata_bytes)?;
+    let linked_active_hooks = PathBuf::from(
+        linked_value["resolvedHooksPath"]
+            .as_str()
+            .ok_or("linked resolvedHooksPath")?,
+    );
+    fixture.set_hooks_path(&fixture.linked, &linked_active_hooks)?;
+    let native_bytes = linked_metadata_bytes;
     let native_install = install_git_interlock(&fixture.linked)?;
     assert!(native_install.healthy);
     assert_eq!(
@@ -859,7 +871,13 @@ fn fresh_baseline_stays_protected_after_adopting_another_worktree() -> TestResul
         fs::read(fixture.prior.join("guard.log"))?,
         b"guard\nguard\nguard\n"
     );
-    let pointer = Fixture::hooks_dir(&adopted).join("prior.path");
+    let adopted_meta: Value = serde_json::from_slice(&fs::read(Fixture::metadata_path(&adopted))?)?;
+    let adopted_active_hooks = PathBuf::from(
+        adopted_meta["resolvedHooksPath"]
+            .as_str()
+            .ok_or("adopted resolvedHooksPath")?,
+    );
+    let pointer = adopted_active_hooks.join("prior.path");
     let authentic_pointer = fs::read(&pointer)?;
     fs::write(&pointer, slash_path(&fixture.base.join("different hooks")))?;
     let rejected = fixture.output(&fixture.root, &["hooks", "status"])?;
@@ -899,12 +917,12 @@ fn fresh_baseline_stays_protected_after_adopting_another_worktree() -> TestResul
     assert_rejected("developer-disabled")?;
     fs::remove_file(&disabled)?;
 
-    let guard = hooks.join("pre-commit");
+    let guard = adopted_active_hooks.join("pre-commit");
     let authentic_guard = fs::read(&guard)?;
     fs::write(&guard, b"modified intermediate guard\n")?;
     assert_rejected("invalid managed prior hook")?;
     fs::remove_file(&guard)?;
-    let expected_guard = fs::canonicalize(&hooks)
+    let expected_guard = fs::canonicalize(&adopted_active_hooks)
         .map(|canonical| {
             let text = canonical.to_string_lossy();
             let stripped = text
@@ -1223,12 +1241,18 @@ fn install_synthetic_managed_cycle(fixture: &Fixture) -> TestResult {
         (&fixture.root, &fixture.linked),
         (&fixture.linked, &fixture.root),
     ] {
-        let managed = slash_path(&Fixture::hooks_dir(root));
         let prior = slash_path(&Fixture::hooks_dir(other));
         let path = Fixture::metadata_path(root);
         let mut metadata: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let active_hooks = PathBuf::from(
+            metadata["resolvedHooksPath"]
+                .as_str()
+                .ok_or("cycle active managed path")?,
+        );
+        let managed = slash_path(&active_hooks);
         metadata["priorHooksPath"] = json!(prior);
         metadata["resolvedHooksPath"] = json!(managed);
+        metadata["currentConfig"] = json!(managed);
         let generation = metadata["generation"]
             .as_u64()
             .ok_or("native cycle generation")?
@@ -1260,10 +1284,7 @@ fn install_synthetic_managed_cycle(fixture: &Fixture) -> TestResult {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>());
         fs::write(&path, serde_json::to_vec_pretty(&metadata)?)?;
-        fs::write(
-            Fixture::hooks_dir(root).join("prior.path"),
-            format!("{prior}\n"),
-        )?;
+        fs::write(active_hooks.join("prior.path"), format!("{prior}\n"))?;
     }
     Ok(())
 }
