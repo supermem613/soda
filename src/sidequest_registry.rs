@@ -491,17 +491,25 @@ fn legacy_from_entry(entry: &SidequestEntry) -> LegacyEntry {
     }
 }
 
+#[derive(Deserialize)]
+struct RegistryVersionHeader {
+    version: Option<u64>,
+}
+
 pub(crate) fn parse_registry(
     path: &Path,
     text: &str,
 ) -> Result<SidequestRegistry, SidequestStoreError> {
-    let value: serde_json::Value =
+    sidecar::reject_duplicate_json_keys(text).map_err(|detail| SidequestStoreError::Corrupt {
+        path: path.to_path_buf(),
+        detail,
+    })?;
+    let header: RegistryVersionHeader =
         serde_json::from_str(text).map_err(|error| SidequestStoreError::Corrupt {
             path: path.to_path_buf(),
             detail: error.to_string(),
         })?;
-    let version = value.get("version").and_then(serde_json::Value::as_u64);
-    match version {
+    match header.version {
         Some(version) if version == u64::from(REGISTRY_VERSION) => {}
         Some(version) => {
             return Err(SidequestStoreError::UnsupportedVersion {
@@ -516,7 +524,7 @@ pub(crate) fn parse_registry(
             })
         }
     }
-    serde_json::from_value(value).map_err(|error| SidequestStoreError::Corrupt {
+    serde_json::from_str(text).map_err(|error| SidequestStoreError::Corrupt {
         path: path.to_path_buf(),
         detail: error.to_string(),
     })
@@ -533,21 +541,16 @@ fn read_legacy(path: &Path) -> Result<Option<LegacyRegistry>, SidequestStoreErro
             })
         }
     };
-    let value: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(value) => value,
-        Err(error) => {
-            return match error.classify() {
-                serde_json::error::Category::Io => Ok(None),
-                serde_json::error::Category::Syntax => Ok(None),
-                serde_json::error::Category::Data => Ok(None),
-                serde_json::error::Category::Eof => Ok(None),
-            }
-        }
-    };
-    if value.get("version").and_then(serde_json::Value::as_u64) != Some(LEGACY_VERSION as u64) {
+    if sidecar::reject_duplicate_json_keys(&text).is_err() {
         return Ok(None);
     }
-    match serde_json::from_value(value) {
+    let Ok(header) = serde_json::from_str::<RegistryVersionHeader>(&text) else {
+        return Ok(None);
+    };
+    if header.version != Some(u64::from(LEGACY_VERSION)) {
+        return Ok(None);
+    }
+    match serde_json::from_str(&text) {
         Ok(registry) => Ok(Some(registry)),
         Err(error) => match error.classify() {
             serde_json::error::Category::Io => Ok(None),
@@ -665,5 +668,50 @@ mod tests {
         assert!(matches!(read_error, SidequestStoreError::Lock(_)));
         held.release()?;
         Ok(())
+    }
+
+    #[test]
+    fn parse_registry_rejects_duplicate_json_keys() {
+        let path = Path::new("sidequests.json");
+        let dup_top = r#"{"version":1,"version":2,"sidequests":{}}"#;
+        assert!(
+            parse_registry(path, dup_top).is_err(),
+            "duplicate top-level version key must be rejected"
+        );
+        let dup_sidequest = r#"{
+            "version": 2,
+            "sidequests": {
+                "sq": {
+                    "name": "sq",
+                    "wtName": "sq",
+                    "originWtName": "main",
+                    "repoRoot": "C:/repo",
+                    "stream": "sq",
+                    "originStream": "main",
+                    "originRef": "refs/heads/main",
+                    "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "owner": "user",
+                    "state": "active",
+                    "createdAt": "2026-01-01T00:00:00Z"
+                },
+                "sq": {
+                    "name": "sq",
+                    "wtName": "sq",
+                    "originWtName": "main",
+                    "repoRoot": "C:/repo",
+                    "stream": "sq",
+                    "originStream": "main",
+                    "originRef": "refs/heads/main",
+                    "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "owner": "user",
+                    "state": "active",
+                    "createdAt": "2026-01-01T00:00:00Z"
+                }
+            }
+        }"#;
+        assert!(
+            parse_registry(path, dup_sidequest).is_err(),
+            "duplicate sidequest entry key must be rejected"
+        );
     }
 }

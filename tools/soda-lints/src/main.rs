@@ -209,11 +209,9 @@ fn is_long_cli_flag_literal(value: &str) -> bool {
 
 fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
     // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public
-    // boundary by `preprocess_public_args_inner`. Remove entries as slice-08 retires them; do not add new ones.
+    // boundary by `preprocess_public_args_inner`. Remove entries as they are retired; do not add new ones.
     let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.ends_with("src/lib.rs") {
-        &["--if-match", "--undoable", "--redoable"]
-    } else if normalized.ends_with("src/diff.rs") {
+    if normalized.ends_with("src/diff.rs") {
         &["--changelist", "--stream", "--from-dpk", "--from", "--to"]
     } else if normalized.ends_with("src/dpk_ops.rs") {
         &[

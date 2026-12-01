@@ -330,20 +330,6 @@ fn live_test_adopt(
     .expect("live test adopt identities must match files")
 }
 
-fn live_runtime(
-    adopt: &soda_ui_contract::ViewerAdopt,
-    commands: mpsc::Sender<soda_windows::LiveCommand>,
-    pending: Arc<Mutex<VecDeque<soda_ui_contract::ViewerAdopt>>>,
-) -> soda_windows::LiveRuntime {
-    soda_windows::LiveRuntime {
-        generation: adopt.generation,
-        commands,
-        pending,
-        active_file_identity: adopt.active_file_identity.clone(),
-        file_identities: adopt.file_identities.clone(),
-    }
-}
-
 fn viewer_running(pid: u32) -> bool {
     let pid = sysinfo::Pid::from_u32(pid);
     let mut processes = sysinfo::System::new();
@@ -1001,13 +987,14 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     let pending = Arc::new(Mutex::new(VecDeque::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    let live = live_runtime(&held_old, commands.clone(), pending.clone());
+    let held_old_source = live_source_adopt(&session);
+    let live = live_source_runtime(&session, &held_old, commands.clone(), pending.clone());
     let files = held_old.files.clone();
     let generation = held_old.generation;
     thread::Builder::new()
         .name("soda-native-live-sta-test".to_owned())
         .spawn(move || {
-            let result = soda_windows::run_live(
+            let result = soda_windows::run_live_sources(
                 files,
                 generation,
                 move || {
@@ -1039,7 +1026,8 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     session
         .refresh()
         .expect("refresh live session after rewrite");
-    let newer = live_test_adopt(&session);
+    let newer_source = live_source_adopt(&session);
+    let newer = newer_source.adopt.clone();
     assert!(
         newer.generation > held_old.generation,
         "refresh must advance generation before the delayed older adopt"
@@ -1053,7 +1041,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     );
     {
         let mut queue = pending.lock().expect("pending adopt queue");
-        queue.push_back(newer);
+        queue.push_back(newer_source);
     }
     soda_windows::wake_ui_thread(ui_thread).expect("wake STA for newer adopt");
     let refreshed = soda_native_test_support::wait_document_contains(pid, LIVE_FIRST_REFRESHED)
@@ -1064,7 +1052,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     );
     {
         let mut queue = pending.lock().expect("pending adopt queue");
-        queue.push_back(held_old);
+        queue.push_back(held_old_source);
     }
     soda_windows::wake_ui_thread(ui_thread).expect("wake STA for held older adopt");
     let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
@@ -1131,13 +1119,13 @@ fn live_sta_fatal_adopt_error_ends_owned_window() {
     let (done_tx, done_rx) = mpsc::channel();
     let diagnostics = Arc::new(Mutex::new(Vec::<String>::new()));
     let diagnostic_log = diagnostics.clone();
-    let live = live_runtime(&initial, commands.clone(), pending.clone());
+    let live = live_source_runtime(&session, &initial, commands.clone(), pending.clone());
     let files = initial.files.clone();
     let generation = initial.generation;
     thread::Builder::new()
         .name("soda-native-live-fatal-adopt".to_owned())
         .spawn(move || {
-            let result = soda_windows::run_live(
+            let result = soda_windows::run_live_sources(
                 files,
                 generation,
                 move || {
@@ -1237,13 +1225,14 @@ fn live_sta_source_notice_keeps_window_and_shows_error() {
     let pending = Arc::new(Mutex::new(VecDeque::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    let live = live_runtime(&initial, commands.clone(), pending.clone());
+    let initial_source = live_source_adopt(&session);
+    let live = live_source_runtime(&session, &initial, commands.clone(), pending.clone());
     let files = initial.files.clone();
     let generation = initial.generation;
     thread::Builder::new()
         .name("soda-native-live-source-notice".to_owned())
         .spawn(move || {
-            let result = soda_windows::run_live(
+            let result = soda_windows::run_live_sources(
                 files,
                 generation,
                 move || {
@@ -1267,10 +1256,14 @@ fn live_sta_source_notice_keeps_window_and_shows_error() {
         shown.contains(LIVE_FIRST_SOURCE),
         "STA host must first show confirmed source, got {shown}"
     );
-    let mut notice_adopt = initial;
-    notice_adopt.generation = notice_adopt.generation.saturating_add(1);
-    notice_adopt.error = Some(LIVE_SOURCE_NOTICE.to_owned());
-    if let Some(file) = notice_adopt.files.get_mut(notice_adopt.selected) {
+    let mut notice_adopt = initial_source;
+    notice_adopt.adopt.generation = notice_adopt.adopt.generation.saturating_add(1);
+    notice_adopt.adopt.error = Some(LIVE_SOURCE_NOTICE.to_owned());
+    if let Some(file) = notice_adopt
+        .adopt
+        .files
+        .get_mut(notice_adopt.adopt.selected)
+    {
         file.notice = Some(LIVE_SOURCE_NOTICE.to_owned());
     }
     {
@@ -1317,13 +1310,14 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
     let pending = Arc::new(Mutex::new(VecDeque::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
-    let live = live_runtime(&initial, commands.clone(), pending.clone());
+    let initial_source = live_source_adopt(&session);
+    let live = live_source_runtime(&session, &initial, commands.clone(), pending.clone());
     let files = initial.files.clone();
     let generation = initial.generation;
     thread::Builder::new()
         .name("soda-native-live-notice-refresh".to_owned())
         .spawn(move || {
-            let result = soda_windows::run_live(
+            let result = soda_windows::run_live_sources(
                 files,
                 generation,
                 move || {
@@ -1353,9 +1347,11 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
     if let Some(file) = notice_adopt.files.get_mut(notice_adopt.selected) {
         file.notice = Some(LIVE_SOURCE_NOTICE.to_owned());
     }
+    let mut notice_source = initial_source.clone();
+    notice_source.adopt = notice_adopt.clone();
     {
         let mut queue = pending.lock().expect("pending adopt queue");
-        queue.push_back(notice_adopt.clone());
+        queue.push_back(notice_source);
     }
     soda_windows::wake_ui_thread(ui_thread).expect("wake STA for source-notice adopt");
     let noticed = soda_native_test_support::wait_document_contains(pid, LIVE_SOURCE_NOTICE)
@@ -1384,9 +1380,11 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
         loading.files[notice_adopt.selected].notice.as_deref(),
         Some("Loading — first.txt")
     );
+    let mut loading_source = initial_source;
+    loading_source.adopt = loading.clone();
     {
         let mut queue = pending.lock().expect("pending adopt queue");
-        queue.push_back(loading.clone());
+        queue.push_back(loading_source);
     }
     soda_windows::wake_ui_thread(ui_thread).expect("wake STA for notice refresh loading");
     let loading_deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;

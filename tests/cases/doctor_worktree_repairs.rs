@@ -271,7 +271,7 @@ fn doctor_fix_reclaims_completed_ownership_transition_before_submit() {
             "default": {
                 "description": "<created by soda; use 'sd change' to add description>",
                 "files": [{
-                    "workspacePath": fixture.main.join(TRACKED),
+                    "workspacePath": TRACKED,
                     "depotPath": "//depot/tracked.json",
                     "action": "edit",
                     "type": "text",

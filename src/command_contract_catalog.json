@@ -11,6 +11,10 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-p",
+        "-o"
       ]
     },
     {
@@ -18,7 +22,8 @@
         "repair"
       ],
       "help": "Usage: sd repair [options]\n\nPreview or execute a safe default-stream repair\n\nOptions:\n  -n  preview the repair plan without opening a durable transaction\n  -p  publish the repaired tip after verification\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -31,14 +36,16 @@
           "required": false,
           "variadic": true
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
         "update"
       ],
       "help": "Usage: sd update [options]\n\nSelf-update: sync, build, and install the Rust sd binary\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -51,6 +58,9 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c"
       ]
     },
     {
@@ -69,6 +79,9 @@
           "required": true,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c"
       ]
     },
     {
@@ -82,6 +95,9 @@
           "required": false,
           "variadic": true
         }
+      ],
+      "valueFlags": [
+        "-c"
       ]
     },
     {
@@ -95,6 +111,10 @@
           "required": true,
           "variadic": true
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-d"
       ]
     },
     {
@@ -108,6 +128,9 @@
           "required": true,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c"
       ]
     },
     {
@@ -121,14 +144,16 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
         "conflicts"
       ],
       "help": "Usage: sd conflicts [options]\n\nList carried conflicts recorded by a stream pull\n\nOptions:\n  -c  List one record per conflict chunk (the per-chunk view)\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -141,6 +166,10 @@
           "required": true,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-a",
+        "-c"
       ]
     },
     {
@@ -148,14 +177,16 @@
         "continue"
       ],
       "help": "Usage: sd continue [options]\n\nContinue the active conflict transaction after resolution\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
         "abort"
       ],
       "help": "Usage: sd abort [options]\n\nAbort the active conflict transaction\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -168,7 +199,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -176,7 +208,8 @@
         "abort"
       ],
       "help": "Usage: sd merge abort [options]\n\nAbort an in-flight merge and restore the pre-merge state\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -184,7 +217,8 @@
         "continue"
       ],
       "help": "Usage: sd merge continue [options]\n\nFinalize an in-flight merge once its conflicts are resolved\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -198,6 +232,9 @@
           "required": true,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-d"
       ]
     },
     {
@@ -205,7 +242,8 @@
         "stream"
       ],
       "help": "Usage: sd stream [options] [command]\n\nList streams, or manage them with create/switch/delete/bind/unbind/compact\n\nOptions:\n  -h                       display help for command\n\nCommands:\n  create [options] <name>  Create a named stream and switch onto it (fails if\n                           the stream already exists)\n  switch [options] <name>  Switch onto an existing named stream (fails if the\n                           stream is absent)\n  delete [options] <name>  Delete the named stream, switching to default first\n                           when needed\n  bind <target>            Change remote metadata without changing local files\n  unbind                   Restore the default remote branch metadata\n  compact [options]        Collapse unpushed commits on the current stream onto\n                           a verified base tip while keeping the tip tree\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -219,7 +257,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -233,7 +272,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -247,7 +287,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -261,7 +302,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -269,7 +311,8 @@
         "unbind"
       ],
       "help": "Usage: sd stream unbind [options]\n\nRestore default remote metadata from init.defaultBranch without changing HEAD\nor files. On a named stream, clear remoteBranch.\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -277,7 +320,12 @@
         "compact"
       ],
       "help": "Usage: sd stream compact [options]\n\nCollapse unpushed commits on the current stream onto a verified base tip while\nkeeping the tip tree\n\nOptions:\n  -n          preview without rewriting\n  -d <text>   required reason recorded in the replacement commit (omit only with\n              -n)\n  -b <rev>    tip to collapse onto (default: upstream / lastPushedTip)\n  -t <bytes>  oversized blob scan threshold in bytes\n  -h          display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": [
+        "-d",
+        "-b",
+        "-t"
+      ]
     },
     {
       "path": [
@@ -290,6 +338,13 @@
           "required": false,
           "variadic": true
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-s",
+        "-i",
+        "-t",
+        "-p"
       ]
     },
     {
@@ -303,6 +358,12 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-m",
+        "-s",
+        "-p"
       ]
     },
     {
@@ -316,6 +377,13 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-m",
+        "-s",
+        "-p",
+        "-o"
       ]
     },
     {
@@ -323,14 +391,19 @@
         "submit"
       ],
       "help": "Usage: sd submit [options]\n\nSubmit a pending changelist as a git commit\n\nOptions:\n  -c <cl>           changelist to submit (default: 'default')\n  -d <description>  override changelist description\n  -h                display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": [
+        "-c",
+        "-d"
+      ]
     },
     {
       "path": [
         "unsubmit"
       ],
       "help": "Usage: sd unsubmit [options]\n\nUnsubmit the last local submit, or the complete unpublished range to the\nauthoritative base\n\nOptions:\n  -a  unsubmit the complete verified unpublished range, including merge commits\n  -n  preview the range validation and aggregate reopen plan without changing\n      state\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -343,6 +416,10 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-d"
       ]
     },
     {
@@ -356,7 +433,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -369,7 +447,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -382,6 +461,9 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-r"
       ]
     },
     {
@@ -395,6 +477,10 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-r",
+        "-t"
       ]
     },
     {
@@ -402,14 +488,16 @@
         "clean"
       ],
       "help": "Usage: sd clean [options]\n\nRemove untracked files and empty directories from the working tree (recovery\nsnapshot written first for files)\n\nOptions:\n  -n  preview the files and empty directories that would be removed; delete\n      nothing\n  -x  also remove ignored files and empty directories\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
         "status"
       ],
       "help": "Usage: sd status [options]\n\nFast local snapshot: branch, changelists, opened files, conflicts, and freshness\ntokens\n\nOptions:\n  -s  Return only data.summary; omit the per-file, conflicts, caseCollisions,\n      and diagnostics arrays\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -427,7 +515,8 @@
           "required": false,
           "variadic": true
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -440,6 +529,14 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-m",
+        "-s",
+        "-c",
+        "-t",
+        "-o",
+        "-i"
       ]
     },
     {
@@ -453,7 +550,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -471,7 +569,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -489,6 +588,10 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-b",
+        "-d"
       ]
     },
     {
@@ -496,7 +599,10 @@
         "sync"
       ],
       "help": "Usage: sd sync [options]\n\nReconcile inbound and publish the current branch (pull + push)\n\nOptions:\n  -r <remote>  remote to reconcile against (default: 'origin')\n  -f           force overwrite of local changes\n  -n           preview without applying\n  -k           skip lifecycle hooks for this command (default: false)\n  -h           display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": [
+        "-r"
+      ]
     },
     {
       "path": [
@@ -509,7 +615,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -522,6 +629,11 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-b",
+        "-a",
+        "-d"
       ]
     },
     {
@@ -536,7 +648,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -549,7 +662,8 @@
           "required": true,
           "variadic": true
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -562,7 +676,8 @@
           "required": true,
           "variadic": true
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -575,6 +690,10 @@
           "required": true,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-r"
       ]
     },
     {
@@ -588,7 +707,8 @@
           "required": true,
           "variadic": true
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -601,14 +721,18 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
         "history"
       ],
       "help": "Usage: sd history [options]\n\nConsolidated code history: your streams and a bounded submitted tail\n\nOptions:\n  -m <count>  max number of submitted changes to include\n  -h          display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": [
+        "-m"
+      ]
     },
     {
       "path": [
@@ -621,6 +745,11 @@
           "required": true,
           "variadic": true
         }
+      ],
+      "valueFlags": [
+        "-m",
+        "-s",
+        "-l"
       ]
     },
     {
@@ -628,7 +757,8 @@
         "shelf"
       ],
       "help": "Usage: sd shelf [options] [command]\n\nManage shelf archives for pending changelists\n\nOptions:\n  -h                      display help for command\n\nCommands:\n  save [cl]               Save the opened files in a pending changelist as a\n                          shelf (omitted cl: non-empty default, else sole\n                          non-empty CL)\n  list                    List existing shelves\n  show [id]               Show the files in a shelf (omitted id: sole shelf)\n  restore [options] [id]  Restore a shelf into a pending changelist (omitted id:\n                          sole shelf)\n  delete <id>             Delete a shelf\n  help [command]          display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -642,7 +772,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -650,7 +781,8 @@
         "list"
       ],
       "help": "Usage: sd shelf list [options]\n\nList existing shelves\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -664,7 +796,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -678,6 +811,10 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-d"
       ]
     },
     {
@@ -692,7 +829,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -705,6 +843,9 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-d"
       ]
     },
     {
@@ -719,7 +860,8 @@
           "required": true,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -732,7 +874,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -745,6 +888,13 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-s",
+        "-o",
+        "-p",
+        "-i",
+        "-v"
       ]
     },
     {
@@ -758,6 +908,10 @@
           "required": true,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-c",
+        "-d"
       ]
     },
     {
@@ -771,6 +925,10 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-o",
+        "-i"
       ]
     },
     {
@@ -789,7 +947,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -797,7 +956,8 @@
         "create"
       ],
       "help": "Usage: sd report [options] [op] [zip]\n\nCreate or inspect a diagnostic report bundle\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -811,7 +971,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -824,7 +985,8 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
@@ -842,6 +1004,19 @@
           "required": false,
           "variadic": false
         }
+      ],
+      "valueFlags": [
+        "-r",
+        "-o",
+        "-m",
+        "-p",
+        "-u",
+        "-i",
+        "-s",
+        "-e",
+        "-z",
+        "-t",
+        "-d"
       ]
     },
     {
@@ -856,21 +1031,24 @@
           "required": false,
           "variadic": false
         }
-      ]
+      ],
+      "valueFlags": []
     },
     {
       "path": [
         "uninit"
       ],
       "help": "Usage: sd uninit [options]\n\nRemove soda-managed git interlock state and the repo workspace\n\nOptions:\n  -h  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
         "hooks"
       ],
       "help": "Usage: sd hooks [options] [command]\n\nInspect managed hooks or explicitly rebind authenticated copied provenance.\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  status          Report live managed-hooks state without auto-reconcile\n  rebind -o <backup>  Back up and rebind valid copied provenance\n  help [command]  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -878,19 +1056,27 @@
         "status"
       ],
       "help": "Usage: sd hooks status [options]\n\nReport live managed-hooks state without auto-reconcile\n\nOptions:\n  -h, --help  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
-      "path": ["hooks", "rebind"],
+      "path": [
+        "hooks",
+        "rebind"
+      ],
       "help": "Usage: sd hooks rebind -o <backup>\n\nBack up valid copied hook provenance and bind it to this protected checkout.\n\nOptions:\n  -o <backup>  Create a new backup outside both repositories and Git metadata\n  -h           display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": [
+        "-o"
+      ]
     },
     {
       "path": [
         "dev"
       ],
       "help": "Usage: sd dev [options] [command]\n\nDeveloper-only commands\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  git-interlock   Manage the local git interlock bypass marker\n  perf            Manage the sd performance-breakdown toggle\n  help [command]  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -898,7 +1084,8 @@
         "git-interlock"
       ],
       "help": "Usage: sd dev git-interlock [options] [command]\n\nManage the local git interlock bypass marker\n\nOptions:\n  -h, --help         display help for command\n\nCommands:\n  disable [options]  Disable raw git interlock hooks locally for this repo\n  enable             Enable raw git interlock hooks for this repo\n  status             Report the local git interlock bypass state\n  help [command]     display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -907,7 +1094,10 @@
         "disable"
       ],
       "help": "Usage: sd dev git-interlock disable [options]\n\nDisable raw git interlock hooks locally for this repo\n\nOptions:\n  -d <reason>  reason for the bypass\n  -h, --help   display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": [
+        "-d"
+      ]
     },
     {
       "path": [
@@ -916,7 +1106,8 @@
         "enable"
       ],
       "help": "Usage: sd dev git-interlock enable [options]\n\nEnable raw git interlock hooks for this repo\n\nOptions:\n  -h, --help  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -925,7 +1116,8 @@
         "status"
       ],
       "help": "Usage: sd dev git-interlock status [options]\n\nReport the local git interlock bypass state\n\nOptions:\n  -h, --help  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -933,7 +1125,8 @@
         "perf"
       ],
       "help": "Usage: sd dev perf [options] [command]\n\nManage the sd performance-breakdown toggle\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  on              Enable perf breakdown capture for every sd command in this\n                  repo\n  off             Disable perf breakdown capture in this repo\n  status          Report whether perf breakdown capture is enabled\n  help [command]  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -942,7 +1135,8 @@
         "on"
       ],
       "help": "Usage: sd dev perf on [options]\n\nEnable perf breakdown capture for every sd command in this repo\n\nOptions:\n  -h, --help  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -951,7 +1145,8 @@
         "off"
       ],
       "help": "Usage: sd dev perf off [options]\n\nDisable perf breakdown capture in this repo\n\nOptions:\n  -h, --help  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     },
     {
       "path": [
@@ -960,7 +1155,8 @@
         "status"
       ],
       "help": "Usage: sd dev perf status [options]\n\nReport whether perf breakdown capture is enabled\n\nOptions:\n  -h, --help  display help for command\n",
-      "arguments": []
+      "arguments": [],
+      "valueFlags": []
     }
   ]
 }

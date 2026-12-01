@@ -51,6 +51,7 @@ pub fn run(
         "diagnose" => diagnose_sidequests(rest, repo_root, home_dir),
         "history" => history_sidequests(rest, repo_root, home_dir),
         "inspect" => inspect_sidequest(rest, repo_root, home_dir),
+        "review" => review_sidequest(rest, repo_root, home_dir),
         other => Err(SidequestQueryError::Invalid(format!(
             "unknown sidequest query verb {other}"
         ))),
@@ -256,6 +257,81 @@ fn inspect_sidequest(
         })
         .ok_or_else(|| no_such_sidequest(target))?;
     Ok(history_record(entry))
+}
+
+fn review_sidequest(
+    args: &[String],
+    repo_root: Option<&Path>,
+    home_dir: &Path,
+) -> Result<Value, SidequestQueryError> {
+    if args.len() > 1 {
+        return Err(SidequestQueryError::Invalid(
+            "'sd sidequest review' accepts at most one sidequest name or merge commit".to_owned(),
+        ));
+    }
+    let registry = read_global_sidequests(home_dir)?;
+    let scope = caller_scope(repo_root)?;
+    let entry = if let Some(target) = args.first() {
+        if target.is_empty() {
+            return Err(SidequestQueryError::Invalid(
+                "'sd sidequest review' target cannot be empty".to_owned(),
+            ));
+        }
+        registry
+            .sidequests
+            .values()
+            .find(|entry| {
+                (entry.name == *target || entry.merged_commit.as_deref() == Some(target.as_str()))
+                    && entry_in_scope(entry, &scope)
+            })
+            .ok_or_else(|| no_such_sidequest(target))?
+    } else {
+        let active: Vec<&SidequestEntry> = registry
+            .sidequests
+            .values()
+            .filter(|entry| {
+                entry_in_scope(entry, &scope)
+                    && matches!(entry.state.as_str(), "active" | "published")
+            })
+            .collect();
+        match active.as_slice() {
+            [single] => *single,
+            [] => {
+                return Err(SidequestQueryError::Invalid(
+                    "no active sidequests to review; pass a sidequest name or merge commit"
+                        .to_owned(),
+                ))
+            }
+            _ => {
+                return Err(SidequestQueryError::Invalid(
+                    "multiple active sidequests exist; pass a sidequest name to review".to_owned(),
+                ))
+            }
+        }
+    };
+    let record = if entry.state == "finished" {
+        let merge_commit = entry.merged_commit.as_deref().unwrap_or("");
+        json!({
+            "status": "finished",
+            "mergeCommit": entry.merged_commit,
+            "name": entry.name,
+            "reviewCommands": [
+                format!("sd diff -c {merge_commit}"),
+                format!("sd vdiff -c {merge_commit}"),
+                format!("sd sidequest inspect {merge_commit}"),
+            ],
+        })
+    } else {
+        json!({
+            "status": entry.state,
+            "name": entry.name,
+            "reviewCommands": [
+                format!("sd diff -s {}", entry.name),
+                format!("sd vdiff -s {}", entry.name),
+            ],
+        })
+    };
+    Ok(json!([record]))
 }
 
 fn selected_entries<'a>(

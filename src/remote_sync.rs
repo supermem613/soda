@@ -2546,13 +2546,11 @@ fn unknown_option(option: &str) -> RemoteSyncError {
 }
 
 fn missing_remote_branch(error: &GitRepositoryError) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("could not find remote ref")
-        || text.contains("remote branch") && text.contains("not found")
+    error.is_missing_remote_branch()
 }
 
 fn missing_reference(error: &GitRepositoryError) -> bool {
-    error.to_string().to_ascii_lowercase().contains("not found")
+    error.is_missing_reference()
 }
 
 fn git_error(error: GitRepositoryError) -> RemoteSyncError {
@@ -5899,5 +5897,36 @@ mod tests {
         assert_eq!(up_to_date[0]["pullFilesChanged"], 0);
         assert_eq!(up_to_date[0]["pushFilesChanged"], 0);
         Ok(())
+    }
+
+    #[test]
+    fn missing_reference_and_remote_branch_require_typed_error_not_message_substring() {
+        let unrelated_remote =
+            crate::git_engine::GitRepositoryError::Remote(crate::git_engine::GitErrorDetails {
+                code: "GenericError".to_owned(),
+                message: "HTTP proxy resource not found".to_owned(),
+            });
+        assert!(
+            !super::missing_reference(&unrelated_remote),
+            "generic remote error containing 'not found' must not match missing_reference"
+        );
+        let typed_missing_ref =
+            crate::git_engine::GitRepositoryError::Reference(crate::git_engine::GitErrorDetails {
+                code: "NotFound".to_owned(),
+                message: "opaque ref error".to_owned(),
+            });
+        assert!(
+            super::missing_reference(&typed_missing_ref),
+            "typed NotFound reference error must match missing_reference without English text"
+        );
+        let typed_missing_remote_branch =
+            crate::git_engine::GitRepositoryError::Remote(crate::git_engine::GitErrorDetails {
+                code: "RemoteBranchNotFound".to_owned(),
+                message: "opaque remote branch error".to_owned(),
+            });
+        assert!(
+            super::missing_remote_branch(&typed_missing_remote_branch),
+            "typed RemoteBranchNotFound error must match missing_remote_branch without English text"
+        );
     }
 }

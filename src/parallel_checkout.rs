@@ -11,6 +11,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use git2::build::CheckoutBuilder;
 use git2::{IndexEntry, IndexTime, ObjectType, Oid, Repository, TreeWalkMode, TreeWalkResult};
 
+use crate::checkout_form::{
+    AutoCrlfPolicy, CheckoutEolAttr, CheckoutEolInputs, CheckoutTextAttr, CoreEolPolicy,
+    WorktreeEolMode,
+};
 use crate::git_engine::{GitErrorDetails, GitRepositoryError};
 use crate::transport_trace::{TransportTrace, TRACE_PROGRESS_INTERVAL};
 
@@ -34,20 +38,6 @@ const MAX_PARALLEL_CHECKOUT_WORKERS: usize = 16;
 // Switch to verbatim \\?\ paths before Windows MAX_PATH (260 UTF-16 code units, 248 for directories).
 const WINDOWS_LONG_PATH_THRESHOLD: usize = 240;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AutoCrlfConfig {
-    False,
-    True,
-    Input,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileEolMode {
-    Preserve,
-    CrlfExact,
-    CrlfAuto,
-}
-
 #[derive(Clone, Debug)]
 struct CheckoutWorkItem {
     rel_path: String,
@@ -55,7 +45,7 @@ struct CheckoutWorkItem {
     oid: Oid,
     gix_oid: gix_hash::ObjectId,
     mode: u32,
-    eol_mode: FileEolMode,
+    eol_mode: WorktreeEolMode,
     pack_sort_key: (usize, u64),
 }
 
@@ -153,19 +143,16 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
         .snapshot()
         .map_err(|error| GitRepositoryError::Config(checkout_error_details(error)))?;
 
-    let autocrlf = match config.get_string("core.autocrlf") {
-        Ok(value) => match value.to_ascii_lowercase().as_str() {
-            "true" => AutoCrlfConfig::True,
-            "input" => AutoCrlfConfig::Input,
-            "false" => AutoCrlfConfig::False,
-            _ => return run_libgit2_checkout_head(repository, trace, None),
-        },
-        Err(_) => AutoCrlfConfig::False,
+    let autocrlf =
+        match AutoCrlfPolicy::parse_config(config.get_string("core.autocrlf").ok().as_deref()) {
+            Ok(policy) => policy,
+            Err(_) => return run_libgit2_checkout_head(repository, trace, None),
+        };
+    let core_eol = match CoreEolPolicy::parse_config(config.get_string("core.eol").ok().as_deref())
+    {
+        Ok(policy) => policy,
+        Err(_) => return run_libgit2_checkout_head(repository, trace, None),
     };
-    let core_eol = config
-        .get_string("core.eol")
-        .ok()
-        .map(|value| value.to_ascii_lowercase());
     let core_longpaths = config.get_bool("core.longpaths").unwrap_or(false);
     let ignore_case = config
         .get_bool("core.ignorecase")
@@ -276,17 +263,20 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
             .map_err(|error| GitRepositoryError::Checkout(checkout_error_details(error)))?;
     }
 
-    let default_eol_mode = match autocrlf {
-        AutoCrlfConfig::True => FileEolMode::CrlfAuto,
-        AutoCrlfConfig::False | AutoCrlfConfig::Input => FileEolMode::Preserve,
-    };
+    let default_eol_mode = CheckoutEolInputs {
+        text: CheckoutTextAttr::Unspecified,
+        eol: CheckoutEolAttr::Unspecified,
+        autocrlf,
+        core_eol,
+    }
+    .resolve_worktree_eol_mode();
 
     let mut work_items: Vec<CheckoutWorkItem> = Vec::with_capacity(raw_entries.len());
     for (rel_path, oid, mode) in raw_entries {
         let eol_mode = if attr_matcher.is_empty() {
             default_eol_mode
         } else {
-            match attr_matcher.resolve_eol_mode(&rel_path, autocrlf, core_eol.as_deref()) {
+            match attr_matcher.resolve_eol_mode(&rel_path, autocrlf, core_eol) {
                 Some(mode) => mode,
                 None => {
                     fallback_paths.push(rel_path);
@@ -547,15 +537,15 @@ fn checkout_single_item(
         .map_err(CheckoutItemError::Fatal)?;
 
     let output_bytes: &[u8] = match item.eol_mode {
-        FileEolMode::Preserve => raw_buf.as_slice(),
-        FileEolMode::CrlfAuto => {
+        WorktreeEolMode::Preserve => raw_buf.as_slice(),
+        WorktreeEolMode::CrlfAuto => {
             if crate::git_engine::automatic_checkout_preserves_bytes(raw_buf) {
                 raw_buf.as_slice()
             } else {
                 expand_lf_to_crlf(raw_buf, eol_buf)
             }
         }
-        FileEolMode::CrlfExact => expand_lf_to_crlf(raw_buf, eol_buf),
+        WorktreeEolMode::CrlfExact => expand_lf_to_crlf(raw_buf, eol_buf),
     };
 
     let target_path =
@@ -792,9 +782,9 @@ impl CheckoutAttrMatcher {
     fn resolve_eol_mode(
         &self,
         rel_path: &str,
-        autocrlf: AutoCrlfConfig,
-        core_eol: Option<&str>,
-    ) -> Option<FileEolMode> {
+        autocrlf: AutoCrlfPolicy,
+        core_eol: Option<CoreEolPolicy>,
+    ) -> Option<WorktreeEolMode> {
         let mut resolved = ParsedAttrAssignments::default();
 
         // Precedence highest -> lowest:
@@ -828,55 +818,27 @@ impl CheckoutAttrMatcher {
             return None;
         }
 
-        let automatic = match &resolved.text {
-            Some(ParsedAttrState::Unset) => return Some(FileEolMode::Preserve),
-            Some(ParsedAttrState::Set) => false,
-            Some(ParsedAttrState::Unspecified) | None => match &resolved.eol {
-                Some(ParsedAttrState::Value(_)) => false,
-                Some(ParsedAttrState::Unspecified) | None => {
-                    if autocrlf != AutoCrlfConfig::True {
-                        return Some(FileEolMode::Preserve);
-                    }
-                    true
-                }
-                Some(ParsedAttrState::Set | ParsedAttrState::Unset) => return None,
-            },
-            Some(ParsedAttrState::Value(value)) => match value.to_ascii_lowercase().as_str() {
-                "false" => return Some(FileEolMode::Preserve),
-                "true" => false,
-                "auto" => true,
-                _ => return None,
-            },
+        let text = match &resolved.text {
+            None | Some(ParsedAttrState::Unspecified) => CheckoutTextAttr::Unspecified,
+            Some(ParsedAttrState::Set) => CheckoutTextAttr::Set,
+            Some(ParsedAttrState::Unset) => CheckoutTextAttr::Unset,
+            Some(ParsedAttrState::Value(value)) => CheckoutTextAttr::parse_value(value).ok()?,
         };
-
-        let wants_crlf = match &resolved.eol {
-            Some(ParsedAttrState::Value(value)) => match value.to_ascii_lowercase().as_str() {
-                "crlf" => true,
-                "lf" => false,
-                _ => return None,
-            },
-            Some(ParsedAttrState::Unspecified) | None => match autocrlf {
-                AutoCrlfConfig::True => true,
-                AutoCrlfConfig::Input => false,
-                AutoCrlfConfig::False => match core_eol {
-                    Some("crlf") => true,
-                    Some("lf") => false,
-                    Some("native") | None => cfg!(windows),
-                    Some(_) => return None,
-                },
-            },
+        let eol = match &resolved.eol {
+            None | Some(ParsedAttrState::Unspecified) => CheckoutEolAttr::Unspecified,
             Some(ParsedAttrState::Set | ParsedAttrState::Unset) => return None,
+            Some(ParsedAttrState::Value(value)) => CheckoutEolAttr::parse_value(value).ok()?,
         };
 
-        if !wants_crlf {
-            return Some(FileEolMode::Preserve);
-        }
-
-        Some(if automatic {
-            FileEolMode::CrlfAuto
-        } else {
-            FileEolMode::CrlfExact
-        })
+        Some(
+            CheckoutEolInputs {
+                text,
+                eol,
+                autocrlf,
+                core_eol,
+            }
+            .resolve_worktree_eol_mode(),
+        )
     }
 }
 
@@ -1684,7 +1646,7 @@ mod tests {
             oid: guard_blob,
             gix_oid: gix_hash::ObjectId::from_bytes_or_panic(guard_blob.as_bytes()),
             mode: 0o100644,
-            eol_mode: FileEolMode::Preserve,
+            eol_mode: WorktreeEolMode::Preserve,
             pack_sort_key: (usize::MAX, u64::MAX),
         };
         let mut loose_repo = None;
@@ -1816,5 +1778,79 @@ mod tests {
 
         let _ = fs::remove_dir_all(&source_dir);
         let _ = fs::remove_dir_all(&par_dir);
+    }
+
+    #[test]
+    fn parallel_checkout_matches_libgit2_across_eol_gitattributes_and_filter_matrix() {
+        let source_dir = unique_temp_dir("eol-matrix-src");
+        let source_repo = Repository::init(&source_dir).required("init source");
+        let attrs = concat!(
+            "text-only.txt text\n",
+            "unset-text.txt -text\n",
+            "unset-text-crlf.txt -text eol=crlf\n",
+            "auto-text.txt text=auto\n",
+            "auto-bin.dat text=auto\n",
+            "force-lf.txt eol=lf\n",
+            "force-crlf.txt eol=crlf\n",
+            "unset-eol.txt -eol\n",
+            "bin-macro.bin binary\n",
+            "filtered.txt filter=custom-noop\n",
+        );
+        let entries: Vec<(&str, &[u8], u32)> = vec![
+            (".gitattributes", attrs.as_bytes(), 0o100644),
+            ("plain.txt", b"one\ntwo\n", 0o100644),
+            ("text-only.txt", b"one\ntwo\n", 0o100644),
+            ("unset-text.txt", b"one\ntwo\n", 0o100644),
+            ("unset-text-crlf.txt", b"one\ntwo\n", 0o100644),
+            ("auto-text.txt", b"one\ntwo\n", 0o100644),
+            ("auto-bin.dat", b"one\0two\n", 0o100644),
+            ("force-lf.txt", b"one\ntwo\n", 0o100644),
+            ("force-crlf.txt", b"one\ntwo\n", 0o100644),
+            ("unset-eol.txt", b"one\ntwo\n", 0o100644),
+            ("bin-macro.bin", b"one\ntwo\n", 0o100644),
+            ("filtered.txt", b"one\ntwo\n", 0o100644),
+        ];
+        let commit_oid = commit_tree_entries(&source_repo, Some("HEAD"), &entries, &[], true);
+
+        let configs = [
+            ("false", None),
+            ("false", Some("lf")),
+            ("false", Some("crlf")),
+            ("input", None),
+            ("true", None),
+        ];
+        for (idx, (autocrlf, core_eol)) in configs.iter().enumerate() {
+            let par_dir = unique_temp_dir(&format!("eol-matrix-par-{idx}"));
+            let ref_dir = unique_temp_dir(&format!("eol-matrix-ref-{idx}"));
+            let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
+            let ref_repo = init_clone_target_from_source(&source_repo, &ref_dir, commit_oid);
+            for repo in [&par_repo, &ref_repo] {
+                let mut config = repo.config().required("open config");
+                config
+                    .set_str("core.autocrlf", autocrlf)
+                    .required("set autocrlf");
+                if let Some(eol) = core_eol {
+                    config.set_str("core.eol", eol).required("set core.eol");
+                }
+            }
+
+            checkout_fresh_clone_head_with_threshold(&par_repo, None, 1)
+                .required("parallel checkout matrix");
+            run_libgit2_checkout_head(&ref_repo, None, None).required("libgit2 checkout matrix");
+
+            for (path, _, _) in &entries {
+                let par_bytes = fs::read(par_dir.join(path)).required("read parallel file");
+                let ref_bytes = fs::read(ref_dir.join(path)).required("read libgit2 file");
+                assert_eq!(
+                    par_bytes, ref_bytes,
+                    "checkout parity mismatch for {path} with autocrlf={autocrlf}, core.eol={core_eol:?}"
+                );
+            }
+
+            let _ = fs::remove_dir_all(&par_dir);
+            let _ = fs::remove_dir_all(&ref_dir);
+        }
+
+        let _ = fs::remove_dir_all(&source_dir);
     }
 }
