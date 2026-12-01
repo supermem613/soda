@@ -5,22 +5,10 @@ use soda_rs::{output_to_stderr, render};
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let mut args = Vec::new();
-    let mut explicit_home = None;
-    let mut index = 0;
-    while index < raw_args.len() {
-        match raw_args[index].as_str() {
-            "--home" => {
-                index += 1;
-                let Some(home) = raw_args.get(index) else {
-                    return write_cli_diagnostic("sd: missing --home path", 2);
-                };
-                explicit_home = Some(std::path::PathBuf::from(home));
-            }
-            _ => args.push(raw_args[index].clone()),
-        }
-        index += 1;
-    }
+    let (args, explicit_home) = match soda_rs::extract_explicit_home(&raw_args) {
+        Ok(parsed) => parsed,
+        Err(message) => return write_cli_diagnostic(format!("sd: {message}"), 2),
+    };
     soda_rs::config::set_explicit_home_dir(explicit_home);
     if matches!(args.as_slice(), [command, worker, ..] if command == "vdiff" && worker == "--__native-vdiff-worker")
     {

@@ -696,16 +696,22 @@ enum RecoveryManifest {
     ForcePull(ForcePullManifest),
 }
 
+#[derive(Deserialize)]
+struct RecoveryManifestHeader {
+    kind: Option<String>,
+}
+
 fn decode_recovery_manifest(bytes: &[u8]) -> Result<RecoveryManifest, RecoveryError> {
-    let raw: Value = serde_json::from_slice(bytes)
+    crate::sidecar::reject_duplicate_json_keys_slice(bytes)
         .map_err(|error| RecoveryError::Failed(format!("invalid recovery manifest: {error}")))?;
-    let kind = raw
-        .get("kind")
-        .and_then(Value::as_str)
+    let header: RecoveryManifestHeader = serde_json::from_slice(bytes)
+        .map_err(|error| RecoveryError::Failed(format!("invalid recovery manifest: {error}")))?;
+    let kind = header
+        .kind
         .ok_or_else(|| RecoveryError::Failed("recovery manifest is missing kind".to_owned()))?;
-    match kind {
+    match kind.as_str() {
         "soda-state-export" => {
-            let manifest: StateExportManifest = serde_json::from_value(raw).map_err(|error| {
+            let manifest: StateExportManifest = serde_json::from_slice(bytes).map_err(|error| {
                 RecoveryError::Failed(format!("invalid state-export recovery manifest: {error}"))
             })?;
             if manifest.version != 1 {
@@ -723,7 +729,7 @@ fn decode_recovery_manifest(bytes: &[u8]) -> Result<RecoveryManifest, RecoveryEr
             Ok(RecoveryManifest::StateExport(manifest))
         }
         "soda-force-pull" => {
-            let manifest: ForcePullManifest = serde_json::from_value(raw).map_err(|error| {
+            let manifest: ForcePullManifest = serde_json::from_slice(bytes).map_err(|error| {
                 RecoveryError::Failed(format!("invalid force-pull recovery manifest: {error}"))
             })?;
             if manifest.version != 1 {
@@ -1494,5 +1500,26 @@ mod tests {
         );
 
         remove_repository(&dest);
+    }
+
+    #[test]
+    fn decode_recovery_manifest_rejects_duplicate_json_keys() {
+        let duplicate_kind = br#"{
+            "kind": "soda-force-pull",
+            "kind": "soda-state-export",
+            "version": 1,
+            "exportedAt": "1",
+            "repoRoot": "C:/repo",
+            "worktree": "main",
+            "head": null,
+            "ref": "refs/heads/main",
+            "workspaceFiles": 0,
+            "worktreeFiles": 0,
+            "sidequests": 0
+        }"#;
+        assert!(
+            super::decode_recovery_manifest(duplicate_kind).is_err(),
+            "duplicate manifest keys must be rejected"
+        );
     }
 }

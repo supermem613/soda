@@ -14,6 +14,7 @@ struct Schema {
 struct SchemaCommand {
     path: Vec<String>,
     flags: Vec<String>,
+    value_flags: Vec<String>,
 }
 
 struct Contracts {
@@ -24,6 +25,7 @@ struct Contract {
     path: Vec<String>,
     help: String,
     arguments: Vec<Argument>,
+    value_flags: Vec<String>,
 }
 
 struct Argument {
@@ -65,6 +67,27 @@ fn parse_flag_names(value: Option<&Value>, context: &str) -> Result<Vec<String>>
         .collect()
 }
 
+fn parse_value_flag_names(value: Option<&Value>, context: &str) -> Result<Vec<String>> {
+    let Some(items) = value else {
+        return Ok(Vec::new());
+    };
+    let items = items
+        .as_array()
+        .ok_or_else(|| format!("non-array flags field in `{context}`"))?;
+    let mut out = Vec::new();
+    for flag in items {
+        let name = flag
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("flag entry missing `name` string in `{context}`"))?;
+        let flag_type = flag.get("type").and_then(Value::as_str);
+        if !matches!(flag_type, None | Some("boolean" | "bool")) {
+            out.push(name.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 fn parse_schema(value: &Value) -> Result<Schema> {
     let global_flags = parse_flag_names(value.get("globalFlags"), "globalFlags")?;
     let commands = value
@@ -74,11 +97,14 @@ fn parse_schema(value: &Value) -> Result<Schema> {
         .iter()
         .map(|entry| {
             let path = parse_string_vec(entry, "path")?;
-            let flags = parse_flag_names(
-                entry.get("input").and_then(|input| input.get("flags")),
-                &path.join(" "),
-            )?;
-            Ok(SchemaCommand { path, flags })
+            let flags_val = entry.get("input").and_then(|input| input.get("flags"));
+            let flags = parse_flag_names(flags_val, &path.join(" "))?;
+            let value_flags = parse_value_flag_names(flags_val, &path.join(" "))?;
+            Ok(SchemaCommand {
+                path,
+                flags,
+                value_flags,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(Schema {
@@ -100,6 +126,7 @@ fn parse_contracts(value: &Value) -> Result<Contracts> {
                 .and_then(Value::as_str)
                 .ok_or("contract command missing `help` string")?
                 .to_owned();
+            let value_flags = parse_string_vec(entry, "valueFlags")?;
             let arguments = entry
                 .get("arguments")
                 .and_then(Value::as_array)
@@ -127,6 +154,7 @@ fn parse_contracts(value: &Value) -> Result<Contracts> {
                 path,
                 help,
                 arguments,
+                value_flags,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -207,6 +235,7 @@ fn validate(schema: &Schema, contracts: &Contracts) -> Result<usize> {
         }
     }
     let mut paths = BTreeSet::new();
+    let mut schema_value_flags = std::collections::BTreeMap::new();
     for command in &schema.commands {
         if command.path.is_empty() || !paths.insert(command.path.clone()) {
             return Err(format!("empty or duplicate schema command: {:?}", command.path).into());
@@ -220,11 +249,36 @@ fn validate(schema: &Schema, contracts: &Contracts) -> Result<usize> {
                 .into());
             }
         }
+        let mut expected_vf: BTreeSet<String> = command.value_flags.iter().cloned().collect();
+        if command.path.as_slice() == ["vdiff"] {
+            // Retired `vdiff -o <path>` stays in valueFlags so arity lets vdiff emit its explicit refusal.
+            expected_vf.insert("-o".to_owned());
+        }
+        schema_value_flags.insert(command.path.clone(), expected_vf);
     }
     let mut contract_paths = BTreeSet::new();
     for command in &contracts.commands {
         if !contract_paths.insert(command.path.clone()) {
             return Err(format!("duplicate contract command: {:?}", command.path).into());
+        }
+        for flag in &command.value_flags {
+            if !is_single_letter_switch(flag) {
+                return Err(format!(
+                    "contract valueFlags for {} declares disallowed switch `{flag}`",
+                    command.path.join(" ")
+                )
+                .into());
+            }
+        }
+        if let Some(expected_vf) = schema_value_flags.get(&command.path) {
+            let actual_vf: BTreeSet<String> = command.value_flags.iter().cloned().collect();
+            if actual_vf != *expected_vf {
+                return Err(format!(
+                    "contract valueFlags for {} ({actual_vf:?}) differ from schema ({expected_vf:?})",
+                    command.path.join(" ")
+                )
+                .into());
+            }
         }
         if !command.help.lines().any(|line| {
             let line = line.trim();
@@ -275,6 +329,7 @@ mod tests {
             commands: vec![super::SchemaCommand {
                 path: vec!["print".into()],
                 flags: vec![],
+                value_flags: vec![],
             }],
         };
         let contracts = super::Contracts {
@@ -286,6 +341,7 @@ mod tests {
                     required: true,
                     variadic: true,
                 }],
+                value_flags: vec![],
             }],
         };
         assert_eq!(
@@ -300,7 +356,8 @@ mod tests {
             "commands": [{
                 "path": ["update"],
                 "help": "Usage: sd update [options]\n\nOptions:\n  -h  display help for command\n",
-                "arguments": []
+                "arguments": [],
+                "valueFlags": []
             }]
         }))
         .expect("parse valid contracts");
@@ -342,7 +399,8 @@ mod tests {
                 "commands": [{
                     "path": ["update"],
                     "help": bad_help,
-                    "arguments": []
+                    "arguments": [],
+                    "valueFlags": []
                 }]
             }))
             .expect("parse contracts with invalid help");
@@ -356,13 +414,28 @@ mod tests {
             "commands": [{
                 "path": ["update"],
                 "help": "Usage: sd update [options]\n\nOptions:\n  -h, --help  display help for command\n",
-                "arguments": []
+                "arguments": [],
+                "valueFlags": []
             }]
         }))
         .expect("parse contracts with --help exception");
         assert_eq!(
             super::validate(&schema_ok, &allowed_help_contracts).expect("valid --help exception"),
             1
+        );
+
+        let drifted_vf_contracts = super::parse_contracts(&json!({
+            "commands": [{
+                "path": ["update"],
+                "help": "Usage: sd update [options]\n\nOptions:\n  -h  display help for command\n",
+                "arguments": [],
+                "valueFlags": ["-x"]
+            }]
+        }))
+        .expect("parse contracts with drifted valueFlags");
+        assert!(
+            super::validate(&schema_ok, &drifted_vf_contracts).is_err(),
+            "contract valueFlags must match schema non-boolean flags"
         );
     }
 }

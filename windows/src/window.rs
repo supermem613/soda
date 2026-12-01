@@ -2858,19 +2858,6 @@ const LIVE_ADOPT_MESSAGE: u32 = WM_APP + 2;
 const REFRESH_SPINNER_TIMER_ID: usize = 0x5d_f1;
 const REFRESH_SPINNER_TIMER_MS: u32 = 80;
 
-pub enum LiveCommand {
-    Select {
-        index: usize,
-        generation: u64,
-    },
-    AcknowledgeNavigation {
-        command_id: String,
-        applied: bool,
-        error: Option<String>,
-    },
-    Shutdown,
-}
-
 #[derive(Clone)]
 struct PendingNavigationApply {
     generation: u64,
@@ -2881,14 +2868,6 @@ struct PendingNavigationApply {
     file_identity: Option<(String, String)>,
     binding_revision: Option<u64>,
     inventory_revision: Option<u64>,
-}
-
-pub struct LiveRuntime {
-    pub generation: u64,
-    pub commands: std::sync::mpsc::Sender<LiveCommand>,
-    pub pending: std::sync::Arc<std::sync::Mutex<VecDeque<ViewerAdopt>>>,
-    pub active_file_identity: Option<(String, String)>,
-    pub file_identities: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -3006,35 +2985,6 @@ impl NativeActionPrompt {
     }
 }
 
-impl From<LiveCommand> for SourceLiveCommand {
-    fn from(command: LiveCommand) -> Self {
-        match command {
-            LiveCommand::Select { index, generation } => Self::Select {
-                index,
-                generation,
-                source_identity: SourceIdentity::Unspecified,
-                file_identity: None,
-                binding_revision: 0,
-                inventory_revision: 0,
-            },
-            LiveCommand::AcknowledgeNavigation {
-                command_id,
-                applied,
-                error,
-            } => Self::AcknowledgeNavigation {
-                command_id,
-                applied,
-                error,
-                source_identity: SourceIdentity::Unspecified,
-                file_identity: None,
-                binding_revision: 0,
-                inventory_revision: 0,
-            },
-            LiveCommand::Shutdown => Self::Shutdown,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceViewerAdopt {
     pub actions_enabled: bool,
@@ -3064,75 +3014,20 @@ pub struct SourceRuntime {
     pub inventory_revision: u64,
 }
 
-enum LiveBridge {
-    Legacy(LiveRuntime),
-    Sources(SourceRuntime),
-}
-
-impl LiveBridge {
-    fn generation(&self) -> u64 {
-        match self {
-            Self::Legacy(runtime) => runtime.generation,
-            Self::Sources(runtime) => runtime.generation,
-        }
-    }
-
-    fn active_file_identity(&self) -> Option<(String, String)> {
-        match self {
-            Self::Legacy(runtime) => runtime.active_file_identity.clone(),
-            Self::Sources(runtime) => runtime.active_file_identity.clone(),
-        }
-    }
-
-    fn file_identities(&self) -> Vec<(String, String)> {
-        match self {
-            Self::Legacy(runtime) => runtime.file_identities.clone(),
-            Self::Sources(runtime) => runtime.file_identities.clone(),
-        }
-    }
-
-    fn send_live(&self, command: LiveCommand) -> Result<(), String> {
-        match self {
-            Self::Legacy(runtime) => runtime
-                .commands
-                .send(command)
-                .map_err(|error| error.to_string()),
-            Self::Sources(runtime) => runtime
-                .commands
-                .send(SourceLiveCommand::from(command))
-                .map_err(|error| error.to_string()),
-        }
-    }
-
+impl SourceRuntime {
     fn send_source(&self, command: SourceLiveCommand) -> Result<(), String> {
-        match self {
-            Self::Sources(runtime) => runtime
-                .commands
-                .send(command)
-                .map_err(|error| error.to_string()),
-            Self::Legacy(_) => {
-                Err("soda: live native vdiff has no history source selector.".to_owned())
-            }
-        }
+        self.commands
+            .send(command)
+            .map_err(|error| error.to_string())
     }
 
-    fn drain_adopts(&self) -> Result<Vec<(ViewerAdopt, Option<SourceViewerAdopt>)>, String> {
-        match self {
-            Self::Legacy(runtime) => Ok(runtime
-                .pending
-                .lock()
-                .map_err(|error| error.to_string())?
-                .drain(..)
-                .map(|adopt| (adopt, None))
-                .collect()),
-            Self::Sources(runtime) => Ok(runtime
-                .pending
-                .lock()
-                .map_err(|error| error.to_string())?
-                .drain(..)
-                .map(|adopt| (adopt.adopt.clone(), Some(adopt)))
-                .collect()),
-        }
+    fn drain_adopts(&self) -> Result<Vec<SourceViewerAdopt>, String> {
+        Ok(self
+            .pending
+            .lock()
+            .map_err(|error| error.to_string())?
+            .drain(..)
+            .collect())
     }
 }
 
@@ -3510,7 +3405,7 @@ struct State {
     wheel_delta: Cell<i32>,
     dpi_x: Cell<u32>,
     dpi_y: Cell<u32>,
-    live: Option<LiveBridge>,
+    live: Option<SourceRuntime>,
     source_combo: HWND,
     source_bindings: RefCell<Vec<SourceIdentity>>,
     source_entries: RefCell<Vec<soda_ui_contract::NativeSourceEntry>>,
@@ -5171,9 +5066,7 @@ impl State {
 
     fn source_command_enabled(&self, command: usize) -> bool {
         match command {
-            shell::REFRESH => {
-                matches!(self.live, Some(LiveBridge::Sources(_))) && !self.live_loading.get()
-            }
+            shell::REFRESH => self.live.is_some() && !self.live_loading.get(),
             shell::PREVIOUS_SOURCE | shell::NEXT_SOURCE => {
                 if self.live_loading.get() {
                     return false;
@@ -7876,7 +7769,7 @@ impl State {
     }
 
     fn mutable_file_available(&self) -> (bool, bool) {
-        let mutable_source = matches!(self.live, Some(LiveBridge::Sources(_)))
+        let mutable_source = self.live.is_some()
             && self.live_actions_enabled.get()
             && *self.live_source_identity.borrow() == SourceIdentity::WorkingSet
             && self.has_action_owner()
@@ -8921,18 +8814,15 @@ impl State {
         }
         self.live_confirmed.replace(None);
         let identity = self.live_identities.borrow().get(index).cloned();
-        let send = match self.live.as_ref() {
-            Some(LiveBridge::Sources(_)) => live.send_source(SourceLiveCommand::Select {
-                index,
-                generation,
-                source_identity: self.live_source_identity.borrow().clone(),
-                file_identity: identity,
-                binding_revision: self.live_binding_revision.get(),
-                inventory_revision: self.live_inventory_revision.get(),
-            }),
-            _ => live.send_live(LiveCommand::Select { index, generation }),
-        };
-        send.map_err(invalid_text)?;
+        live.send_source(SourceLiveCommand::Select {
+            index,
+            generation,
+            source_identity: self.live_source_identity.borrow().clone(),
+            file_identity: identity,
+            binding_revision: self.live_binding_revision.get(),
+            inventory_revision: self.live_inventory_revision.get(),
+        })
+        .map_err(invalid_text)?;
         {
             self.replace_presentation()?;
         }
@@ -9382,7 +9272,8 @@ impl State {
             return Ok(());
         };
         let adopts = live.drain_adopts().map_err(invalid_text)?;
-        for (adopt, source) in adopts {
+        for source in adopts {
+            let adopt = source.adopt.clone();
             if let Some(error) = adopt
                 .error
                 .as_deref()
@@ -9400,14 +9291,9 @@ impl State {
                 .files
                 .get(adopt.selected)
                 .and_then(|file| file.notice.as_deref());
-            let source_detail = source.as_ref().map_or_else(
-                || " source=legacy binding=none inventory=none".to_owned(),
-                |source| {
-                    format!(
-                        " source={:?} binding={} inventory={}",
-                        source.source_identity, source.binding_revision, source.inventory_revision,
-                    )
-                },
+            let source_detail = format!(
+                " source={:?} binding={} inventory={}",
+                source.source_identity, source.binding_revision, source.inventory_revision,
             );
             let detail = format!(
                 " active={}{} files={} loading={} notice={} selected={}",
@@ -9440,28 +9326,20 @@ impl State {
             let current = self.live_generation.get();
             if adopt.generation < current {
                 if let Some(command_id) = adopt.navigation_command_id.as_deref() {
-                    if let Some(source) = source.as_ref() {
-                        self.acknowledge_navigation_owner(
-                            &PendingNavigationApply {
-                                generation: adopt.generation,
-                                command_id: command_id.to_owned(),
-                                line: adopt.destination_line,
-                                row: source.navigation_row,
-                                source_identity: Some(source.source_identity.clone()),
-                                file_identity: adopt.active_file_identity.clone(),
-                                binding_revision: Some(source.binding_revision),
-                                inventory_revision: Some(source.inventory_revision),
-                            },
-                            false,
-                            Some("soda: live native vdiff rejected stale navigation.".to_owned()),
-                        )?;
-                    } else {
-                        self.acknowledge_navigation(
-                            command_id,
-                            false,
-                            Some("soda: live native vdiff rejected stale navigation.".to_owned()),
-                        )?;
-                    }
+                    self.acknowledge_navigation_owner(
+                        &PendingNavigationApply {
+                            generation: adopt.generation,
+                            command_id: command_id.to_owned(),
+                            line: adopt.destination_line,
+                            row: source.navigation_row,
+                            source_identity: Some(source.source_identity.clone()),
+                            file_identity: adopt.active_file_identity.clone(),
+                            binding_revision: Some(source.binding_revision),
+                            inventory_revision: Some(source.inventory_revision),
+                        },
+                        false,
+                        Some("soda: live native vdiff rejected stale navigation.".to_owned()),
+                    )?;
                 }
                 continue;
             }
@@ -9505,46 +9383,44 @@ impl State {
             }
             self.live_identities.replace(adopt.file_identities.clone());
             self.live_active.replace(incoming);
-            if let Some(source) = source.as_ref() {
-                self.live_actions_enabled.set(source.actions_enabled);
-                self.live_merge_files
-                    .replace(Some(source.merge_files.clone()));
-                self.live_merge_transaction
-                    .replace(source.merge_transaction.clone());
-                let new_file_counts: std::collections::HashMap<String, usize> = source
-                    .inline_notes
-                    .file_open_counts
-                    .iter()
-                    .cloned()
-                    .collect();
-                let notes_changed = *self.review.inline_threads.borrow()
-                    != source.inline_notes.inline_threads
-                    || self.review.open_note_count.get() != source.inline_notes.open_note_count
-                    || *self.review.file_open_counts.borrow() != new_file_counts;
+            self.live_actions_enabled.set(source.actions_enabled);
+            self.live_merge_files
+                .replace(Some(source.merge_files.clone()));
+            self.live_merge_transaction
+                .replace(source.merge_transaction.clone());
+            let new_file_counts: std::collections::HashMap<String, usize> = source
+                .inline_notes
+                .file_open_counts
+                .iter()
+                .cloned()
+                .collect();
+            let notes_changed = *self.review.inline_threads.borrow()
+                != source.inline_notes.inline_threads
+                || self.review.open_note_count.get() != source.inline_notes.open_note_count
+                || *self.review.file_open_counts.borrow() != new_file_counts;
+            self.review
+                .inline_threads
+                .replace(source.inline_notes.inline_threads.clone());
+            self.review
+                .open_note_count
+                .set(source.inline_notes.open_note_count);
+            self.review.file_open_counts.replace(new_file_counts);
+            if notes_changed {
                 self.review
-                    .inline_threads
-                    .replace(source.inline_notes.inline_threads.clone());
-                self.review
-                    .open_note_count
-                    .set(source.inline_notes.open_note_count);
-                self.review.file_open_counts.replace(new_file_counts);
-                if notes_changed {
-                    self.review
-                        .inline_revision
-                        .set(self.review.inline_revision.get().wrapping_add(1));
-                    unsafe {
-                        let _ = InvalidateRect(Some(self.tree), None, false);
-                    }
+                    .inline_revision
+                    .set(self.review.inline_revision.get().wrapping_add(1));
+                unsafe {
+                    let _ = InvalidateRect(Some(self.tree), None, false);
                 }
-                self.live_source_identity
-                    .replace(source.source_identity.clone());
-                self.live_binding_revision.set(source.binding_revision);
-                self.live_inventory_revision.set(source.inventory_revision);
-                self.applying_adopt.set(true);
-                let synced = self.sync_source_combo(source);
-                self.applying_adopt.set(false);
-                synced?;
             }
+            self.live_source_identity
+                .replace(source.source_identity.clone());
+            self.live_binding_revision.set(source.binding_revision);
+            self.live_inventory_revision.set(source.inventory_revision);
+            self.applying_adopt.set(true);
+            let synced = self.sync_source_combo(&source);
+            self.applying_adopt.set(false);
+            synced?;
             let mut files = adopt.files;
             self.compare_whitespace(&mut files);
             *self.files.borrow_mut() = files;
@@ -9568,15 +9444,11 @@ impl State {
                         generation: adopt.generation,
                         command_id,
                         line: adopt.destination_line,
-                        row: source.as_ref().and_then(|source| source.navigation_row),
-                        source_identity: source
-                            .as_ref()
-                            .map(|source| source.source_identity.clone()),
-                        file_identity: source
-                            .as_ref()
-                            .and_then(|_| adopt.active_file_identity.clone()),
-                        binding_revision: source.as_ref().map(|source| source.binding_revision),
-                        inventory_revision: source.as_ref().map(|source| source.inventory_revision),
+                        row: source.navigation_row,
+                        source_identity: Some(source.source_identity.clone()),
+                        file_identity: adopt.active_file_identity.clone(),
+                        binding_revision: Some(source.binding_revision),
+                        inventory_revision: Some(source.inventory_revision),
                     });
                 }
                 continue;
@@ -9614,13 +9486,11 @@ impl State {
                     generation: adopt.generation,
                     command_id,
                     line: adopt.destination_line,
-                    row: source.as_ref().and_then(|source| source.navigation_row),
-                    source_identity: source.as_ref().map(|source| source.source_identity.clone()),
-                    file_identity: source
-                        .as_ref()
-                        .and_then(|_| adopt.active_file_identity.clone()),
-                    binding_revision: source.as_ref().map(|source| source.binding_revision),
-                    inventory_revision: source.as_ref().map(|source| source.inventory_revision),
+                    row: source.navigation_row,
+                    source_identity: Some(source.source_identity.clone()),
+                    file_identity: adopt.active_file_identity.clone(),
+                    binding_revision: Some(source.binding_revision),
+                    inventory_revision: Some(source.inventory_revision),
                 });
             }
         }
@@ -10000,36 +9870,27 @@ impl State {
         applied: bool,
         error: Option<String>,
     ) -> windows::core::Result<()> {
-        let Some(live) = self.live.as_ref() else {
+        if self.live.is_none() {
             return Ok(());
-        };
-        match live {
-            LiveBridge::Sources(_) => self.acknowledge_navigation_owner(
-                &PendingNavigationApply {
-                    generation: self.live_generation.get(),
-                    command_id: command_id.to_owned(),
-                    line: None,
-                    row: None,
-                    source_identity: Some(self.live_source_identity.borrow().clone()),
-                    file_identity: self
-                        .live_identities
-                        .borrow()
-                        .get(self.selected.get())
-                        .cloned(),
-                    binding_revision: Some(self.live_binding_revision.get()),
-                    inventory_revision: Some(self.live_inventory_revision.get()),
-                },
-                applied,
-                error,
-            ),
-            LiveBridge::Legacy(_) => live
-                .send_live(LiveCommand::AcknowledgeNavigation {
-                    command_id: command_id.to_owned(),
-                    applied,
-                    error,
-                })
-                .map_err(invalid_text),
         }
+        self.acknowledge_navigation_owner(
+            &PendingNavigationApply {
+                generation: self.live_generation.get(),
+                command_id: command_id.to_owned(),
+                line: None,
+                row: None,
+                source_identity: Some(self.live_source_identity.borrow().clone()),
+                file_identity: self
+                    .live_identities
+                    .borrow()
+                    .get(self.selected.get())
+                    .cloned(),
+                binding_revision: Some(self.live_binding_revision.get()),
+                inventory_revision: Some(self.live_inventory_revision.get()),
+            },
+            applied,
+            error,
+        )
     }
 
     fn acknowledge_navigation_owner(
@@ -10048,22 +9909,16 @@ impl State {
         ) else {
             return self.acknowledge_navigation(&pending.command_id, applied, error);
         };
-        match live {
-            LiveBridge::Sources(_) => live
-                .send_source(SourceLiveCommand::AcknowledgeNavigation {
-                    command_id: pending.command_id.clone(),
-                    applied,
-                    error,
-                    source_identity,
-                    file_identity: pending.file_identity.clone(),
-                    binding_revision,
-                    inventory_revision,
-                })
-                .map_err(invalid_text),
-            LiveBridge::Legacy(_) => {
-                self.acknowledge_navigation(&pending.command_id, applied, error)
-            }
-        }
+        live.send_source(SourceLiveCommand::AcknowledgeNavigation {
+            command_id: pending.command_id.clone(),
+            applied,
+            error,
+            source_identity,
+            file_identity: pending.file_identity.clone(),
+            binding_revision,
+            inventory_revision,
+        })
+        .map_err(invalid_text)
     }
 
     fn acknowledge_pending_navigation(
@@ -10399,7 +10254,7 @@ impl State {
                 position.is_some_and(|index| index + 1 < files.len()),
             )
         };
-        let mutable_source = matches!(self.live, Some(LiveBridge::Sources(_)))
+        let mutable_source = self.live.is_some()
             && self.live_actions_enabled.get()
             && *self.live_source_identity.borrow() == SourceIdentity::WorkingSet
             && self.has_action_owner()
@@ -11169,9 +11024,7 @@ impl State {
                 );
             }
         }
-        if let (Some(live @ LiveBridge::Sources(_)), Some(owner)) =
-            (self.live.as_ref(), self.action_owner())
-        {
+        if let (Some(live), Some(owner)) = (self.live.as_ref(), self.action_owner()) {
             if let Some(open_owner) = self.action_open_owner.borrow_mut().as_mut() {
                 if !open_owner.same_target(&owner) {
                     return self
@@ -14415,7 +14268,7 @@ unsafe extern "system" fn procedure(
                     WM_COMMAND if wparam.0 & 0xffff == shell::REFRESH => {
                         state.start_refresh_spinner().and_then(|()| {
                             let result = state.publish_command_state().and_then(|()| {
-                                if let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() {
+                                if let Some(runtime) = state.live.as_ref() {
                                     runtime
                                         .commands
                                         .send(SourceLiveCommand::Refresh)
@@ -14774,49 +14627,6 @@ fn run_captured_inner(
     )
 }
 
-pub fn run_live(
-    files: Vec<TextFile>,
-    generation: u64,
-    on_ready: impl FnOnce() -> Result<(), String>,
-    diagnostic: impl Fn(&str) -> Result<(), String> + 'static,
-    live: LiveRuntime,
-) -> Result<(), String> {
-    if generation == 0 {
-        return Err("live viewer requires a generation-bound snapshot".to_owned());
-    }
-    run_configured(
-        "sd vdiff",
-        files,
-        on_ready,
-        diagnostic,
-        Some(LiveBridge::Legacy(live)),
-        None,
-        None,
-    )
-}
-
-pub fn run_live_supervised(
-    files: Vec<TextFile>,
-    generation: u64,
-    on_ready: impl FnOnce() -> Result<(), String>,
-    diagnostic: impl Fn(&str) -> Result<(), String> + 'static,
-    live: LiveRuntime,
-    worker: &JoinHandle<Result<(), String>>,
-) -> Result<(), String> {
-    if generation == 0 {
-        return Err("live viewer requires a generation-bound snapshot".to_owned());
-    }
-    run_configured(
-        "sd vdiff",
-        files,
-        on_ready,
-        diagnostic,
-        Some(LiveBridge::Legacy(live)),
-        Some(worker),
-        None,
-    )
-}
-
 pub fn run_live_sources(
     files: Vec<TextFile>,
     generation: u64,
@@ -14832,7 +14642,7 @@ pub fn run_live_sources(
         files,
         on_ready,
         diagnostic,
-        Some(LiveBridge::Sources(live)),
+        Some(live),
         None,
         None,
     )
@@ -14894,7 +14704,7 @@ pub fn run_live_sources_with_options(
         },
         on_ready,
         diagnostic,
-        Some(LiveBridge::Sources(live)),
+        Some(live),
         worker,
         options.placement,
     )
@@ -14916,7 +14726,7 @@ pub fn run_live_sources_supervised(
         files,
         on_ready,
         diagnostic,
-        Some(LiveBridge::Sources(live)),
+        Some(live),
         Some(worker),
         None,
     )
@@ -14924,7 +14734,7 @@ pub fn run_live_sources_supervised(
 
 struct RunSession<'a> {
     title: &'a str,
-    live: Option<LiveBridge>,
+    live: Option<SourceRuntime>,
     worker: Option<&'a JoinHandle<Result<(), String>>>,
     placement: Option<WindowPlacementPersistence>,
 }
@@ -14934,7 +14744,7 @@ fn run_configured(
     files: impl Into<shell::FileInventory>,
     on_ready: impl FnOnce() -> Result<(), String>,
     diagnostic: impl Fn(&str) -> Result<(), String> + 'static,
-    live: Option<LiveBridge>,
+    live: Option<SourceRuntime>,
     worker: Option<&JoinHandle<Result<(), String>>>,
     placement: Option<WindowPlacementPersistence>,
 ) -> Result<(), String> {
@@ -15116,7 +14926,7 @@ fn run_inner(
             Some(instance),
             None,
         )?;
-        let source_combo = if matches!(&live, Some(LiveBridge::Sources(_))) {
+        let source_combo = if live.is_some() {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("BUTTON"),
@@ -15137,7 +14947,7 @@ fn run_inner(
         } else {
             HWND::default()
         };
-        let source_picker_popup = if matches!(&live, Some(LiveBridge::Sources(_))) {
+        let source_picker_popup = if live.is_some() {
             Some(crate::picker::SourcePickerPopup::create(frame.0)?)
         } else {
             None
@@ -15406,10 +15216,10 @@ fn run_inner(
                 "native pane DPI query returned zero",
             ));
         }
-        let live_generation = live.as_ref().map(LiveBridge::generation).unwrap_or(0);
+        let live_generation = live.as_ref().map_or(0, |runtime| runtime.generation);
         let (live_active, live_identities) = match live.as_ref() {
             Some(runtime) => {
-                let file_identities = runtime.file_identities();
+                let file_identities = runtime.file_identities.clone();
                 if file_identities.len() != files.len() {
                     return Err(invalid_text(format!(
                         "soda: live native vdiff adopt file identities ({}) do not match files ({}).",
@@ -15417,18 +15227,18 @@ fn run_inner(
                         files.len(),
                     )));
                 }
-                (runtime.active_file_identity(), file_identities)
+                (runtime.active_file_identity.clone(), file_identities)
             }
             None => (None, Vec::new()),
         };
         let (live_source_identity, live_binding_revision, live_inventory_revision) =
             match live.as_ref() {
-                Some(LiveBridge::Sources(runtime)) => (
+                Some(runtime) => (
                     runtime.source_identity.clone(),
                     runtime.binding_revision,
                     runtime.inventory_revision,
                 ),
-                _ => (SourceIdentity::Unspecified, 0, 0),
+                None => (SourceIdentity::Unspecified, 0, 0),
             };
         let (action_reply, action_results) = mpsc::channel();
 
@@ -15569,7 +15379,7 @@ fn run_inner(
                 .rebuild_file_tree()
                 .map_err(|error| error.to_string())?;
             state.apply_theme().map_err(|error| error.to_string())?;
-            if let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() {
+            if let Some(runtime) = state.live.as_ref() {
                 state.applying_adopt.set(true);
                 let synced = state.sync_source_combo(&SourceViewerAdopt {
                     actions_enabled: false,
@@ -16853,7 +16663,7 @@ mod tests {
     }
 
     fn scroll_reset_rca_queue(state: &State, adopt: SourceViewerAdopt) {
-        let Some(LiveBridge::Sources(runtime)) = state.live.as_ref() else {
+        let Some(runtime) = state.live.as_ref() else {
             panic!("source runtime");
         };
         runtime.pending.lock().unwrap().push_back(adopt);
@@ -17316,7 +17126,7 @@ mod tests {
         state.live_identities.replace(identities.clone());
         state.live_active.replace(Some(active.clone()));
         state.live_confirmed.replace(Some(active.clone()));
-        state.live = Some(LiveBridge::Sources(SourceRuntime {
+        state.live = Some(SourceRuntime {
             generation: 1,
             commands,
             pending: Arc::new(Mutex::new(VecDeque::new())),
@@ -17327,7 +17137,7 @@ mod tests {
             bound_oid: None,
             binding_revision: 1,
             inventory_revision: 1,
-        }));
+        });
         receive
     }
 
@@ -18671,7 +18481,7 @@ mod tests {
                 result
             },
             |_| Ok(()),
-            live.map(LiveBridge::Sources),
+            live,
             None,
             None,
         )

@@ -284,7 +284,7 @@ fn render_worktree_diff(
             record_index,
             &repo_root,
             &discovered,
-            patches.get(&entry_key(entry)).map(String::as_str),
+            patches.get(&entry_key(entry)),
             owner,
         )?);
         next_record_index += 1;
@@ -605,18 +605,25 @@ fn buffer_patch(
     entry: &GitDiffEntry,
     old_bytes: Option<&[u8]>,
     new_bytes: Option<&[u8]>,
-) -> Result<String, DiffError> {
-    let patch = git2::Patch::from_buffers(
+) -> Result<RenderedPatch, DiffError> {
+    let mut patch = git2::Patch::from_buffers(
         old_bytes.unwrap_or_default(),
         entry.old_path.as_deref().map(Path::new),
         new_bytes.unwrap_or_default(),
         entry.new_path.as_deref().map(Path::new),
         None,
     )
-    .and_then(|mut patch| patch.to_buf())
     .map_err(|error| DiffError::Failed(format!("could not render selected diff: {error}")))?;
-    String::from_utf8(patch.to_vec())
-        .map_err(|error| DiffError::Failed(format!("selected diff is not UTF-8: {error}")))
+    let mut rendered = RenderedPatch::default();
+    patch
+        .print(&mut |_delta, _hunk, line| {
+            append_diff_line(&mut rendered, &line);
+            true
+        })
+        .map_err(|error| {
+            DiffError::Failed(format!("could not read selected diff patch: {error}"))
+        })?;
+    Ok(rendered)
 }
 
 fn parse_changelist_selector(args: &[String]) -> Result<Option<(&str, Option<&str>)>, DiffError> {
@@ -726,7 +733,7 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
         record_index,
         repo_root,
         &discovered,
-        patches.get(&entry_key(entry)).map(String::as_str),
+        patches.get(&entry_key(entry)),
         opened.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner),
     )?;
     if let Some((_, opened_file)) = opened {
@@ -993,14 +1000,51 @@ fn parse_dpk_path(args: &[String]) -> Result<Option<PathBuf>, DiffError> {
     Ok(dpk_path)
 }
 
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+struct RenderedPatch {
+    body: String,
+    additions: usize,
+    deletions: usize,
+}
+
+fn append_diff_line(rendered: &mut RenderedPatch, line: &git2::DiffLine<'_>) {
+    let content = String::from_utf8_lossy(line.content());
+    match line.origin() {
+        'H' => rendered.body.push_str(&content),
+        ' ' => {
+            rendered.body.push(' ');
+            rendered.body.push_str(&content);
+        }
+        '+' => {
+            rendered.additions += 1;
+            rendered.body.push('+');
+            rendered.body.push_str(&content);
+        }
+        '-' => {
+            rendered.deletions += 1;
+            rendered.body.push('-');
+            rendered.body.push_str(&content);
+        }
+        '=' | '>' | '<' => rendered.body.push_str(&content),
+        'B' => rendered
+            .body
+            .push_str(content.trim_end_matches(['\r', '\n'])),
+        // File headers ('F') are excluded structurally so filenames containing "@@ " never
+        // corrupt hunk text or line counts.
+        _ => {}
+    }
+}
+
 fn render_file(
     entry: &GitDiffEntry,
     record_index: usize,
     repo_root: &Path,
     repository: &GitRepository,
-    raw_patch: Option<&str>,
+    raw_patch: Option<&RenderedPatch>,
     changelist: &str,
 ) -> Result<Value, DiffError> {
+    // Worktree-form bytes are exposed in `oldContent`/`newContent` for viewers, while modified
+    // text patches are computed in canonical repository form (clean worktree vs base blob).
     let old_path = entry.old_path.as_deref().map(normalize_path);
     let new_path = entry.new_path.as_deref().map(normalize_path);
     let old_bytes = match old_path.as_deref() {
@@ -1042,7 +1086,7 @@ fn render_file(
     render_file_contents(
         entry,
         record_index,
-        canonical_patch.as_deref().or(raw_patch),
+        canonical_patch.as_ref().or(raw_patch),
         changelist,
         old_bytes,
         new_bytes,
@@ -1052,7 +1096,7 @@ fn render_file(
 fn render_file_contents(
     entry: &GitDiffEntry,
     record_index: usize,
-    raw_patch: Option<&str>,
+    rendered_patch: Option<&RenderedPatch>,
     changelist: &str,
     old_bytes: Option<Vec<u8>>,
     new_bytes: Option<Vec<u8>>,
@@ -1071,8 +1115,16 @@ fn render_file_contents(
         "text"
     };
     let action = action_for(entry);
-    let patch = raw_patch.map(chunk_only).unwrap_or_default();
-    let (additions, deletions) = count_line_changes(&patch);
+    let (patch, additions, deletions) = rendered_patch.map_or_else(
+        || (String::new(), 0, 0),
+        |rendered| {
+            (
+                rendered.body.clone(),
+                rendered.additions,
+                rendered.deletions,
+            )
+        },
+    );
     let produced_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| DiffError::Failed("system clock is before Unix epoch".to_owned()))?
@@ -1133,7 +1185,7 @@ fn render_file_contents(
 fn native_patch_bodies(
     repository: &Repository,
     tree: &git2::Tree<'_>,
-) -> Result<BTreeMap<String, String>, DiffError> {
+) -> Result<BTreeMap<String, RenderedPatch>, DiffError> {
     let mut options = DiffOptions::new();
     options
         .include_untracked(true)
@@ -1152,18 +1204,8 @@ fn native_patch_bodies(
         else {
             return true;
         };
-        let patch = patches
-            .entry(normalize_path(path))
-            .or_insert_with(String::new);
-        let content = String::from_utf8_lossy(line.content());
-        match line.origin() {
-            'H' => patch.push_str(&content),
-            ' ' | '+' | '-' | '=' | '>' | '<' => {
-                patch.push(line.origin());
-                patch.push_str(&content);
-            }
-            _ => patch.push_str(&content),
-        }
+        let patch = patches.entry(normalize_path(path)).or_default();
+        append_diff_line(patch, &line);
         true
     })
     .map_err(|error| DiffError::Failed(format!("could not read worktree diff patch: {error}")))?;
@@ -1281,19 +1323,40 @@ fn ocd_for(action: &str) -> &'static str {
     }
 }
 
-fn chunk_only(raw_patch: &str) -> String {
-    let Some((offset, _)) = raw_patch.match_indices("@@ ").next() else {
-        return raw_patch
-            .lines()
-            .find(|line| line.starts_with("Binary files "))
-            .unwrap_or_default()
-            .to_owned();
-    };
-    raw_patch[offset..].to_owned()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Required;
 
-fn count_line_changes(patch: &str) -> (usize, usize) {
-    let additions = patch.lines().filter(|line| line.starts_with('+')).count();
-    let deletions = patch.lines().filter(|line| line.starts_with('-')).count();
-    (additions, deletions)
+    #[test]
+    fn diff_filename_containing_hunk_marker_keeps_exact_hunk_and_line_counts() {
+        let entry = GitDiffEntry {
+            status: git2::Delta::Modified,
+            old_path: Some("weird @@ file.txt".to_owned()),
+            new_path: Some("weird @@ file.txt".to_owned()),
+            old_oid: None,
+            new_oid: None,
+        };
+        let old_bytes = b"old\n".to_vec();
+        let new_bytes = b"new\n".to_vec();
+        let patch = buffer_patch(&entry, Some(&old_bytes), Some(&new_bytes))
+            .required("render buffer patch");
+        let record = render_file_contents(
+            &entry,
+            0,
+            Some(&patch),
+            "default",
+            Some(old_bytes),
+            Some(new_bytes),
+        )
+        .required("render file record");
+        assert_eq!(record["additions"], 1);
+        assert_eq!(record["deletions"], 1);
+        let diff_text = record["diff"].as_str().required("diff string");
+        assert!(
+            diff_text.starts_with("@@ -1 +1 @@\n"),
+            "expected hunk header at start of diff, got: {diff_text:?}"
+        );
+        assert_eq!(diff_text, "@@ -1 +1 @@\n-old\n+new\n");
+    }
 }

@@ -2068,6 +2068,33 @@ impl WorkspaceStore {
             crate::workspace_repair::repair_state(state, repository, timestamp)
         })
     }
+
+    pub fn reclaim_completed_ownership_transition<F>(&self, verify: F) -> Result<String, String>
+    where
+        F: FnOnce(&crate::sidecar::OwnershipTransition) -> Result<(), String>,
+    {
+        let pending_path = self.pending_path();
+        locks::run_guarded(self.lock_path(), locks::LockOptions::default(), || {
+            if !pending_path.exists() {
+                return Err(format!(
+                    "missing pending state at {}",
+                    pending_path.display()
+                ));
+            }
+            let (mut state, _) = sidecar::read_pending(&pending_path, default_pending_state(""))
+                .map_err(|error| error.to_string())?;
+            let transition = state
+                .transition
+                .as_ref()
+                .ok_or_else(|| "ownership transition changed before recovery".to_owned())?;
+            verify(transition)?;
+            let operation_id = transition.operation_id.clone();
+            state.transition = None;
+            sidecar::write_pending(&pending_path, &state).map_err(|error| error.to_string())?;
+            Ok(operation_id)
+        })
+        .map_err(|error| error.to_string())
+    }
 }
 
 fn move_revert_destination_is_distinct(destination: &str, source: &str, ignore_case: bool) -> bool {

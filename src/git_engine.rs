@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 mod ssh_transport;
 
 use crate::checkout_form::{
-    convert_checkout_form, CheckoutEncoding, CheckoutFormEol, CheckoutFormError, CheckoutFormPolicy,
+    convert_checkout_form, AutoCrlfPolicy, CheckoutEncoding, CheckoutEolAttr, CheckoutEolInputs,
+    CheckoutFormEol, CheckoutFormError, CheckoutFormPolicy, CheckoutTextAttr, CoreEolPolicy,
+    WorktreeEolMode,
 };
 use git2::{
     build::CheckoutBuilder, AttrCheckFlags, AttrValue, Cred, CredentialType, DiffOptions,
@@ -548,6 +550,14 @@ pub enum GitRepositoryError {
 }
 
 impl GitRepositoryError {
+    pub(crate) fn is_missing_reference(&self) -> bool {
+        matches!(self, Self::Reference(details) if details.code == "NotFound")
+    }
+
+    pub(crate) fn is_missing_remote_branch(&self) -> bool {
+        matches!(self, Self::Remote(details) if details.code == "RemoteBranchNotFound")
+    }
+
     pub(crate) fn recovery_hint(&self) -> Option<String> {
         let Self::Discover(error) = self else {
             return None;
@@ -1450,61 +1460,62 @@ impl GitRepository {
             }
         }
 
-        let eol = checkout_form_attribute(&self._repository, path, "eol", flags)?;
-        match eol {
-            AttrValue::Unspecified => {}
-            AttrValue::False => {
-                return Ok(CheckoutFormPolicy::with_encoding(
-                    encoding,
-                    CheckoutFormPolicy::Preserve,
-                ));
-            }
+        let inputs = self.checkout_eol_inputs(path, flags, true)?;
+        Ok(inputs.resolve_checkout_form_policy(encoding))
+    }
+
+    fn checkout_eol_inputs(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+        local_only: bool,
+    ) -> Result<CheckoutEolInputs, GitRepositoryError> {
+        let eol = match checkout_form_attribute(&self._repository, path, "eol", flags)? {
+            AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
+            AttrValue::False => CheckoutEolAttr::Unset,
             AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
-            AttrValue::String(eol) => match eol.to_ascii_lowercase().as_str() {
-                "lf" => {
-                    return Ok(CheckoutFormPolicy::with_encoding(
-                        encoding,
-                        CheckoutFormPolicy::Lf,
-                    ));
-                }
-                "crlf" => {
-                    return Ok(CheckoutFormPolicy::with_encoding(
-                        encoding,
-                        CheckoutFormPolicy::Crlf,
-                    ));
-                }
-                _ => return Err(malformed_checkout_attribute("eol", eol)),
-            },
-            AttrValue::Bytes(eol) => return Err(malformed_checkout_attribute_bytes("eol", eol)),
-        }
-
-        let text = checkout_form_attribute(&self._repository, path, "text", flags)?;
-        match text {
-            AttrValue::Unspecified | AttrValue::True => {}
-            AttrValue::False => {
-                return Ok(CheckoutFormPolicy::with_encoding(
-                    encoding,
-                    CheckoutFormPolicy::Preserve,
-                ));
+            AttrValue::String(value) => {
+                CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
             }
-            AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
-                "false" | "auto" | "true" => {
-                    if text.eq_ignore_ascii_case("false") {
-                        return Ok(CheckoutFormPolicy::with_encoding(
-                            encoding,
-                            CheckoutFormPolicy::Preserve,
-                        ));
-                    }
-                }
-                _ => return Err(malformed_checkout_attribute("text", text)),
-            },
-            AttrValue::Bytes(text) => {
-                return Err(malformed_checkout_attribute_bytes("text", text));
+            AttrValue::Bytes(value) => {
+                return Err(malformed_checkout_attribute_bytes("eol", value))
             }
-        }
+        };
 
-        self.checkout_form_config_policy()
-            .map(|policy| CheckoutFormPolicy::with_encoding(encoding, policy))
+        let text = match checkout_form_attribute(&self._repository, path, "text", flags)? {
+            AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
+            AttrValue::True => CheckoutTextAttr::Set,
+            AttrValue::False => CheckoutTextAttr::Unset,
+            AttrValue::String(value) => {
+                CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+            }
+            AttrValue::Bytes(value) => {
+                return Err(malformed_checkout_attribute_bytes("text", value));
+            }
+        };
+
+        let autocrlf_raw = if local_only {
+            self.local_config_value("core.autocrlf")?
+        } else {
+            self.config_value("core.autocrlf")?
+        };
+        let core_eol_raw = if local_only {
+            self.local_config_value("core.eol")?
+        } else {
+            self.config_value("core.eol")?
+        };
+
+        let autocrlf = AutoCrlfPolicy::parse_config(autocrlf_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+        let core_eol = CoreEolPolicy::parse_config(core_eol_raw.as_deref())
+            .map_err(GitRepositoryError::CheckoutForm)?;
+
+        Ok(CheckoutEolInputs {
+            text,
+            eol,
+            autocrlf,
+            core_eol,
+        })
     }
 
     fn checkout_encoding_with_flags(
@@ -1536,35 +1547,6 @@ impl GitRepository {
                 "working-tree-encoding",
                 label,
             )),
-        }
-    }
-
-    fn checkout_form_config_policy(&self) -> Result<CheckoutFormPolicy, GitRepositoryError> {
-        let autocrlf = self.local_config_value("core.autocrlf")?;
-        let eol = self.local_config_value("core.eol")?;
-
-        let eol_policy = match eol {
-            None => None,
-            Some(value) => match value.to_ascii_lowercase().as_str() {
-                "lf" => Some(CheckoutFormPolicy::Lf),
-                "crlf" => Some(CheckoutFormPolicy::Crlf),
-                "native" => Some(if cfg!(windows) {
-                    CheckoutFormPolicy::Crlf
-                } else {
-                    CheckoutFormPolicy::Lf
-                }),
-                _ => return Err(malformed_checkout_config("core.eol", &value)),
-            },
-        };
-
-        match autocrlf {
-            None => Ok(eol_policy.unwrap_or(CheckoutFormPolicy::Preserve)),
-            Some(value) => match value.to_ascii_lowercase().as_str() {
-                "true" => Ok(CheckoutFormPolicy::Crlf),
-                "input" => Ok(CheckoutFormPolicy::Lf),
-                "false" => Ok(eol_policy.unwrap_or(CheckoutFormPolicy::Preserve)),
-                _ => Err(malformed_checkout_config("core.autocrlf", &value)),
-            },
         }
     }
 
@@ -2306,10 +2288,10 @@ impl GitRepository {
                     if let Some(trace) = &trace {
                         trace.connect("fetch", "error");
                     }
-                    return map_authentication_result(Err(error), failure);
+                    return map_authentication_result(Err(error), failure, map_remote_error);
                 }
             };
-            map_authentication_result(connection.remote().prune(None), failure)?;
+            map_authentication_result(connection.remote().prune(None), failure, map_remote_error)?;
             drop(connection);
             remote
                 .disconnect()
@@ -3845,49 +3827,20 @@ impl GitRepository {
         policy: CheckoutFormPolicy,
         flags: AttrCheckFlags,
     ) -> Result<Vec<u8>, GitRepositoryError> {
-        let text = checkout_form_attribute(&self._repository, path, "text", flags)?;
-        let automatic = match text {
-            AttrValue::False => return Ok(bytes.to_vec()),
-            AttrValue::True => false,
-            AttrValue::Unspecified => {
-                let eol = checkout_form_attribute(&self._repository, path, "eol", flags)?;
-                if matches!(eol, AttrValue::Unspecified)
-                    && !self
-                        .local_config_value("core.autocrlf")?
-                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-                {
-                    return Ok(bytes.to_vec());
-                }
-                matches!(eol, AttrValue::Unspecified)
-            }
-            AttrValue::String(text) => match text.to_ascii_lowercase().as_str() {
-                "false" => return Ok(bytes.to_vec()),
-                "true" => false,
-                "auto" => true,
-                _ => return Err(malformed_checkout_attribute("text", text)),
-            },
-            AttrValue::Bytes(text) => {
-                return Err(malformed_checkout_attribute_bytes("text", text));
-            }
-        };
-        let policy = if policy == CheckoutFormPolicy::Preserve
-            && matches!(
-                checkout_form_attribute(&self._repository, path, "eol", flags,)?,
-                AttrValue::Unspecified
-            ) {
-            if cfg!(windows) {
-                CheckoutFormPolicy::Crlf
-            } else {
-                CheckoutFormPolicy::Lf
-            }
-        } else {
-            policy
-        };
+        if matches!(policy, CheckoutFormPolicy::UnsupportedFilter { .. }) {
+            return Ok(bytes.to_vec());
+        }
         // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
         // Automatic expansion preserves existing CR and full-buffer binary data.
-        if policy != CheckoutFormPolicy::Crlf || (automatic && automatic_checkout_preserves(bytes))
+        match self
+            .checkout_eol_inputs(path, flags, true)?
+            .resolve_worktree_eol_mode()
         {
-            return Ok(bytes.to_vec());
+            WorktreeEolMode::Preserve => return Ok(bytes.to_vec()),
+            WorktreeEolMode::CrlfAuto if automatic_checkout_preserves(bytes) => {
+                return Ok(bytes.to_vec());
+            }
+            WorktreeEolMode::CrlfAuto | WorktreeEolMode::CrlfExact => {}
         }
         let mut bytes = bytes.to_vec();
         convert_checkout_eol(
@@ -4653,67 +4606,18 @@ impl GitRepository {
         path: &Path,
         flags: AttrCheckFlags,
     ) -> Result<CheckoutConversion, GitRepositoryError> {
-        use gix_filter::eol::{AttributesDigest, AutoCrlf, Configuration, Mode};
         self.checkout_form_policy_with_flags(path, flags)?;
-        let attribute = |name| checkout_form_attribute(&self._repository, path, name, flags);
         let encoding = self.checkout_encoding_with_flags(path, flags)?;
-        let text = attribute("text")?;
-        let eol = attribute("eol")?;
-        let automatic =
-            matches!(text, AttrValue::String(value) if value.eq_ignore_ascii_case("auto"));
-        let binary = matches!(text, AttrValue::False)
-            || matches!(text, AttrValue::String(value) if value.eq_ignore_ascii_case("false"));
-        let autocrlf = self
-            .config_value("core.autocrlf")?
-            .map(|value| value.to_ascii_lowercase());
-        let auto_crlf = match autocrlf.as_deref() {
-            Some("true") => AutoCrlf::Enabled,
-            Some("input") => AutoCrlf::Input,
-            None | Some("false") => AutoCrlf::Disabled,
-            Some(value) => return Err(malformed_checkout_config("core.autocrlf", value)),
-        };
-        let configured_eol = self
-            .config_value("core.eol")?
-            .map(|value| value.to_ascii_lowercase());
-        let config_eol = match configured_eol.as_deref() {
-            Some("lf") => Some(Mode::Lf),
-            Some("crlf") => Some(Mode::CrLf),
-            None | Some("native") => None,
-            Some(value) => return Err(malformed_checkout_config("core.eol", value)),
-        };
-        let eol_config = Configuration {
-            auto_crlf,
-            eol: config_eol,
-        };
-        let eol = if binary || matches!(eol, AttrValue::False) {
-            AttributesDigest::Binary
-        } else {
-            match eol {
-                AttrValue::String(value) if value.eq_ignore_ascii_case("crlf") => {
-                    if automatic {
-                        AttributesDigest::TextAutoCrlf
-                    } else {
-                        AttributesDigest::TextCrlf
-                    }
-                }
-                AttrValue::String(value) if value.eq_ignore_ascii_case("lf") => {
-                    if automatic {
-                        AttributesDigest::TextAutoInput
-                    } else {
-                        AttributesDigest::TextInput
-                    }
-                }
-                _ if automatic => AttributesDigest::TextAuto,
-                _ if matches!(text, AttrValue::True | AttrValue::String(_)) => {
-                    AttributesDigest::Text
-                }
-                _ => auto_crlf.into(),
-            }
-        };
+        let (eol, eol_config) = self
+            .checkout_eol_inputs(path, flags, false)?
+            .resolve_gix_eol();
         let driver =
             self.checkout_filter_driver(path, flags, gix_filter::driver::Operation::Smudge)?;
         Ok(CheckoutConversion {
-            ident: matches!(attribute("ident")?, AttrValue::True),
+            ident: matches!(
+                checkout_form_attribute(&self._repository, path, "ident", flags)?,
+                AttrValue::True
+            ),
             eol,
             eol_config,
             encoding,
@@ -6571,6 +6475,39 @@ impl GitRepository {
         Ok(())
     }
 
+    pub fn rebuild_corrupt_index_from_head(&self) -> Result<(), GitRepositoryError> {
+        let Some(head) = self.info.head.as_deref() else {
+            return Err(GitRepositoryError::Index(GitErrorDetails {
+                code: "index-rebuild".to_owned(),
+                message: "cannot rebuild the index without HEAD".to_owned(),
+            }));
+        };
+        let head = Oid::from_str(head).map_err(|_| {
+            GitRepositoryError::Index(GitErrorDetails {
+                code: "index-rebuild".to_owned(),
+                message: "repository HEAD is not a valid commit id".to_owned(),
+            })
+        })?;
+        let tree = self.commit_tree_id(head)?;
+        let index_path = self.info.git_dir.join("index");
+        if let Err(error) = std::fs::remove_file(&index_path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(GitRepositoryError::Index(GitErrorDetails {
+                    code: "index-rebuild".to_owned(),
+                    message: format!("could not remove corrupt git index: {error}"),
+                }));
+            }
+        }
+        self.read_tree(tree)?;
+        self.list_index_entries().map_err(|_| {
+            GitRepositoryError::Index(GitErrorDetails {
+                code: "index-rebuild".to_owned(),
+                message: "git index rebuild left the index unreadable".to_owned(),
+            })
+        })?;
+        Ok(())
+    }
+
     pub fn write_tree(&self) -> Result<Oid, GitRepositoryError> {
         let mut index = self
             ._repository
@@ -8322,7 +8259,7 @@ fn clone_single_branch_into(
     let reflog_message = format!("clone: from {url}");
     let failure = Rc::new(RefCell::new(None));
     let provider = provider.map(|provider| Rc::new(RefCell::new(provider)));
-    let build_options = || {
+    let build_options = |custom_header: Option<&str>| {
         let mut options = FetchOptions::new();
         options
             .download_tags(git2::AutotagOption::None)
@@ -8335,41 +8272,26 @@ fn clone_single_branch_into(
         if let Some(depth) = depth {
             options.depth(depth);
         }
+        if let Some(header) = custom_header {
+            options
+                .custom_headers(&[header])
+                .follow_redirects(git2::RemoteRedirect::None);
+        }
         options
     };
 
-    let mut options = build_options();
-    let result = remote.fetch(&refspecs, Some(&mut options), Some(&reflog_message));
-    #[cfg(windows)]
-    let handled_winhttp = if let Some(provider) = &provider {
-        if let Some(header) = winhttp_compatibility_header(&result, Some(url), provider, &failure)?
-        {
-            if let Some(trace) = &trace {
-                trace.winhttp_retry(Some(url));
-            }
-            remote
-                .disconnect()
-                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
-            let mut retry_options = build_options();
-            retry_options
-                .custom_headers(&[header.as_str()])
-                .follow_redirects(git2::RemoteRedirect::None);
-            map_winhttp_compatibility_result(
-                remote.fetch(&refspecs, Some(&mut retry_options), Some(&reflog_message)),
-                Rc::clone(&failure),
-            )?;
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    #[cfg(not(windows))]
-    let handled_winhttp = false;
-    if !handled_winhttp {
-        map_authentication_result(result, failure)?;
-    }
+    run_remote_operation_with_winhttp_retry(
+        &mut remote,
+        Some(url),
+        provider.as_ref(),
+        Rc::clone(&failure),
+        trace.as_ref(),
+        |remote, custom_header| {
+            let mut options = build_options(custom_header);
+            remote.fetch(&refspecs, Some(&mut options), Some(&reflog_message))
+        },
+        map_fetch_error,
+    )?;
 
     let heads = remote
         .list()
@@ -8651,33 +8573,61 @@ fn git_config_credential_provider(config: git2::Config) -> GitCredentialProvider
 fn map_authentication_result(
     result: Result<(), git2::Error>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
+    map_remote: fn(git2::Error) -> GitRepositoryError,
 ) -> Result<(), GitRepositoryError> {
     match result {
         Ok(()) => Ok(()),
         Err(error) => match failure.borrow_mut().take() {
             Some(details) => Err(GitRepositoryError::Authentication(details)),
-            None => Err(GitRepositoryError::Remote(error_details(error))),
+            None => Err(map_remote(error)),
         },
     }
+}
+
+fn map_remote_error(error: git2::Error) -> GitRepositoryError {
+    GitRepositoryError::Remote(error_details(error))
+}
+
+fn map_fetch_error(error: git2::Error) -> GitRepositoryError {
+    // Classify libgit2 missing-remote-ref errors once at the transport boundary so callers
+    // branch on typed `RemoteBranchNotFound` instead of English error strings.
+    let lower = error.message().to_ascii_lowercase();
+    let missing_remote_ref = error.code() == ErrorCode::NotFound
+        || lower.contains("could not find remote ref")
+        || (lower.contains("remote branch") && lower.contains("not found"));
+    if missing_remote_ref {
+        GitRepositoryError::Remote(GitErrorDetails {
+            code: "RemoteBranchNotFound".to_owned(),
+            message: error.message().to_owned(),
+        })
+    } else {
+        GitRepositoryError::Remote(error_details(error))
+    }
+}
+
+#[cfg(windows)]
+fn is_winhttp_auth_scheme_error(error: &git2::Error) -> bool {
+    error.class() == git2::ErrorClass::Os
+        && error
+            .message()
+            .starts_with("failed to parse supported auth schemes:")
 }
 
 #[cfg(windows)]
 fn map_winhttp_compatibility_result(
     result: Result<(), git2::Error>,
     failure: Rc<RefCell<Option<GitErrorDetails>>>,
+    map_remote: fn(git2::Error) -> GitRepositoryError,
 ) -> Result<(), GitRepositoryError> {
-    match map_authentication_result(result, failure) {
-        Err(GitRepositoryError::Remote(details))
-            if details
-                .message
-                .starts_with("failed to parse supported auth schemes:") =>
-        {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if failure.borrow().is_none() && is_winhttp_auth_scheme_error(&error) => {
             Err(GitRepositoryError::Authentication(GitErrorDetails {
                 code: "WinHttpAuthentication".to_owned(),
                 message: "HTTPS authentication compatibility request was not accepted".to_owned(),
             }))
         }
-        result => result,
+        other => map_authentication_result(other, failure, map_remote),
     }
 }
 
@@ -8691,12 +8641,7 @@ fn winhttp_compatibility_header(
     let Err(error) = result else {
         return Ok(None);
     };
-    if error.class() != git2::ErrorClass::Os
-        || !error
-            .message()
-            .starts_with("failed to parse supported auth schemes:")
-        || failure.borrow().is_some()
-    {
+    if !is_winhttp_auth_scheme_error(error) || failure.borrow().is_some() {
         return Ok(None);
     }
     let Some(remote_url) = remote_url.filter(|url| is_https_remote_url(url)) else {
@@ -8735,6 +8680,41 @@ fn winhttp_compatibility_header(
     Ok(Some(format!("Authorization: Basic {encoded}")))
 }
 
+fn run_remote_operation_with_winhttp_retry<F>(
+    remote: &mut git2::Remote<'_>,
+    remote_url: Option<&str>,
+    provider: Option<&Rc<RefCell<GitCredentialProvider>>>,
+    failure: Rc<RefCell<Option<GitErrorDetails>>>,
+    trace: Option<&std::sync::Arc<crate::transport_trace::TransportTrace>>,
+    mut attempt: F,
+    map_remote: fn(git2::Error) -> GitRepositoryError,
+) -> Result<(), GitRepositoryError>
+where
+    F: FnMut(&mut git2::Remote<'_>, Option<&str>) -> Result<(), git2::Error>,
+{
+    let result = attempt(remote, None);
+    #[cfg(windows)]
+    if let Some(provider) = provider {
+        if let Some(header) = winhttp_compatibility_header(&result, remote_url, provider, &failure)?
+        {
+            if let Some(trace) = trace {
+                trace.winhttp_retry(remote_url);
+            }
+            remote
+                .disconnect()
+                .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+            return map_winhttp_compatibility_result(
+                attempt(remote, Some(header.as_str())),
+                failure,
+                map_remote,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (remote_url, provider, trace);
+    map_authentication_result(result, failure, map_remote)
+}
+
 fn fetch_remote_with_provider(
     remote: &mut git2::Remote<'_>,
     remote_name: &str,
@@ -8760,36 +8740,26 @@ fn fetch_remote_with_provider(
         authentication_callbacks(provider.clone(), Rc::clone(&failure), trust, trace.clone());
     let mut options = FetchOptions::new();
     options.remote_callbacks(callbacks);
-    let result = remote.fetch(refspecs, Some(&mut options), None);
-    let final_result = (|| -> Result<(), GitRepositoryError> {
-        #[cfg(windows)]
-        if let Some(provider) = &provider {
-            if let Some(header) = winhttp_compatibility_header(
-                &result,
-                remote
-                    .url()
-                    .map(Some)
-                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
-                provider,
-                &failure,
-            )? {
-                if let Some(trace) = &trace {
-                    trace.winhttp_retry(remote_url.as_deref());
-                }
-                remote
-                    .disconnect()
-                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    let effective_url = remote
+        .url()
+        .map(str::to_owned)
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    let final_result = run_remote_operation_with_winhttp_retry(
+        remote,
+        Some(effective_url.as_str()),
+        provider.as_ref(),
+        failure,
+        trace.as_ref(),
+        |remote, custom_header| {
+            if let Some(header) = custom_header {
                 options
-                    .custom_headers(&[header.as_str()])
+                    .custom_headers(&[header])
                     .follow_redirects(git2::RemoteRedirect::None);
-                return map_winhttp_compatibility_result(
-                    remote.fetch(refspecs, Some(&mut options), None),
-                    failure,
-                );
             }
-        }
-        map_authentication_result(result, failure)
-    })();
+            remote.fetch(refspecs, Some(&mut options), None)
+        },
+        map_fetch_error,
+    );
     if let Some(trace) = &trace {
         if final_result.is_ok() {
             if let Ok(heads) = remote.list() {
@@ -8899,39 +8869,29 @@ fn push_remote_with_provider(
     }
     let mut options = PushOptions::new();
     options.remote_callbacks(callbacks);
-    let result = remote.push(refspecs, Some(&mut options));
-    let final_result = (|| -> Result<(), GitRepositoryError> {
-        #[cfg(windows)]
-        if let Some(provider) = &provider {
-            if let Some(header) = winhttp_compatibility_header(
-                &result,
-                remote
-                    .pushurl()
-                    .and_then(|push_url| match push_url {
-                        Some(url) => Ok(Some(url)),
-                        None => remote.url().map(Some),
-                    })
-                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?,
-                provider,
-                &failure,
-            )? {
-                if let Some(trace) = &trace {
-                    trace.winhttp_retry(remote_url.as_deref());
-                }
-                remote
-                    .disconnect()
-                    .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    let effective_url = remote
+        .pushurl()
+        .and_then(|push_url| match push_url {
+            Some(url) => Ok(url.to_owned()),
+            None => remote.url().map(str::to_owned),
+        })
+        .map_err(|error| GitRepositoryError::Remote(error_details(error)))?;
+    let final_result = run_remote_operation_with_winhttp_retry(
+        remote,
+        Some(effective_url.as_str()),
+        provider.as_ref(),
+        failure,
+        trace.as_ref(),
+        |remote, custom_header| {
+            if let Some(header) = custom_header {
                 options
-                    .custom_headers(&[header.as_str()])
+                    .custom_headers(&[header])
                     .follow_redirects(git2::RemoteRedirect::None);
-                return map_winhttp_compatibility_result(
-                    remote.push(refspecs, Some(&mut options)),
-                    failure,
-                );
             }
-        }
-        map_authentication_result(result, failure)
-    })();
+            remote.push(refspecs, Some(&mut options))
+        },
+        map_remote_error,
+    );
     if let Some(trace) = &trace {
         match &final_result {
             Ok(()) => trace.operation_end("push", None),

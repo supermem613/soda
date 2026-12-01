@@ -1,6 +1,240 @@
 use std::error::Error;
 use std::fmt;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutTextAttr {
+    Unspecified,
+    Set,
+    Unset,
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutEolAttr {
+    Unspecified,
+    Unset,
+    Lf,
+    Crlf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoCrlfPolicy {
+    Disabled,
+    Enabled,
+    Input,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoreEolPolicy {
+    Native,
+    Lf,
+    Crlf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorktreeEolMode {
+    Preserve,
+    CrlfExact,
+    CrlfAuto,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckoutEolInputs {
+    pub text: CheckoutTextAttr,
+    pub eol: CheckoutEolAttr,
+    pub autocrlf: AutoCrlfPolicy,
+    pub core_eol: Option<CoreEolPolicy>,
+}
+
+impl CheckoutTextAttr {
+    pub fn parse_value(value: &str) -> Result<Self, CheckoutFormError> {
+        if value.eq_ignore_ascii_case("true") {
+            Ok(Self::Set)
+        } else if value.eq_ignore_ascii_case("false") {
+            Ok(Self::Unset)
+        } else if value.eq_ignore_ascii_case("auto") {
+            Ok(Self::Auto)
+        } else {
+            Err(CheckoutFormError::MalformedAttribute {
+                attribute: "text".to_owned(),
+                value: value.to_owned(),
+            })
+        }
+    }
+}
+
+impl CheckoutEolAttr {
+    pub fn parse_value(value: &str) -> Result<Self, CheckoutFormError> {
+        if value.eq_ignore_ascii_case("lf") {
+            Ok(Self::Lf)
+        } else if value.eq_ignore_ascii_case("crlf") {
+            Ok(Self::Crlf)
+        } else {
+            Err(CheckoutFormError::MalformedAttribute {
+                attribute: "eol".to_owned(),
+                value: value.to_owned(),
+            })
+        }
+    }
+}
+
+impl AutoCrlfPolicy {
+    pub fn parse_config(value: Option<&str>) -> Result<Self, CheckoutFormError> {
+        match value {
+            None => Ok(Self::Disabled),
+            Some(raw) if raw.eq_ignore_ascii_case("true") => Ok(Self::Enabled),
+            Some(raw) if raw.eq_ignore_ascii_case("input") => Ok(Self::Input),
+            Some(raw) if raw.eq_ignore_ascii_case("false") => Ok(Self::Disabled),
+            Some(raw) => Err(CheckoutFormError::MalformedConfig {
+                key: "core.autocrlf".to_owned(),
+                value: raw.to_owned(),
+            }),
+        }
+    }
+}
+
+impl CoreEolPolicy {
+    pub fn parse_config(value: Option<&str>) -> Result<Option<Self>, CheckoutFormError> {
+        match value {
+            None => Ok(None),
+            Some(raw) if raw.eq_ignore_ascii_case("lf") => Ok(Some(Self::Lf)),
+            Some(raw) if raw.eq_ignore_ascii_case("crlf") => Ok(Some(Self::Crlf)),
+            Some(raw) if raw.eq_ignore_ascii_case("native") => Ok(Some(Self::Native)),
+            Some(raw) => Err(CheckoutFormError::MalformedConfig {
+                key: "core.eol".to_owned(),
+                value: raw.to_owned(),
+            }),
+        }
+    }
+}
+
+impl CheckoutEolInputs {
+    pub fn resolve_checkout_form_policy(
+        self,
+        encoding: Option<CheckoutEncoding>,
+    ) -> CheckoutFormPolicy {
+        let base = if matches!(self.text, CheckoutTextAttr::Unset)
+            || matches!(self.eol, CheckoutEolAttr::Unset)
+        {
+            CheckoutFormPolicy::Preserve
+        } else {
+            match self.eol {
+                CheckoutEolAttr::Lf => CheckoutFormPolicy::Lf,
+                CheckoutEolAttr::Crlf => CheckoutFormPolicy::Crlf,
+                CheckoutEolAttr::Unset => CheckoutFormPolicy::Preserve,
+                CheckoutEolAttr::Unspecified => match self.autocrlf {
+                    AutoCrlfPolicy::Enabled => CheckoutFormPolicy::Crlf,
+                    AutoCrlfPolicy::Input => CheckoutFormPolicy::Lf,
+                    AutoCrlfPolicy::Disabled => match self.core_eol {
+                        None => CheckoutFormPolicy::Preserve,
+                        Some(CoreEolPolicy::Lf) => CheckoutFormPolicy::Lf,
+                        Some(CoreEolPolicy::Crlf) => CheckoutFormPolicy::Crlf,
+                        Some(CoreEolPolicy::Native) => {
+                            if cfg!(windows) {
+                                CheckoutFormPolicy::Crlf
+                            } else {
+                                CheckoutFormPolicy::Lf
+                            }
+                        }
+                    },
+                },
+            }
+        };
+        CheckoutFormPolicy::with_encoding(encoding, base)
+    }
+
+    pub fn resolve_gix_eol(
+        self,
+    ) -> (
+        gix_filter::eol::AttributesDigest,
+        gix_filter::eol::Configuration,
+    ) {
+        use gix_filter::eol::{AttributesDigest, AutoCrlf, Configuration, Mode};
+
+        let auto_crlf = match self.autocrlf {
+            AutoCrlfPolicy::Enabled => AutoCrlf::Enabled,
+            AutoCrlfPolicy::Input => AutoCrlf::Input,
+            AutoCrlfPolicy::Disabled => AutoCrlf::Disabled,
+        };
+        let eol_mode = match self.core_eol {
+            Some(CoreEolPolicy::Lf) => Some(Mode::Lf),
+            Some(CoreEolPolicy::Crlf) => Some(Mode::CrLf),
+            None | Some(CoreEolPolicy::Native) => None,
+        };
+        let config = Configuration {
+            auto_crlf,
+            eol: eol_mode,
+        };
+        let digest = if matches!(self.text, CheckoutTextAttr::Unset)
+            || matches!(self.eol, CheckoutEolAttr::Unset)
+        {
+            AttributesDigest::Binary
+        } else {
+            let automatic = matches!(self.text, CheckoutTextAttr::Auto);
+            match self.eol {
+                CheckoutEolAttr::Crlf => {
+                    if automatic {
+                        AttributesDigest::TextAutoCrlf
+                    } else {
+                        AttributesDigest::TextCrlf
+                    }
+                }
+                CheckoutEolAttr::Lf => {
+                    if automatic {
+                        AttributesDigest::TextAutoInput
+                    } else {
+                        AttributesDigest::TextInput
+                    }
+                }
+                CheckoutEolAttr::Unset => AttributesDigest::Binary,
+                CheckoutEolAttr::Unspecified => match self.text {
+                    CheckoutTextAttr::Auto => AttributesDigest::TextAuto,
+                    CheckoutTextAttr::Set => AttributesDigest::Text,
+                    CheckoutTextAttr::Unset => AttributesDigest::Binary,
+                    CheckoutTextAttr::Unspecified => auto_crlf.into(),
+                },
+            }
+        };
+        (digest, config)
+    }
+
+    pub fn resolve_worktree_eol_mode(self) -> WorktreeEolMode {
+        use gix_filter::eol::{AttributesDigest, AutoCrlf, Mode};
+
+        let (digest, config) = self.resolve_gix_eol();
+        let config_wants_crlf = match config.auto_crlf {
+            AutoCrlf::Enabled => true,
+            AutoCrlf::Input => false,
+            AutoCrlf::Disabled => match config.eol {
+                Some(Mode::CrLf) => true,
+                Some(Mode::Lf) => false,
+                None => cfg!(windows),
+            },
+        };
+        match digest {
+            AttributesDigest::Binary
+            | AttributesDigest::TextInput
+            | AttributesDigest::TextAutoInput => WorktreeEolMode::Preserve,
+            AttributesDigest::TextCrlf => WorktreeEolMode::CrlfExact,
+            AttributesDigest::TextAutoCrlf => WorktreeEolMode::CrlfAuto,
+            AttributesDigest::Text => {
+                if config_wants_crlf {
+                    WorktreeEolMode::CrlfExact
+                } else {
+                    WorktreeEolMode::Preserve
+                }
+            }
+            AttributesDigest::TextAuto => {
+                if config_wants_crlf {
+                    WorktreeEolMode::CrlfAuto
+                } else {
+                    WorktreeEolMode::Preserve
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckoutFormPolicy {
     Preserve,
@@ -463,5 +697,104 @@ mod tests {
             explicit.convert(&[0xff]),
             Err(CheckoutFormError::MalformedWorkingTreeEncoding { .. })
         ));
+    }
+
+    #[test]
+    fn shared_worktree_eol_mode_matches_gix_filter_across_policy_matrix() {
+        use super::{
+            AutoCrlfPolicy, CheckoutEolAttr, CheckoutEolInputs, CheckoutTextAttr, CoreEolPolicy,
+            WorktreeEolMode,
+        };
+
+        let texts = [
+            CheckoutTextAttr::Unspecified,
+            CheckoutTextAttr::Set,
+            CheckoutTextAttr::Unset,
+            CheckoutTextAttr::Auto,
+        ];
+        let eols = [
+            CheckoutEolAttr::Unspecified,
+            CheckoutEolAttr::Unset,
+            CheckoutEolAttr::Lf,
+            CheckoutEolAttr::Crlf,
+        ];
+        let autocrlfs = [
+            AutoCrlfPolicy::Disabled,
+            AutoCrlfPolicy::Enabled,
+            AutoCrlfPolicy::Input,
+        ];
+        let core_eols = [
+            None,
+            Some(CoreEolPolicy::Native),
+            Some(CoreEolPolicy::Lf),
+            Some(CoreEolPolicy::Crlf),
+        ];
+
+        for text in texts {
+            for eol in eols {
+                for autocrlf in autocrlfs {
+                    for core_eol in core_eols {
+                        let inputs = CheckoutEolInputs {
+                            text,
+                            eol,
+                            autocrlf,
+                            core_eol,
+                        };
+                        let (digest, config) = inputs.resolve_gix_eol();
+                        let mode = inputs.resolve_worktree_eol_mode();
+
+                        let plain_lf = b"alpha\nbeta\n";
+                        let mut gix_plain = Vec::new();
+                        let gix_plain_changed = gix_filter::eol::convert_to_worktree(
+                            plain_lf,
+                            digest,
+                            &mut gix_plain,
+                            config,
+                        )
+                        .is_ok_and(|changed| changed);
+                        let expected_plain: &[u8] = if gix_plain_changed {
+                            gix_plain.as_slice()
+                        } else {
+                            plain_lf
+                        };
+                        let mode_plain = match mode {
+                            WorktreeEolMode::Preserve => plain_lf.to_vec(),
+                            WorktreeEolMode::CrlfExact | WorktreeEolMode::CrlfAuto => {
+                                b"alpha\r\nbeta\r\n".to_vec()
+                            }
+                        };
+                        assert_eq!(
+                            mode_plain, expected_plain,
+                            "plain LF parity failed for {inputs:?} (digest={digest:?}, mode={mode:?})"
+                        );
+
+                        let binary_like = b"alpha\0beta\n";
+                        let mut gix_bin = Vec::new();
+                        let gix_bin_changed = gix_filter::eol::convert_to_worktree(
+                            binary_like,
+                            digest,
+                            &mut gix_bin,
+                            config,
+                        )
+                        .is_ok_and(|changed| changed);
+                        let expected_bin: &[u8] = if gix_bin_changed {
+                            gix_bin.as_slice()
+                        } else {
+                            binary_like
+                        };
+                        let mode_bin = match mode {
+                            WorktreeEolMode::Preserve | WorktreeEolMode::CrlfAuto => {
+                                binary_like.to_vec()
+                            }
+                            WorktreeEolMode::CrlfExact => b"alpha\0beta\r\n".to_vec(),
+                        };
+                        assert_eq!(
+                            mode_bin, expected_bin,
+                            "binary-like parity failed for {inputs:?} (digest={digest:?}, mode={mode:?})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

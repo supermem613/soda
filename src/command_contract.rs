@@ -14,6 +14,8 @@ struct CommandContract {
     path: Vec<String>,
     help: String,
     arguments: Vec<ArgumentContract>,
+    #[serde(rename = "valueFlags")]
+    value_flags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,16 +106,11 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
             }
         }
     }
-    let mut value_flags = option_value_flags(&contract.help);
-    if command == "vdiff" {
-        // Retired exports must reach the command's explicit refusal.
-        value_flags.push("-o");
-    }
-    let positionals = positional_count(&args[contract.path.len()..], value_flags);
+    let positionals = positional_count(&args[contract.path.len()..], &contract.value_flags);
     let required = contract
         .arguments
         .iter()
-        .take_while(|argument| argument_is_required(argument, &contract.help))
+        .take_while(|argument| argument.required)
         .count();
     if positionals < required {
         let missing = &contract.arguments[positionals].name;
@@ -122,29 +119,6 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
             message: format!("soda: missing required argument '{missing}'"),
             missing_parameter: Some(missing.clone()),
         });
-    }
-
-    fn argument_is_required(argument: &ArgumentContract, help: &str) -> bool {
-        let usage = help
-            .split_once("\n\n")
-            .map_or(help, |(synopsis, _)| synopsis);
-        let required = if argument.variadic {
-            format!("<{}...>", argument.name)
-        } else {
-            format!("<{}>", argument.name)
-        };
-        let optional = if argument.variadic {
-            format!("[{}...]", argument.name)
-        } else {
-            format!("[{}]", argument.name)
-        };
-        if usage.contains(&required) {
-            true
-        } else if usage.contains(&optional) {
-            false
-        } else {
-            argument.required
-        }
     }
     let variadic = contract.arguments.iter().any(|argument| argument.variadic);
     if !variadic && positionals > contract.arguments.len() {
@@ -161,21 +135,7 @@ pub(crate) fn validate(args: &[String]) -> Result<(), ArityError> {
     Ok(())
 }
 
-fn option_value_flags(help: &str) -> Vec<&str> {
-    help.lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with('-'))
-        .filter_map(|line| {
-            let signature = line.split_once("  ").map_or(line, |(value, _)| value);
-            let mut tokens = signature.split_whitespace();
-            let first = tokens.next()?;
-            let flag = if first == "-" { tokens.next()? } else { first };
-            signature.contains('<').then_some(flag)
-        })
-        .collect()
-}
-
-fn positional_count(args: &[String], value_flags: Vec<&str>) -> usize {
+fn positional_count(args: &[String], value_flags: &[String]) -> usize {
     let mut positionals = 0;
     let mut index = 0;
     while index < args.len() {
@@ -185,7 +145,7 @@ fn positional_count(args: &[String], value_flags: Vec<&str>) -> usize {
             break;
         }
         if argument.starts_with('-') {
-            if value_flags.contains(&argument.as_str()) {
+            if value_flags.iter().any(|flag| flag == argument) {
                 index += 1;
             }
         } else {
@@ -219,7 +179,6 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let value_flags = option_value_flags(&contract.help);
     let mut index = contract.path.len();
     while let Some(argument) = args.get(index) {
         if argument == "--" {
@@ -228,7 +187,7 @@ pub(crate) fn has_flag(args: &[String], flag: &str) -> Result<bool, String> {
         if argument == flag {
             return Ok(true);
         }
-        if value_flags.contains(&argument.as_str()) {
+        if contract.value_flags.iter().any(|vf| vf == argument) {
             index += 1;
         }
         index += 1;
@@ -276,5 +235,34 @@ mod tests {
         .to_vec();
 
         assert!(validate(&args).is_ok());
+    }
+
+    #[test]
+    fn sidequest_value_flags_never_consume_positional_word_sd_or_remote() {
+        // Previously, option_value_flags scraped help-text bullet lines (`- sd ... <mergeCommit>`
+        // and `- Remote ... <target>`), turning literal words `sd` and `Remote` into value flags.
+        let args = ["sidequest", "path", "sd", "extra-arg"]
+            .map(str::to_owned)
+            .to_vec();
+        let error = validate(&args).expect_err("3 positionals must fail arity");
+        assert!(
+            error.message.contains("too many arguments"),
+            "expected too many arguments, got: {}",
+            error.message
+        );
+
+        let vdiff_export = ["vdiff", "-o", "out.html"].map(str::to_owned).to_vec();
+        assert!(
+            validate(&vdiff_export).is_ok(),
+            "retired `vdiff -o <path>` must pass arity so vdiff emits its explicit refusal"
+        );
+
+        let dry_run_named_sd = ["sidequest", "finish", "sd", "-n"]
+            .map(str::to_owned)
+            .to_vec();
+        assert!(
+            has_flag(&dry_run_named_sd, "-n").expect("check -n after positional named `sd`"),
+            "positional `sd` must never swallow a following `-n` flag"
+        );
     }
 }

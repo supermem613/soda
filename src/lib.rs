@@ -1254,6 +1254,39 @@ fn optimal_string_alignment_distance(a: &str, b: &str, max_distance: usize) -> u
     distances[a.len()][b.len()]
 }
 
+pub fn extract_explicit_home(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>), String> {
+    let mut remaining = Vec::with_capacity(args.len());
+    let mut explicit_home = None;
+    let mut end_of_options = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if end_of_options {
+            remaining.push(arg.clone());
+            index += 1;
+            continue;
+        }
+        if arg == "--" {
+            remaining.push(arg.clone());
+            end_of_options = true;
+            index += 1;
+            continue;
+        }
+        if arg == "--home" {
+            index += 1;
+            let Some(home) = args.get(index) else {
+                return Err("missing --home path".to_owned());
+            };
+            explicit_home = Some(PathBuf::from(home));
+            index += 1;
+            continue;
+        }
+        remaining.push(arg.clone());
+        index += 1;
+    }
+    Ok((remaining, explicit_home))
+}
+
 fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
     let (remaining, explicit_home) = preprocess_public_args_inner(args)?;
     if let Some(home) = explicit_home {
@@ -1263,21 +1296,12 @@ fn preprocess_public_args(args: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn preprocess_public_args_inner(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let mut remaining = Vec::with_capacity(args.len());
-    let mut explicit_home = None;
+    let (stripped, explicit_home) = extract_explicit_home(args)?;
+    let mut remaining = Vec::with_capacity(stripped.len());
     let mut end_of_options = false;
     let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "--home" {
-            index += 1;
-            let Some(home) = args.get(index) else {
-                return Err("--home requires a path".to_owned());
-            };
-            explicit_home = Some(PathBuf::from(home));
-            index += 1;
-            continue;
-        }
+    while index < stripped.len() {
+        let arg = &stripped[index];
         if end_of_options {
             remaining.push(arg.clone());
             index += 1;
@@ -1374,6 +1398,7 @@ fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Option<&'a str>
             | "status"
             | "diagnose"
             | "inspect"
+            | "review"
             | "abandon"
             | "reclaim"
             | "close"
@@ -1386,7 +1411,7 @@ fn sidequest_named_target<'a>(verb: &str, args: &'a [String]) -> Option<&'a str>
     let mut index = 1;
     while index < args.len() {
         let arg = args[index].as_str();
-        if matches!(arg, "-o" | "-p" | "-d" | "-r" | "-s" | "-t" | "--if-match") {
+        if matches!(arg, "-o" | "-p" | "-d" | "-r" | "-s" | "-t" | "-i") {
             index += 2;
             continue;
         }
@@ -1481,6 +1506,7 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
             | "diagnose"
             | "history"
             | "inspect"
+            | "review"
             | "start"
             | "abandon"
             | "reclaim"
@@ -1513,7 +1539,8 @@ fn run_sidequest_command(args: &[String], repo_root: &Path, started_at: Instant)
         Err(SidequestCommandFailure::Disabled)
     } else {
         match verb {
-            "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect" => {
+            "list" | "path" | "metadata" | "status" | "diagnose" | "history" | "inspect"
+            | "review" => {
                 crate::sidequest_query::run(args, Some(repo_root), &home_dir).map_err(|error| {
                     let invalid = matches!(
                         error,
@@ -5256,13 +5283,13 @@ fn parse_journal_options(args: &[String]) -> Result<JournalOptions, CliCommandEr
                     }
                 });
             }
-            "undoable" | "--undoable" => {
+            "undoable" => {
                 if query != JournalQuery::List {
                     return Err(CliCommandError::Invalid(usage.to_owned()));
                 }
                 query = JournalQuery::Undoable;
             }
-            "redoable" | "--redoable" => {
+            "redoable" => {
                 if query != JournalQuery::List {
                     return Err(CliCommandError::Invalid(usage.to_owned()));
                 }
@@ -15956,6 +15983,122 @@ mod tests {
         assert!(
             Path::new(snapshot_path).exists(),
             "before-snapshot must remain on disk at '{snapshot_path}'"
+        );
+    }
+
+    #[test]
+    fn preprocess_public_args_preserves_home_flag_after_end_of_options() {
+        let args = ["diff", "--", "--home", "foo"].map(str::to_owned).to_vec();
+        let (remaining, explicit_home) =
+            super::preprocess_public_args_inner(&args).required("preprocess args");
+        assert_eq!(
+            explicit_home, None,
+            "--home after `--` must be treated as a positional filename, not a home override"
+        );
+        assert_eq!(remaining, args);
+    }
+
+    #[test]
+    fn every_schema_catalog_command_and_sidequest_review_dispatch() {
+        let schema: Value = serde_json::from_str(include_str!("schema_catalog.json"))
+            .required("parse schema_catalog.json");
+        let commands = schema["commands"].as_array().required("schema commands");
+        for entry in commands {
+            let path: Vec<String> = entry["path"]
+                .as_array()
+                .required("command path")
+                .iter()
+                .map(|part| part.as_str().required("path token").to_owned())
+                .collect();
+            assert!(
+                super::is_public_dispatch_command(&path[0]),
+                "schema command `{}` must be recognized by public dispatch",
+                path.join(" ")
+            );
+            // Verify command_contract does not reject the advertised path as an unknown subcommand.
+            if let Err(error) = crate::command_contract::validate(&path) {
+                assert!(
+                    !error.message.contains("unknown command"),
+                    "command_contract rejected schema path `{}` as unknown: {}",
+                    path.join(" "),
+                    error.message
+                );
+            }
+        }
+
+        // Verify `sd sidequest review <name>` dispatches cleanly (advertised in schema_catalog.json).
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("soda-c1-sidequest-review-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let repo_dir = root.join("repo");
+        fs::create_dir_all(&home).required("create home");
+        fs::create_dir_all(&repo_dir).required("create repo");
+        let _cleanup = Cleanup(root);
+
+        let git_repo = Repository::init(&repo_dir).required("init repo");
+        fs::write(repo_dir.join("a.txt"), "hello\n").required("write file");
+        let mut index = git_repo.index().required("index");
+        index.add_path(Path::new("a.txt")).required("add a.txt");
+        let tree_id = index.write_tree().required("write tree");
+        let tree = git_repo.find_tree(tree_id).required("find tree");
+        let sig = Signature::now("Soda Test", "soda-test@example.invalid").required("sig");
+        git_repo
+            .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .required("commit");
+        crate::workspace_init::initialize(&repo_dir, "seed").required("init soda");
+
+        let start_out = super::render_at(
+            &repo_dir,
+            vec![
+                "--home".to_owned(),
+                home.to_string_lossy().into_owned(),
+                "sidequest".to_owned(),
+                "start".to_owned(),
+                "review-target".to_owned(),
+                "-s".to_owned(),
+                "off".to_owned(),
+            ],
+        );
+        assert_eq!(
+            start_out.exit_code, 0,
+            "start sidequest failed: {}",
+            start_out.stdout
+        );
+
+        let review_out = super::render_at(
+            &repo_dir,
+            vec![
+                "--home".to_owned(),
+                home.to_string_lossy().into_owned(),
+                "sidequest".to_owned(),
+                "review".to_owned(),
+                "review-target".to_owned(),
+            ],
+        );
+        assert_eq!(
+            review_out.exit_code, 0,
+            "sidequest review must dispatch and succeed, got: {}",
+            review_out.stdout
+        );
+        let parsed: Value = serde_json::from_str(&review_out.stdout).required("parse review JSON");
+        assert_eq!(parsed["ok"], Value::Bool(true));
+        assert_eq!(
+            parsed["data"][0]["status"],
+            Value::String("active".to_owned())
+        );
+        assert_eq!(
+            parsed["data"][0]["name"],
+            Value::String("review-target".to_owned())
+        );
+        assert_eq!(
+            parsed["data"][0]["reviewCommands"],
+            serde_json::json!(["sd diff -s review-target", "sd vdiff -s review-target"])
         );
     }
 }

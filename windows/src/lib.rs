@@ -37,10 +37,9 @@ pub use soda_ui_contract::NativeSourceEntry;
 #[cfg(windows)]
 pub use window::{
     capture_owned_modal_entered, current_ui_thread, ensure_ui_message_queue,
-    request_owned_context_menu, run, run_captured, run_captured_with_placement, run_live,
-    run_live_sources, run_live_sources_supervised, run_live_sources_with_options,
-    run_live_sources_with_repository, run_live_supervised, run_with_placement, wake_ui_thread,
-    LiveCommand, LiveRuntime, LiveWindowOptions, NativeActionOwner, NativeActionReply,
+    request_owned_context_menu, run, run_captured, run_captured_with_placement, run_live_sources,
+    run_live_sources_supervised, run_live_sources_with_options, run_live_sources_with_repository,
+    run_with_placement, wake_ui_thread, LiveWindowOptions, NativeActionOwner, NativeActionReply,
     NativeContextReply, SourceIdentity, SourceLiveCommand, SourceRuntime, SourceViewerAdopt,
 };
 

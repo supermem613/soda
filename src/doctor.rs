@@ -334,29 +334,9 @@ fn ownership_transition_check(repo_root: &Path, fix: bool) -> Check {
             ),
         );
     }
-    let pending_path = store.pending_path();
-    let reclaimed = crate::locks::run_guarded(
-        store.lock_path(),
-        crate::locks::LockOptions::default(),
-        || -> Result<String, String> {
-            let mut raw = read_json(&pending_path)?
-                .ok_or_else(|| format!("missing pending state at {}", pending_path.display()))?;
-            let current: PendingState = sidecar::parse_json_value(&pending_path, &raw)
-                .map_err(|error| error.to_string())?;
-            let transition = current
-                .transition
-                .as_ref()
-                .ok_or_else(|| "ownership transition changed before recovery".to_owned())?;
-            completed_ownership_transition(&context.repository, transition)?;
-            let operation_id = transition.operation_id.clone();
-            raw.as_object_mut()
-                .ok_or_else(|| "pending state must contain a JSON object".to_owned())?
-                .remove("transition")
-                .ok_or_else(|| "pending transition disappeared before recovery".to_owned())?;
-            write_json(&pending_path, &raw)?;
-            Ok(operation_id)
-        },
-    );
+    let reclaimed = store.reclaim_completed_ownership_transition(|transition| {
+        completed_ownership_transition(&context.repository, transition)
+    });
     let reclaimed = match reclaimed {
         Ok(operation_id) => operation_id,
         Err(error) => return error_check("ownership-transition", error),
@@ -3887,26 +3867,8 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
             ),
         );
     }
-    let Some(head) = context.repository.info().head.as_deref() else {
-        return error_check("git-index", "cannot rebuild the index without HEAD");
-    };
-    let Ok(head) = Oid::from_str(head) else {
-        return error_check("git-index", "repository HEAD is not a valid commit id");
-    };
-    let tree = match context.repository.commit_tree_id(head) {
-        Ok(tree) => tree,
-        Err(error) => return error_check("git-index", error),
-    };
-    if let Err(error) = fs::remove_file(&index_path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            return error_check(
-                "git-index",
-                format!("could not remove corrupt git index: {error}"),
-            );
-        }
-    }
-    match context.repository.read_tree(tree) {
-        Ok(()) if context.repository.list_index_entries().is_ok() => merge_git_index_check(
+    match context.repository.rebuild_corrupt_index_from_head() {
+        Ok(()) => merge_git_index_check(
             preceding,
             Check {
                 name: "git-index",
@@ -3923,7 +3885,6 @@ fn git_index_check(repo_root: &Path, fix: bool) -> Check {
                 )],
             },
         ),
-        Ok(()) => error_check("git-index", "git index rebuild left the index unreadable"),
         Err(error) => error_check("git-index", error),
     }
 }

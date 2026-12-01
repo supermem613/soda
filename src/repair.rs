@@ -501,13 +501,11 @@ fn fetch_target(
 }
 
 fn is_missing_remote_target(error: &GitRepositoryError) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("could not find remote ref")
-        || (text.contains("remote branch") && text.contains("not found"))
+    error.is_missing_remote_branch()
 }
 
 fn is_missing_reference(error: &GitRepositoryError) -> bool {
-    error.to_string().to_ascii_lowercase().contains("not found")
+    error.is_missing_reference()
 }
 
 fn repair_action(

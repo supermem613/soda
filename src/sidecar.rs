@@ -1336,6 +1336,92 @@ fn validate_version(path: &Path, found: u32, expected: u32) -> Result<(), Sideca
     }
 }
 
+pub(crate) fn reject_duplicate_json_keys(text: &str) -> Result<(), String> {
+    reject_duplicate_json_keys_slice(text.as_bytes())
+}
+
+pub(crate) fn reject_duplicate_json_keys_slice(bytes: &[u8]) -> Result<(), String> {
+    struct UniqueJson;
+
+    impl<'de> serde::de::DeserializeSeed<'de> for UniqueJson {
+        type Value = ();
+
+        fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(UniqueJsonVisitor)
+        }
+    }
+
+    struct UniqueJsonVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for UniqueJsonVisitor {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("any valid JSON value with unique object keys")
+        }
+
+        fn visit_bool<E>(self, _value: bool) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_i64<E>(self, _value: i64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_u64<E>(self, _value: u64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_f64<E>(self, _value: f64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_str<E>(self, _value: &str) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_none<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            while seq.next_element_seed(UniqueJson)?.is_some() {}
+            Ok(())
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut seen = BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key.clone()) {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate JSON key `{key}`"
+                    )));
+                }
+                map.next_value_seed(UniqueJson)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    serde::de::DeserializeSeed::deserialize(UniqueJson, &mut deserializer)
+        .map_err(|error| error.to_string())?;
+    deserializer.end().map_err(|error| error.to_string())
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn next_temp_path(path: &Path) -> PathBuf {
