@@ -1694,7 +1694,7 @@ fn assert_opened_deleted_edit_path(path: &str) {
         .expect("changelists")
         .iter()
         .flat_map(|cl| cl["files"].as_array().expect("opened files"))
-        .find(|file| file["path"] == "owned.txt")
+        .find(|file| file["path"] == path)
         .expect("owned deletion record");
     let after_opened = repo.run_git(&["status", "--porcelain"]);
     assert_eq!(

@@ -754,9 +754,7 @@ pub(super) fn auto_open_for_assign(
             .as_str()
             .to_owned()
     };
-    let (workspace_path, have_rev) = if action == "move" {
-        (canonical_requested.clone(), "0".to_owned())
-    } else if action == "add" {
+    let (workspace_path, have_rev) = if action == "move" || action == "add" {
         (canonical_requested.clone(), "0".to_owned())
     } else {
         let head = context.repository.head_commit().map_err(|error| {
@@ -1154,7 +1152,7 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
                     .and_then(|file| file["action"].as_str())
                     .unwrap_or(&file.action)
             };
-            let file_type = opened_workspace_type(repo_root, action, &path, &file.file_type)?;
+            let file_type = opened_workspace_type(repo_root, action, path, &file.file_type)?;
             let mut record = serde_json::Map::new();
             record.insert("path".to_owned(), json!(path));
             if let Some(moved_from) = file.moved_from.as_deref() {

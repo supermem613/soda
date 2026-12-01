@@ -582,6 +582,7 @@ fn verify_expected_test_binaries(
     Ok(())
 }
 
+#[cfg(test)]
 fn vendor_git2_integration_source(root: &Path) -> PathBuf {
     root.join("vendor")
         .join("git2")

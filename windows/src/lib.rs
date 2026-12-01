@@ -5,6 +5,7 @@ pub mod process;
 
 #[cfg(windows)]
 mod conflict_draft;
+#[cfg(any(windows, test))]
 mod conflict_preview;
 
 #[cfg(windows)]

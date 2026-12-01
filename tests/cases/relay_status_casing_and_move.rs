@@ -132,7 +132,7 @@ fn response_data(response: &Value) -> &Value {
         .expect("successful CLI envelope must contain data")
 }
 
-fn status_file_records<'a>(value: &'a Value) -> Vec<&'a Value> {
+fn status_file_records(value: &Value) -> Vec<&Value> {
     value
         .get("files")
         .and_then(Value::as_array)
@@ -141,7 +141,7 @@ fn status_file_records<'a>(value: &'a Value) -> Vec<&'a Value> {
         .collect()
 }
 
-fn opened_file_records<'a>(value: &'a Value) -> Vec<&'a Value> {
+fn opened_file_records(value: &Value) -> Vec<&Value> {
     let changelists = value
         .get("changelists")
         .and_then(Value::as_array)
