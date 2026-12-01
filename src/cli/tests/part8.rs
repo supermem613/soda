@@ -340,15 +340,25 @@ fn forced_move_failed_rollback_preserves_before_snapshot_on_disk() {
 }
 
 #[test]
-fn preprocess_public_args_preserves_home_flag_after_end_of_options() {
-    let args = ["diff", "--", "--home", "foo"].map(str::to_owned).to_vec();
-    let (remaining, explicit_home) =
-        preprocess_public_args_inner(&args).required("preprocess args");
+fn preprocess_public_args_preserves_global_config_flag_after_subcommand_or_end_of_options() {
+    let args = ["diff", "--", "-g", "profile.home=foo"]
+        .map(str::to_owned)
+        .to_vec();
+    let (remaining, cli_config) = preprocess_public_args_inner(&args).required("preprocess args");
     assert_eq!(
-        explicit_home, None,
-        "--home after `--` must be treated as a positional filename, not a home override"
+        cli_config,
+        crate::config::CliConfigOverrides::default(),
+        "-g after command or `--` must not be parsed as a global config override"
     );
     assert_eq!(remaining, args);
+
+    let config_get = ["config", "get", "pack.client", "-g"]
+        .map(str::to_owned)
+        .to_vec();
+    let (remaining_get, cli_config_get) =
+        preprocess_public_args_inner(&config_get).required("preprocess config get -g");
+    assert_eq!(cli_config_get, crate::config::CliConfigOverrides::default());
+    assert_eq!(remaining_get, config_get);
 }
 
 #[test]
@@ -409,8 +419,8 @@ fn every_schema_catalog_command_and_sidequest_review_dispatch() {
     let start_out = super::render_at(
         &repo_dir,
         vec![
-            "--home".to_owned(),
-            home.to_string_lossy().into_owned(),
+            "-g".to_owned(),
+            format!("profile.home={}", home.display()),
             "sidequest".to_owned(),
             "start".to_owned(),
             "review-target".to_owned(),
@@ -427,8 +437,8 @@ fn every_schema_catalog_command_and_sidequest_review_dispatch() {
     let review_out = super::render_at(
         &repo_dir,
         vec![
-            "--home".to_owned(),
-            home.to_string_lossy().into_owned(),
+            "-g".to_owned(),
+            format!("profile.home={}", home.display()),
             "sidequest".to_owned(),
             "review".to_owned(),
             "review-target".to_owned(),
@@ -456,12 +466,11 @@ fn every_schema_catalog_command_and_sidequest_review_dispatch() {
 }
 
 #[test]
-fn render_at_explicit_home_flag_does_not_leak_to_global_home_slot() {
+fn render_at_rejects_removed_home_long_flag() {
     let repository = TestRepository::new();
     let root = repository.path.as_path();
     let scoped_home = root.join("isolated-home");
     fs::create_dir_all(&scoped_home).required("create isolated home");
-    let before = crate::config::explicit_home_dir();
 
     let output = render_at(
         root,
@@ -471,10 +480,184 @@ fn render_at_explicit_home_flag_does_not_leak_to_global_home_slot() {
             "status".to_owned(),
         ],
     );
+    assert_eq!(output.exit_code, INVALID_INPUT_EXIT_CODE);
+    assert!(
+        output.stdout.contains("public flag --home is not allowed"),
+        "expected --home rejection, got: {}",
+        output.stdout
+    );
+}
+
+#[test]
+fn render_at_global_config_profile_home_isolates_without_global_leak() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let scoped_home = root.join("isolated-home");
+    fs::create_dir_all(&scoped_home).required("create isolated home");
+    let before = crate::config::explicit_home_dir();
+
+    let output = render_at(
+        root,
+        vec![
+            "-g".to_owned(),
+            format!("profile.home={}", scoped_home.display()),
+            "config".to_owned(),
+            "path".to_owned(),
+            "-p".to_owned(),
+        ],
+    );
     assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
+    let parsed: Value = serde_json::from_str(&output.stdout).required("parse config path JSON");
+    let expected_path = scoped_home.join(".sd").join("config.json");
+    assert_eq!(
+        parsed["data"][0]["path"].as_str(),
+        Some(expected_path.to_string_lossy().as_ref())
+    );
     assert_eq!(
         crate::config::explicit_home_dir(),
         before,
-        "in-process render_at --home must not leak into process-global explicit_home_dir"
+        "in-process render_at -g profile.home must not leak into process-global explicit_home_dir"
     );
+}
+
+#[test]
+fn render_at_global_config_overrides_keys_and_coexists_with_subcommand_origin_flag() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+    let scoped_home = root.join("isolated-home");
+    fs::create_dir_all(&scoped_home).required("create isolated home");
+
+    let output = render_at(
+        root,
+        vec![
+            "-g".to_owned(),
+            format!("profile.home={}", scoped_home.display()),
+            "-g".to_owned(),
+            "user.name=First".to_owned(),
+            "-g".to_owned(),
+            "user.name=Ada Lovelace".to_owned(),
+            "config".to_owned(),
+            "get".to_owned(),
+            "user.name".to_owned(),
+            "-g".to_owned(),
+        ],
+    );
+    assert_eq!(output.exit_code, SUCCESS_EXIT_CODE, "{}", output.stdout);
+    let parsed: Value = serde_json::from_str(&output.stdout).required("parse config get JSON");
+    assert_eq!(
+        parsed["data"][0]["value"],
+        Value::String("Ada Lovelace".to_owned())
+    );
+    assert_eq!(parsed["data"][0]["scope"], Value::String("cli".to_owned()));
+    assert_eq!(
+        parsed["data"][0]["sourceType"],
+        Value::String("cli".to_owned())
+    );
+
+    let ephemeral = render_at(
+        root,
+        vec![
+            "-g".to_owned(),
+            format!("profile.home={}", scoped_home.display()),
+            "-g".to_owned(),
+            "pack.client=EPHEMERAL-CLIENT".to_owned(),
+            "config".to_owned(),
+            "get".to_owned(),
+            "pack.client".to_owned(),
+            "-g".to_owned(),
+        ],
+    );
+    assert_eq!(
+        ephemeral.exit_code, SUCCESS_EXIT_CODE,
+        "{}",
+        ephemeral.stdout
+    );
+    let ephemeral_parsed: Value =
+        serde_json::from_str(&ephemeral.stdout).required("parse ephemeral config get JSON");
+    assert_eq!(
+        ephemeral_parsed["data"][0]["value"],
+        Value::String("EPHEMERAL-CLIENT".to_owned())
+    );
+    assert_eq!(
+        ephemeral_parsed["data"][0]["scope"],
+        Value::String("cli".to_owned())
+    );
+
+    let after = render_at(
+        root,
+        vec![
+            "-g".to_owned(),
+            format!("profile.home={}", scoped_home.display()),
+            "config".to_owned(),
+            "get".to_owned(),
+            "pack.client".to_owned(),
+            "-g".to_owned(),
+        ],
+    );
+    assert_eq!(after.exit_code, SUCCESS_EXIT_CODE, "{}", after.stdout);
+    let after_parsed: Value =
+        serde_json::from_str(&after.stdout).required("parse post-call config get JSON");
+    assert_eq!(
+        after_parsed["data"][0]["value"],
+        Value::String("SODA-CLIENT".to_owned())
+    );
+    assert_eq!(
+        after_parsed["data"][0]["scope"],
+        Value::String("default".to_owned())
+    );
+}
+
+#[test]
+fn render_at_global_config_rejects_policy_locks_and_malformed_overrides() {
+    let repository = TestRepository::new();
+    let root = repository.path.as_path();
+
+    for lock_pair in [
+        "push.blocked=false",
+        "push.blocked=true",
+        "commit.blocked=false",
+        "commit.blocked=true",
+    ] {
+        let output = render_at(root, ["-g", lock_pair, "status"]);
+        assert_eq!(
+            output.exit_code, INVALID_INPUT_EXIT_CODE,
+            "policy lock {lock_pair} must be rejected: {}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("policy lock"),
+            "expected policy lock error for {lock_pair}, got: {}",
+            output.stdout
+        );
+    }
+
+    for profile_only_pair in ["grits.enabled=true", "update.sourceRoot=/tmp/soda"] {
+        let output = render_at(root, ["-g", profile_only_pair, "status"]);
+        assert_eq!(
+            output.exit_code, INVALID_INPUT_EXIT_CODE,
+            "profile-only key {profile_only_pair} must be rejected: {}",
+            output.stdout
+        );
+        assert!(
+            output.stdout.contains("profile-only"),
+            "expected profile-only error for {profile_only_pair}, got: {}",
+            output.stdout
+        );
+    }
+
+    for bad_args in [
+        vec!["-g"],
+        vec!["-g", "user.name", "status"],
+        vec!["-g", "=Alice", "status"],
+        vec!["-g", "unknown.key=1", "status"],
+        vec!["-g", "sidequest.enabled=maybe", "status"],
+        vec!["-g", "profile.home=", "status"],
+    ] {
+        let output = render_at(root, bad_args.clone());
+        assert_eq!(
+            output.exit_code, INVALID_INPUT_EXIT_CODE,
+            "malformed -g args {bad_args:?} must be rejected: {}",
+            output.stdout
+        );
+    }
 }

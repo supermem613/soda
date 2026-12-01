@@ -29,6 +29,27 @@ sd config path [-p|-e]                  # show config file path(s)
 sd config migrate -p|-e                 # migrate compatible Git identity/client config into soda
 ```
 
+### Ephemeral CLI overrides (`-g`)
+
+Pass one or more `-g <key>=<value>` switches **before** the subcommand to
+override configuration for a single invocation without writing to disk. Later
+`-g` entries win when the same key is repeated.
+
+```text
+sd -g profile.home=/tmp/sd-home status                     # override ~/.sd home directory for one invocation
+sd -g user.name="Ada Lovelace" config get user.name -g     # ephemeral override (scope: "cli") coexists with subcommand -g
+sd -g pack.client=CI-RUNNER -g sidequest.setup=off sidequest start fix-1
+```
+
+Rules:
+
+- Must appear before the subcommand so subcommand `-g` flags (such as
+  `sd config get <key> -g` and `sd config list -g`) keep their existing meaning.
+- `profile.home=<dir>` sets the profile home directory (`~/.sd`) for that
+  invocation (replacing the removed `--home` flag).
+- Rejects repository policy locks (`push.blocked`, `commit.blocked`) and
+  profile-only keys (`grits.enabled`, `update.sourceRoot`).
+
 ### Repo-defaults (`sd config repo-defaults`)
 
 Stored in profile config (`-p` required). Matches repositories by URL/pattern
@@ -116,6 +137,6 @@ sd update                       # self-update: sync, build, and install the Rust
 sd schema                       # emit full machine-readable command & type catalog
 sd schema -s                    # compact summary: version, command count, command paths
 sd schema <command...>          # emit schema for specific command path(s)
-sd help [topic]                 # human-readable help for a command or topic
-sd --home <dir> <command...>    # override profile home directory for one invocation
+sd help [topic]                         # human-readable help for a command or topic
+sd -g <key>=<value> <command...>        # ephemeral config override before command (repeatable; e.g. profile.home=<dir>; rejects push.blocked/commit.blocked and profile-only keys)
 ```

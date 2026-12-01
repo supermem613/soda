@@ -5,11 +5,11 @@ use soda_rs::{output_to_stderr, render};
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let (args, explicit_home) = match soda_rs::extract_explicit_home(&raw_args) {
+    let (args, cli_config) = match soda_rs::extract_global_config_overrides(&raw_args) {
         Ok(parsed) => parsed,
         Err(message) => return write_cli_diagnostic(format!("sd: {message}"), 2),
     };
-    soda_rs::config::set_explicit_home_dir(explicit_home);
+    soda_rs::config::set_explicit_cli_config(cli_config);
     if matches!(args.as_slice(), [command, worker, ..] if command == "vdiff" && worker == "--__native-vdiff-worker")
     {
         #[cfg(not(windows))]

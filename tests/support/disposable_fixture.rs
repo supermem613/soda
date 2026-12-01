@@ -226,8 +226,11 @@ impl DisposableFixture {
             "command cwd must be owned"
         );
         let executable = PathBuf::from(env!("CARGO_BIN_EXE_sd"));
-        let args: Vec<String> = std::iter::once("--home".to_owned())
-            .chain(std::iter::once(self.home.to_string_lossy().into_owned()))
+        let args: Vec<String> = std::iter::once("-g".to_owned())
+            .chain(std::iter::once(format!(
+                "profile.home={}",
+                self.home.display()
+            )))
             .chain(public_args.iter().cloned())
             .collect();
         let mut environment_overrides = BTreeMap::new();

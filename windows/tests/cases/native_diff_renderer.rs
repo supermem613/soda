@@ -259,7 +259,7 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
             let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .expect("workspace");
-            ["release", "debug"]
+            ["debug", "release"]
                 .into_iter()
                 .map(|profile| workspace.join("target").join(profile).join("sd.exe"))
                 .find(|path| path.is_file())
@@ -282,8 +282,8 @@ fn capture_renderer_matrix_from_receipt_owned_executable() {
             for (mode, command) in [("unified", 64), ("split", 65)] {
                 let label = format!("{theme}-{width}-{mode}");
                 let launch = std::process::Command::new(&executable)
-                    .arg("--home")
-                    .arg(&directory)
+                    .arg("-g")
+                    .arg(format!("profile.home={}", directory.display()))
                     .args(["vdiff", "-p"])
                     .arg(&fixture)
                     .current_dir(&directory)

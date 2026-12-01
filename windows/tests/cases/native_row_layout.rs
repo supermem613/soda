@@ -195,8 +195,8 @@ fn launch_capture(fixture: &Path) -> Result<(OwnedViewer, Found)> {
     ));
     std::fs::create_dir_all(&home).expect("create isolated test home");
     let mut child = Command::new(&executable)
-        .arg("--home")
-        .arg(&home)
+        .arg("-g")
+        .arg(format!("profile.home={}", home.display()))
         .args(["vdiff", "-p"])
         .arg(fixture)
         .current_dir(std::env::temp_dir())

@@ -198,7 +198,7 @@ fn validate_help_switches(command_name: &str, help: &str) -> Result<()> {
                 if !token.starts_with('-') {
                     continue;
                 }
-                if !is_single_letter_switch(token) && !matches!(token, "--" | "--help" | "--home") {
+                if !is_single_letter_switch(token) && token != "--" {
                     return Err(format!(
                         "usage for {command_name} declares disallowed switch `{token}`"
                     )

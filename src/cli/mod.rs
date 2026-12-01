@@ -218,11 +218,11 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let (args, explicit_home) = match preprocess_public_args_inner(&raw_args) {
+    let (args, cli_config) = match preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return public_flag_error(&raw_args, &error, started_at),
+        Err(error) => return preprocess_error(&raw_args, &error, started_at),
     };
-    let _home_guard = explicit_home.map(crate::config::ScopedHomeDirGuard::new);
+    let _config_guard = crate::config::ScopedCliConfigGuard::new(cli_config);
     render_non_interactive_preprocessed_at(repo_root, args, started_at)
 }
 
@@ -866,43 +866,33 @@ fn optimal_string_alignment_distance(a: &str, b: &str, max_distance: usize) -> u
     distances[a.len()][b.len()]
 }
 
-pub fn extract_explicit_home(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let mut remaining = Vec::with_capacity(args.len());
-    let mut explicit_home = None;
-    let mut end_of_options = false;
+#[derive(Debug)]
+pub(crate) enum PreprocessError {
+    DisallowedFlag(String),
+    InvalidGlobalConfig(String),
+}
+
+pub fn extract_global_config_overrides(
+    args: &[String],
+) -> Result<(Vec<String>, crate::config::CliConfigOverrides), String> {
+    let mut overrides = crate::config::CliConfigOverrides::default();
     let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if end_of_options {
-            remaining.push(arg.clone());
-            index += 1;
-            continue;
-        }
-        if arg == "--" {
-            remaining.push(arg.clone());
-            end_of_options = true;
-            index += 1;
-            continue;
-        }
-        if arg == "--home" {
-            index += 1;
-            let Some(home) = args.get(index) else {
-                return Err("missing --home path".to_owned());
-            };
-            explicit_home = Some(PathBuf::from(home));
-            index += 1;
-            continue;
-        }
-        remaining.push(arg.clone());
+    while index < args.len() && args[index] == "-g" {
+        index += 1;
+        let Some(pair) = args.get(index) else {
+            return Err("missing -g value (expected <key>=<value>).".to_owned());
+        };
+        crate::config::parse_cli_override(pair, &mut overrides)?;
         index += 1;
     }
-    Ok((remaining, explicit_home))
+    Ok((args[index..].to_vec(), overrides))
 }
 
 pub(crate) fn preprocess_public_args_inner(
     args: &[String],
-) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let (stripped, explicit_home) = extract_explicit_home(args)?;
+) -> Result<(Vec<String>, crate::config::CliConfigOverrides), PreprocessError> {
+    let (stripped, cli_config) =
+        extract_global_config_overrides(args).map_err(PreprocessError::InvalidGlobalConfig)?;
     let mut remaining = Vec::with_capacity(stripped.len());
     let mut end_of_options = false;
     let mut index = 0;
@@ -925,12 +915,12 @@ pub(crate) fn preprocess_public_args_inner(
             continue;
         }
         if is_public_long_flag(arg) || is_public_multi_character_short_flag(arg) {
-            return Err(arg.clone());
+            return Err(PreprocessError::DisallowedFlag(arg.clone()));
         }
         remaining.push(arg.clone());
         index += 1;
     }
-    Ok((remaining, explicit_home))
+    Ok((remaining, cli_config))
 }
 
 fn is_public_long_flag(arg: &str) -> bool {
@@ -953,6 +943,30 @@ fn is_public_multi_character_short_flag(arg: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric())
 }
 
+pub(crate) fn preprocess_error(
+    args: &[String],
+    error: &PreprocessError,
+    started_at: Instant,
+) -> CliOutput {
+    match error {
+        PreprocessError::DisallowedFlag(flag) => public_flag_error(args, flag, started_at),
+        PreprocessError::InvalidGlobalConfig(message) => {
+            let command = command_name_from_args(args).unwrap_or("sd");
+            CliOutput {
+                stdout: usage_error_envelope(
+                    command,
+                    &format!("soda: {message}"),
+                    "Use -g <key>=<value> before the command.",
+                    "sd help config",
+                    started_at.elapsed().as_millis(),
+                ),
+                stderr: String::new(),
+                exit_code: INVALID_INPUT_EXIT_CODE,
+            }
+        }
+    }
+}
+
 pub(crate) fn public_flag_error(args: &[String], flag: &str, started_at: Instant) -> CliOutput {
     let command = command_name_from_args(args).unwrap_or("sd");
     CliOutput {
@@ -969,7 +983,12 @@ pub(crate) fn public_flag_error(args: &[String], flag: &str, started_at: Instant
 }
 
 fn command_name_from_args(args: &[String]) -> Option<&str> {
-    args.iter()
+    let mut index = 0;
+    while index < args.len() && args[index] == "-g" {
+        index = (index + 2).min(args.len());
+    }
+    args[index..]
+        .iter()
         .take_while(|arg| arg.as_str() != "--")
         .find(|arg| !arg.starts_with('-'))
         .map(String::as_str)

@@ -131,7 +131,7 @@ pub(crate) fn normalize_version_banners(text: &str) -> String {
 
 /// Runs `sd` commands in-process via `soda_rs::render_at_with_home` using the same
 /// stdout/stderr routing as `src/main.rs`. Avoids per-command Windows process spawn
-/// overhead (~30–60ms each) while preserving thread-local `--home` isolation.
+/// overhead (~30–60ms each) while preserving thread-local `profile.home` isolation.
 pub(crate) fn run_in_process_cli<I, S>(
     cwd: &std::path::Path,
     home: &std::path::Path,

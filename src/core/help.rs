@@ -32,6 +32,7 @@ pub fn render_top_level() -> Result<String, String> {
         TOP_LEVEL_DESCRIPTION.to_owned(),
         String::new(),
         "Options:".to_owned(),
+        "  -g <key>=<value>  override one config key for this command (repeatable)".to_owned(),
         "  -V, --version   output the version number".to_owned(),
         "  -h, --help      display help for command".to_owned(),
         String::new(),

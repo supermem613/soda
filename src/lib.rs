@@ -66,7 +66,9 @@ use std::time::Instant;
 
 #[cfg(test)]
 pub(crate) use self::cli::run_config_command;
-pub use self::cli::{classify, extract_explicit_home, output_to_stderr, Classification, CliOutput};
+pub use self::cli::{
+    classify, extract_global_config_overrides, output_to_stderr, Classification, CliOutput,
+};
 pub(crate) use self::cli::{
     render_non_interactive_at, revert_file_chunk_journaled, run_review_chunk,
 };
@@ -82,11 +84,11 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let (args, explicit_home) = match cli::preprocess_public_args_inner(&raw_args) {
+    let (args, cli_config) = match cli::preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return cli::public_flag_error(&raw_args, &error, started_at),
+        Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
     };
-    let _home_guard = explicit_home.map(self::config::ScopedHomeDirGuard::new);
+    let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
     let repo_root = match std::env::current_dir() {
         Ok(path) => path,
         Err(error) => {
@@ -166,16 +168,16 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let (args, explicit_home) = match cli::preprocess_public_args_inner(&raw_args) {
+    let (args, cli_config) = match cli::preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return cli::public_flag_error(&raw_args, &error, started_at),
+        Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
     };
-    let _home_guard = explicit_home.map(self::config::ScopedHomeDirGuard::new);
+    let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
     render_preprocessed_at(repo_root, args, started_at)
 }
 
 /// Runs the CLI command in-process against `repo_root` with a thread-local home directory.
-/// Any `--home <dir>` flag in `args` overrides `home_dir` only for this thread, never the global slot.
+/// Any `-g profile.home=<dir>` flag in `args` overrides `home_dir` only for this thread, never the global slot.
 pub fn render_at_with_home<P, H, I, S>(repo_root: P, home_dir: H, args: I) -> cli::CliOutput
 where
     P: AsRef<Path>,
@@ -188,12 +190,14 @@ where
         .map(|arg| arg.as_ref().to_owned())
         .collect();
     let started_at = Instant::now();
-    let (args, explicit_home) = match cli::preprocess_public_args_inner(&raw_args) {
+    let (args, mut cli_config) = match cli::preprocess_public_args_inner(&raw_args) {
         Ok(parsed) => parsed,
-        Err(error) => return cli::public_flag_error(&raw_args, &error, started_at),
+        Err(error) => return cli::preprocess_error(&raw_args, &error, started_at),
     };
-    let effective_home = explicit_home.unwrap_or_else(|| home_dir.as_ref().to_path_buf());
-    let _home_guard = self::config::ScopedHomeDirGuard::new(effective_home);
+    if cli_config.explicit_home.is_none() {
+        cli_config.explicit_home = Some(home_dir.as_ref().to_path_buf());
+    }
+    let _config_guard = self::config::ScopedCliConfigGuard::new(cli_config);
     render_preprocessed_at(repo_root, args, started_at)
 }
 

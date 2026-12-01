@@ -25,6 +25,11 @@
   },
   "globalFlags": [
     {
+      "name": "-g",
+      "type": "string",
+      "summary": "Override one config key (<key>=<value>, including profile.home) before the command; repeatable. Cannot override push.blocked, commit.blocked, or profile-only keys."
+    },
+    {
       "name": "-h",
       "type": "boolean",
       "summary": "Show command help (plain text)."

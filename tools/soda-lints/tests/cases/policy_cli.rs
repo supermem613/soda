@@ -315,7 +315,8 @@ fn ci_rejects_long_cli_flag_matches_outside_closed_exceptions() {
         "fn parse(arg: &str) {\n",
         "    match arg {\n",
         "        \"--from\" => {}\n",
-        "        \"--help\" | \"--home\" | \"--\" | \"--__worker\" | \"-f\" => {}\n",
+        "        \"--help\" | \"--home\" => {}\n",
+        "        \"--\" | \"--__worker\" | \"-f\" | \"-g\" => {}\n",
         "        _ => {}\n",
         "    }\n",
         "    if arg == \"--bad-flag\" {}\n",
@@ -330,8 +331,10 @@ fn ci_rejects_long_cli_flag_matches_outside_closed_exceptions() {
     );
     Fixture::new(source).assert_ci_findings(&[
         ("src/lib.rs", 3, 9, "no-long-cli-flags"),
-        ("src/lib.rs", 7, 15, "no-long-cli-flags"),
-        ("src/lib.rs", 8, 34, "no-long-cli-flags"),
+        ("src/lib.rs", 4, 9, "no-long-cli-flags"),
+        ("src/lib.rs", 4, 20, "no-long-cli-flags"),
+        ("src/lib.rs", 8, 15, "no-long-cli-flags"),
+        ("src/lib.rs", 9, 34, "no-long-cli-flags"),
     ]);
 }
 

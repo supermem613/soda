@@ -131,9 +131,7 @@ impl LintVisitor {
         if self.in_test || !is_long_cli_flag_literal(value) {
             return;
         }
-        if matches!(value, "--help" | "--home")
-            || self.allowed_legacy_long_cli_flags.contains(&value)
-        {
+        if self.allowed_legacy_long_cli_flags.contains(&value) {
             return;
         }
         self.diagnostics.push(diagnostic(

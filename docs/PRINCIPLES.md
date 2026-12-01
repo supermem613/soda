@@ -74,9 +74,11 @@ runs on both Windows (`windows-latest`) and Linux (`ubuntu-latest`) in
 every change.
 
 12. **Single-letter `-<letter>` switches only.** Public `sd` CLI switches must
-be single-letter `-<letter>` flags (`^-[A-Za-z0-9]$`). Never introduce `--long`
-or multi-letter `-word` public switches. Closed runtime exceptions are the `--`
-end-of-options separator, `--help`, and the global `--home <dir>` override;
-internal worker flags use the `--__*` prefix and are never public switches.
+be single-letter `-<letter>` flags (`^-[A-Za-z0-9]$`), including the leading
+global `-g <key>=<value>` ephemeral config override (for example
+`-g profile.home=<dir>`). Never introduce `--long` or multi-letter `-word`
+public switches. The only closed runtime exceptions are the `--` end-of-options
+separator and internal worker flags using the `--__*` prefix (never public
+switches).
 
 ---

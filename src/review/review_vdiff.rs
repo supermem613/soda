@@ -866,6 +866,18 @@ fn native_window_placement_persistence(
 }
 
 #[cfg(windows)]
+fn forward_global_config_overrides(command: &mut windows_spawn::Command) {
+    if let Some(home) = crate::config::explicit_home_dir() {
+        let mut pair = std::ffi::OsString::from(format!("{}=", crate::config::PROFILE_HOME_KEY));
+        pair.push(home.as_os_str());
+        command.arg("-g").arg(pair);
+    }
+    for (key, value) in crate::config::active_cli_overrides() {
+        command.arg("-g").arg(format!("{key}={value}"));
+    }
+}
+
+#[cfg(windows)]
 fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Result<Value, String> {
     let ready_path = native_ready_path()?;
     let _ready_guard = TempFileGuard::new(ready_path.clone());
@@ -882,9 +894,7 @@ fn spawn_native_live_worker(working_dir: &Path, source_args: &[String]) -> Resul
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate sd executable: {error}"))?;
     let mut command = windows_spawn::Command::new(executable);
-    if let Some(home) = crate::config::explicit_home_dir() {
-        command.arg("--home").arg(home);
-    }
+    forward_global_config_overrides(&mut command);
     command
         .arg("vdiff")
         .arg("--__native-vdiff-worker")
@@ -942,9 +952,7 @@ fn spawn_native_captured_worker(
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate sd executable: {error}"))?;
     let mut command = windows_spawn::Command::new(executable);
-    if let Some(home) = crate::config::explicit_home_dir() {
-        command.arg("--home").arg(home);
-    }
+    forward_global_config_overrides(&mut command);
     command
         .arg("vdiff")
         .arg("--__native-vdiff-worker")

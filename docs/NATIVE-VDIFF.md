@@ -462,7 +462,7 @@ check for menu, toolbar and shortcut dispatch. They remain disabled while a
 source is loading and become available again after an accepted ready snapshot.
 
 The viewer remembers its screen position, size, and maximized state across runs
-in `~/.sd/vdiff-window.json` (respecting `--home`). On startup it validates the
+in `~/.sd/vdiff-window.json` (respecting `-g profile.home=<dir>`). On startup it validates the
 saved frame against the nearest monitor work area so windows from disconnected
 or rearranged displays stay visible on screen. `View -> Reset position` and
 `Ctrl+Shift+R` restore the window to its default centered bounds on the primary

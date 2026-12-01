@@ -39,8 +39,8 @@ impl SidequestFixture {
     fn cli_json(&self, cwd: &Path, args: &[&str]) -> (i32, Value) {
         let output = Command::new(env!("CARGO_BIN_EXE_sd"))
             .current_dir(cwd)
-            .arg("--home")
-            .arg(&self.home)
+            .arg("-g")
+            .arg(format!("profile.home={}", self.home.display()))
             .args(args)
             .output()
             .expect("spawn sd binary");
@@ -96,8 +96,8 @@ fn init_soda_repo(repo_dir: &Path, home: &Path) {
 
     let init_out = Command::new(env!("CARGO_BIN_EXE_sd"))
         .current_dir(repo_dir)
-        .arg("--home")
-        .arg(home)
+        .arg("-g")
+        .arg(format!("profile.home={}", home.display()))
         .arg("init")
         .output()
         .expect("spawn sd init");

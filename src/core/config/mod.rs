@@ -14,7 +14,15 @@ use crate::locks::{self, GuardedError};
 use crate::sidecar::write_json_atomic;
 
 pub const CONFIG_VERSION: u64 = 1;
+pub const PROFILE_HOME_KEY: &str = "profile.home";
 static EXPLICIT_HOME_DIR: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+static EXPLICIT_CLI_OVERRIDES: OnceLock<RwLock<BTreeMap<ConfigKey, String>>> = OnceLock::new();
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CliConfigOverrides {
+    pub explicit_home: Option<PathBuf>,
+    pub values: BTreeMap<ConfigKey, String>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ConfigKey {
@@ -595,6 +603,16 @@ pub fn set_explicit_home_dir(home: Option<PathBuf>) {
     }
 }
 
+pub fn set_explicit_cli_config(overrides: CliConfigOverrides) {
+    set_explicit_home_dir(overrides.explicit_home);
+    if let Ok(mut guard) = EXPLICIT_CLI_OVERRIDES
+        .get_or_init(|| RwLock::new(BTreeMap::new()))
+        .write()
+    {
+        *guard = overrides.values;
+    }
+}
+
 pub fn explicit_home_dir() -> Option<PathBuf> {
     if let Some(home) = SCOPED_HOME_DIR.with(|slot| slot.borrow().clone()) {
         return Some(home);
@@ -606,8 +624,108 @@ pub fn explicit_home_dir() -> Option<PathBuf> {
         .and_then(|guard| guard.clone())
 }
 
+pub fn active_cli_overrides() -> BTreeMap<ConfigKey, String> {
+    let mut merged = EXPLICIT_CLI_OVERRIDES
+        .get_or_init(|| RwLock::new(BTreeMap::new()))
+        .read()
+        .ok()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    SCOPED_CLI_OVERRIDES.with(|slot| {
+        if let Some(scoped) = slot.borrow().as_ref() {
+            merged.extend(scoped.iter().map(|(key, value)| (*key, value.clone())));
+        }
+    });
+    merged
+}
+
+pub fn parse_cli_override(pair: &str, target: &mut CliConfigOverrides) -> Result<(), String> {
+    let Some((raw_key, value)) = pair.split_once('=') else {
+        return Err(format!(
+            "invalid -g override \"{pair}\": expected <key>=<value>."
+        ));
+    };
+    let key = raw_key.trim();
+    if key.is_empty() {
+        return Err(format!(
+            "invalid -g override \"{pair}\": config key cannot be empty."
+        ));
+    }
+    if key == PROFILE_HOME_KEY {
+        if value.trim().is_empty() {
+            return Err(format!("config key {PROFILE_HOME_KEY} cannot be empty."));
+        }
+        if value.contains('\0') {
+            return Err(format!(
+                "config key {PROFILE_HOME_KEY} must not contain NUL bytes."
+            ));
+        }
+        target.explicit_home = Some(PathBuf::from(value));
+        return Ok(());
+    }
+    let parsed_key = ConfigKey::ALL
+        .into_iter()
+        .find(|candidate| candidate.as_str() == key)
+        .ok_or_else(|| {
+            let mut known = vec![PROFILE_HOME_KEY];
+            known.extend(ConfigKey::ALL.into_iter().map(ConfigKey::as_str));
+            format!(
+                "unknown config key \"{key}\". Known keys: {}.",
+                known.join(", ")
+            )
+        })?;
+    if matches!(
+        parsed_key,
+        ConfigKey::PushBlocked | ConfigKey::CommitBlocked
+    ) {
+        return Err(format!(
+            "cannot override repository policy lock {parsed_key} with -g."
+        ));
+    }
+    if parsed_key.is_profile_only() {
+        return Err(format!(
+            "config key {parsed_key} is profile-only and cannot be overridden with -g."
+        ));
+    }
+    validate_cli_override_value(parsed_key, value)?;
+    target.values.insert(parsed_key, value.to_owned());
+    Ok(())
+}
+
+fn validate_cli_override_value(key: ConfigKey, value: &str) -> Result<(), String> {
+    if key == ConfigKey::DoctorIndexLockStaleHours {
+        parse_index_lock_stale_age(value)
+            .map_err(|message| format!("config key {key} {message}"))?;
+    }
+    if value.trim().is_empty() {
+        return Err(format!("config key {key} cannot be empty."));
+    }
+    if matches!(
+        key,
+        ConfigKey::RemoteTracePath | ConfigKey::UpdateSourceRoot
+    ) && value.contains('\0')
+    {
+        return Err(format!("config key {key} must not contain NUL bytes."));
+    }
+    if matches!(
+        key,
+        ConfigKey::GritsEnabled
+            | ConfigKey::SidequestEnabled
+            | ConfigKey::PushBlocked
+            | ConfigKey::CommitBlocked
+            | ConfigKey::RemoteTraceEnabled
+            | ConfigKey::LifecycleHooksEnabled
+    ) && value != "true"
+        && value != "false"
+    {
+        return Err(format!("config key {key} must be true or false."));
+    }
+    Ok(())
+}
+
 thread_local! {
     static SCOPED_HOME_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static SCOPED_CLI_OVERRIDES: std::cell::RefCell<Option<BTreeMap<ConfigKey, String>>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) struct ScopedHomeDirGuard {
@@ -627,6 +745,36 @@ impl Drop for ScopedHomeDirGuard {
         SCOPED_HOME_DIR.with(|slot| {
             *slot.borrow_mut() = previous;
         });
+    }
+}
+
+pub(crate) struct ScopedCliConfigGuard {
+    _home_guard: Option<ScopedHomeDirGuard>,
+    previous_overrides: Option<Option<BTreeMap<ConfigKey, String>>>,
+}
+
+impl ScopedCliConfigGuard {
+    pub(crate) fn new(overrides: CliConfigOverrides) -> Self {
+        let home_guard = overrides.explicit_home.map(ScopedHomeDirGuard::new);
+        let previous_overrides = if overrides.values.is_empty() {
+            None
+        } else {
+            Some(SCOPED_CLI_OVERRIDES.with(|slot| slot.borrow_mut().replace(overrides.values)))
+        };
+        Self {
+            _home_guard: home_guard,
+            previous_overrides,
+        }
+    }
+}
+
+impl Drop for ScopedCliConfigGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = self.previous_overrides.take() {
+            SCOPED_CLI_OVERRIDES.with(|slot| {
+                *slot.borrow_mut() = previous;
+            });
+        }
     }
 }
 
@@ -747,6 +895,8 @@ impl ConfigResolver {
         workspace_root: Option<PathBuf>,
         cli_overrides: BTreeMap<ConfigKey, String>,
     ) -> Self {
+        let mut merged_cli_overrides = active_cli_overrides();
+        merged_cli_overrides.extend(cli_overrides);
         Self {
             home_dir: home_dir.into(),
             repository_root: workspace_root.clone(),
@@ -754,7 +904,7 @@ impl ConfigResolver {
             git_root: None,
             git_system_path: None,
             git_global_path: None,
-            cli_overrides,
+            cli_overrides: merged_cli_overrides,
         }
     }
 

@@ -193,7 +193,9 @@ fn public_sd() -> Command {
     let mut command = Command::new(
         candidate_executable().unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_sd"))),
     );
-    command.arg("--home").arg(home);
+    command
+        .arg("-g")
+        .arg(format!("profile.home={}", home.display()));
     command
 }
 

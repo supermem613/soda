@@ -360,6 +360,14 @@
     {
       "before": "  - push [options] [branch]\n    Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly\n    establishes or changes the stream binding, while argumentless `sd push` publishes using the\n    stored branch and remote binding. `sd push -t <target>` records explicit target provenance in\n    the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded\n    target; only a stream with no recorded target falls back to the repository default and records\n    repo-default provenance. Push branch and remote arguments follow push binding/publication\n    rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull\n    before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind\n    with `sd stream bind origin/<branch>` then run argumentless `sd push`.\n\n",
       "after": "  - push [options] [branch]\n    Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly\n    establishes or changes the stream binding, while argumentless `sd push` publishes using the\n    stored branch and remote binding. `sd push -e <oid|none>` supplies a caller-verified\n    expected-tip lease; a 40-character hex OID must match the fetched remote tip, while none\n    requires the destination ref to be absent. `sd push -b <remote>/<branch>` fails closed unless\n    the resolved target still matches that binding. `sd push -t <target>` records explicit target\n    provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an\n    existing recorded target; only a stream with no recorded target falls back to the repository\n    default and records repo-default provenance. Push branch and remote arguments follow push\n    binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes\n    applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>`\n    refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.\n\n"
+    },
+    {
+      "before": "Options:\n  -V, --version   output the version number",
+      "after": "Options:\n  -g <key>=<value>  override one config key for this command (repeatable)\n  -V, --version   output the version number"
+    },
+    {
+      "before": "\"globalFlags\":[{\"name\":\"-h\",",
+      "after": "\"globalFlags\":[{\"name\":\"-g\",\"type\":\"string\",\"summary\":\"Override one config key (<key>=<value>, including profile.home) before the command; repeatable. Cannot override push.blocked, commit.blocked, or profile-only keys.\"},{\"name\":\"-h\","
     }
   ]
 }

@@ -16,8 +16,9 @@ or multi-step workflows.
 ## Non-negotiable rules
 
 - **Single-letter flags only**: `sd` rejects all public `--long` flags and
-  bundled `-ab` flags at runtime (exit 1). The only `--` forms are `--home <dir>`
-  and `--` end-of-options.
+  bundled `-ab` flags at runtime (exit 1). Use `-g <key>=<value>` before the
+  command for ephemeral config overrides (for example `-g profile.home=<dir>`),
+  and `--` for end-of-options.
 - **JSON-only output**: parse `data` from stdout. Only `sd help`, `-h`, and
   `sd -V` emit plain text.
 - **Adoption and off-ramp**: `.sd/` is created only by `sd init`, `sd clone`,
@@ -90,7 +91,7 @@ Load the reference that matches the task before running multi-step commands:
 | Read-only history, diffs, blame, viewers | [Inspecting history](references/history-inspection.md) | `status`, `history`, `describe`, `diff` (`-c`/`-i`/`-t`/`-s`/`-p`), `files`, `print`, `filelog` (`-s`/`-l`), `annotate`, `materialize`, `tdiff`, `vdiff` |
 | Command timeline & snapshot undo/redo | [Journal, undo, and redo](references/journal-and-undo.md) | `journal` (`undoable`/`redoable`/detail), `undo`, `redo`, undo retention hygiene |
 | Stale markers, health, archives, hooks | [Recovery cookbook](references/recovery.md) | `recovery` (`scan`/`fix`/`export`/`import`), `doctor [fix]`, `repair`, `hooks`, `report` |
-| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 22 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `--home` |
+| Settings, interlock, perf, self-update | [Config and diagnostics](references/config-and-diagnostics.md) | `config` (all 22 keys, `repo-defaults`, `migrate`), `hooks`, `dev git-interlock`, `dev perf` & `-z`, `report`, `update`, `schema`, `help`, `-g <key>=<value>` |
 
 ## Authoritative surface discovery
 

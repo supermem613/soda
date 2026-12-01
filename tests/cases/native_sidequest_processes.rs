@@ -212,8 +212,11 @@ impl FixtureTools {
         label: &'static str,
         public_args: &[&str],
     ) -> CommandRecord {
-        let args: Vec<String> = std::iter::once("--home".to_owned())
-            .chain(std::iter::once(fixture.home.to_string_lossy().into_owned()))
+        let args: Vec<String> = std::iter::once("-g".to_owned())
+            .chain(std::iter::once(format!(
+                "profile.home={}",
+                fixture.home.display()
+            )))
             .chain(public_args.iter().map(|arg| (*arg).to_owned()))
             .collect();
         let mut command = Command::new(env!("CARGO_BIN_EXE_sd"));

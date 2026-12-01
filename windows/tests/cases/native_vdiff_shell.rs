@@ -139,7 +139,9 @@ fn check_public_capture(stdin: bool) -> Result<()> {
         .join("shared-core")
         .join("diff-one.capture.json");
     let mut command = Command::new(&executable);
-    command.arg("--home").arg(home.path());
+    command
+        .arg("-g")
+        .arg(format!("profile.home={}", home.path().display()));
     if stdin {
         command.args(["vdiff", "-i"]);
     } else {
@@ -241,8 +243,8 @@ fn launch_captured_with_home(home: &Path) -> Result<(OwnedViewer, HWND)> {
         .join("shared-core")
         .join("diff-one.capture.json");
     let run = Command::new(&executable)
-        .arg("--home")
-        .arg(home)
+        .arg("-g")
+        .arg(format!("profile.home={}", home.display()))
         .args(["vdiff", "-p"])
         .arg(&fixture)
         .current_dir(std::env::temp_dir())
