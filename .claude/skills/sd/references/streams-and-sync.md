@@ -122,8 +122,16 @@ sd push -r <remote>                     # select remote (default: origin)
 sd push <branch>                        # bind and publish a named stream (refused on default)
 sd push <branch> -t <target>            # publish named stream with explicit PR target provenance
 sd push -f                              # leased force push (freshly fetched remote-tip lease)
+sd push -e <oid|none>                   # caller-verified expected remote-tip lease
+sd push -b <remote>/<branch>            # verify the stream binding before fetch/push
 ```
 
+- `sd push -e <oid|none>` supplies the caller-verified expected remote tip.
+  A normal push enforces fast-forward ancestry without `-f`; on drift or a
+  changed remote tip, it fails closed. `<oid|none>` means a full OID or `none`
+  for an absent expected remote branch tip.
+- `sd push -b <remote>/<branch>` verifies the stream binding before fetch/push.
+  It refuses unless the binding matches the supplied remote and branch.
 - `sd push -f` is **not** a blind force push: it checks a freshly fetched
   remote-tip lease and refuses if the remote moved before publication. Push
   policy (`push.blocked`) and hooks still apply.

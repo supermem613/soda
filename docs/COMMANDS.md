@@ -78,7 +78,7 @@ Every worktree is always on a stream. `default` is the base stream and the only 
 | `sd stream unbind` | Clear a named stream bind, or restore `default` to `init.defaultBranch`. |
 | `sd stream compact` | Collapse unpushed commits on the current stream onto a verified base tip while preserving tree bytes. |
 | `sd pull` | Reconcile the current stream inbound without publishing. Use `-f` to back up local work and adopt the exact remote tip. |
-| `sd push` | Publish the current stream. Use `-f` for an explicit history rewrite protected by a fresh check, or `-t <target>` to record explicit PR target provenance. |
+| `sd push` | Publish the current stream. Use `-e <oid|none>` for a caller-verified remote-tip lease (fast-forward unless `-f`, failing closed on drift), `-b <remote>/<branch>` to verify the stream binding before fetch/push, `-f` for an explicit history rewrite protected by a fresh check, or `-t <target>` to record explicit PR target provenance. |
 | `sd sync` | Reconcile inbound and publish the current stream (`pull` then `push`). Pass `-k` to skip lifecycle hooks for one run. |
 
 On `default`, bind a remote with `sd stream bind origin/main`, then run argumentless `sd pull` and `sd push`. Explicit branch arguments on `default` (such as `sd push main` or `sd pull main`) are rejected to prevent accidental cross-branch publication.

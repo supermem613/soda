@@ -210,7 +210,7 @@ working-tree merge cannot express without false conflicts.
 | `git fetch` | `sd pull -e` | ✅ Updates remote-tracking refs only, leaving HEAD and the working tree untouched. Plain `sd pull` / `sd sync` still fold the fetch into their reconcile step. |
 | `git pull` (catch up / reconcile) | `sd pull` | ✅ Union append-only and disjoint-path divergence, fast-forward the workspace, no push. Reports local commits ahead for `sd push` to land. |
 | `git fetch` then `git reset --hard @{u}` | `sd pull -f` | ✅ Backs up local commits, staged and unstaged content, untracked files, and pending metadata before taking the exact bound remote tip. Recover with the returned `sd recovery import -i <backup>` command in the same repository and worktree. |
-| `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream, or protected `--force-with-lease` publish after a published named stream is rewritten. Fails loudly when the upstream advanced. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
+| `git push` (publish) | `sd push` | ✅ Fast-forward publish for an unrewritten stream. `-e <oid|none>` supplies a caller-verified expected remote-tip lease and fails closed on drift; `-b <remote>/<branch>` verifies the stream binding before fetch/push. Fails loudly when the upstream advanced. Raw `git push` is blocked by the managed interlock in sd-powered repos. |
 | `git push --force-with-lease` | `sd push -f` | ✅ Permits a deliberate history rewrite with a freshly fetched remote-tip lease. Remote movement or concurrent branch creation stops publication. |
 | `git pull && git push` (sync a shared branch) | `sd sync` | ✅ Reconciles and publishes the attached default stream in one step, with a contention-retried compare-and-swap. |
 

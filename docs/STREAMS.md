@@ -42,6 +42,10 @@ worktree. `sd stream switch default` returns to the base stream.
   It refuses if the remote tip changes before publication. This is not a blind
   force push. Existing push policy and hooks still apply. Normal pull, push, and
   sync keep their existing behavior.
+- `sd push -e <oid|none>` supplies a caller-verified expected remote tip. Without
+  `-f`, push enforces fast-forward ancestry and fails closed on lease drift.
+- `sd push -b <remote>/<branch>` verifies that the stream binding matches the
+  supplied remote and branch before fetch/push.
 - `sd clone -b <branch> <remote> [path]` starts on the selected branch and binds
   the default stream to it. Omit `-b` to retain remote-default clone behavior.
 - `sd status` and `sd history` always report the current stream identity first.
@@ -357,6 +361,8 @@ foo on a named stream; the current stream is the implicit context for push/pull.
 | --- | --- |
 | `sd push <branch> [-t <target>]` | publish the current stream to `<branch>` — create it if new, fast-forward if your tip is ahead, else **refuse** and point you to `sd pull <branch>` (push never reconciles). Records `<branch>` as the binding and records explicit or repository-default target provenance. A *different* branch later **retargets**. |
 | `sd push` | publish to the already-bound branch. Binding **unchanged**. Refuses (with guidance) if the stream is unbound. |
+| `sd push -e <oid|none>` | verify a caller-supplied expected remote tip; normal publication requires fast-forward ancestry and fails closed on drift. |
+| `sd push -b <remote>/<branch>` | verify the stream binding before fetch/push. |
 | `sd push -f` | publish a deliberate history rewrite with a fresh remote-tip lease. Refuse if the remote changes during publication. |
 | `sd pull <branch>` | on a named stream: integrate `<branch>` into the **current** stream, and bind/retarget to it. On `default`: refuse and point at `sd stream bind`. |
 | `sd pull` | integrate the already-bound branch into the current stream. |

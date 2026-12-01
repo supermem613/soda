@@ -486,7 +486,7 @@
       "path": [
         "push"
       ],
-      "help": "Usage: sd push [options] [branch]\n\nPublish the current stream. With -f, permit a history rewrite using a freshly\nfetched remote-tip lease. A changed remote tip stops publication. This is not a\nblind force push. Existing publication policy and hooks still apply.\n\nOptions:\n  -r <remote>  remote to publish to (default: 'origin')\n  -n           preview without pushing\n  -f           permit a rewrite with a fresh remote-tip lease\n  -t <branch>  explicit integration target branch for a named stream\n  -h           display help for command\n",
+      "help": "Usage: sd push [options] [branch]\n\nPublish the current stream. Use -e <oid|none> to require the caller-verified\nremote tip, and -b <remote>/<branch> to require the stream binding. With -f,\npermit a history rewrite only when the expected tip still matches. A changed\nremote tip stops publication. Existing publication policy and hooks still apply.\n\nOptions:\n  -r <remote>           remote to publish to (default: 'origin')\n  -n                    preview without pushing\n  -f                    permit a rewrite with a matching remote-tip lease\n  -t <branch>           explicit integration target branch for a named stream\n  -e <oid|none>         require the caller-verified remote tip (40-char hex OID or none)\n  -b <remote>/<branch>  require the resolved stream remote and branch binding\n  -h                    display help for command\n",
       "arguments": [
         {
           "name": "branch",
@@ -496,7 +496,9 @@
       ],
       "valueFlags": [
         "-r",
-        "-t"
+        "-t",
+        "-e",
+        "-b"
       ]
     },
     {

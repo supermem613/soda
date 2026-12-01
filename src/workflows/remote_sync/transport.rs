@@ -577,6 +577,14 @@ pub(super) fn push_core(
         options.branch.is_some(),
         false,
     )?;
+    if let Some((ref expected_remote, ref expected_branch)) = options.expected_binding {
+        if target.remote != *expected_remote || target.branch != *expected_branch {
+            return Err(RemoteSyncError::Failed(format!(
+                "push binding mismatch: expected {expected_remote}/{expected_branch}, actual {}/{}",
+                target.remote, target.branch
+            )));
+        }
+    }
     if target.stream == DEFAULT_STREAM && options.branch.is_some() {
         return Err(RemoteSyncError::Invalid(
             "'push <branch>' is only valid for a named stream".to_owned(),
@@ -595,6 +603,16 @@ pub(super) fn push_core(
         None => fetch_branch(&context.repository, &target.remote, &target.branch)?,
     };
     let Some(remote_tip) = remote_tip else {
+        if let Some(expected) = options.expected_tip {
+            if expected != ExpectedTip::Absent {
+                return Err(RemoteSyncError::Failed(format!(
+                    "push lease mismatch: expected an existing remote tip {}, but {}/{} is absent",
+                    expected.oid(),
+                    target.remote,
+                    target.branch
+                )));
+            }
+        }
         let pushed = commit_count_from_root(context, target.ours)?;
         let commits = context
             .repository
@@ -639,7 +657,11 @@ pub(super) fn push_core(
             });
         }
         run_pre_push_guard(context, &target, None, hook_journal)?;
-        push_ref(context, &target, options.force.then_some(Oid::ZERO_SHA1))?;
+        let lease = match options.expected_tip {
+            Some(expected) => Some(expected.oid()),
+            None => options.force.then_some(Oid::ZERO_SHA1),
+        };
+        push_ref(context, &target, options.force, lease)?;
         stream::record_published(
             context,
             timestamp,
@@ -669,6 +691,18 @@ pub(super) fn push_core(
         });
     };
 
+    if let Some(expected) = options.expected_tip {
+        if expected != ExpectedTip::Commit(remote_tip) {
+            return Err(RemoteSyncError::Failed(format!(
+                "push lease mismatch: expected {}, actual {}/{} tip {}",
+                expected.oid(),
+                target.remote,
+                target.branch,
+                remote_tip
+            )));
+        }
+    }
+
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
     let (ahead, behind) = repository
@@ -685,7 +719,7 @@ pub(super) fn push_core(
         "force-with-lease"
     } else if behind == 0 {
         "fast-forward"
-    } else if same_target {
+    } else if same_target && options.expected_tip.is_none() {
         "force-with-lease"
     } else {
         "refuse"
@@ -735,8 +769,13 @@ pub(super) fn push_core(
     }
     if action != "up-to-date" {
         run_pre_push_guard(context, &target, Some(remote_tip), hook_journal)?;
-        let lease = (action == "force-with-lease").then_some(remote_tip);
-        push_ref(context, &target, lease)?;
+        let force = action == "force-with-lease";
+        let lease = if let Some(expected) = options.expected_tip {
+            Some(expected.oid())
+        } else {
+            force.then_some(remote_tip)
+        };
+        push_ref(context, &target, force, lease)?;
     }
     stream::record_published(
         context,
@@ -911,12 +950,13 @@ pub(crate) fn fetch_branch(
 pub(super) fn push_ref(
     context: &WorkspaceContext,
     target: &StreamTarget,
+    force: bool,
     lease: Option<Oid>,
 ) -> Result<(), RemoteSyncError> {
     crate::config::require_push_allowed(&context.repository.info().common_git_dir)
         .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     crate::progress::phase("Pushing local changes");
-    let prefix = if lease.is_some() { "+" } else { "" };
+    let prefix = if force { "+" } else { "" };
     let target_ref = format!("refs/heads/{}", target.branch);
     let refspec = format!("{prefix}{}:{target_ref}", target.source_ref);
     context
@@ -1326,6 +1366,50 @@ pub(super) fn parse_push(args: &[String]) -> Result<PushOptions, RemoteSyncError
                         .ok_or_else(|| missing_value("-r"))?
                         .to_owned(),
                 );
+            }
+            "-e" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| missing_value("-e"))?.as_str();
+                if value.is_empty() {
+                    return Err(RemoteSyncError::Invalid(
+                        "-e requires a valid 40-character hex OID or 'none'".to_owned(),
+                    ));
+                }
+                if value == "none" {
+                    options.expected_tip = Some(ExpectedTip::Absent);
+                } else {
+                    if value.len() != 40
+                        || !value.chars().all(|character| character.is_ascii_hexdigit())
+                    {
+                        return Err(RemoteSyncError::Invalid(
+                            "-e requires a valid 40-character hex OID or 'none'".to_owned(),
+                        ));
+                    }
+                    let oid = Oid::from_str(value).map_err(|_| {
+                        RemoteSyncError::Invalid(
+                            "-e requires a valid 40-character hex OID or 'none'".to_owned(),
+                        )
+                    })?;
+                    options.expected_tip = Some(if oid == Oid::ZERO_SHA1 {
+                        ExpectedTip::Absent
+                    } else {
+                        ExpectedTip::Commit(oid)
+                    });
+                }
+            }
+            "-b" => {
+                index += 1;
+                let binding = args.get(index).ok_or_else(|| missing_value("-b"))?;
+                let (remote, branch) = binding.split_once('/').ok_or_else(|| {
+                    RemoteSyncError::Invalid("-b requires <remote>/<branch>".to_owned())
+                })?;
+                if remote.trim().is_empty() {
+                    return Err(RemoteSyncError::Invalid(
+                        "-b requires <remote>/<branch> with a non-empty remote".to_owned(),
+                    ));
+                }
+                validate_branch(branch)?;
+                options.expected_binding = Some((remote.to_owned(), branch.to_owned()));
             }
             "-n" => options.preview = true,
             "-t" => {

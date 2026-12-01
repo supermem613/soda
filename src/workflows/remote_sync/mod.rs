@@ -58,6 +58,21 @@ struct PullOptions {
     branch: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum ExpectedTip {
+    Absent,
+    Commit(Oid),
+}
+
+impl ExpectedTip {
+    fn oid(self) -> Oid {
+        match self {
+            Self::Absent => Oid::ZERO_SHA1,
+            Self::Commit(oid) => oid,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct PushOptions {
     remote: Option<String>,
@@ -65,6 +80,8 @@ struct PushOptions {
     force: bool,
     branch: Option<String>,
     target: Option<String>,
+    expected_tip: Option<ExpectedTip>,
+    expected_binding: Option<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -640,6 +657,8 @@ fn run_sync(
         force: false,
         branch: None,
         target: None,
+        expected_tip: None,
+        expected_binding: None,
     };
     let pushed = push_core(
         context,

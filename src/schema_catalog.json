@@ -2879,7 +2879,7 @@
       "path": [
         "push"
       ],
-      "summary": "Publish the current stream. Use -f for an explicit history rewrite protected by a freshly fetched remote-tip lease. Normal publication and sidequest target provenance remain unchanged.",
+      "summary": "Publish the current stream. Use -e for a caller-verified expected-tip lease, -b for a resolved stream binding guard, and -f only for an explicit history rewrite.",
       "effect": "network",
       "input": {
         "positionals": [
@@ -2902,6 +2902,18 @@
             "summary": "Explicit publication target; omitting it preserves an existing recorded target, or uses the repository default with repo-default provenance when no target is recorded."
           },
           {
+            "name": "-e",
+            "type": "string",
+            "value": "<oid|none>",
+            "summary": "Require the caller-verified remote tip: a 40-character hex OID for an existing ref, or none for an absent ref."
+          },
+          {
+            "name": "-b",
+            "type": "string",
+            "value": "<remote>/<branch>",
+            "summary": "Require the resolved stream remote and branch to match this binding."
+          },
+          {
             "name": "-f",
             "type": "boolean",
             "summary": "Permit a history rewrite with a fresh remote-tip lease. Refuse if the remote changes before publication."
@@ -2922,10 +2934,13 @@
         "push review",
         "push review -t main",
         "push -r upstream",
+        "push -e none",
+        "push -e 0123456789abcdef0123456789abcdef01234567",
+        "push -b origin/main",
         "push -f -n",
         "push -f"
       ],
-      "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
+      "description": "Push publishes a sidequest stream through its binding: `sd push <branch>` explicitly establishes or changes the stream binding, while argumentless `sd push` publishes using the stored branch and remote binding. `sd push -e <oid|none>` supplies a caller-verified expected-tip lease; a 40-character hex OID must match the fetched remote tip, while none requires the destination ref to be absent. `sd push -b <remote>/<branch>` fails closed unless the resolved target still matches that binding. `sd push -t <target>` records explicit target provenance in the existing PR metadata fields. When `-t` is omitted, push preserves an existing recorded target; only a stream with no recorded target falls back to the repository default and records repo-default provenance. Push branch and remote arguments follow push binding/publication rules; the sidequest safeguard that rejects alternate branches or remotes applies to pull before fetch, not to push. On the reserved default stream, `sd push <branch>` refuses; bind with `sd stream bind origin/<branch>` then run argumentless `sd push`.",
       "labeledExamples": [
         {
           "label": "Explicit branch binding",
@@ -2941,12 +2956,25 @@
           "label": "Argumentless publication",
           "command": "push",
           "explanation": "Publish the sidequest stream using its stored branch and remote binding without arguments."
+        },
+        {
+          "label": "Caller-verified tip lease",
+          "command": "push -e 0123456789abcdef0123456789abcdef01234567",
+          "explanation": "Require the remote ref to still have the caller-verified tip before publication."
+        },
+        {
+          "label": "Resolved binding guard",
+          "command": "push -b origin/main",
+          "explanation": "Fail closed unless the resolved push target is origin/main."
         }
       ],
       "criticalCases": [
         "Use `sd push <branch>` to explicitly establish or change a sidequest stream's branch binding.",
         "An explicit `-t` records explicit provenance. Omitting `-t` preserves an existing recorded target; with no recorded target, push uses the repository default and records repo-default provenance.",
         "Argumentless publication uses the stored branch and remote binding.",
+        "`-e <oid|none>` is a caller-verified expected-tip lease: oid requires the matching existing remote tip and none requires the destination ref to be absent.",
+        "`-b <remote>/<branch>` fails closed before fetch or publication if the resolved target differs from the expected binding.",
+        "Do not supply `-e` as a force override: `-e` without `-f` refuses a non-fast-forward or diverged remote.",
         "The sidequest rejection of alternate branches or remotes is a pull safeguard before fetch, not a categorical push rejection."
       ],
       "pitfalls": [

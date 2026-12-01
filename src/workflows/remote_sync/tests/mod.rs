@@ -883,7 +883,7 @@ fn push_block_transport_refuses_force_after_policy_changes(
     };
     policy_cli(&root, &["config", "set", "push.blocked", "true"])?;
     for lease in [None, Some(remote)] {
-        let error = super::push_ref(&context, &target, lease)
+        let error = super::push_ref(&context, &target, lease.is_some(), lease)
             .err()
             .classified("transport must recheck policy");
         assert!(error.to_string().contains("push.blocked=true"));
@@ -917,7 +917,7 @@ fn push_ref_does_not_publish_unapproved_commit_added_after_target_capture(
         lease_allowed: true,
     };
 
-    let result = super::push_ref(&context, &target, None);
+    let result = super::push_ref(&context, &target, false, None);
     let bare_tip = policy_tip(&bare, "refs/heads/main")?;
     assert_ne!(
         bare_tip, unapproved,

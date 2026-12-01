@@ -85,6 +85,8 @@ mod relay_auto_diff;
 mod relay_interlock_compat;
 #[path = "cases/relay_nested_origin_safety.rs"]
 mod relay_nested_origin_safety;
+#[path = "cases/relay_push_lease_and_binding.rs"]
+mod relay_push_lease_and_binding;
 #[path = "cases/relay_recovery_regressions.rs"]
 mod relay_recovery_regressions;
 #[path = "cases/relay_sidequest_diagnose.rs"]

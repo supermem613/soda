@@ -1334,10 +1334,13 @@ pub(super) fn push_remote_with_provider(
             for update in updates {
                 let dst_ref = update.dst_refname()?;
                 if let Some((ref target_ref, expected)) = lease {
-                    if dst_ref == target_ref && update.src() != expected {
-                        return Err(git2::Error::from_str(&format!(
-                            "{target_ref} moved since it was fetched; the lease refused the force"
-                        )));
+                    if dst_ref == target_ref {
+                        let actual_tip = update.src();
+                        if actual_tip != expected {
+                            return Err(git2::Error::from_str(&format!(
+                                "{target_ref} moved since it was fetched; the lease refused the force"
+                            )));
+                        }
                     }
                 }
                 if let Some((ref target_ref, expected_dst)) = pinned_dst {
