@@ -8,12 +8,61 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Frozen TypeScript 0.50.4 uses a 600,000 ms ordinary-command deadline
 // and a 256 MiB capture contract. Keep the accepted limits shared.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_millis(600_000);
 const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
+// Measured against `hook_protocol::tests::configured_timeout_wakes_before_descendant_keeps_stdout_open`:
+// normal post-timeout termination and pipe EOF drains in ~20 ms (120 ms total for a 100 ms timeout)
+// and up to ~1,000 ms under 23-way parallel test contention. A 2,000 ms cleanup deadline gives 100x
+// margin over uncontended drain and 2x over heavy contention while strictly bounding escaped descendants
+// that keep stdio pipes open after process-group termination.
+const CLEANUP_DEADLINE: Duration = Duration::from_millis(2_000);
+const INCOMPLETE_CONTAINMENT_ERROR: &str =
+    "owned process cleanup deadline expired with incomplete containment";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitPhase {
+    Running(Instant),
+    DrainingCleanup(Instant),
+}
+
+impl WaitPhase {
+    fn start(now: Instant, timeout: Duration) -> Self {
+        Self::Running(now + timeout)
+    }
+
+    fn begin_cleanup(&mut self, now: Instant, cleanup_deadline: Duration) {
+        if matches!(self, Self::Running(_)) {
+            *self = Self::DrainingCleanup(now + cleanup_deadline);
+        }
+    }
+
+    fn remaining(self, now: Instant) -> Duration {
+        let deadline = match self {
+            Self::Running(deadline) | Self::DrainingCleanup(deadline) => deadline,
+        };
+        deadline.saturating_duration_since(now)
+    }
+
+    fn is_draining(self) -> bool {
+        matches!(self, Self::DrainingCleanup(_))
+    }
+}
+
+fn append_diagnostic(first_error: &mut Option<String>, detail: &str) {
+    match first_error {
+        Some(existing) => {
+            existing.push_str("; ");
+            existing.push_str(detail);
+        }
+        None => {
+            *first_error = Some(detail.to_owned());
+        }
+    }
+}
 
 pub(crate) struct ProcessOutput {
     pub(crate) status: i32,
@@ -328,11 +377,15 @@ fn run_command(
 #[cfg(unix)]
 mod unix_process {
     use super::{
-        claim_output, start_input, start_protocol, ProcessCommand, ProcessInput, ProcessOutput,
-        MAX_OUTPUT_BYTES,
+        append_diagnostic, claim_output, start_input, start_protocol, ProcessCommand, ProcessInput,
+        ProcessOutput, WaitPhase, CLEANUP_DEADLINE, INCOMPLETE_CONTAINMENT_ERROR, MAX_OUTPUT_BYTES,
     };
+    use rustix::event::{poll, PollFd, PollFlags};
+    use rustix::io::{fcntl_setfd, FdFlags};
+    use rustix::pipe::pipe;
     use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
     use std::io::Read;
+    use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::sync::atomic::AtomicUsize;
@@ -348,6 +401,13 @@ mod unix_process {
         Overflow,
     }
 
+    fn create_cancel_pipe() -> Option<(Arc<OwnedFd>, OwnedFd)> {
+        let (read_fd, write_fd) = pipe().ok()?;
+        let _ = fcntl_setfd(&read_fd, FdFlags::CLOEXEC);
+        let _ = fcntl_setfd(&write_fd, FdFlags::CLOEXEC);
+        Some((Arc::new(read_fd), write_fd))
+    }
+
     fn terminate_group(pid: Pid) -> Result<(), String> {
         kill_process_group(pid, Signal::KILL).map_err(|error| {
             if error == rustix::io::Errno::SRCH {
@@ -358,8 +418,9 @@ mod unix_process {
         })
     }
 
-    fn read_stream<R: Read>(
+    fn read_stream<R: Read + AsFd>(
         mut reader: R,
+        cancel_fd: Option<Arc<OwnedFd>>,
         budget: Arc<AtomicUsize>,
         tx: mpsc::Sender<Event>,
         stdout: bool,
@@ -369,6 +430,26 @@ mod unix_process {
         let mut overflow_sent = false;
         let mut read_error = None;
         loop {
+            if let Some(cancel) = cancel_fd.as_ref() {
+                let mut fds = [
+                    PollFd::new(&reader, PollFlags::IN),
+                    PollFd::new(cancel.as_ref(), PollFlags::IN),
+                ];
+                match poll(&mut fds, None) {
+                    Ok(_) => {}
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(error) => {
+                        read_error = Some(error.to_string());
+                        break;
+                    }
+                }
+                if !fds[1].revents().is_empty() {
+                    break;
+                }
+                if fds[0].revents().is_empty() {
+                    continue;
+                }
+            }
             match reader.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => {
@@ -437,6 +518,15 @@ mod unix_process {
         source: ProcessCommand<'_>,
         input: Option<ProcessInput>,
         timeout: Duration,
+    ) -> ProcessOutput {
+        run_with_cleanup_deadline(source, input, timeout, CLEANUP_DEADLINE)
+    }
+
+    pub(super) fn run_with_cleanup_deadline(
+        source: ProcessCommand<'_>,
+        input: Option<ProcessInput>,
+        timeout: Duration,
+        cleanup_deadline: Duration,
     ) -> ProcessOutput {
         let started = Instant::now();
         let mut command = match source {
@@ -541,20 +631,29 @@ mod unix_process {
             }
             None => (None, None, Some(stdout)),
         };
+        let (cancel_read, mut cancel_write) = match create_cancel_pipe() {
+            Some((read_fd, write_fd)) => (Some(read_fd), Some(write_fd)),
+            None => (None, None),
+        };
+        let cancel_active = cancel_read.is_some();
         let stdout_thread = stdout
             .map(|stdout| {
                 let stdout_tx = tx.clone();
                 let stdout_budget = Arc::clone(&budget);
+                let stdout_cancel = cancel_read.as_ref().map(Arc::clone);
                 thread::Builder::new()
                     .name("sidequest-stdout".to_owned())
-                    .spawn(move || read_stream(stdout, stdout_budget, stdout_tx, true))
+                    .spawn(move || {
+                        read_stream(stdout, stdout_cancel, stdout_budget, stdout_tx, true)
+                    })
             })
             .transpose();
         let stderr_tx = tx.clone();
         let stderr_budget = Arc::clone(&budget);
+        let stderr_cancel = cancel_read.as_ref().map(Arc::clone);
         let stderr_thread = thread::Builder::new()
             .name("sidequest-stderr".to_owned())
-            .spawn(move || read_stream(stderr, stderr_budget, stderr_tx, false));
+            .spawn(move || read_stream(stderr, stderr_cancel, stderr_budget, stderr_tx, false));
         let reader_spawn_error = stdout_thread
             .as_ref()
             .err()
@@ -570,12 +669,13 @@ mod unix_process {
         let root_thread = root_thread.ok();
         drop(tx);
 
-        let deadline = Instant::now() + timeout;
+        let mut wait_phase = WaitPhase::start(Instant::now(), timeout);
         let mut stdout_bytes = (interactive && stdin_thread.is_none()).then(Vec::new);
         let mut stderr_bytes = None;
         let mut root_exited = false;
         let mut status = None;
         let mut timed_out = false;
+        let mut incomplete_containment = false;
         let mut stdin_done = !has_input || stdin_spawn_error.is_some();
         let mut first_error = stdin_spawn_error
             .or(reader_spawn_error)
@@ -583,15 +683,12 @@ mod unix_process {
         let mut capture_limit_hit = false;
         if first_error.is_some() {
             stop_group(pid, &mut child, &mut first_error);
+            wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
         }
 
         while !root_exited || !stdin_done || stdout_bytes.is_none() || stderr_bytes.is_none() {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            let event = if timed_out {
-                rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-            } else {
-                rx.recv_timeout(wait)
-            };
+            let wait = wait_phase.remaining(Instant::now());
+            let event = rx.recv_timeout(wait);
             match event {
                 Ok(Event::Stdin(result)) => {
                     stdin_done = true;
@@ -611,6 +708,7 @@ mod unix_process {
                             if !root_exited {
                                 stop_group(pid, &mut child, &mut first_error);
                             }
+                            wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
                         }
                     }
                 }
@@ -648,6 +746,7 @@ mod unix_process {
                         first_error = Some(error);
                     }
                     stop_group(pid, &mut child, &mut first_error);
+                    wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
                     match child.wait() {
                         Ok(exit) => status = Some(status_code(exit)),
                         Err(error) => {
@@ -667,6 +766,7 @@ mod unix_process {
                     if !root_exited {
                         stop_group(pid, &mut child, &mut first_error);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
                 }
                 Ok(Event::Stderr(Ok(bytes))) => stderr_bytes = Some(bytes),
                 Ok(Event::Stderr(Err(error))) => {
@@ -677,6 +777,7 @@ mod unix_process {
                     if !root_exited {
                         stop_group(pid, &mut child, &mut first_error);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
                 }
                 Ok(Event::Overflow) => {
                     capture_limit_hit = true;
@@ -688,8 +789,15 @@ mod unix_process {
                     if !root_exited {
                         stop_group(pid, &mut child, &mut first_error);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if wait_phase.is_draining() {
+                        incomplete_containment = true;
+                        cancel_write.take();
+                        append_diagnostic(&mut first_error, INCOMPLETE_CONTAINMENT_ERROR);
+                        break;
+                    }
                     timed_out = true;
                     if first_error.is_none() {
                         first_error = Some("owned process timed out".to_owned());
@@ -697,6 +805,7 @@ mod unix_process {
                     if !root_exited {
                         stop_group(pid, &mut child, &mut first_error);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), cleanup_deadline);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     if first_error.is_none() {
@@ -720,16 +829,36 @@ mod unix_process {
             }
         }
 
+        drop(cancel_write);
         if let Some(handle) = root_thread {
-            if handle.join().is_err() && first_error.is_none() {
+            if (root_exited || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
                 first_error = Some("owned process wait thread panicked".to_owned());
             }
         }
-        for handle in [stdin_thread, stdout_thread, stderr_thread]
-            .into_iter()
-            .flatten()
-        {
-            if handle.join().is_err() && first_error.is_none() {
+        if let Some(handle) = stdin_thread {
+            if (stdin_done || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
+                first_error = Some("owned process I/O worker panicked".to_owned());
+            }
+        }
+        if let Some(handle) = stdout_thread {
+            if (stdout_bytes.is_some() || cancel_active || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
+                first_error = Some("owned process I/O worker panicked".to_owned());
+            }
+        }
+        if let Some(handle) = stderr_thread {
+            if (stderr_bytes.is_some() || cancel_active || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
                 first_error = Some("owned process I/O worker panicked".to_owned());
             }
         }
@@ -759,6 +888,7 @@ mod unix_process {
                 stdout,
                 stderr,
                 timed_out,
+                capture_limit_hit,
                 duration_ms,
             }
         }
@@ -768,8 +898,8 @@ mod unix_process {
 #[cfg(windows)]
 mod windows_process {
     use super::{
-        claim_output, start_input, start_protocol, ProcessCommand, ProcessInput, ProcessOutput,
-        MAX_OUTPUT_BYTES,
+        append_diagnostic, claim_output, start_input, start_protocol, ProcessCommand, ProcessInput,
+        ProcessOutput, WaitPhase, CLEANUP_DEADLINE, INCOMPLETE_CONTAINMENT_ERROR, MAX_OUTPUT_BYTES,
     };
     use std::ffi::{OsStr, OsString};
     use std::io::Read;
@@ -1144,21 +1274,20 @@ mod windows_process {
         let root_thread = root_thread.ok();
         drop(tx);
 
-        let deadline = Instant::now() + timeout;
+        let mut wait_phase = WaitPhase::start(Instant::now(), timeout);
         let mut root_output = None;
         let mut stdout_bytes = None;
         let mut stderr_bytes = None;
         let mut timed_out = false;
+        let mut incomplete_containment = false;
         let mut stdin_done = !has_input;
         let mut first_error = root_spawn_error;
         let mut capture_limit_hit = false;
         if first_error.is_some() {
             if let Some(error) = termination_error(&job) {
-                first_error = Some(format!(
-                    "{}; {error}",
-                    first_error.as_deref().unwrap_or_default()
-                ));
+                append_diagnostic(&mut first_error, &error);
             }
+            wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
         }
 
         while root_output.is_none()
@@ -1166,12 +1295,8 @@ mod windows_process {
             || stdout_bytes.is_none()
             || stderr_bytes.is_none()
         {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            let event = if timed_out {
-                rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-            } else {
-                rx.recv_timeout(wait)
-            };
+            let wait = wait_phase.remaining(Instant::now());
+            let event = rx.recv_timeout(wait);
             match event {
                 Ok(Event::Stdin(result)) => {
                     stdin_done = true;
@@ -1189,11 +1314,9 @@ mod windows_process {
                                 first_error = Some(error);
                             }
                             if let Some(cleanup) = termination_error(&job) {
-                                first_error = Some(format!(
-                                    "{}; {cleanup}",
-                                    first_error.as_deref().unwrap_or_default()
-                                ));
+                                append_diagnostic(&mut first_error, &cleanup);
                             }
+                            wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
                         }
                     }
                 }
@@ -1203,13 +1326,9 @@ mod windows_process {
                         first_error = Some(error);
                     }
                     if let Some(cleanup) = termination_error(&job) {
-                        if first_error.is_some() {
-                            first_error = Some(format!(
-                                "{}; {cleanup}",
-                                first_error.as_deref().unwrap_or_default()
-                            ));
-                        }
+                        append_diagnostic(&mut first_error, &cleanup);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
                     root_output = Some(Output {
                         status: std::process::ExitStatus::from_raw(1),
                         stdout: Vec::new(),
@@ -1223,11 +1342,9 @@ mod windows_process {
                         first_error = Some(format!("could not read owned stdout: {error}"));
                     }
                     if let Some(cleanup) = termination_error(&job) {
-                        first_error = Some(format!(
-                            "{}; {cleanup}",
-                            first_error.as_deref().unwrap_or_default()
-                        ));
+                        append_diagnostic(&mut first_error, &cleanup);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
                 }
                 Ok(Event::Stderr(Ok(bytes))) => stderr_bytes = Some(bytes),
                 Ok(Event::Stderr(Err(error))) => {
@@ -1236,11 +1353,9 @@ mod windows_process {
                         first_error = Some(format!("could not read owned stderr: {error}"));
                     }
                     if let Some(cleanup) = termination_error(&job) {
-                        first_error = Some(format!(
-                            "{}; {cleanup}",
-                            first_error.as_deref().unwrap_or_default()
-                        ));
+                        append_diagnostic(&mut first_error, &cleanup);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
                 }
                 Ok(Event::Overflow) => {
                     capture_limit_hit = true;
@@ -1250,23 +1365,24 @@ mod windows_process {
                         ));
                     }
                     if let Some(cleanup) = termination_error(&job) {
-                        first_error = Some(format!(
-                            "{}; {cleanup}",
-                            first_error.as_deref().unwrap_or_default()
-                        ));
+                        append_diagnostic(&mut first_error, &cleanup);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if wait_phase.is_draining() {
+                        incomplete_containment = true;
+                        append_diagnostic(&mut first_error, INCOMPLETE_CONTAINMENT_ERROR);
+                        break;
+                    }
                     timed_out = true;
                     if first_error.is_none() {
                         first_error = Some("owned process timed out".to_owned());
                     }
                     if let Some(cleanup) = termination_error(&job) {
-                        first_error = Some(format!(
-                            "{}; {cleanup}",
-                            first_error.as_deref().unwrap_or_default()
-                        ));
+                        append_diagnostic(&mut first_error, &cleanup);
                     }
+                    wait_phase.begin_cleanup(Instant::now(), CLEANUP_DEADLINE);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     if first_error.is_none() {
@@ -1284,15 +1400,34 @@ mod windows_process {
             }
         }
         if let Some(handle) = root_thread {
-            if handle.join().is_err() && first_error.is_none() {
+            if (root_output.is_some() || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
                 first_error = Some("owned process wait thread panicked".to_owned());
             }
         }
-        for handle in [stdin_thread, stdout_thread, stderr_thread]
-            .into_iter()
-            .flatten()
-        {
-            if handle.join().is_err() && first_error.is_none() {
+        if let Some(handle) = stdin_thread {
+            if (stdin_done || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
+                first_error = Some("owned process I/O worker panicked".to_owned());
+            }
+        }
+        if let Some(handle) = stdout_thread {
+            if (stdout_bytes.is_some() || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
+                first_error = Some("owned process I/O worker panicked".to_owned());
+            }
+        }
+        if let Some(handle) = stderr_thread {
+            if (stderr_bytes.is_some() || !incomplete_containment)
+                && handle.join().is_err()
+                && first_error.is_none()
+            {
                 first_error = Some("owned process I/O worker panicked".to_owned());
             }
         }
@@ -1747,6 +1882,65 @@ mod tests {
                 .contains("owned protocol returned unexpected trailing stdout"),
             "{}",
             String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wait_phase_bounds_post_timeout_cleanup_deadline() {
+        let t0 = Instant::now();
+        let mut phase = WaitPhase::start(t0, Duration::from_millis(100));
+        assert!(!phase.is_draining());
+        assert_eq!(phase.remaining(t0), Duration::from_millis(100));
+
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(phase.remaining(t1), Duration::ZERO);
+        phase.begin_cleanup(t1, Duration::from_millis(250));
+        assert!(phase.is_draining());
+        assert_eq!(phase.remaining(t1), Duration::from_millis(250));
+
+        // Subsequent begin_cleanup calls must not extend the active cleanup deadline.
+        let t2 = t1 + Duration::from_millis(150);
+        phase.begin_cleanup(t2, Duration::from_millis(5_000));
+        assert_eq!(phase.remaining(t2), Duration::from_millis(100));
+
+        let t3 = t1 + Duration::from_millis(250);
+        assert_eq!(phase.remaining(t3), Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_timeout_bounds_cleanup_when_detached_descendant_holds_stdout_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir();
+        let script = concat!(
+            "if command -v setsid >/dev/null 2>&1; then ",
+            "setsid sh -c 'sleep 10' </dev/null & ",
+            "else ",
+            "python3 -c 'import os, time; os.setsid(); time.sleep(10)' </dev/null & ",
+            "fi; ",
+            "wait"
+        );
+        let command =
+            prepare_command(gix_command::prepare("/bin/sh").arg("-c").arg(script), &root)?;
+        let started = Instant::now();
+        let result = unix_process::run_with_cleanup_deadline(
+            ProcessCommand::Prepared(command),
+            None,
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "detached descendant holding stdout open hung caller for {elapsed:?}"
+        );
+        assert!(result.timed_out);
+        assert_eq!(result.status, 124);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("incomplete containment"),
+            "expected incomplete containment diagnostic, got: {stderr}"
         );
         Ok(())
     }

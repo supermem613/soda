@@ -719,7 +719,7 @@ fn resolve_git_shell() -> Result<PathBuf, String> {
             r"C:\Program Files\Git\bin\sh.exe",
             r"C:\Program Files\Git\usr\bin\sh.exe",
             r"C:\Program Files (x86)\Git\bin\sh.exe",
-            r"C:\Windows\System32\cmd.exe",
+            r"C:\Program Files (x86)\Git\usr\bin\sh.exe",
         ] {
             candidates.push(PathBuf::from(candidate));
         }
@@ -730,12 +730,81 @@ fn resolve_git_shell() -> Result<PathBuf, String> {
             candidates.push(PathBuf::from(candidate));
         }
     }
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(candidate);
+    resolve_posix_shell_from(std::env::var_os("PATH").as_deref(), &candidates)
+}
+
+fn is_valid_posix_shell_interpreter(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
         }
     }
-    Err("Git's sh.exe was not found on PATH".to_owned())
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        // On Windows, `System32\bash.exe` and `WindowsApps\bash.exe` are WSL launchers that
+        // cannot execute native Windows hook paths. Accept only native `sh.exe` (Git/MSYS/Cygwin).
+        name.eq_ignore_ascii_case("sh.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(name, "sh" | "bash")
+    }
+}
+
+fn resolve_posix_shell_from(
+    path_env: Option<&std::ffi::OsStr>,
+    fallback_candidates: &[PathBuf],
+) -> Result<PathBuf, String> {
+    if let Some(path_env) = path_env {
+        #[cfg(windows)]
+        let shell_names = ["sh.exe"];
+        #[cfg(not(windows))]
+        let shell_names = ["sh", "bash"];
+
+        let mut git_sibling_candidates = Vec::new();
+        for dir in std::env::split_paths(path_env) {
+            for shell_name in shell_names {
+                let candidate = dir.join(shell_name);
+                if is_valid_posix_shell_interpreter(&candidate) {
+                    return Ok(candidate);
+                }
+            }
+            #[cfg(windows)]
+            if dir.join("git.exe").is_file() {
+                if let Some(git_root) = dir.parent() {
+                    git_sibling_candidates.push(git_root.join("bin").join("sh.exe"));
+                    git_sibling_candidates.push(git_root.join("usr").join("bin").join("sh.exe"));
+                }
+            }
+        }
+        for candidate in git_sibling_candidates {
+            if is_valid_posix_shell_interpreter(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    for candidate in fallback_candidates {
+        if is_valid_posix_shell_interpreter(candidate) {
+            return Ok(candidate.clone());
+        }
+    }
+
+    Err(
+        "no valid POSIX sh interpreter was found on PATH or standard install locations; refusing to fall back to a non-POSIX shell"
+            .to_owned(),
+    )
 }
 
 fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
@@ -776,7 +845,7 @@ fn digest_hook(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Required;
+    use crate::test_support::{Required, RequiredErr};
     use std::fs;
     use std::path::Path;
     use std::sync::mpsc;
@@ -1156,5 +1225,62 @@ mod tests {
         assert!(result.output_preview.len() <= 8);
 
         fs::remove_dir_all(root).required("remove hook protocol test directory");
+    }
+
+    #[test]
+    fn resolve_posix_shell_searches_path_and_refuses_cmd_exe_fallback() {
+        let root = temp_root("posix-shell-resolution");
+        let fake_bin = root.join("bin");
+        fs::create_dir_all(&fake_bin).required("create fake bin dir");
+        #[cfg(windows)]
+        let fake_sh_name = "sh.exe";
+        #[cfg(unix)]
+        let fake_sh_name = "sh";
+        let fake_sh = fake_bin.join(fake_sh_name);
+        fs::write(&fake_sh, b"#!/bin/sh\n").required("write fake sh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&fake_sh)
+                .required("read fake sh metadata")
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake_sh, perms).required("chmod fake sh");
+        }
+
+        // 1. Explicit PATH discovery must locate sh without relying on fixed install roots.
+        let path_env = std::env::join_paths([&fake_bin]).required("join fake PATH");
+        let resolved = resolve_posix_shell_from(Some(&path_env), &[])
+            .required("PATH lookup must find POSIX sh");
+        assert_eq!(resolved, fake_sh);
+
+        // 2. Non-POSIX fallback (cmd.exe) must be rejected with an explicit error.
+        let fake_cmd = root.join("cmd.exe");
+        fs::write(&fake_cmd, b"not a posix shell").required("write fake cmd.exe");
+        let missing_err = resolve_posix_shell_from(None, &[fake_cmd])
+            .required_err("non-POSIX cmd.exe fallback must be rejected");
+        assert!(
+            missing_err.contains("POSIX") && missing_err.contains("sh"),
+            "unexpected missing-shell error: {missing_err}"
+        );
+
+        // 3. Git-root sibling discovery on Windows (`<git>/cmd/git.exe` -> `<git>/usr/bin/sh.exe`).
+        #[cfg(windows)]
+        {
+            let git_root = root.join("portable-git");
+            let git_cmd = git_root.join("cmd");
+            let git_usr_bin = git_root.join("usr").join("bin");
+            fs::create_dir_all(&git_cmd).required("create portable git cmd dir");
+            fs::create_dir_all(&git_usr_bin).required("create portable git usr/bin dir");
+            fs::write(git_cmd.join("git.exe"), b"git").required("write fake git.exe");
+            let sibling_sh = git_usr_bin.join("sh.exe");
+            fs::write(&sibling_sh, b"sh").required("write sibling sh.exe");
+            let git_path = std::env::join_paths([&git_cmd]).required("join git PATH");
+            let from_git = resolve_posix_shell_from(Some(&git_path), &[])
+                .required("PATH git.exe sibling lookup must find usr/bin/sh.exe");
+            assert_eq!(from_git, sibling_sh);
+        }
+
+        fs::remove_dir_all(root).required("remove posix shell resolution test directory");
     }
 }

@@ -30,11 +30,13 @@ no approval cache, no experimental-mode defer, and no allow-all path.
   installer resolves its `<EXTENSION_HOOKS_DIR>` placeholder to this repo's
   hooks directory.
 - `hooks/git-safety.ps1` — the enforcing implementation (Windows/PowerShell).
-- `hooks/git-safety.sh` — bash twin. Currently a Not-Implemented, fail-open
-  stub. A full bash port is a tracked gap; on non-Windows hosts this hook does
-  not yet block git writes.
-- `test/git-safety.smoke.ps1` — self-contained contract smoke for the hook (see
-  Contract and tests below).
+- `hooks/git-safety.sh` — the enforcing bash implementation (Linux/macOS/Git Bash)
+  with full parity for `preToolUse` and `preMcpToolCall`, using filesystem-only
+  `.sd` and `.git` detection (no git or `sd` spawns).
+- `test/git-safety.smoke.ps1` — self-contained PowerShell contract smoke for the
+  Windows hook (see Contract and tests below).
+- `test/git-safety.smoke.sh` — self-contained bash contract smoke for the POSIX
+  hook (runs in Linux CI).
 
 ## Contract and tests
 
@@ -47,16 +49,17 @@ cwd resolved across `cd`-family commands (`cd`, `Set-Location`, `sl`, `pushd`),
 newlines, and chained segments, matching how a shell would apply them before the
 git call.
 
-The hook is PowerShell and runs outside the Rust test suite, so its
-regression guard is a spawn-based smoke that feeds the exact CLI stdin shapes
-and asserts the decisions:
+The hooks run outside the Rust test suite, so their regression guards are
+spawn-based smoke scripts that feed the exact CLI stdin shapes and assert the
+decisions:
 
 ```
 pwsh -File extensions/copilot-cli/test/git-safety.smoke.ps1
+bash extensions/copilot-cli/test/git-safety.smoke.sh
 ```
 
-It exits 0 when every case matches and 1 otherwise. It runs the hook as a child
-process, so it never trips the live hook against its own command line.
+Each exits 0 when every case matches and 1 otherwise. They run the hook as a
+child process, so they never trip the live hook against their own command line.
 
 ## Install
 

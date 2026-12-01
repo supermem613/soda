@@ -580,3 +580,52 @@ jobs:
               Write-Output ("::warning::Warm CI budget drift: estimated {0:N1}s wall ({1} min billed) exceeds {2:N0}s (4 min billed) target." -f $estJobSec, $estBilledMin, $warmWarnSec)
             }
           }
+
+  linux:
+    name: Linux CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compute Linux cache keys
+        id: env
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -vV
+          rustc_hash="$(rustc -vV | sha256sum | cut -c1-16)"
+          echo "rustc-hash=${rustc_hash}" >> "${GITHUB_OUTPUT}"
+          cargo_reg_hash="$(awk '
+            /^name = "soda-rs"$/ { skip=1 }
+            skip && /^version = / { skip=0; next }
+            { print }
+          ' Cargo.lock | sha256sum | cut -c1-16)"
+          echo "cargo-reg-hash=${cargo_reg_hash}" >> "${GITHUB_OUTPUT}"
+          cold_run="false"
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${{ inputs.cold-run }}" == "true" ]]; then
+            cold_run="true"
+          fi
+          echo "cold-run=${cold_run}" >> "${GITHUB_OUTPUT}"
+      - name: Cache Linux Cargo registry and target
+        if: steps.env.outputs.cold-run != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target/debug
+          key: linux-cargo-${{ steps.env.outputs.rustc-hash }}-${{ steps.env.outputs.cargo-reg-hash }}
+          restore-keys: |
+            linux-cargo-${{ steps.env.outputs.rustc-hash }}-
+      - name: Run bash git-safety hook smoke tests
+        shell: bash
+        run: bash extensions/copilot-cli/test/git-safety.smoke.sh
+      - name: Run native Rust CI checks on Linux
+        shell: bash
+        run: cargo xtask ci
+
