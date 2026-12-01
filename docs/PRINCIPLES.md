@@ -69,8 +69,9 @@ needs a clear, stated reason.
 
 11. **Cross-platform engineering.** Avoid path-separator, line-ending, or
 hardcoded platform assumptions in core Rust code and tests. GitHub Actions CI
-runs on Windows (`windows-latest`) in `.github/workflows/ci.yml`, and core logic
-keeps Unix and Windows compatibility clean.
+runs on both Windows (`windows-latest`) and Linux (`ubuntu-latest`) in
+`.github/workflows/ci.yml`, keeping Unix and Windows compatibility verified on
+every change.
 
 12. **Single-letter `-<letter>` switches only.** Public `sd` CLI switches must
 be single-letter `-<letter>` flags (`^-[A-Za-z0-9]$`). Never introduce `--long`

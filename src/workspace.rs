@@ -173,6 +173,20 @@ pub fn normalize_workspace_path_preserving_case(path: &str) -> String {
     normalize_nfc(path).replace('\\', "/")
 }
 
+pub fn fold_workspace_path_for_case_comparison(path: &str) -> String {
+    normalize_workspace_path_preserving_case(path).to_lowercase()
+}
+
+pub fn same_workspace_path_for_case_mode(left: &str, right: &str, ignore_case: bool) -> bool {
+    let left_exact = normalize_workspace_path_preserving_case(left);
+    let right_exact = normalize_workspace_path_preserving_case(right);
+    if ignore_case {
+        left_exact.to_lowercase() == right_exact.to_lowercase()
+    } else {
+        left_exact == right_exact
+    }
+}
+
 pub fn find_opened_file<'a>(
     state: &'a PendingState,
     workspace_path: &str,

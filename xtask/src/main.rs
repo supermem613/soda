@@ -1253,7 +1253,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_workflow_runs_single_windows_job_with_xtask_and_extensions() {
+    fn ci_workflow_runs_windows_and_linux_jobs_with_xtask_and_extensions() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask has a repository parent");
@@ -1269,7 +1269,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         // Top-level indented keys appear under `on:` (push/pull_request), `concurrency:`,
-        // `permissions:`, and `jobs:`. Verify exactly one job exists under `jobs:`.
+        // `permissions:`, and `jobs:`. Verify both the Windows and Linux jobs exist under `jobs:`.
         let jobs_section = workflow
             .split_once("\njobs:")
             .expect("CI workflow must declare jobs:")
@@ -1282,8 +1282,24 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             declared_jobs,
-            vec!["  windows:"],
-            "CI workflow must run as one single billed job, found {declared_jobs:?} (all indented headers: {job_headers:?})"
+            vec!["  windows:", "  linux:"],
+            "CI workflow must run Windows and Linux jobs, found {declared_jobs:?} (all indented headers: {job_headers:?})"
+        );
+        let linux_section = jobs_section
+            .split_once("\n  linux:")
+            .expect("CI workflow must declare linux job")
+            .1;
+        assert!(
+            linux_section.contains("runs-on: ubuntu-latest"),
+            "Linux CI job must run on ubuntu-latest"
+        );
+        assert!(
+            linux_section.contains("cargo xtask ci"),
+            "Linux CI job must run `cargo xtask ci`"
+        );
+        assert!(
+            linux_section.contains("bash extensions/copilot-cli/test/git-safety.smoke.sh"),
+            "Linux CI job must run the bash git-safety smoke suite"
         );
         let before_steps = jobs_section
             .split_once("\n    steps:")
@@ -1365,8 +1381,8 @@ mod tests {
         );
         for key in &cache_keys {
             assert!(
-                key.starts_with("windows-") && key.contains("${{"),
-                "cache key `{key}` must be content-addressed under windows-*"
+                (key.starts_with("windows-") || key.starts_with("linux-")) && key.contains("${{"),
+                "cache key `{key}` must be content-addressed under windows-* or linux-*"
             );
             let has_manual_version = key.split('-').any(|seg| {
                 seg.starts_with('v')

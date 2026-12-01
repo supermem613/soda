@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 use crate::git_engine::{rel_repo_path, repository_from_remote_url, GitRepository};
 use crate::sidecar::{self, PendingState, WorkspaceState, STATE_VERSION};
 use crate::workspace::{
-    classify_workspace_file, default_pending_state, normalize_workspace_path,
-    normalize_workspace_path_preserving_case,
+    classify_workspace_file, default_pending_state, fold_workspace_path_for_case_comparison,
+    normalize_workspace_path, normalize_workspace_path_preserving_case,
 };
 use crate::workspace_init::read_repo_meta_for_repository;
 use crate::workspace_paths::WorkspacePaths;
@@ -212,7 +212,8 @@ fn run_internal(
     let carried = crate::conflicts::read_carried_conflicts(&workspace.conflicts_path(&worktree))
         .map_err(|error| StatusError::Failed(error.to_string()))?;
     let conflicts = project_conflicts(&native_files, &carried, &pending);
-    let case_collisions = case_collisions(&files);
+    let index_entries = discovered.list_index_entries().unwrap_or_default();
+    let case_collisions = case_collisions(&files, &index_entries);
     let default_opened = if initialized {
         files
             .iter()
@@ -543,7 +544,7 @@ fn read_native_files(
                 continue;
             }
         };
-        let path = normalize_workspace_path(&path);
+        let path = normalize_workspace_path_preserving_case(&path);
         if is_workspace_path(&path) {
             continue;
         }
@@ -619,8 +620,10 @@ fn project_files(
             suppressed_native_exact.insert(old_path.clone());
             suppressed_native_exact.insert(workspace_path(repo_root, &opened.workspace_path));
             suppressed_native_exact.insert(workspace_path(repo_root, moved_from_raw));
-            if new_path.eq_ignore_ascii_case(&old_path) {
-                suppressed_native_folded.insert(new_path.to_lowercase());
+            if fold_workspace_path_for_case_comparison(&new_path)
+                == fold_workspace_path_for_case_comparison(&old_path)
+            {
+                suppressed_native_folded.insert(fold_workspace_path_for_case_comparison(&new_path));
             }
             let prefer_existing = files_by_path
                 .get(&new_path)
@@ -649,19 +652,50 @@ fn project_files(
         }
     }
 
+    let mut folded_native_counts = BTreeMap::<String, usize>::new();
     for file in native_files {
+        *folded_native_counts
+            .entry(fold_workspace_path_for_case_comparison(&file.path))
+            .or_insert(0) += 1;
+    }
+
+    for file in native_files {
+        let folded_path = fold_workspace_path_for_case_comparison(&file.path);
         if suppressed_native_exact.contains(&file.path)
-            || suppressed_native_folded.contains(&file.path.to_lowercase())
+            || suppressed_native_folded.contains(&folded_path)
         {
             continue;
         }
-        let pending_file = pending.changelists.iter().find_map(|(changelist, value)| {
-            value
-                .files
-                .iter()
-                .find(|opened| workspace_path(repo_root, &opened.workspace_path) == file.path)
-                .map(|opened| (changelist, opened))
-        });
+        let has_case_sibling = folded_native_counts.get(&folded_path).copied().unwrap_or(0) > 1;
+        let normalized_file_path = normalize_workspace_path(&file.path);
+        let pending_file = pending
+            .changelists
+            .iter()
+            .find_map(|(changelist, value)| {
+                value
+                    .files
+                    .iter()
+                    .find(|opened| {
+                        workspace_path_preserving_case(repo_root, &opened.workspace_path)
+                            == file.path
+                    })
+                    .map(|opened| (changelist, opened))
+            })
+            .or_else(|| {
+                if has_case_sibling {
+                    return None;
+                }
+                pending.changelists.iter().find_map(|(changelist, value)| {
+                    value
+                        .files
+                        .iter()
+                        .find(|opened| {
+                            workspace_path(repo_root, &opened.workspace_path)
+                                == normalized_file_path
+                        })
+                        .map(|opened| (changelist, opened))
+                })
+            });
         let (changelist, file_type, auto) = pending_file.map_or_else(
             || ("default", project_native_file_type(&file.file_type), true),
             |(changelist, opened)| {
@@ -733,14 +767,32 @@ fn project_conflicts(
     conflicts.into_values().collect()
 }
 
-fn case_collisions(files: &[Value]) -> Vec<Value> {
+fn case_collisions(
+    files: &[Value],
+    index_entries: &[crate::git_engine::GitIndexEntry],
+) -> Vec<Value> {
     let mut paths_by_folded = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
         if let Some(path) = file["path"].as_str() {
             paths_by_folded
-                .entry(path.to_lowercase())
+                .entry(fold_workspace_path_for_case_comparison(path))
                 .or_default()
                 .insert(path.to_owned());
+        }
+    }
+    // Group index entries separately before merging so an in-flight case-only `sd move`
+    // (one index entry + one pending move) does not false-positive as a collision.
+    let mut index_by_folded = BTreeMap::<String, BTreeSet<String>>::new();
+    for entry in index_entries {
+        let exact = normalize_workspace_path_preserving_case(&entry.path);
+        index_by_folded
+            .entry(exact.to_lowercase())
+            .or_default()
+            .insert(exact);
+    }
+    for (folded, paths) in index_by_folded {
+        if paths.len() > 1 {
+            paths_by_folded.entry(folded).or_default().extend(paths);
         }
     }
     paths_by_folded
@@ -802,7 +854,8 @@ fn workspace_path_preserving_case(repo_root: &Path, path: &str) -> String {
 }
 
 fn is_workspace_path(path: &str) -> bool {
-    path == ".sd" || path.starts_with(".sd/")
+    let folded = normalize_workspace_path(path);
+    folded == ".sd" || folded.starts_with(".sd/")
 }
 
 fn worktree_name(git_dir: &Path, common_git_dir: &Path) -> String {
@@ -1029,6 +1082,64 @@ mod tests {
                 .required("missing index stat paths"),
             vec!["tracked.txt".to_owned()],
             "status / status -s / opened must leave missing stat cache untouched for doctor/sync"
+        );
+
+        fs::remove_dir_all(&root).required("cleanup");
+    }
+
+    #[test]
+    fn status_preserves_exact_case_and_reports_case_collisions() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .required("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-rs-status-case-collision-{id}"));
+        fs::create_dir_all(&root).required("create status case collision root");
+
+        let repository = Repository::init(&root).required("init git repo");
+        let upper_blob = repository.blob(b"upper\n").required("create upper blob");
+        let lower_blob = repository.blob(b"lower\n").required("create lower blob");
+        let mut builder = repository.treebuilder(None).required("create treebuilder");
+        builder
+            .insert("Foo.txt", upper_blob, 0o100644)
+            .required("insert Foo.txt");
+        builder
+            .insert("foo.txt", lower_blob, 0o100644)
+            .required("insert foo.txt");
+        let tree_id = builder.write().required("write colliding tree");
+        drop(builder);
+        let tree = repository.find_tree(tree_id).required("find tree");
+        let signature = git2::Signature::now("Test", "test@example.invalid").required("sig");
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "init", &tree, &[])
+            .required("commit colliding tree");
+        let mut index = repository.index().required("open index");
+        index.read_tree(&tree).required("read colliding tree");
+        index.write().required("write colliding index");
+        drop(index);
+        drop(tree);
+        drop(repository);
+
+        // Write differing worktree content so both colliding index entries appear dirty.
+        fs::write(root.join("Foo.txt"), b"changed\n").required("write worktree content");
+        crate::workspace_init::initialize_workspace(&root, "2026-11-30T00:00:00Z")
+            .required("initialize workspace");
+
+        let status = run(&[], &root).required("run status on colliding repo");
+        assert_eq!(
+            status["caseCollisions"],
+            json!([["Foo.txt", "foo.txt"]]),
+            "status must report both original case-colliding spellings: {status}"
+        );
+        let paths: Vec<&str> = status["files"]
+            .as_array()
+            .required("status files array")
+            .iter()
+            .filter_map(|entry| entry["path"].as_str())
+            .collect();
+        assert!(
+            paths.contains(&"Foo.txt") && paths.contains(&"foo.txt"),
+            "status.files must preserve exact Git spellings for both siblings, got: {paths:?}"
         );
 
         fs::remove_dir_all(&root).required("cleanup");

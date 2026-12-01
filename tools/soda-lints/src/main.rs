@@ -865,6 +865,9 @@ fn lint_syntax_at_path_with_test_context(
         allow_platform_environment: false,
         external_environment_keys: if path.ends_with(&process_probe_fixture_path) {
             &["SODA_PROCESS_PROBE", "SODA_PROCESS_REMOVE"]
+        } else if path.ends_with(&hook_protocol_path) {
+            // Standard OS executable discovery contract for POSIX hook shell lookup.
+            &["PATH"]
         } else {
             &[]
         },
@@ -1440,6 +1443,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hook_protocol_allows_only_path_environment_contract() {
+        let hook_path = Path::new("src").join("hook_protocol.rs");
+        let allowed = lint_source_at_path(&hook_path, r#"fn read() { std::env::var_os("PATH"); }"#)
+            .expect("parse allowed hook_protocol PATH lookup");
+        assert!(
+            allowed.is_empty(),
+            "hook_protocol.rs must allow OS PATH lookup, got {allowed:?}"
+        );
+
+        let rejected = lint_source_at_path(
+            &hook_path,
+            r#"fn read() { std::env::var_os("SODA_HOOK_SHELL"); }"#,
+        )
+        .expect("parse disallowed hook_protocol env lookup");
+        assert_eq!(
+            rejected.iter().map(|d| d.rule).collect::<Vec<_>>(),
+            vec!["no-environment-config"]
+        );
+
+        let other = lint_source_at_path(
+            Path::new("src/other.rs"),
+            r#"fn read() { std::env::var_os("PATH"); }"#,
+        )
+        .expect("parse disallowed PATH lookup in other.rs");
+        assert_eq!(
+            other.iter().map(|d| d.rule).collect::<Vec<_>>(),
+            vec!["no-environment-config"]
+        );
     }
 
     #[test]

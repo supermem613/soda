@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -196,7 +196,8 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
         match entry.kind() {
             Some(ObjectType::Tree) => {
                 if ignore_case {
-                    let folded = rel_path.to_ascii_lowercase();
+                    let folded =
+                        crate::workspace::fold_workspace_path_for_case_comparison(&rel_path);
                     if seen_folded_paths.contains(&folded) || !seen_folded_dirs.insert(folded) {
                         unsupported_entry = true;
                         return TreeWalkResult::Abort;
@@ -207,7 +208,8 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
             }
             Some(ObjectType::Blob) => {
                 if ignore_case {
-                    let folded = rel_path.to_ascii_lowercase();
+                    let folded =
+                        crate::workspace::fold_workspace_path_for_case_comparison(&rel_path);
                     if seen_folded_dirs.contains(&folded) || !seen_folded_paths.insert(folded) {
                         unsupported_entry = true;
                         return TreeWalkResult::Abort;
@@ -227,7 +229,8 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
             }
             Some(ObjectType::Commit) => {
                 if ignore_case {
-                    let folded = rel_path.to_ascii_lowercase();
+                    let folded =
+                        crate::workspace::fold_workspace_path_for_case_comparison(&rel_path);
                     if seen_folded_dirs.contains(&folded) || !seen_folded_paths.insert(folded) {
                         unsupported_entry = true;
                         return TreeWalkResult::Abort;
@@ -365,6 +368,7 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
     let next_cursor = AtomicUsize::new(0);
     let completed_count = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
+    let collision_detected = AtomicBool::new(false);
     let progress_state = Mutex::new((None::<Instant>, None::<Instant>));
     let first_error: Mutex<Option<GitRepositoryError>> = Mutex::new(None);
     let git_dir = repository.path().to_path_buf();
@@ -380,6 +384,7 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
             let next_cursor = &next_cursor;
             let completed_count = &completed_count;
             let cancelled = &cancelled;
+            let collision_detected = &collision_detected;
             let progress_state = &progress_state;
             let first_error = &first_error;
             let trace = trace.clone();
@@ -429,7 +434,12 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
                                     trace.as_deref(),
                                 );
                             }
-                            Err(error) => {
+                            Err(CheckoutItemError::Collision) => {
+                                collision_detected.store(true, Ordering::Relaxed);
+                                cancelled.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            Err(CheckoutItemError::Fatal(error)) => {
                                 cancelled.store(true, Ordering::Relaxed);
                                 let mut slot =
                                     first_error.lock().unwrap_or_else(|e| e.into_inner());
@@ -465,6 +475,10 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
 
     if let Some(error) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
         return Err(error);
+    }
+
+    if collision_detected.load(Ordering::Relaxed) {
+        return run_libgit2_checkout_head(repository, trace, None);
     }
 
     // Reorder stats into original tree-walk (canonical Git index) order so
@@ -509,6 +523,11 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
     Ok(())
 }
 
+enum CheckoutItemError {
+    Collision,
+    Fatal(GitRepositoryError),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn checkout_single_item(
     item: &CheckoutWorkItem,
@@ -523,8 +542,9 @@ fn checkout_single_item(
     cache: &mut BoundedDeltaCache,
     raw_buf: &mut Vec<u8>,
     eol_buf: &mut Vec<u8>,
-) -> Result<CheckedOutStat, GitRepositoryError> {
-    read_blob_bytes(item, bundles, git_dir, loose_repo, inflate, cache, raw_buf)?;
+) -> Result<CheckedOutStat, CheckoutItemError> {
+    read_blob_bytes(item, bundles, git_dir, loose_repo, inflate, cache, raw_buf)
+        .map_err(CheckoutItemError::Fatal)?;
 
     let output_bytes: &[u8] = match item.eol_mode {
         FileEolMode::Preserve => raw_buf.as_slice(),
@@ -542,18 +562,26 @@ fn checkout_single_item(
         resolve_target_path(workdir, canonical_workdir, &item.rel_path, core_longpaths);
 
     let metadata = {
-        let mut file = File::create(&target_path).map_err(|error| {
-            GitRepositoryError::Checkout(GitErrorDetails {
-                code: format!("Io({:?})", error.kind()),
-                message: format!("failed to create {}: {error}", target_path.display()),
-            })
-        })?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target_path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    CheckoutItemError::Collision
+                } else {
+                    CheckoutItemError::Fatal(GitRepositoryError::Checkout(GitErrorDetails {
+                        code: format!("Io({:?})", error.kind()),
+                        message: format!("failed to create {}: {error}", target_path.display()),
+                    }))
+                }
+            })?;
         if !output_bytes.is_empty() {
             file.write_all(output_bytes).map_err(|error| {
-                GitRepositoryError::Checkout(GitErrorDetails {
+                CheckoutItemError::Fatal(GitRepositoryError::Checkout(GitErrorDetails {
                     code: format!("Io({:?})", error.kind()),
                     message: format!("failed to write {}: {error}", target_path.display()),
-                })
+                }))
             })?;
         }
         #[cfg(unix)]
@@ -561,20 +589,20 @@ fn checkout_single_item(
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(0o755))
                 .map_err(|error| {
-                    GitRepositoryError::Checkout(GitErrorDetails {
+                    CheckoutItemError::Fatal(GitRepositoryError::Checkout(GitErrorDetails {
                         code: format!("Io({:?})", error.kind()),
                         message: format!(
                             "failed to set executable mode on {}: {error}",
                             target_path.display()
                         ),
-                    })
+                    }))
                 })?;
         }
         file.metadata().map_err(|error| {
-            GitRepositoryError::Checkout(GitErrorDetails {
+            CheckoutItemError::Fatal(GitRepositoryError::Checkout(GitErrorDetails {
                 code: format!("Io({:?})", error.kind()),
                 message: format!("failed to stat {}: {error}", target_path.display()),
-            })
+            }))
         })?
     };
 
@@ -1619,6 +1647,84 @@ mod tests {
             "fallback libgit2 checkout must materialize colliding file"
         );
 
+        let _ = fs::remove_dir_all(&source_dir);
+        let _ = fs::remove_dir_all(&par_dir);
+    }
+
+    #[test]
+    fn parallel_checkout_detects_non_ascii_case_collision_and_refuses_truncating_overwrite() {
+        let source_dir = unique_temp_dir("non-ascii-collision-src");
+        let source_repo = Repository::init(&source_dir).required("init source");
+        let entries: Vec<(&str, &[u8], u32)> = vec![
+            ("\u{00c9}.txt", b"upper-accent\n", 0o100644),
+            ("\u{00e9}.txt", b"lower-accent-longer\n", 0o100644),
+        ];
+        let commit_oid = commit_tree_entries(&source_repo, Some("HEAD"), &entries, &[], true);
+
+        let par_dir = unique_temp_dir("non-ascii-collision-par");
+        let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
+        par_repo
+            .config()
+            .required("cfg")
+            .set_bool("core.ignorecase", true)
+            .required("set ignorecase");
+
+        // Pre-populate a file at an unrelated target and prove checkout_single_item refuses to
+        // silently truncate an existing file on collision instead of using File::create.
+        let existing_dir = unique_temp_dir("non-ascii-collision-existing");
+        fs::create_dir_all(&existing_dir).required("create existing dir");
+        let existing_file = existing_dir.join("guard.txt");
+        fs::write(&existing_file, b"sentinel-must-survive\n").required("write sentinel");
+        let guard_blob = source_repo
+            .blob(b"overwrite-attempt\n")
+            .required("create guard blob");
+        let guard_item = CheckoutWorkItem {
+            rel_path: "guard.txt".to_owned(),
+            rel_bytes: b"guard.txt".to_vec(),
+            oid: guard_blob,
+            gix_oid: gix_hash::ObjectId::from_bytes_or_panic(guard_blob.as_bytes()),
+            mode: 0o100644,
+            eol_mode: FileEolMode::Preserve,
+            pack_sort_key: (usize::MAX, u64::MAX),
+        };
+        let mut loose_repo = None;
+        let mut inflate = gix_zlib::Inflate::default();
+        let mut cache = BoundedDeltaCache::default();
+        let mut raw_buf = Vec::new();
+        let mut eol_buf = Vec::new();
+        let single_result = checkout_single_item(
+            &guard_item,
+            &existing_dir,
+            &existing_dir,
+            false,
+            0,
+            &[],
+            source_repo.path(),
+            &mut loose_repo,
+            &mut inflate,
+            &mut cache,
+            &mut raw_buf,
+            &mut eol_buf,
+        );
+        assert!(
+            single_result.is_err(),
+            "checkout_single_item must refuse to overwrite an existing file"
+        );
+        assert_eq!(
+            fs::read(&existing_file).required("read sentinel after collision"),
+            b"sentinel-must-survive\n",
+            "existing file bytes must not be truncated on collision"
+        );
+
+        // Non-ASCII case collision must also be caught cleanly (and match libgit2 fallback).
+        checkout_fresh_clone_head_with_threshold(&par_repo, None, 1)
+            .required("non-ASCII case collision must fall back cleanly to libgit2");
+        assert!(
+            par_dir.join("\u{00c9}.txt").exists() || par_dir.join("\u{00e9}.txt").exists(),
+            "fallback checkout must materialize non-ASCII colliding entry"
+        );
+
+        let _ = fs::remove_dir_all(&existing_dir);
         let _ = fs::remove_dir_all(&source_dir);
         let _ = fs::remove_dir_all(&par_dir);
     }

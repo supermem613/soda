@@ -983,7 +983,20 @@ impl WorkspaceStore {
                         extra_planned_files.insert(old_disk_path, Some(old_bytes));
                         // If the move overwrote an existing tracked destination via `-f`,
                         // restore that destination from HEAD; otherwise remove it.
-                        if !repository_path.eq_ignore_ascii_case(&old_repo_path) {
+                        // On case-sensitive repos `Foo.txt` and `foo.txt` are distinct files,
+                        // while on case-insensitive repos both ASCII and Unicode case-only
+                        // renames share one physical directory slot.
+                        let ignore_case = repository
+                            .native_repository()
+                            .config()
+                            .ok()
+                            .and_then(|config| config.get_bool("core.ignorecase").ok())
+                            .unwrap_or(cfg!(any(windows, target_os = "macos")));
+                        if move_revert_destination_is_distinct(
+                            &repository_path,
+                            &old_repo_path,
+                            ignore_case,
+                        ) {
                             repository
                                 .read_head_worktree_form(&repository_path)
                                 .map_err(|error| {
@@ -2055,6 +2068,10 @@ impl WorkspaceStore {
             crate::workspace_repair::repair_state(state, repository, timestamp)
         })
     }
+}
+
+fn move_revert_destination_is_distinct(destination: &str, source: &str, ignore_case: bool) -> bool {
+    !crate::workspace::same_workspace_path_for_case_mode(destination, source, ignore_case)
 }
 
 #[cfg(test)]
@@ -3161,6 +3178,30 @@ mod tests {
         assert_eq!(converged.last_known_head, Some(to.to_string()));
         drop(discovered);
         remove_test_workspace(root);
+    }
+
+    #[test]
+    fn move_revert_destination_distinction_respects_repository_case_sensitivity() {
+        assert!(
+            move_revert_destination_is_distinct("foo.txt", "Foo.txt", false),
+            "case-sensitive repos must treat Foo.txt and foo.txt as distinct files"
+        );
+        assert!(
+            !move_revert_destination_is_distinct("foo.txt", "Foo.txt", true),
+            "case-insensitive repos treat Foo.txt and foo.txt as the same physical slot"
+        );
+        assert!(
+            !move_revert_destination_is_distinct("caf\u{00e9}.txt", "Caf\u{00e9}.txt", true),
+            "case-insensitive repos must fold non-ASCII case-only renames to one slot"
+        );
+        assert!(
+            move_revert_destination_is_distinct("caf\u{00e9}.txt", "Caf\u{00e9}.txt", false),
+            "case-sensitive repos must keep non-ASCII case variants distinct"
+        );
+        assert!(
+            !move_revert_destination_is_distinct("same.txt", "same.txt", false),
+            "identical paths are never distinct"
+        );
     }
 
     #[test]
