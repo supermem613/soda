@@ -354,7 +354,7 @@ fn execute_approved_host(request: &HookRequestV1) -> HookResultV1 {
         .timeout
         .unwrap_or(crate::owned_process::DEFAULT_TIMEOUT);
     let input = (!plan.stdin.is_empty()).then(|| plan.stdin.clone());
-    let output = crate::owned_process::run_prepared(command, input, timeout);
+    let output = crate::owned_process::run_prepared_optional_input(command, input, timeout);
     let captured_stdout = output.stdout;
     let captured_stderr = output.stderr;
     let duration_ms = output.duration_ms;
@@ -1284,5 +1284,58 @@ mod tests {
         }
 
         fs::remove_dir_all(root).required("remove posix shell resolution test directory");
+    }
+
+    #[test]
+    fn execute_hook_ignores_broken_pipe_when_hook_exits_without_reading_stdin() {
+        let root = temp_root("hook-optional-stdin");
+        let payload = vec![b'a'; 256 * 1024];
+
+        let ok_hook = write_hook(&root, "#!/bin/sh\nexit 0\n");
+        let ok_plan = HookPlanV1::new(
+            HookPhase::Lifecycle,
+            "reference-transaction",
+            ok_hook,
+            &root,
+        )
+        .with_stdin(payload.clone());
+        let ok_result = execute_hook(&HookRequestV1::new(ok_plan, HookExecutorKind::ApprovedHost));
+        assert_eq!(
+            ok_result.outcome,
+            HookOutcome::Success,
+            "error={:?} preview={}",
+            ok_result.error,
+            ok_result.output_preview
+        );
+        assert_eq!(ok_result.exit_code, 0);
+
+        let fail_hook = write_hook(
+            &root,
+            "#!/bin/sh\nprintf 'committed guard output\\n' >&2\nexit 13\n",
+        );
+        let fail_plan = HookPlanV1::new(
+            HookPhase::Lifecycle,
+            "reference-transaction",
+            fail_hook,
+            &root,
+        )
+        .with_stdin(payload);
+        let fail_result = execute_hook(&HookRequestV1::new(
+            fail_plan,
+            HookExecutorKind::ApprovedHost,
+        ));
+        assert_eq!(
+            fail_result.outcome,
+            HookOutcome::Failed,
+            "error={:?} preview={}",
+            fail_result.error,
+            fail_result.output_preview
+        );
+        assert_eq!(fail_result.exit_code, 13);
+        assert!(fail_result
+            .output_preview
+            .contains("committed guard output"));
+
+        fs::remove_dir_all(root).required("remove hook optional stdin test directory");
     }
 }

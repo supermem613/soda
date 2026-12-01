@@ -164,7 +164,10 @@ pub(crate) fn run_interactive(
 type Protocol = Box<dyn FnOnce(&mut ProcessIo) -> Result<Vec<u8>, String> + Send>;
 
 enum ProcessInput {
-    Bytes(Vec<u8>),
+    Bytes {
+        bytes: Vec<u8>,
+        ignore_broken_pipe: bool,
+    },
     Interactive(Protocol),
 }
 
@@ -271,17 +274,20 @@ fn start_protocol(
 fn start_input(
     mut stdin: impl Write + Send + 'static,
     bytes: Vec<u8>,
+    ignore_broken_pipe: bool,
     done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("owned-stdin".to_owned())
         .spawn(move || {
             let completion = ProtocolCompletion { done: Some(done) };
-            let result = stdin
-                .write_all(&bytes)
-                .and_then(|()| stdin.flush())
-                .map(|()| Vec::new())
-                .map_err(|error| format!("could not write owned stdin: {error}"));
+            let result = match stdin.write_all(&bytes).and_then(|()| stdin.flush()) {
+                Ok(()) => Ok(Vec::new()),
+                Err(error) if ignore_broken_pipe && error.kind() == io::ErrorKind::BrokenPipe => {
+                    Ok(Vec::new())
+                }
+                Err(error) => Err(format!("could not write owned stdin: {error}")),
+            };
             drop(stdin);
             completion.complete(result);
         })
@@ -302,6 +308,14 @@ pub(crate) fn run_process(
     run_prepared(command, None, timeout)
 }
 
+pub(crate) fn run_prepared_optional_input(
+    command: Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+) -> ProcessOutput {
+    run_prepared_with_stdin_mode(command, input, timeout, true)
+}
+
 /// The command must inherit its environment and use inspectable arguments.
 /// SDK preparation satisfies this. Hidden `env_clear` or Windows `raw_arg`
 /// state cannot be reconstructed by the Windows owned-spawn bridge.
@@ -309,6 +323,15 @@ pub(crate) fn run_prepared(
     command: Command,
     input: Option<Vec<u8>>,
     timeout: Duration,
+) -> ProcessOutput {
+    run_prepared_with_stdin_mode(command, input, timeout, false)
+}
+
+fn run_prepared_with_stdin_mode(
+    command: Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    ignore_broken_pipe: bool,
 ) -> ProcessOutput {
     if let Some(bytes) = input {
         if bytes.is_empty() {
@@ -324,7 +347,14 @@ pub(crate) fn run_prepared(
             });
         }
         // Buffered input must be written while stdout drains to avoid a pipe deadlock.
-        return run_prepared_input(command, Some(ProcessInput::Bytes(bytes)), timeout);
+        return run_prepared_input(
+            command,
+            Some(ProcessInput::Bytes {
+                bytes,
+                ignore_broken_pipe,
+            }),
+            timeout,
+        );
     }
     run_prepared_input(command, None, timeout)
 }
@@ -612,14 +642,17 @@ mod unix_process {
                     Err(error) => (None, Some(error), None),
                 }
             }
-            Some(ProcessInput::Bytes(bytes)) => {
+            Some(ProcessInput::Bytes {
+                bytes,
+                ignore_broken_pipe,
+            }) => {
                 let stdin_tx = tx.clone();
                 let result = child
                     .stdin
                     .take()
                     .ok_or_else(|| "owned process stdin pipe was not created".to_owned())
                     .and_then(|stdin| {
-                        start_input(stdin, bytes, move |result| {
+                        start_input(stdin, bytes, ignore_broken_pipe, move |result| {
                             let _ = stdin_tx.send(Event::Stdin(result));
                         })
                         .map_err(|error| format!("could not start owned stdin writer: {error}"))
@@ -1189,14 +1222,17 @@ mod windows_process {
                     Err(error) => (None, Some(error), None),
                 }
             }
-            Some(ProcessInput::Bytes(bytes)) => {
+            Some(ProcessInput::Bytes {
+                bytes,
+                ignore_broken_pipe,
+            }) => {
                 let stdin_tx = tx.clone();
                 let result = child
                     .stdin
                     .take()
                     .ok_or_else(|| "owned process stdin pipe was not created".to_owned())
                     .and_then(|stdin| {
-                        start_input(stdin, bytes, move |result| {
+                        start_input(stdin, bytes, ignore_broken_pipe, move |result| {
                             let _ = stdin_tx.send(Event::Stdin(result));
                         })
                         .map_err(|error| format!("could not start owned stdin writer: {error}"))
