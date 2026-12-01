@@ -380,7 +380,7 @@ fn run_pull(
     if options.force && !options.fetch_only {
         return force_pull(context, timestamp, &options);
     }
-    pull_core(context, timestamp, &options).map(|outcome| {
+    pull_core(context, timestamp, &options).map(|(outcome, _)| {
         if options.preview {
             let status = match outcome.action.as_deref() {
                 Some("up-to-date") => "up-to-date",
@@ -400,7 +400,7 @@ fn run_push(
     options: PushOptions,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Value, RemoteSyncError> {
-    push_core(context, timestamp, &options, hook_journal).map(|outcome| {
+    push_core(context, timestamp, &options, None, hook_journal).map(|outcome| {
         if options.preview {
             let mut value = outcome.push_preview_value(&outcome.status);
             if options.force {
@@ -463,13 +463,9 @@ fn force_pull(
         .repository
         .check_ignored_checkout_collisions(theirs)
         .map_err(git_error)?;
-    let ahead = context
+    let (ahead, behind) = context
         .repository
-        .rev_list_count(theirs, target.ours)
-        .map_err(git_error)?;
-    let behind = context
-        .repository
-        .rev_list_count(target.ours, theirs)
+        .ahead_behind(target.ours, theirs)
         .map_err(git_error)?;
     let commits = incoming_commits(&context.repository, target.ours, theirs)?;
     let files_changed = context
@@ -634,7 +630,7 @@ fn run_sync(
         fetch_only: false,
         branch: None,
     };
-    let pulled = pull_core(context, timestamp, &pull_options)?;
+    let (pulled, prefetched_remote) = pull_core(context, timestamp, &pull_options)?;
     if pulled.status == "conflicted" {
         return Ok(pulled.pull_value(false));
     }
@@ -645,7 +641,13 @@ fn run_sync(
         branch: None,
         target: None,
     };
-    let pushed = push_core(context, timestamp, &push_options, hook_journal)?;
+    let pushed = push_core(
+        context,
+        timestamp,
+        &push_options,
+        prefetched_remote.as_ref(),
+        hook_journal,
+    )?;
     let status = if options.preview { "preview" } else { "synced" };
     if options.preview {
         let mut value = json!({
@@ -693,7 +695,7 @@ fn pull_core(
     context: &WorkspaceContext,
     timestamp: &str,
     options: &PullOptions,
-) -> Result<Outcome, RemoteSyncError> {
+) -> Result<(Outcome, Option<PrefetchedRemoteTip>), RemoteSyncError> {
     crate::snapshot::assert_workspace_ownership_supported(&context.store.workspace_root())
         .map_err(RemoteSyncError::Failed)?;
     let binding = stream::current_binding(context, timestamp)
@@ -721,24 +723,27 @@ fn pull_core(
     }
     let remotes = context.repository.list_remotes().map_err(git_error)?;
     if remotes.is_empty() && target.stream == DEFAULT_STREAM && options.remote.is_none() {
-        return Ok(Outcome {
-            status: "up-to-date".to_owned(),
-            stream: target.stream,
-            remote: target.remote,
-            branch: target.branch,
-            target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: None,
-            ahead: 0,
-            behind: 0,
-            pulled: 0,
-            pushed: 0,
-            conflicts: 0,
-            commits: Vec::new(),
-            files_changed: 0,
-            action: Some("no-remote".to_owned()),
-        });
+        return Ok((
+            Outcome {
+                status: "up-to-date".to_owned(),
+                stream: target.stream,
+                remote: target.remote,
+                branch: target.branch,
+                target_ref: target.target_ref,
+                previous_tip: target.ours,
+                ours: target.ours,
+                theirs: None,
+                ahead: 0,
+                behind: 0,
+                pulled: 0,
+                pushed: 0,
+                conflicts: 0,
+                commits: Vec::new(),
+                files_changed: 0,
+                action: Some("no-remote".to_owned()),
+            },
+            None,
+        ));
     }
     if !remotes.iter().any(|entry| entry.name == target.remote) {
         return Err(RemoteSyncError::Failed(format!(
@@ -751,6 +756,11 @@ fn pull_core(
         refuse_dirty_worktree(context)?;
     }
     let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
+    let prefetched = Some(PrefetchedRemoteTip {
+        remote: target.remote.clone(),
+        branch: target.branch.clone(),
+        tip: remote_tip,
+    });
     let Some(theirs) = remote_tip else {
         let remote_name = target.remote.clone();
         let branch_name = target.branch.clone();
@@ -773,7 +783,7 @@ fn pull_core(
             action: Some("missing".to_owned()),
         };
         if options.fetch_only || options.preview {
-            return Ok(outcome);
+            return Ok((outcome, prefetched));
         }
         return Err(RemoteSyncError::Failed(format!(
             "remote branch {}/{} does not exist",
@@ -783,47 +793,41 @@ fn pull_core(
 
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
-    let ahead = repository
-        .rev_list_count(theirs, target.ours)
-        .map_err(git_error)?;
-    let behind = repository
-        .rev_list_count(target.ours, theirs)
+    let (ahead, behind) = repository
+        .ahead_behind(target.ours, theirs)
         .map_err(git_error)?;
 
     if options.fetch_only {
         let commits = incoming_commits(repository, target.ours, theirs)?;
         let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
-        return Ok(Outcome {
-            status: "fetched".to_owned(),
-            stream: target.stream,
-            remote: target.remote,
-            branch: target.branch,
-            target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: Some(theirs),
-            ahead,
-            behind,
-            pulled: 0,
-            pushed: 0,
-            conflicts: 0,
-            commits,
-            files_changed,
-            action: Some("fetch".to_owned()),
-        });
+        return Ok((
+            Outcome {
+                status: "fetched".to_owned(),
+                stream: target.stream,
+                remote: target.remote,
+                branch: target.branch,
+                target_ref: target.target_ref,
+                previous_tip: target.ours,
+                ours: target.ours,
+                theirs: Some(theirs),
+                ahead,
+                behind,
+                pulled: 0,
+                pushed: 0,
+                conflicts: 0,
+                commits,
+                files_changed,
+                action: Some("fetch".to_owned()),
+            },
+            prefetched,
+        ));
     }
 
     let status = if target.ours == theirs {
         "up-to-date"
-    } else if repository
-        .is_ancestor(target.ours, theirs)
-        .map_err(git_error)?
-    {
+    } else if ahead == 0 {
         "fast-forward"
-    } else if repository
-        .is_ancestor(theirs, target.ours)
-        .map_err(git_error)?
-    {
+    } else if behind == 0 {
         "ahead"
     } else {
         "diverged"
@@ -836,24 +840,27 @@ fn pull_core(
             Vec::new()
         };
         let files_changed = incoming_files_changed(repository, target.ours, theirs)?;
-        return Ok(Outcome {
-            status: "preview".to_owned(),
-            stream: target.stream,
-            remote: target.remote,
-            branch: target.branch,
-            target_ref: target.target_ref,
-            previous_tip: target.ours,
-            ours: target.ours,
-            theirs: Some(theirs),
-            ahead,
-            behind,
-            pulled: 0,
-            pushed: 0,
-            conflicts: 0,
-            commits,
-            files_changed,
-            action: Some(status.to_owned()),
-        });
+        return Ok((
+            Outcome {
+                status: "preview".to_owned(),
+                stream: target.stream,
+                remote: target.remote,
+                branch: target.branch,
+                target_ref: target.target_ref,
+                previous_tip: target.ours,
+                ours: target.ours,
+                theirs: Some(theirs),
+                ahead,
+                behind,
+                pulled: 0,
+                pushed: 0,
+                conflicts: 0,
+                commits,
+                files_changed,
+                action: Some(status.to_owned()),
+            },
+            prefetched,
+        ));
     }
 
     let outcome = match status {
@@ -923,7 +930,7 @@ fn pull_core(
         _ => unreachable!(),
     };
 
-    Ok(outcome)
+    Ok((outcome, prefetched))
 }
 
 fn pull_unbound_named_stream(
@@ -931,7 +938,7 @@ fn pull_unbound_named_stream(
     timestamp: &str,
     binding: &stream::StreamBinding,
     options: &PullOptions,
-) -> Result<Outcome, RemoteSyncError> {
+) -> Result<(Outcome, Option<PrefetchedRemoteTip>), RemoteSyncError> {
     ensure_no_pending_merge(context, options.preview)?;
     let branch = binding.default_branch.as_deref().ok_or_else(|| {
         RemoteSyncError::Failed(format!(
@@ -952,6 +959,11 @@ fn pull_unbound_named_stream(
         .map(|remote| fetch_branch(&context.repository, remote, branch))
         .transpose()?
         .flatten();
+    let prefetched = remote.map(|remote| PrefetchedRemoteTip {
+        remote: remote.to_owned(),
+        branch: branch.to_owned(),
+        tip: remote_tip,
+    });
     let remote_name = remote.unwrap_or("local").to_owned();
 
     crate::progress::phase("Reconciling local changes");
@@ -975,7 +987,7 @@ fn pull_unbound_named_stream(
             Vec::new()
         };
         let files_changed = incoming_files_changed(&context.repository, head, base)?;
-        return unbound_stream_outcome(
+        let outcome = unbound_stream_outcome(
             context,
             binding,
             &remote_name,
@@ -991,10 +1003,11 @@ fn pull_unbound_named_stream(
                 commits,
                 files_changed,
             },
-        );
+        )?;
+        return Ok((outcome, prefetched));
     }
 
-    context
+    let outcome = context
         .store
         .with_submit_lock(timestamp, |pending, _submit| {
             let current_binding = stream::current_binding(context, timestamp)
@@ -1065,7 +1078,8 @@ fn pull_unbound_named_stream(
                 pending,
             )
         })
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?
+        .map_err(|error| RemoteSyncError::Failed(error.to_string()))??;
+    Ok((outcome, prefetched))
 }
 
 fn preview_default_tip(
@@ -1077,18 +1091,14 @@ fn preview_default_tip(
     let Some(remote_tip) = remote_tip else {
         return Ok(local_tip);
     };
-    if context
+    let (ahead, behind) = context
         .repository
-        .is_ancestor(local_tip, remote_tip)
-        .map_err(git_error)?
-    {
+        .ahead_behind(local_tip, remote_tip)
+        .map_err(git_error)?;
+    if ahead == 0 {
         return Ok(remote_tip);
     }
-    if context
-        .repository
-        .is_ancestor(remote_tip, local_tip)
-        .map_err(git_error)?
-    {
+    if behind == 0 {
         return Ok(local_tip);
     }
     Err(RemoteSyncError::Failed(format!(
@@ -1120,18 +1130,14 @@ fn unbound_reconcile_action(
     if head == base {
         return Ok("up-to-date");
     }
-    if context
+    let (ahead, behind) = context
         .repository
-        .is_ancestor(head, base)
-        .map_err(git_error)?
-    {
+        .ahead_behind(head, base)
+        .map_err(git_error)?;
+    if ahead == 0 {
         return Ok("fast-forward");
     }
-    if context
-        .repository
-        .is_ancestor(base, head)
-        .map_err(git_error)?
-    {
+    if behind == 0 {
         return Ok("ahead");
     }
     Ok("rebase")
@@ -1156,6 +1162,10 @@ fn unbound_stream_outcome(
     branch: &str,
     comparison: UnboundComparison<'_>,
 ) -> Result<Outcome, RemoteSyncError> {
+    let (ahead, behind) = context
+        .repository
+        .ahead_behind(comparison.head, comparison.base)
+        .map_err(git_error)?;
     Ok(Outcome {
         status: comparison.status.to_owned(),
         stream: binding.name.clone(),
@@ -1165,14 +1175,8 @@ fn unbound_stream_outcome(
         previous_tip: comparison.previous_tip,
         ours: comparison.head,
         theirs: Some(comparison.base),
-        ahead: context
-            .repository
-            .rev_list_count(comparison.base, comparison.head)
-            .map_err(git_error)?,
-        behind: context
-            .repository
-            .rev_list_count(comparison.head, comparison.base)
-            .map_err(git_error)?,
+        ahead,
+        behind,
         pulled: comparison.pulled,
         pushed: 0,
         conflicts: comparison.conflicts,

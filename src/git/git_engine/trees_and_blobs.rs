@@ -304,12 +304,27 @@ impl GitRepository {
         &self,
         start: Oid,
     ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        self.diff_commit_to_worktree_scoped(start, &[], false)
+    }
+
+    pub(crate) fn diff_commit_to_worktree_scoped(
+        &self,
+        start: Oid,
+        pathspecs: &[String],
+        disable_pathspec_match: bool,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
         let commit = self.commit_start(start)?;
         let tree = commit
             .tree()
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let mut options = DiffOptions::new();
         options.include_untracked(true).recurse_untracked_dirs(true);
+        if !pathspecs.is_empty() {
+            options.disable_pathspec_match(disable_pathspec_match);
+            for pathspec in pathspecs {
+                options.pathspec(pathspec);
+            }
+        }
         let diff = self
             ._repository
             .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
@@ -325,19 +340,21 @@ impl GitRepository {
                 )
             {
                 if let Some(path) = new_path.as_deref() {
-                    let bytes = self.read_worktree_bytes(path)?.ok_or_else(|| {
-                        GitRepositoryError::Reference(GitErrorDetails {
-                            code: "NotFound".to_owned(),
-                            message: format!("worktree diff path disappeared: {path}"),
-                        })
-                    })?;
-                    let clean = self.clean_worktree_form(path, &bytes)?;
-                    let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
-                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-                    if oid == delta.old_file().id()
-                        && delta.old_file().mode() == delta.new_file().mode()
-                    {
-                        continue;
+                    if self.needs_checkout_form_normalization(Path::new(path))? {
+                        let bytes = self.read_worktree_bytes(path)?.ok_or_else(|| {
+                            GitRepositoryError::Reference(GitErrorDetails {
+                                code: "NotFound".to_owned(),
+                                message: format!("worktree diff path disappeared: {path}"),
+                            })
+                        })?;
+                        let clean = self.clean_worktree_form(path, &bytes)?;
+                        let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
+                            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                        if oid == delta.old_file().id()
+                            && delta.old_file().mode() == delta.new_file().mode()
+                        {
+                            continue;
+                        }
                     }
                 }
             }

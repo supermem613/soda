@@ -1668,3 +1668,47 @@ fn missing_reference_and_remote_branch_require_typed_error_not_message_substring
         "typed RemoteBranchNotFound error must match missing_remote_branch without English text"
     );
 }
+
+#[test]
+fn sync_fetches_remote_once_for_same_bound_branch() -> Result<(), Box<dyn std::error::Error>> {
+    let temporary = TempRepository::new();
+    let bare_path = temporary.path().join("remote.git");
+    let client_path = temporary.path().join("client");
+    let other_path = temporary.path().join("other");
+    let bare = Repository::init_bare(&bare_path)?;
+    let client = init_repository(&client_path);
+    client.remote("origin", bare_path.to_str().ok_or("bare remote path")?)?;
+    commit_file(&client, "README.md", "base\n", "base");
+    push_branch(&client, "main");
+    bare.set_head("refs/heads/main")?;
+    crate::workspace_init::initialize(&client_path, "sync-single-fetch")?;
+    crate::stream::run(&["bind".to_owned(), "origin/main".to_owned()], &client_path)?;
+
+    Repository::clone(bare_path.to_str().ok_or("bare clone path")?, &other_path)?;
+    let other = Repository::open(&other_path)?;
+    commit_file(&other, "remote.txt", "r1\n", "remote one");
+    push_branch(&other, "main");
+
+    let client = Repository::open(&client_path)?;
+    commit_file(&client, "local.txt", "l1\n", "local one");
+
+    crate::remote_sync::transport::reset_fetch_branch_calls();
+    let preview = super::run("sync", &["-n".to_owned()], &client_path)?;
+    assert_eq!(preview[0]["status"], "preview");
+    assert_eq!(
+        crate::remote_sync::transport::fetch_branch_calls(),
+        1,
+        "sync -n must fetch origin/main once across pull+push"
+    );
+
+    crate::remote_sync::transport::reset_fetch_branch_calls();
+    let synced = super::run("sync", &[], &client_path)?;
+    assert_eq!(synced[0]["status"], "synced");
+    assert_eq!(synced[0]["pushStatus"], "published");
+    assert_eq!(
+        crate::remote_sync::transport::fetch_branch_calls(),
+        1,
+        "sync must fetch origin/main once across pull+push"
+    );
+    Ok(())
+}

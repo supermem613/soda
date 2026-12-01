@@ -1379,3 +1379,60 @@ fn changelist_creation_refuses_invalid_names() {
         )))
     );
 }
+
+#[test]
+fn assign_chunks_batches_many_chunks_in_single_pass_preserving_membership() {
+    let mut state = state();
+    open_file(
+        &mut state,
+        DEFAULT_CHANGELIST,
+        file("src/big.rs", "//depot/src/big.rs"),
+        "t0",
+    )
+    .required("open big file");
+
+    let chunk_count = 250usize;
+    let mut head = Vec::new();
+    let mut work = Vec::new();
+    for index in 0..chunk_count {
+        head.extend_from_slice(format!("keep-{index:04}\nold-{index:04}\n").as_bytes());
+        work.extend_from_slice(format!("keep-{index:04}\nnew-{index:04}\n").as_bytes());
+    }
+
+    let assigned = assign_chunks(
+        &mut state,
+        "//depot/src/big.rs",
+        &head,
+        &work,
+        "feature",
+        DEFAULT_CHANGELIST,
+        "t1",
+    )
+    .required("assign all chunks");
+    assert_eq!(assigned, chunk_count);
+
+    let ownership = state
+        .chunk_ownership
+        .as_ref()
+        .and_then(|map| map.get("//depot/src/big.rs"))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let views = crate::chunks::chunk_views(&head, &work, ownership, DEFAULT_CHANGELIST);
+    assert_eq!(views.len(), chunk_count);
+    assert!(views.iter().all(|view| view.cl == "feature"));
+    assert!(state
+        .changelists
+        .get("feature")
+        .required("feature cl")
+        .files
+        .iter()
+        .any(|entry| entry.depot_path == "//depot/src/big.rs" && entry.auto == Some(false)));
+    assert_eq!(
+        state
+            .changelists
+            .get("feature")
+            .required("feature cl")
+            .updated_at,
+        "t1"
+    );
+}

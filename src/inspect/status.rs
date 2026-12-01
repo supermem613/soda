@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::git_engine::{rel_repo_path, repository_from_remote_url, GitRepository};
-use crate::sidecar::{self, PendingState, WorkspaceState, STATE_VERSION};
+use crate::sidecar::{self, OpenedFile, PendingState, WorkspaceState, STATE_VERSION};
 use crate::workspace::{
     classify_workspace_file, default_pending_state, fold_workspace_path_for_case_comparison,
     normalize_workspace_path, normalize_workspace_path_preserving_case,
@@ -169,8 +169,13 @@ fn run_internal(
         diagnostics.push(warning);
     }
 
-    if expose_phantom_health && initialized && !summary_only {
-        match crate::reconcile::phantom_dirty_paths(&discovered) {
+    let repository = discovered.native_repository();
+    let mut native_diagnostics = Vec::new();
+    let (native_files, phantom_candidates) =
+        read_native_files(repository, &discovered, &repo_root, &mut native_diagnostics)?;
+    if expose_phantom_health && initialized && !summary_only && !phantom_candidates.is_empty() {
+        let candidate_refs: Vec<&str> = phantom_candidates.iter().map(String::as_str).collect();
+        match crate::reconcile::phantom_dirty_paths_for_candidates(&discovered, &candidate_refs) {
             Ok(paths) if !paths.is_empty() => diagnostics.push(format!(
                 "Git reports unchanged path(s) as modified from stale index metadata: {}; `sd sync` will refresh them, or run `sd doctor fix` now",
                 paths.join(", ")
@@ -183,8 +188,7 @@ fn run_internal(
             }
         }
     }
-    let repository = discovered.native_repository();
-    let native_files = read_native_files(repository, &discovered, &repo_root, &mut diagnostics)?;
+    diagnostics.extend(native_diagnostics);
     let head = repo_info.head.clone().unwrap_or_default();
     let branch = repo_info
         .head_name
@@ -406,10 +410,11 @@ fn read_remote_info(
     } else {
         Some(format!("refs/remotes/{remote}/{remote_branch}"))
     };
-    let upstream = remote_reference
+    let upstream_oid = remote_reference
         .as_deref()
         .and_then(|name| repository.find_reference(name).ok())
-        .and_then(|reference| reference.target())
+        .and_then(|reference| reference.target());
+    let upstream = upstream_oid
         .map(|target| target.to_string())
         .unwrap_or_default();
     let remote_url = if remote.is_empty() {
@@ -426,10 +431,7 @@ fn read_remote_info(
             .head()
             .ok()
             .and_then(|reference| reference.target()),
-        remote_reference
-            .as_deref()
-            .and_then(|name| repository.find_reference(name).ok())
-            .and_then(|reference| reference.target()),
+        upstream_oid,
     ) {
         (Some(head), Some(upstream)) => repository
             .graph_ahead_behind(head, upstream)
@@ -508,7 +510,7 @@ fn read_native_files(
     git_repository: &GitRepository,
     repo_root: &Path,
     diagnostics: &mut Vec<String>,
-) -> Result<Vec<NativeFile>, StatusError> {
+) -> Result<(Vec<NativeFile>, Vec<String>), StatusError> {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -519,10 +521,11 @@ fn read_native_files(
         .statuses(Some(&mut options))
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
     let mut files = Vec::new();
+    let mut phantom_candidates = Vec::new();
     for entry in statuses.iter() {
-        let status = entry.status();
-        let path = if status.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED) {
-            let delta = if status.contains(Status::WT_RENAMED) {
+        let raw_status = entry.status();
+        let path = if raw_status.intersects(Status::WT_RENAMED | Status::INDEX_RENAMED) {
+            let delta = if raw_status.contains(Status::WT_RENAMED) {
                 entry.index_to_workdir()
             } else {
                 entry.head_to_index()
@@ -548,8 +551,24 @@ fn read_native_files(
         if is_workspace_path(&path) {
             continue;
         }
+        if raw_status.contains(Status::WT_MODIFIED)
+            && !raw_status.intersects(
+                Status::INDEX_NEW
+                    | Status::INDEX_MODIFIED
+                    | Status::INDEX_DELETED
+                    | Status::INDEX_RENAMED
+                    | Status::INDEX_TYPECHANGE
+                    | Status::WT_NEW
+                    | Status::WT_DELETED
+                    | Status::WT_RENAMED
+                    | Status::WT_TYPECHANGE
+                    | Status::CONFLICTED,
+            )
+        {
+            phantom_candidates.push(path.clone());
+        }
         let status = git_repository
-            .normalize_worktree_status(Path::new(&path), status)
+            .normalize_worktree_status(Path::new(&path), raw_status)
             .map_err(|error| {
                 StatusError::Failed(format!(
                     "could not normalize worktree status for {path}: {error}"
@@ -564,8 +583,17 @@ fn read_native_files(
         let file_type = if status.intersects(Status::WT_DELETED | Status::INDEX_DELETED) {
             String::new()
         } else {
-            match classify_workspace_file(repo_root.join(&path)) {
-                Ok(file_type) => file_type.to_string(),
+            let full_path = repo_root.join(&path);
+            match fs::symlink_metadata(&full_path) {
+                Ok(metadata) if metadata.file_type().is_symlink() => "symlink".to_owned(),
+                Ok(metadata) if metadata.file_type().is_file() => "unknown".to_owned(),
+                Ok(_) => match classify_workspace_file(&full_path) {
+                    Ok(file_type) => file_type.to_string(),
+                    Err(error) => {
+                        diagnostics.push(format!("could not classify {path}: {error}"));
+                        String::new()
+                    }
+                },
                 Err(error) => {
                     diagnostics.push(format!("could not classify {path}: {error}"));
                     String::new()
@@ -580,7 +608,7 @@ fn read_native_files(
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(files)
+    Ok((files, phantom_candidates))
 }
 
 fn native_action(status: Status) -> &'static str {
@@ -601,24 +629,41 @@ fn project_files(
     repo_root: &Path,
 ) -> Vec<Value> {
     let mut files_by_path = BTreeMap::new();
-    let mut suppressed_native_exact = BTreeSet::new();
-    let mut suppressed_native_folded = BTreeSet::new();
+    let mut suppressed_native_exact = HashSet::new();
+    let mut suppressed_native_folded = HashSet::new();
+    let pending_count: usize = pending
+        .changelists
+        .values()
+        .map(|value| value.files.len())
+        .sum();
+    let mut pending_by_exact: HashMap<String, (&str, &OpenedFile)> =
+        HashMap::with_capacity(pending_count);
+    let mut pending_by_normalized: HashMap<String, (&str, &OpenedFile)> =
+        HashMap::with_capacity(pending_count);
 
     // Project pending move entries directly so pure case-only renames on case-insensitive
     // filesystems appear as one move record without duplicate delete/add or case collisions.
     for (changelist, value) in &pending.changelists {
         for opened in &value.files {
+            let exact_path = workspace_path_preserving_case(repo_root, &opened.workspace_path);
+            let normalized_path = workspace_path(repo_root, &opened.workspace_path);
+            pending_by_exact
+                .entry(exact_path.clone())
+                .or_insert((changelist.as_str(), opened));
+            pending_by_normalized
+                .entry(normalized_path.clone())
+                .or_insert((changelist.as_str(), opened));
             if opened.action != "move" {
                 continue;
             }
             let Some(moved_from_raw) = opened.moved_from.as_deref() else {
                 continue;
             };
-            let new_path = workspace_path_preserving_case(repo_root, &opened.workspace_path);
+            let new_path = exact_path;
             let old_path = workspace_path_preserving_case(repo_root, moved_from_raw);
             suppressed_native_exact.insert(new_path.clone());
             suppressed_native_exact.insert(old_path.clone());
-            suppressed_native_exact.insert(workspace_path(repo_root, &opened.workspace_path));
+            suppressed_native_exact.insert(normalized_path);
             suppressed_native_exact.insert(workspace_path(repo_root, moved_from_raw));
             if fold_workspace_path_for_case_comparison(&new_path)
                 == fold_workspace_path_for_case_comparison(&old_path)
@@ -652,7 +697,7 @@ fn project_files(
         }
     }
 
-    let mut folded_native_counts = BTreeMap::<String, usize>::new();
+    let mut folded_native_counts = HashMap::<String, usize>::with_capacity(native_files.len());
     for file in native_files {
         *folded_native_counts
             .entry(fold_workspace_path_for_case_comparison(&file.path))
@@ -667,40 +712,18 @@ fn project_files(
             continue;
         }
         let has_case_sibling = folded_native_counts.get(&folded_path).copied().unwrap_or(0) > 1;
-        let normalized_file_path = normalize_workspace_path(&file.path);
-        let pending_file = pending
-            .changelists
-            .iter()
-            .find_map(|(changelist, value)| {
-                value
-                    .files
-                    .iter()
-                    .find(|opened| {
-                        workspace_path_preserving_case(repo_root, &opened.workspace_path)
-                            == file.path
-                    })
-                    .map(|opened| (changelist, opened))
-            })
-            .or_else(|| {
-                if has_case_sibling {
-                    return None;
-                }
-                pending.changelists.iter().find_map(|(changelist, value)| {
-                    value
-                        .files
-                        .iter()
-                        .find(|opened| {
-                            workspace_path(repo_root, &opened.workspace_path)
-                                == normalized_file_path
-                        })
-                        .map(|opened| (changelist, opened))
-                })
-            });
+        let pending_file = pending_by_exact.get(&file.path).copied().or_else(|| {
+            if has_case_sibling {
+                return None;
+            }
+            let normalized_file_path = normalize_workspace_path(&file.path);
+            pending_by_normalized.get(&normalized_file_path).copied()
+        });
         let (changelist, file_type, auto) = pending_file.map_or_else(
             || ("default", project_native_file_type(&file.file_type), true),
             |(changelist, opened)| {
                 (
-                    changelist.as_str(),
+                    changelist,
                     if opened.file_type.is_empty() {
                         project_native_file_type(&file.file_type)
                     } else {
@@ -1140,6 +1163,125 @@ mod tests {
         assert!(
             paths.contains(&"Foo.txt") && paths.contains(&"foo.txt"),
             "status.files must preserve exact Git spellings for both siblings, got: {paths:?}"
+        );
+
+        fs::remove_dir_all(&root).required("cleanup");
+    }
+
+    #[test]
+    fn status_scales_with_many_opened_and_dirty_files() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .required("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-rs-status-scale-{id}"));
+        fs::create_dir_all(&root).required("create scale root");
+
+        let repository = Repository::init(&root).required("init git repo");
+        let mut index = repository.index().required("open index");
+        let file_count = 1000usize;
+        for index_num in 0..file_count {
+            let rel = format!("dir{:02}/file_{index_num:04}.txt", index_num % 20);
+            let full = root.join(&rel);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).required("create parent");
+            }
+            fs::write(&full, format!("base {index_num}\n")).required("write base file");
+            index.add_path(Path::new(&rel)).required("add file");
+        }
+        let tree_id = index.write_tree().required("write tree");
+        index.write().required("write index");
+        let tree = repository.find_tree(tree_id).required("find tree");
+        let signature = git2::Signature::now("Test", "test@example.invalid").required("sig");
+        let head = repository
+            .commit(Some("HEAD"), &signature, &signature, "init", &tree, &[])
+            .required("commit");
+        drop(tree);
+        drop(index);
+        drop(repository);
+
+        crate::workspace_init::initialize_workspace(&root, "2026-11-30T00:00:00Z")
+            .required("initialize workspace");
+
+        let paths = WorkspacePaths::new(root.join(".sd"));
+        let discovered = GitRepository::discover(&root).required("discover");
+        let worktree = worktree_name(
+            discovered.info().git_dir.as_path(),
+            discovered.info().common_git_dir.as_path(),
+        );
+        let mut pending = default_pending_state("2026-11-30T00:00:00Z".to_owned());
+        for cl_index in 0..10usize {
+            let cl_name = if cl_index == 0 {
+                "default".to_owned()
+            } else {
+                format!("cl-{cl_index}")
+            };
+            pending.changelists.entry(cl_name).or_insert_with(|| {
+                crate::sidecar::PendingChangelist {
+                    description: String::new(),
+                    files: Vec::new(),
+                    created_at: "2026-11-30T00:00:00Z".to_owned(),
+                    updated_at: "2026-11-30T00:00:00Z".to_owned(),
+                    blocks: None,
+                }
+            });
+        }
+        for index_num in 0..file_count {
+            let rel = format!("dir{:02}/file_{index_num:04}.txt", index_num % 20);
+            fs::write(root.join(&rel), format!("edited {index_num}\n")).required("edit file");
+            let cl_name = if index_num % 10 == 0 {
+                "default".to_owned()
+            } else {
+                format!("cl-{}", index_num % 10)
+            };
+            pending
+                .changelists
+                .get_mut(&cl_name)
+                .required("cl exists")
+                .files
+                .push(crate::sidecar::OpenedFile {
+                    depot_path: format!("//depot/{rel}"),
+                    workspace_path: rel,
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head.to_string(),
+                    opened_at: "2026-11-30T00:00:00Z".to_owned(),
+                    auto: Some(false),
+                    moved_from: None,
+                });
+        }
+        sidecar::write_pending(&paths.pending_path(&worktree), &pending).required("write pending");
+
+        let summary = run(&["-s".to_owned()], &root).required("run summary status on 1000 files");
+        assert_eq!(summary["summary"]["changelists"], 10);
+
+        let status = run(&[], &root).required("run status on 1000 dirty files");
+        let files = status["files"].as_array().required("files array");
+        assert_eq!(files.len(), file_count);
+        assert_eq!(status["summary"]["changelists"], 10);
+
+        let single_diff = crate::diff::run(&["dir00/file_0000.txt".to_owned()], &root)
+            .required("run single-file diff on 1000 dirty files");
+        assert_eq!(
+            single_diff
+                .as_array()
+                .required("diff array")
+                .iter()
+                .filter(|record| record["kind"] == "file")
+                .count(),
+            1
+        );
+
+        let cl_diff = crate::diff::run(&["-c".to_owned(), "cl-1".to_owned()], &root)
+            .required("run named-cl diff on 1000 dirty files");
+        assert_eq!(
+            cl_diff
+                .as_array()
+                .required("cl diff array")
+                .iter()
+                .filter(|record| record["kind"] == "file")
+                .count(),
+            100
         );
 
         fs::remove_dir_all(&root).required("cleanup");

@@ -5,9 +5,13 @@ use gix_packetline::{
     blocking_io::{encode, StreamingPeekableIter, Writer},
     PacketLineRef,
 };
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
 
+#[derive(Clone)]
 pub(crate) struct Driver {
     pub name: String,
     pub command: Option<String>,
@@ -177,12 +181,7 @@ fn read_status(process_io: &mut ProcessIo) -> Result<Status, String> {
     Ok(status)
 }
 
-fn run_v2(
-    process_io: &mut ProcessIo,
-    pathname: &str,
-    input: &[u8],
-    operation: Operation,
-) -> Result<Vec<u8>, String> {
+fn v2_handshake(process_io: &mut ProcessIo) -> Result<Vec<String>, String> {
     write_list(process_io, &[b"git-filter-client\n", b"version=2\n"])?;
     let greeting = read_lines(process_io)?;
     if greeting != ["git-filter-server", "version=2"] {
@@ -198,6 +197,16 @@ fn run_v2(
             return Err(format!("unrequested filter {capability}"));
         }
     }
+    Ok(capabilities)
+}
+
+fn v2_exchange(
+    process_io: &mut ProcessIo,
+    capabilities: &[String],
+    pathname: &str,
+    input: &[u8],
+    operation: Operation,
+) -> Result<Vec<u8>, String> {
     let needed = format!("capability={}", operation.as_str());
     if !capabilities.contains(&needed) {
         return Err(format!("filter did not negotiate {needed}"));
@@ -219,10 +228,304 @@ fn run_v2(
     if !final_status.is_success() {
         return Err(format!("filter returned final status {final_status:?}"));
     }
+    Ok(output)
+}
+
+fn run_v2(
+    process_io: &mut ProcessIo,
+    pathname: &str,
+    input: &[u8],
+    operation: Operation,
+) -> Result<Vec<u8>, String> {
+    let capabilities = v2_handshake(process_io)?;
+    let output = v2_exchange(process_io, &capabilities, pathname, input, operation)?;
     process_io
         .close_input()
         .map_err(|error| format!("could not close filter input: {error}"))?;
     Ok(output)
+}
+
+struct FilterRequest {
+    pathname: String,
+    input: Vec<u8>,
+    operation: Operation,
+    reply_tx: mpsc::SyncSender<Result<Vec<u8>, String>>,
+}
+
+struct FilterProcessSession {
+    driver_name: String,
+    required: bool,
+    last_operation: Operation,
+    req_tx: Option<mpsc::SyncSender<FilterRequest>>,
+    worker: Option<JoinHandle<ProcessOutput>>,
+}
+
+impl FilterProcessSession {
+    fn spawn(
+        driver: &Driver,
+        configured: &str,
+        root: &Path,
+        operation: Operation,
+    ) -> Result<Self, String> {
+        let prepared = prepare_direct_filter_command(configured)
+            .unwrap_or_else(|| gix_command::prepare(configured).command_may_be_shell_script());
+        let command = owned_process::prepare_command(prepared, root)?;
+        let (req_tx, req_rx) = mpsc::sync_channel::<FilterRequest>(1);
+        let (handshake_tx, handshake_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let worker = thread::Builder::new()
+            .name("filter-process-session".to_owned())
+            .spawn(move || {
+                owned_process::run_interactive(command, DEFAULT_TIMEOUT, move |process_io| {
+                    let capabilities = match v2_handshake(process_io) {
+                        Ok(capabilities) => {
+                            let _ = handshake_tx.send(Ok(()));
+                            capabilities
+                        }
+                        Err(error) => {
+                            let _ = handshake_tx.send(Err(error.clone()));
+                            return Err(error);
+                        }
+                    };
+                    while let Ok(request) = req_rx.recv() {
+                        match v2_exchange(
+                            process_io,
+                            &capabilities,
+                            &request.pathname,
+                            &request.input,
+                            request.operation,
+                        ) {
+                            Ok(output) => {
+                                let _ = request.reply_tx.send(Ok(output));
+                            }
+                            Err(error) => {
+                                let _ = request.reply_tx.send(Err(error.clone()));
+                                return Err(error);
+                            }
+                        }
+                    }
+                    process_io
+                        .close_input()
+                        .map_err(|error| format!("could not close filter input: {error}"))?;
+                    Ok(Vec::new())
+                })
+            })
+            .map_err(|error| format!("could not spawn filter session thread: {error}"))?;
+
+        let mut session = Self {
+            driver_name: driver.name.clone(),
+            required: driver.required,
+            last_operation: operation,
+            req_tx: Some(req_tx),
+            worker: Some(worker),
+        };
+        match handshake_rx.recv() {
+            Ok(Ok(())) => Ok(session),
+            Ok(Err(reason)) => {
+                let shutdown_detail = session.shutdown_and_collect();
+                Err(format_session_failure(&reason, shutdown_detail))
+            }
+            Err(_) => {
+                let shutdown_detail = session.shutdown_and_collect();
+                Err(format_session_failure(
+                    "filter process exited before completing handshake",
+                    shutdown_detail,
+                ))
+            }
+        }
+    }
+
+    fn request(
+        &mut self,
+        pathname: &str,
+        input: &[u8],
+        operation: Operation,
+    ) -> Result<Vec<u8>, String> {
+        self.last_operation = operation;
+        let Some(req_tx) = self.req_tx.as_ref() else {
+            return Err("filter process session is closed".to_owned());
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let request = FilterRequest {
+            pathname: pathname.to_owned(),
+            input: input.to_vec(),
+            operation,
+            reply_tx,
+        };
+        if req_tx.send(request).is_err() {
+            let shutdown_detail = self.shutdown_and_collect();
+            return Err(format_session_failure(
+                "filter process exited unexpectedly",
+                shutdown_detail,
+            ));
+        }
+        match reply_rx.recv() {
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(reason)) => {
+                let shutdown_detail = self.shutdown_and_collect();
+                Err(format_session_failure(&reason, shutdown_detail))
+            }
+            Err(_) => {
+                let shutdown_detail = self.shutdown_and_collect();
+                Err(format_session_failure(
+                    "filter process exited before returning output",
+                    shutdown_detail,
+                ))
+            }
+        }
+    }
+
+    fn shutdown_and_collect(&mut self) -> Option<ProcessOutput> {
+        self.req_tx.take();
+        self.worker.take().and_then(|handle| handle.join().ok())
+    }
+}
+
+impl Drop for FilterProcessSession {
+    fn drop(&mut self) {
+        let _ = self.shutdown_and_collect();
+    }
+}
+
+fn format_session_failure(reason: &str, output: Option<ProcessOutput>) -> String {
+    match output {
+        Some(output) if output.status != 0 => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.is_empty() {
+                format!("exit {}: {reason}", output.status)
+            } else {
+                format!("exit {}: {stderr}", output.status)
+            }
+        }
+        _ => reason.to_owned(),
+    }
+}
+
+/// Reuses long-running Git v2 `filter.<name>.process` child processes across
+/// multiple files in a checkout and guarantees clean shutdown on finish or drop.
+#[derive(Default)]
+pub(crate) struct FilterSessionPool {
+    sessions: HashMap<(String, String), FilterProcessSession>,
+}
+
+impl FilterSessionPool {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        driver: &Driver,
+        root: &Path,
+        path: &Path,
+        input: &[u8],
+        operation: Operation,
+    ) -> Result<Vec<u8>, CheckoutFormError> {
+        if !driver.process {
+            return driver.apply(root, path, input, operation);
+        }
+        let failure = |reason| CheckoutFormError::FilterFailed {
+            filter: driver.name.clone(),
+            operation: operation.as_str().to_owned(),
+            reason,
+        };
+        let Some(configured) = driver.command.as_deref() else {
+            return if driver.required {
+                Err(failure("no filter command is configured".to_owned()))
+            } else {
+                Ok(input.to_vec())
+            };
+        };
+        let pathname = match path.to_str() {
+            Some(pathname) => pathname,
+            None => {
+                let error = failure("filter pathname is not UTF-8".to_owned());
+                return if driver.required {
+                    Err(error)
+                } else {
+                    report_diagnostic(
+                        format!("soda: {error}; using unfiltered input\n").as_bytes(),
+                    )
+                    .map_err(failure)?;
+                    Ok(input.to_vec())
+                };
+            }
+        };
+        let key = (driver.name.clone(), configured.to_owned());
+        if !self.sessions.contains_key(&key) {
+            match FilterProcessSession::spawn(driver, configured, root, operation) {
+                Ok(session) => {
+                    self.sessions.insert(key.clone(), session);
+                }
+                Err(reason) => {
+                    let error = failure(reason);
+                    return if driver.required {
+                        Err(error)
+                    } else {
+                        report_diagnostic(
+                            format!("soda: {error}; using unfiltered input\n").as_bytes(),
+                        )
+                        .map_err(failure)?;
+                        Ok(input.to_vec())
+                    };
+                }
+            }
+        }
+        let response = match self.sessions.get_mut(&key) {
+            Some(session) => session.request(pathname, input, operation),
+            None => Err("filter process session missing".to_owned()),
+        };
+        match response {
+            Ok(output) => Ok(output),
+            Err(reason) => {
+                self.sessions.remove(&key);
+                let error = failure(reason);
+                if driver.required {
+                    Err(error)
+                } else {
+                    report_diagnostic(
+                        format!("soda: {error}; using unfiltered input\n").as_bytes(),
+                    )
+                    .map_err(failure)?;
+                    Ok(input.to_vec())
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Result<(), CheckoutFormError> {
+        let sessions: Vec<_> = self.sessions.drain().collect();
+        for (_, mut session) in sessions {
+            let driver_name = session.driver_name.clone();
+            let last_operation = session.last_operation;
+            let required = session.required;
+            let failure = |reason| CheckoutFormError::FilterFailed {
+                filter: driver_name.clone(),
+                operation: last_operation.as_str().to_owned(),
+                reason,
+            };
+            let Some(output) = session.shutdown_and_collect() else {
+                let error = failure("filter process thread did not finish cleanly".to_owned());
+                if required {
+                    return Err(error);
+                }
+                continue;
+            };
+            if output.status == 0 {
+                report_diagnostic(&output.stderr).map_err(failure)?;
+            } else {
+                let error = failure(format!(
+                    "exit {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+                if required {
+                    return Err(error);
+                }
+                report_diagnostic(format!("soda: {error}\n").as_bytes()).map_err(failure)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Splits a simple filter command into literal argv words only when POSIX shell

@@ -146,6 +146,29 @@ impl GitRepository {
         Ok(entries)
     }
 
+    pub(super) fn needs_checkout_form_normalization(
+        &self,
+        path: &Path,
+    ) -> Result<bool, GitRepositoryError> {
+        let encoding = self.checkout_encoding_with_flags(path, AttrCheckFlags::default())?;
+        if encoding.is_some() {
+            return Ok(true);
+        }
+        let filter =
+            checkout_form_attribute(&self._repository, path, "filter", AttrCheckFlags::default())?;
+        if matches!(filter, AttrValue::String(_) | AttrValue::Bytes(_)) {
+            return Ok(true);
+        }
+        let text =
+            checkout_form_attribute(&self._repository, path, "text", AttrCheckFlags::default())?;
+        if !matches!(text, AttrValue::Unspecified | AttrValue::False) {
+            return Ok(true);
+        }
+        let eol =
+            checkout_form_attribute(&self._repository, path, "eol", AttrCheckFlags::default())?;
+        Ok(!matches!(eol, AttrValue::Unspecified | AttrValue::False))
+    }
+
     pub(crate) fn normalize_worktree_status(
         &self,
         path: &Path,
@@ -175,18 +198,7 @@ impl GitRepository {
             return Ok(status);
         }
 
-        let encoding = self.checkout_encoding_with_flags(path, AttrCheckFlags::default())?;
-        let filter =
-            checkout_form_attribute(&self._repository, path, "filter", AttrCheckFlags::default())?;
-        let text =
-            checkout_form_attribute(&self._repository, path, "text", AttrCheckFlags::default())?;
-        let eol =
-            checkout_form_attribute(&self._repository, path, "eol", AttrCheckFlags::default())?;
-        if encoding.is_none()
-            && !matches!(filter, AttrValue::String(_) | AttrValue::Bytes(_))
-            && matches!(text, AttrValue::Unspecified | AttrValue::False)
-            && matches!(eol, AttrValue::Unspecified | AttrValue::False)
-        {
+        if !self.needs_checkout_form_normalization(path)? {
             return Ok(status);
         }
 
@@ -287,6 +299,9 @@ impl GitRepository {
                 code: "MissingWorktree".to_owned(),
                 message: "repository has no configured worktree".to_owned(),
             }));
+        }
+        if paths.is_empty() {
+            return Ok(BTreeSet::new());
         }
         let commit = self
             ._repository

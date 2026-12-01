@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
 
 use sha1::{Digest, Sha1};
 
@@ -72,98 +73,272 @@ enum Edit {
     Insert,
 }
 
-fn edit_script<T: Eq>(head: &[T], work: &[T]) -> Vec<Edit> {
-    let n = head.len();
-    let m = work.len();
-    let max = n + m;
-    let offset = max + 1;
-    let mut frontier = vec![0isize; (max * 2) + 3];
-    let mut trace = Vec::new();
-    let mut distance = None;
-    frontier[offset + 1] = 0;
+/// Linear-space Myers divide-and-conquer edit script (`O(N + M)` memory) with
+/// prefix/suffix stripping and non-occurring element pruning.
+fn edit_script<T: Eq + Hash>(head: &[T], work: &[T]) -> Vec<Edit> {
+    let mut prefix = 0;
+    let min_len = head.len().min(work.len());
+    while prefix < min_len && head[prefix] == work[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    let remaining_min = (head.len() - prefix).min(work.len() - prefix);
+    while suffix < remaining_min && head[head.len() - 1 - suffix] == work[work.len() - 1 - suffix] {
+        suffix += 1;
+    }
 
-    for d in 0..=max {
-        let d = d as isize;
+    let mut out = Vec::with_capacity(head.len() + work.len());
+    out.resize(prefix, Edit::Common);
+
+    let head_mid = &head[prefix..head.len() - suffix];
+    let work_mid = &work[prefix..work.len() - suffix];
+
+    if head_mid.is_empty() {
+        out.resize(out.len() + work_mid.len(), Edit::Insert);
+    } else if work_mid.is_empty() {
+        out.resize(out.len() + head_mid.len(), Edit::Delete);
+    } else {
+        let mut head_intern: HashMap<&T, u32> = HashMap::with_capacity(head_mid.len());
+        let mut head_ids = Vec::with_capacity(head_mid.len());
+        for item in head_mid {
+            let next_id = head_intern.len() as u32;
+            let id = *head_intern.entry(item).or_insert(next_id);
+            head_ids.push(id);
+        }
+
+        let mut work_present = vec![false; head_intern.len()];
+        let mut work_filtered = Vec::new();
+        let mut work_filtered_positions = Vec::new();
+        for (pos, item) in work_mid.iter().enumerate() {
+            if let Some(&id) = head_intern.get(item) {
+                work_present[id as usize] = true;
+                work_filtered.push(id);
+                work_filtered_positions.push(pos);
+            }
+        }
+
+        if work_filtered.is_empty() {
+            out.resize(out.len() + head_mid.len(), Edit::Delete);
+            out.resize(out.len() + work_mid.len(), Edit::Insert);
+        } else {
+            let mut head_filtered = Vec::new();
+            let mut head_filtered_positions = Vec::new();
+            for (pos, &id) in head_ids.iter().enumerate() {
+                if work_present[id as usize] {
+                    head_filtered.push(id);
+                    head_filtered_positions.push(pos);
+                }
+            }
+
+            let scratch_len = head_filtered.len() + work_filtered.len() + 6;
+            let mut v_fwd = vec![-1isize; scratch_len];
+            let mut v_bwd = vec![isize::MAX; scratch_len];
+            let mut core_edits = Vec::with_capacity(head_filtered.len() + work_filtered.len());
+            myers_linear(
+                &head_filtered,
+                &work_filtered,
+                &mut v_fwd,
+                &mut v_bwd,
+                &mut core_edits,
+            );
+
+            let mut head_cursor = 0usize;
+            let mut work_cursor = 0usize;
+            let mut head_filtered_idx = 0usize;
+            let mut work_filtered_idx = 0usize;
+            for edit in core_edits {
+                match edit {
+                    Edit::Common => {
+                        let target_head = head_filtered_positions[head_filtered_idx];
+                        let target_work = work_filtered_positions[work_filtered_idx];
+                        out.resize(out.len() + (target_head - head_cursor), Edit::Delete);
+                        out.resize(out.len() + (target_work - work_cursor), Edit::Insert);
+                        out.push(Edit::Common);
+                        head_cursor = target_head + 1;
+                        work_cursor = target_work + 1;
+                        head_filtered_idx += 1;
+                        work_filtered_idx += 1;
+                    }
+                    Edit::Delete => {
+                        head_filtered_idx += 1;
+                    }
+                    Edit::Insert => {
+                        work_filtered_idx += 1;
+                    }
+                }
+            }
+            out.resize(out.len() + (head_mid.len() - head_cursor), Edit::Delete);
+            out.resize(out.len() + (work_mid.len() - work_cursor), Edit::Insert);
+        }
+    }
+
+    out.resize(out.len() + suffix, Edit::Common);
+    out
+}
+
+fn myers_linear(
+    a: &[u32],
+    b: &[u32],
+    v_fwd: &mut [isize],
+    v_bwd: &mut [isize],
+    out: &mut Vec<Edit>,
+) {
+    let mut prefix = 0;
+    let min_len = a.len().min(b.len());
+    while prefix < min_len && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    let remaining_min = (a.len() - prefix).min(b.len() - prefix);
+    while suffix < remaining_min && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix] {
+        suffix += 1;
+    }
+
+    out.resize(out.len() + prefix, Edit::Common);
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+
+    if a_mid.is_empty() {
+        out.resize(out.len() + b_mid.len(), Edit::Insert);
+    } else if b_mid.is_empty() {
+        out.resize(out.len() + a_mid.len(), Edit::Delete);
+    } else {
+        let (x, y, u, v) = find_middle_snake(a_mid, b_mid, v_fwd, v_bwd);
+        myers_linear(&a_mid[..x], &b_mid[..y], v_fwd, v_bwd, out);
+        out.resize(out.len() + (u - x), Edit::Common);
+        myers_linear(&a_mid[u..], &b_mid[v..], v_fwd, v_bwd, out);
+    }
+
+    out.resize(out.len() + suffix, Edit::Common);
+}
+
+fn find_middle_snake(
+    a: &[u32],
+    b: &[u32],
+    v_fwd: &mut [isize],
+    v_bwd: &mut [isize],
+) -> (usize, usize, usize, usize) {
+    let n = a.len() as isize;
+    let m = b.len() as isize;
+    let delta = n - m;
+    let odd_delta = delta.rem_euclid(2) != 0;
+    let max_d = (n + m + 1) / 2;
+    let offset = (max_d + 2) as usize;
+
+    v_fwd[offset] = 0;
+    v_bwd[offset] = n;
+
+    for d in 1..=max_d {
         let mut k = -d;
         while k <= d {
-            let index = (offset as isize + k) as usize;
-            let x = if k == -d
-                || (k != d
-                    && frontier[(offset as isize + k - 1) as usize]
-                        < frontier[(offset as isize + k + 1) as usize])
-            {
-                frontier[(offset as isize + k + 1) as usize]
+            let down_x = if k < d {
+                let prev = v_fwd[(offset as isize + k + 1) as usize];
+                if prev >= 0 && prev <= n && prev - k <= m {
+                    Some(prev)
+                } else {
+                    None
+                }
             } else {
-                frontier[(offset as isize + k - 1) as usize] + 1
+                None
             };
-            let mut x = x;
-            let mut y = x - k;
-            while x < n as isize && y < m as isize && head[x as usize] == work[y as usize] {
+            let right_x = if k > -d {
+                let prev = v_fwd[(offset as isize + k - 1) as usize];
+                let cand = prev + 1;
+                if prev >= 0 && cand <= n && cand - k <= m {
+                    Some(cand)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(x_start) = (match (down_x, right_x) {
+                (Some(dx), Some(rx)) => Some(dx.max(rx)),
+                (Some(dx), None) => Some(dx),
+                (None, Some(rx)) => Some(rx),
+                (None, None) => None,
+            }) else {
+                v_fwd[(offset as isize + k) as usize] = -1;
+                k += 2;
+                continue;
+            };
+
+            let y_start = x_start - k;
+            let mut x = x_start;
+            let mut y = y_start;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
                 x += 1;
                 y += 1;
             }
-            frontier[index] = x;
-            if x >= n as isize && y >= m as isize {
-                distance = Some(d as usize);
-                break;
+            v_fwd[(offset as isize + k) as usize] = x;
+
+            if odd_delta {
+                let c = k - delta;
+                if c >= -(d - 1) && c < d {
+                    let bwd_x = v_bwd[(offset as isize + c) as usize];
+                    if bwd_x != isize::MAX && x >= bwd_x {
+                        return (x_start as usize, y_start as usize, x as usize, y as usize);
+                    }
+                }
             }
             k += 2;
         }
-        trace.push(frontier.clone());
-        if distance.is_some() {
-            break;
+
+        let mut c = -d;
+        while c <= d {
+            let k = delta + c;
+            let up_x = if c > -d {
+                let prev = v_bwd[(offset as isize + c - 1) as usize];
+                if prev != isize::MAX && prev >= 0 && prev - k >= 0 {
+                    Some(prev)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let left_x = if c < d {
+                let prev = v_bwd[(offset as isize + c + 1) as usize];
+                let cand = prev - 1;
+                if prev != isize::MAX && cand >= 0 && cand - k >= 0 {
+                    Some(cand)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(u_end) = (match (up_x, left_x) {
+                (Some(ux), Some(lx)) => Some(ux.min(lx)),
+                (Some(ux), None) => Some(ux),
+                (None, Some(lx)) => Some(lx),
+                (None, None) => None,
+            }) else {
+                v_bwd[(offset as isize + c) as usize] = isize::MAX;
+                c += 2;
+                continue;
+            };
+
+            let v_end = u_end - k;
+            let mut x = u_end;
+            let mut y = v_end;
+            while x > 0 && y > 0 && a[(x - 1) as usize] == b[(y - 1) as usize] {
+                x -= 1;
+                y -= 1;
+            }
+            v_bwd[(offset as isize + c) as usize] = x;
+
+            if !odd_delta && k >= -d && k <= d {
+                let fwd_x = v_fwd[(offset as isize + k) as usize];
+                if fwd_x >= 0 && fwd_x >= x {
+                    return (x as usize, y as usize, u_end as usize, v_end as usize);
+                }
+            }
+            c += 2;
         }
     }
 
-    let distance = distance.unwrap_or(max);
-    let mut x = n as isize;
-    let mut y = m as isize;
-    let mut reversed = Vec::with_capacity(n + m);
-
-    for d in (1..=distance).rev() {
-        let d = d as isize;
-        let previous = &trace[(d as usize) - 1];
-        let k = x - y;
-        let previous_k = if k == -d
-            || (k != d
-                && previous[(offset as isize + k - 1) as usize]
-                    < previous[(offset as isize + k + 1) as usize])
-        {
-            k + 1
-        } else {
-            k - 1
-        };
-        let previous_x = previous[(offset as isize + previous_k) as usize];
-        let previous_y = previous_x - previous_k;
-
-        while x > previous_x && y > previous_y {
-            reversed.push(Edit::Common);
-            x -= 1;
-            y -= 1;
-        }
-        if x == previous_x {
-            reversed.push(Edit::Insert);
-        } else {
-            reversed.push(Edit::Delete);
-        }
-        x = previous_x;
-        y = previous_y;
-    }
-    while x > 0 && y > 0 {
-        reversed.push(Edit::Common);
-        x -= 1;
-        y -= 1;
-    }
-    while x > 0 {
-        reversed.push(Edit::Delete);
-        x -= 1;
-    }
-    while y > 0 {
-        reversed.push(Edit::Insert);
-        y -= 1;
-    }
-    reversed.reverse();
-    reversed
+    (0, 0, 0, 0)
 }
 
 pub fn split_lines(bytes: &[u8]) -> Vec<Vec<u8>> {
@@ -633,18 +808,129 @@ pub fn chunk_signature<T: AsRef<[u8]>, U: AsRef<[u8]>>(
     result
 }
 
-fn anchor_matches(segment: &ChangeSegment, assignment: &ChunkAssignment) -> bool {
-    usize::try_from(assignment.head_start).ok() == Some(segment.head_start)
-        && usize::try_from(assignment.head_lines).ok() == Some(segment.head_lines.len())
+struct ChangeSegmentRef<'a> {
+    head_start: usize,
+    head_lines: &'a [Vec<u8>],
+    new_lines: &'a [Vec<u8>],
 }
 
-fn signature_matches(segment: &ChangeSegment, assignment: &ChunkAssignment) -> bool {
-    match assignment.sig.as_deref() {
-        Some(signature) if !signature.is_empty() => {
-            chunk_signature(&segment.head_lines, &segment.new_lines) == signature
-        }
-        _ => true,
+fn match_assignments_to_segments(
+    segments: &[DiffSegment],
+    assignments: &[ChunkAssignment],
+) -> (Vec<ResolvedChunkOwner>, Vec<ChunkAssignment>) {
+    let change_segments: Vec<ChangeSegmentRef<'_>> = segments
+        .iter()
+        .filter_map(|segment| match segment {
+            DiffSegment::Change {
+                head_start,
+                head_lines,
+                new_lines,
+                ..
+            } => Some(ChangeSegmentRef {
+                head_start: *head_start,
+                head_lines: head_lines.as_slice(),
+                new_lines: new_lines.as_slice(),
+            }),
+            DiffSegment::Common { .. } => None,
+        })
+        .collect();
+
+    let count = change_segments.len();
+    let mut owners = vec![None; count];
+    let mut used = vec![false; count];
+    let mut signatures: Vec<Option<String>> = vec![None; count];
+
+    let mut anchor_index: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(count);
+    for (index, segment) in change_segments.iter().enumerate() {
+        anchor_index
+            .entry((segment.head_start, segment.head_lines.len()))
+            .or_default()
+            .push(index);
     }
+
+    let mut unmatched = Vec::new();
+    for assignment in assignments {
+        let anchor = usize::try_from(assignment.head_start)
+            .ok()
+            .zip(usize::try_from(assignment.head_lines).ok());
+        let expected_sig = assignment.sig.as_deref().filter(|sig| !sig.is_empty());
+        let matched = anchor
+            .and_then(|key| anchor_index.get(&key))
+            .and_then(|indices| {
+                indices.iter().copied().find(|&index| {
+                    if used[index] {
+                        return false;
+                    }
+                    match expected_sig {
+                        Some(expected) => {
+                            let seg = &change_segments[index];
+                            let sig = signatures[index].get_or_insert_with(|| {
+                                chunk_signature(seg.head_lines, seg.new_lines)
+                            });
+                            sig.as_str() == expected
+                        }
+                        None => true,
+                    }
+                })
+            });
+        if let Some(index) = matched {
+            used[index] = true;
+            owners[index] = Some(assignment.cl.clone());
+        } else {
+            unmatched.push(assignment);
+        }
+    }
+
+    let mut unresolved = Vec::new();
+    if !unmatched.is_empty() {
+        let needs_sig_lookup = unmatched
+            .iter()
+            .any(|assignment| assignment.sig.as_deref().is_some_and(|sig| !sig.is_empty()));
+        let mut sig_index: HashMap<String, Vec<usize>> = HashMap::new();
+        if needs_sig_lookup {
+            for (index, segment) in change_segments.iter().enumerate() {
+                if !used[index] {
+                    let sig = signatures[index]
+                        .get_or_insert_with(|| {
+                            chunk_signature(segment.head_lines, segment.new_lines)
+                        })
+                        .clone();
+                    sig_index.entry(sig).or_default().push(index);
+                }
+            }
+        }
+        for assignment in unmatched {
+            let candidate = assignment
+                .sig
+                .as_deref()
+                .filter(|sig| !sig.is_empty())
+                .and_then(|sig| sig_index.get(sig))
+                .and_then(|indices| {
+                    let mut live = indices.iter().copied().filter(|&index| !used[index]);
+                    let first = live.next()?;
+                    if live.next().is_some() {
+                        None
+                    } else {
+                        Some(first)
+                    }
+                });
+            if let Some(index) = candidate {
+                used[index] = true;
+                owners[index] = Some(assignment.cl.clone());
+            } else {
+                unresolved.push(assignment.clone());
+            }
+        }
+    }
+
+    let resolved_owners = owners
+        .into_iter()
+        .map(|owner| match owner {
+            Some(cl) => ResolvedChunkOwner::Assigned(cl),
+            None => ResolvedChunkOwner::Unresolved,
+        })
+        .collect();
+    (resolved_owners, unresolved)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -657,80 +943,7 @@ pub fn resolve_chunk_owners(
     segments: &[DiffSegment],
     assignments: &[ChunkAssignment],
 ) -> Vec<ResolvedChunkOwner> {
-    let change_segments: Vec<ChangeSegment> = segments
-        .iter()
-        .filter_map(|segment| match segment {
-            DiffSegment::Change {
-                head_start,
-                work_start,
-                head_lines,
-                new_lines,
-            } => Some(ChangeSegment {
-                head_start: *head_start,
-                work_start: *work_start,
-                head_lines: head_lines.clone(),
-                new_lines: new_lines.clone(),
-            }),
-            DiffSegment::Common { .. } => None,
-        })
-        .collect();
-    let mut owners = vec![None; change_segments.len()];
-    let mut used = BTreeSet::new();
-    let mut unmatched = Vec::new();
-
-    for assignment in assignments {
-        let mut matched = None;
-        for (index, segment) in change_segments.iter().enumerate() {
-            if !used.contains(&index)
-                && anchor_matches(segment, assignment)
-                && signature_matches(segment, assignment)
-            {
-                matched = Some(index);
-                break;
-            }
-        }
-        if let Some(index) = matched {
-            used.insert(index);
-            owners[index] = Some(assignment.cl.clone());
-        } else {
-            unmatched.push(assignment);
-        }
-    }
-
-    for assignment in unmatched {
-        let candidates: Vec<usize> = change_segments
-            .iter()
-            .enumerate()
-            .filter_map(|(index, segment)| {
-                if !used.contains(&index)
-                    && assignment
-                        .sig
-                        .as_deref()
-                        .filter(|signature| !signature.is_empty())
-                        .is_some_and(|signature| {
-                            chunk_signature(&segment.head_lines, &segment.new_lines) == signature
-                        })
-                {
-                    Some(index)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if candidates.len() == 1 {
-            let index = candidates[0];
-            used.insert(index);
-            owners[index] = Some(assignment.cl.clone());
-        }
-    }
-
-    owners
-        .into_iter()
-        .map(|owner| match owner {
-            Some(cl) => ResolvedChunkOwner::Assigned(cl),
-            None => ResolvedChunkOwner::Unresolved,
-        })
-        .collect()
+    match_assignments_to_segments(segments, assignments).0
 }
 
 fn resolve_owners(
@@ -837,14 +1050,12 @@ pub struct ChunkView {
     pub cl: String,
 }
 
-pub fn chunk_views(
-    head: &[u8],
-    work: &[u8],
+pub fn chunk_views_from_segments(
+    segments: &[DiffSegment],
     assignments: &[ChunkAssignment],
     fallback_cl: &str,
 ) -> Vec<ChunkView> {
-    let segments = align_lines(head, work);
-    let owners = resolve_owners(&segments, assignments, fallback_cl);
+    let owners = resolve_owners(segments, assignments, fallback_cl);
     let mut views = Vec::new();
     let mut change_index = 0;
     for segment in segments {
@@ -869,80 +1080,23 @@ pub fn chunk_views(
     views
 }
 
+pub fn chunk_views(
+    head: &[u8],
+    work: &[u8],
+    assignments: &[ChunkAssignment],
+    fallback_cl: &str,
+) -> Vec<ChunkView> {
+    let segments = align_lines(head, work);
+    chunk_views_from_segments(&segments, assignments, fallback_cl)
+}
+
 pub fn unresolved_assignments(
     head: &[u8],
     work: &[u8],
     assignments: &[ChunkAssignment],
 ) -> Vec<ChunkAssignment> {
     let segments = align_lines(head, work);
-    let change_segments: Vec<ChangeSegment> = segments
-        .iter()
-        .filter_map(|segment| match segment {
-            DiffSegment::Change {
-                head_start,
-                work_start,
-                head_lines,
-                new_lines,
-            } => Some(ChangeSegment {
-                head_start: *head_start,
-                work_start: *work_start,
-                head_lines: head_lines.clone(),
-                new_lines: new_lines.clone(),
-            }),
-            DiffSegment::Common { .. } => None,
-        })
-        .collect();
-    let mut used = BTreeSet::new();
-    let mut remaining = Vec::new();
-    for assignment in assignments {
-        let matched = change_segments
-            .iter()
-            .enumerate()
-            .find_map(|(index, segment)| {
-                if !used.contains(&index)
-                    && anchor_matches(segment, assignment)
-                    && signature_matches(segment, assignment)
-                {
-                    Some(index)
-                } else {
-                    None
-                }
-            });
-        if let Some(index) = matched {
-            used.insert(index);
-        } else {
-            remaining.push(assignment);
-        }
-    }
-
-    let mut unresolved = Vec::new();
-    for assignment in remaining {
-        let candidates: Vec<usize> = change_segments
-            .iter()
-            .enumerate()
-            .filter_map(|(index, segment)| {
-                if !used.contains(&index)
-                    && assignment
-                        .sig
-                        .as_deref()
-                        .filter(|signature| !signature.is_empty())
-                        .is_some_and(|signature| {
-                            chunk_signature(&segment.head_lines, &segment.new_lines) == signature
-                        })
-                {
-                    Some(index)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if candidates.len() == 1 {
-            used.insert(candidates[0]);
-        } else {
-            unresolved.push(assignment.clone());
-        }
-    }
-    unresolved
+    match_assignments_to_segments(&segments, assignments).1
 }
 
 pub fn drop_assignments(
@@ -1030,12 +1184,11 @@ pub fn materialize_excluding_changelist_strict(
     default_cl: &str,
 ) -> Result<Vec<u8>, usize> {
     let segments = align_lines(head, work);
-    let owners = resolve_chunk_owners(&segments, assignments);
+    let (owners, unmatched) = match_assignments_to_segments(&segments, assignments);
     let unresolved_chunks = owners
         .iter()
         .filter(|owner| matches!(owner, ResolvedChunkOwner::Unresolved))
         .count();
-    let unmatched = unresolved_assignments(head, work, assignments);
 
     if unresolved_chunks > 0 {
         if cl == default_cl {
@@ -1108,13 +1261,17 @@ pub fn stale_assignments(
     work: &[u8],
     assignments: &[ChunkAssignment],
 ) -> Vec<ChunkAssignment> {
-    let segments = change_segments(head, work);
+    let anchors: HashSet<(usize, usize)> = change_segments(head, work)
+        .into_iter()
+        .map(|segment| (segment.head_start, segment.head_lines.len()))
+        .collect();
     assignments
         .iter()
         .filter(|assignment| {
-            !segments
-                .iter()
-                .any(|segment| anchor_matches(segment, assignment))
+            usize::try_from(assignment.head_start)
+                .ok()
+                .zip(usize::try_from(assignment.head_lines).ok())
+                .is_none_or(|anchor| !anchors.contains(&anchor))
         })
         .cloned()
         .collect()
@@ -1370,5 +1527,84 @@ mod tests {
             .required("remaining ownership is present");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].cl, "two");
+    }
+
+    #[test]
+    fn alignment_handles_large_dissimilar_and_interleaved_files_byte_exactly() {
+        let mut head = Vec::new();
+        let mut work = Vec::new();
+        for index in 0..10_000usize {
+            if index % 500 == 0 {
+                let shared = format!("anchor-{index:05}\n");
+                head.extend_from_slice(shared.as_bytes());
+                work.extend_from_slice(shared.as_bytes());
+            } else {
+                head.extend_from_slice(format!("head-only-line-{index:05}\n").as_bytes());
+                work.extend_from_slice(format!("work-only-line-{index:05}\n").as_bytes());
+            }
+        }
+        let segments = align_lines(&head, &work);
+        let regions = resolve_regions(&head, &work, &[], "default");
+        assert_eq!(base_blob(&regions), head);
+        assert_eq!(union_blob(&regions), work);
+        assert_eq!(
+            segments
+                .iter()
+                .filter(|segment| matches!(segment, DiffSegment::Common { .. }))
+                .count(),
+            20
+        );
+
+        let mut repeated_head = Vec::new();
+        let mut repeated_work = Vec::new();
+        for index in 0..1_200usize {
+            repeated_head.extend_from_slice(format!("token-{}\n", index % 17).as_bytes());
+            repeated_work.extend_from_slice(format!("token-{}\n", (index * 3 + 1) % 17).as_bytes());
+        }
+        let repeated_regions = resolve_regions(&repeated_head, &repeated_work, &[], "default");
+        assert_eq!(base_blob(&repeated_regions), repeated_head);
+        assert_eq!(union_blob(&repeated_regions), repeated_work);
+    }
+
+    #[test]
+    fn ownership_resolution_handles_many_chunks_with_anchor_and_signature_rebind() {
+        let mut head = Vec::new();
+        let mut work = Vec::new();
+        let mut assignments = Vec::new();
+        let chunk_count = 400usize;
+        for index in 0..chunk_count {
+            let keep = format!("keep-{index:04}\n");
+            let old_line = format!("old-{index:04}\n");
+            let new_line = format!("new-{index:04}\n");
+            head.extend_from_slice(keep.as_bytes());
+            head.extend_from_slice(old_line.as_bytes());
+            work.extend_from_slice(keep.as_bytes());
+            work.extend_from_slice(new_line.as_bytes());
+            let sig = chunk_signature(&[old_line.into_bytes()], &[new_line.into_bytes()]);
+            let owner = if index % 2 == 0 { "alpha" } else { "beta" };
+            let head_start = if index % 3 == 0 {
+                // Shifted anchor forces signature fallback path.
+                (index * 2 + 1 + 10_000) as u64
+            } else {
+                (index * 2 + 1) as u64
+            };
+            assignments.push(ChunkAssignment {
+                head_start,
+                head_lines: 1,
+                cl: owner.to_owned(),
+                sig: Some(sig),
+            });
+        }
+        let segments = align_lines(&head, &work);
+        let owners = super::resolve_chunk_owners(&segments, &assignments);
+        assert_eq!(owners.len(), chunk_count);
+        for (index, owner) in owners.iter().enumerate() {
+            let expected = if index % 2 == 0 { "alpha" } else { "beta" };
+            assert_eq!(
+                owner,
+                &super::ResolvedChunkOwner::Assigned(expected.to_owned())
+            );
+        }
+        assert!(super::unresolved_assignments(&head, &work, &assignments).is_empty());
     }
 }

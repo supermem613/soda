@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -158,27 +158,27 @@ fn render_worktree_diff(
         })?;
         return render_committed_diff(&discovered, commit, path_filter.as_ref());
     }
-    let entries = discovered
-        .diff_commit_to_worktree(head)
-        .map_err(|error| DiffError::Failed(error.to_string()))?;
-    let repository = discovered.native_repository();
-    let tree = repository
-        .find_commit(head)
-        .and_then(|commit| commit.tree())
-        .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-    let patches = native_patch_bodies(repository, &tree)?;
-
-    let mut records = vec![json!({
-        "kind": "meta",
-        "head": head.to_string(),
-        "previewKind": "worktree",
-        "readOnly": true,
-    })];
-    let mut suppressed_native_exact = std::collections::BTreeSet::new();
-    let mut suppressed_native_folded = std::collections::BTreeSet::new();
+    let mut suppressed_native_exact = HashSet::new();
+    let mut suppressed_native_folded = HashSet::new();
     let mut pending_moves = BTreeMap::<String, (String, String)>::new();
+    let pending_count: usize = pending
+        .changelists
+        .values()
+        .map(|value| value.files.len())
+        .sum();
+    let mut pending_by_path: HashMap<String, (&str, &OpenedFile)> =
+        HashMap::with_capacity(pending_count);
+    let mut depot_to_workspace: HashMap<&str, String> = HashMap::with_capacity(pending_count);
     for (cl, value) in &pending.changelists {
         for opened in &value.files {
+            if let Some(relative) = workspace_relative_path(&repo_root, &opened.workspace_path) {
+                pending_by_path
+                    .entry(relative.clone())
+                    .or_insert((cl.as_str(), opened));
+                depot_to_workspace
+                    .entry(opened.depot_path.as_str())
+                    .or_insert(relative);
+            }
             if opened.action != "move" {
                 continue;
             }
@@ -201,6 +201,85 @@ fn render_worktree_diff(
         }
     }
 
+    let scoped_pathspecs: Option<Vec<String>> = if let Some((prefix, _)) = path_filter.as_ref() {
+        Some(vec![prefix.clone()])
+    } else if let Some(cl) = selected_cl.filter(|cl| *cl != DEFAULT_CHANGELIST) {
+        let mut paths = BTreeSet::new();
+        if let Some(changelist) = pending.changelists.get(cl) {
+            for opened in &changelist.files {
+                if opened.action == "move" {
+                    continue;
+                }
+                if let Some(relative) = workspace_relative_path(&repo_root, &opened.workspace_path)
+                {
+                    paths.insert(relative);
+                }
+            }
+        }
+        if let Some(ownership) = pending.chunk_ownership.as_ref() {
+            for (depot_path, assignments) in ownership {
+                if assignments.iter().any(|assignment| assignment.cl == cl) {
+                    if let Some(relative) = depot_to_workspace.get(depot_path.as_str()) {
+                        paths.insert(relative.clone());
+                    } else if let Some(stripped) = depot_path.strip_prefix("//depot/") {
+                        paths.insert(normalize_workspace_path(stripped));
+                    }
+                }
+            }
+        }
+        Some(paths.into_iter().collect())
+    } else {
+        None
+    };
+
+    let entries = match scoped_pathspecs.as_deref() {
+        Some([]) => Vec::new(),
+        Some(pathspecs) => discovered
+            .diff_commit_to_worktree_scoped(head, pathspecs, true)
+            .map_err(|error| DiffError::Failed(error.to_string()))?,
+        None => discovered
+            .diff_commit_to_worktree(head)
+            .map_err(|error| DiffError::Failed(error.to_string()))?,
+    };
+    let patches = if selected_cl.is_some() || entries.is_empty() {
+        BTreeMap::new()
+    } else {
+        let repository = discovered.native_repository();
+        let tree = repository
+            .find_commit(head)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
+        let patch_pathspecs: Option<Vec<&str>> = path_filter.as_ref().map(|_| {
+            entries
+                .iter()
+                .filter(|entry| !is_workspace_path(entry))
+                .filter_map(|entry| {
+                    let path = entry_key(entry);
+                    if suppressed_native_exact.contains(&path)
+                        || suppressed_native_folded.contains(&path.to_lowercase())
+                        || !path_matches_filter(&path, path_filter.as_ref())
+                    {
+                        None
+                    } else {
+                        entry.new_path.as_deref().or(entry.old_path.as_deref())
+                    }
+                })
+                .collect()
+        });
+        match patch_pathspecs.as_deref() {
+            Some([]) => BTreeMap::new(),
+            Some(specs) => native_patch_bodies(repository, &tree, Some(specs))?,
+            None => native_patch_bodies(repository, &tree, None)?,
+        }
+    };
+
+    let mut records = vec![json!({
+        "kind": "meta",
+        "head": head.to_string(),
+        "previewKind": "worktree",
+        "readOnly": true,
+    })];
+
     let mut next_record_index = 0usize;
     for (new_path, (owner, old_path)) in &pending_moves {
         let matches_filter = path_matches_filter(new_path, path_filter.as_ref())
@@ -216,12 +295,15 @@ fn render_worktree_diff(
             new_oid: None,
         };
         if let Some(selected) = selected_cl {
+            let opened = pending_by_path
+                .get(&normalize_workspace_path(new_path))
+                .map(|(_, file)| *file);
             if let Some(selected_records) = render_selected_pending_file(
                 &synthetic_entry,
                 next_record_index,
-                &repo_root,
                 &discovered,
                 &pending,
+                opened,
                 owner,
                 selected,
             )? {
@@ -261,16 +343,18 @@ fn render_worktree_diff(
         if !path_matches_filter(&path, path_filter.as_ref()) {
             continue;
         }
-        let owner = pending_file(&pending, &repo_root, &path)
-            .map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
+        let pending_match = pending_by_path
+            .get(&normalize_workspace_path(&path))
+            .copied();
+        let owner = pending_match.map_or(DEFAULT_CHANGELIST, |(owner, _)| owner);
         let record_index = next_record_index;
         if let Some(selected) = selected_cl {
             if let Some(selected_records) = render_selected_pending_file(
                 entry,
                 record_index,
-                &repo_root,
                 &discovered,
                 &pending,
+                pending_match.map(|(_, file)| file),
                 owner,
                 selected,
             )? {
@@ -284,7 +368,7 @@ fn render_worktree_diff(
             record_index,
             &repo_root,
             &discovered,
-            patches.get(&entry_key(entry)),
+            patches.get(&path),
             owner,
         )?);
         next_record_index += 1;
@@ -534,13 +618,28 @@ fn path_matches_filter(path: &str, filter: Option<&(String, bool)>) -> bool {
 fn render_selected_pending_file(
     entry: &GitDiffEntry,
     record_index: usize,
-    repo_root: &Path,
     repository: &GitRepository,
     pending: &PendingState,
+    opened_file: Option<&OpenedFile>,
     owner: &str,
     selected: &str,
 ) -> Result<Option<Vec<Value>>, DiffError> {
     let path = entry_key(entry);
+    let depot_path = opened_file
+        .map(|file| file.depot_path.clone())
+        .unwrap_or_else(|| format!("//depot/{}", normalize_workspace_path(&path)));
+    let assignments = pending
+        .chunk_ownership
+        .as_ref()
+        .and_then(|ownership| ownership.get(&depot_path))
+        .map_or(&[][..], Vec::as_slice);
+    if selected != owner
+        && !assignments
+            .iter()
+            .any(|assignment| assignment.cl == selected)
+    {
+        return Ok(None);
+    }
     let old_bytes = entry
         .old_path
         .as_ref()
@@ -560,9 +659,6 @@ fn render_selected_pending_file(
         (entry.status, old_bytes.as_deref(), new_bytes.as_deref())
     {
         if !is_binary(head) && !is_binary(work) {
-            let depot_path = pending_file(pending, repo_root, &path)
-                .map(|(_, file)| file.depot_path.clone())
-                .unwrap_or_else(|| format!("//depot/{}", normalize_workspace_path(&path)));
             let views = chunks_for_file(pending, &depot_path, head, work, owner);
             if !views.is_empty() && !views.iter().any(|view| view.cl == selected) {
                 return Ok(None);
@@ -571,18 +667,15 @@ fn render_selected_pending_file(
                 .into_iter()
                 .filter(|view| view.cl == selected)
                 .collect();
-            let assignments = pending
-                .chunk_ownership
-                .as_ref()
-                .and_then(|ownership| ownership.get(&depot_path))
-                .map_or(&[][..], Vec::as_slice);
-            new_bytes = Some(crate::chunks::materialize_with_ownership(
-                head,
-                work,
-                assignments,
-                selected,
-                owner,
-            ));
+            if !(assignments.is_empty() && selected == owner) {
+                new_bytes = Some(crate::chunks::materialize_with_ownership(
+                    head,
+                    work,
+                    assignments,
+                    selected,
+                    owner,
+                ));
+            }
         }
     }
     if selected_chunks.is_empty() && selected != owner {
@@ -712,7 +805,7 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
     let head_oid = Oid::from_str(head)
         .map_err(|error| DiffError::Failed(format!("could not read HEAD commit: {error}")))?;
     let entries = discovered
-        .diff_commit_to_worktree(head_oid)
+        .diff_commit_to_worktree_scoped(head_oid, std::slice::from_ref(&path), true)
         .map_err(|error| DiffError::Failed(error.to_string()))?;
     let (record_index, entry) = entries
         .iter()
@@ -727,7 +820,12 @@ fn render_pending_path_diff(argument: &str, requested_root: &Path) -> Result<Val
         .find_commit(head_oid)
         .and_then(|commit| commit.tree())
         .map_err(|error| DiffError::Failed(format!("could not read HEAD tree: {error}")))?;
-    let patches = native_patch_bodies(repository, &tree)?;
+    let patch_path = entry
+        .new_path
+        .as_deref()
+        .or(entry.old_path.as_deref())
+        .unwrap_or(path.as_str());
+    let patches = native_patch_bodies(repository, &tree, Some(&[patch_path]))?;
     let mut file_record = render_file(
         entry,
         record_index,
@@ -1185,12 +1283,19 @@ fn render_file_contents(
 fn native_patch_bodies(
     repository: &Repository,
     tree: &git2::Tree<'_>,
+    pathspecs: Option<&[&str]>,
 ) -> Result<BTreeMap<String, RenderedPatch>, DiffError> {
     let mut options = DiffOptions::new();
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true);
+    if let Some(specs) = pathspecs {
+        options.disable_pathspec_match(true);
+        for spec in specs {
+            options.pathspec(spec);
+        }
+    }
     let diff = repository
         .diff_tree_to_workdir_with_index(Some(tree), Some(&mut options))
         .map_err(|error| DiffError::Failed(format!("could not render worktree diff: {error}")))?;
@@ -1358,5 +1463,132 @@ mod tests {
             "expected hunk header at start of diff, got: {diff_text:?}"
         );
         assert_eq!(diff_text, "@@ -1 +1 @@\n-old\n+new\n");
+    }
+
+    #[test]
+    fn scoped_diff_by_path_and_named_changelist_skips_unrelated_dirty_files() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .required("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("soda-rs-diff-scoped-{id}"));
+        std::fs::create_dir_all(&root).required("create root");
+        let repository = Repository::init(&root).required("init repo");
+        let mut config = repository.config().required("open config");
+        config
+            .set_str("filter.boom.clean", "nonexistent-soda-boom-filter-cmd")
+            .required("set boom clean");
+        config
+            .set_bool("filter.boom.required", true)
+            .required("set boom required");
+        drop(config);
+
+        std::fs::write(root.join(".gitattributes"), "boom.txt filter=boom\n")
+            .required("write gitattributes");
+        std::fs::write(root.join("target.txt"), "one\ntwo\n").required("write target");
+        std::fs::write(root.join("boom.txt"), "base\n").required("write boom");
+        let mut index = repository.index().required("open index");
+        for name in [".gitattributes", "target.txt", "boom.txt"] {
+            let bytes = std::fs::read(root.join(name)).required("read seed file");
+            let blob = repository.blob(&bytes).required("write seed blob");
+            let entry = git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0o100644,
+                uid: 0,
+                gid: 0,
+                file_size: bytes.len() as u32,
+                id: blob,
+                flags: 0,
+                flags_extended: 0,
+                path: name.as_bytes().to_vec(),
+            };
+            index.add(&entry).required("add seed entry");
+        }
+        let tree_id = index.write_tree().required("write tree");
+        index.write().required("write index");
+        let tree = repository.find_tree(tree_id).required("find tree");
+        let sig = git2::Signature::now("Test", "test@example.invalid").required("sig");
+        let head = repository
+            .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .required("commit");
+        drop(tree);
+        drop(index);
+        drop(repository);
+
+        crate::workspace_init::initialize_workspace(&root, "2026-11-30T00:00:00Z")
+            .required("init workspace");
+        std::fs::write(root.join("target.txt"), "one\nTWO\n").required("modify target");
+        std::fs::write(root.join("boom.txt"), "dirty\n").required("modify boom");
+
+        let paths = crate::workspace_paths::WorkspacePaths::new(root.join(".sd"));
+        let discovered = GitRepository::discover(&root).required("discover");
+        let worktree = crate::workspace_init::worktree_name(&discovered).required("worktree");
+        let (mut pending, _) = crate::sidecar::read_pending(
+            &paths.pending_path(&worktree),
+            crate::workspace::default_pending_state("2026-11-30T00:00:00Z".to_owned()),
+        )
+        .required("read pending");
+        pending.changelists.insert(
+            "small".to_owned(),
+            crate::sidecar::PendingChangelist {
+                description: "small".to_owned(),
+                files: vec![OpenedFile {
+                    depot_path: "//depot/target.txt".to_owned(),
+                    workspace_path: "target.txt".to_owned(),
+                    action: "edit".to_owned(),
+                    file_type: "text".to_owned(),
+                    have_rev: head.to_string(),
+                    opened_at: "2026-11-30T00:00:00Z".to_owned(),
+                    auto: Some(false),
+                    moved_from: None,
+                }],
+                created_at: "2026-11-30T00:00:00Z".to_owned(),
+                updated_at: "2026-11-30T00:00:00Z".to_owned(),
+                blocks: None,
+            },
+        );
+        crate::sidecar::write_pending(&paths.pending_path(&worktree), &pending)
+            .required("write pending");
+
+        let by_path = run(&["target.txt".to_owned()], &root)
+            .required("scoped path diff must skip unrelated boom.txt");
+        let path_files: Vec<_> = by_path
+            .as_array()
+            .required("diff array")
+            .iter()
+            .filter(|record| record["kind"] == "file")
+            .collect();
+        assert_eq!(path_files.len(), 1);
+        assert_eq!(path_files[0]["path"], "target.txt");
+
+        let by_cl = run(&["-c".to_owned(), "small".to_owned()], &root)
+            .required("scoped named CL diff must skip unrelated boom.txt");
+        let cl_files: Vec<_> = by_cl
+            .as_array()
+            .required("cl diff array")
+            .iter()
+            .filter(|record| record["kind"] == "file")
+            .collect();
+        assert_eq!(cl_files.len(), 1);
+        assert_eq!(cl_files[0]["path"], "target.txt");
+
+        let by_cl_and_path = run(
+            &["-c".to_owned(), "small".to_owned(), "target.txt".to_owned()],
+            &root,
+        )
+        .required("scoped named CL + path diff must skip unrelated boom.txt");
+        let both_files: Vec<_> = by_cl_and_path
+            .as_array()
+            .required("cl+path diff array")
+            .iter()
+            .filter(|record| record["kind"] == "file")
+            .collect();
+        assert_eq!(both_files.len(), 1);
+        assert_eq!(both_files[0]["path"], "target.txt");
+
+        std::fs::remove_dir_all(&root).required("cleanup");
     }
 }

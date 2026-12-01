@@ -556,10 +556,17 @@ pub(super) fn file_mode_name(mode: GitFileMode) -> Option<String> {
     file_mode_number(mode).map(|mode| format!("{mode:06o}"))
 }
 
+pub(super) struct PrefetchedRemoteTip {
+    pub(super) remote: String,
+    pub(super) branch: String,
+    pub(super) tip: Option<Oid>,
+}
+
 pub(super) fn push_core(
     context: &WorkspaceContext,
     timestamp: &str,
     options: &PushOptions,
+    prefetched_remote: Option<&PrefetchedRemoteTip>,
     hook_journal: &mut Vec<JournalLifecycleHook>,
 ) -> Result<Outcome, RemoteSyncError> {
     let target = resolve_target(
@@ -581,7 +588,12 @@ pub(super) fn push_core(
         ));
     }
     validate_remote(context, &target.remote)?;
-    let remote_tip = fetch_branch(&context.repository, &target.remote, &target.branch)?;
+    let remote_tip = match prefetched_remote
+        .filter(|entry| entry.remote == target.remote && entry.branch == target.branch)
+    {
+        Some(prefetched) => prefetched.tip,
+        None => fetch_branch(&context.repository, &target.remote, &target.branch)?,
+    };
     let Some(remote_tip) = remote_tip else {
         let pushed = commit_count_from_root(context, target.ours)?;
         let commits = context
@@ -659,11 +671,8 @@ pub(super) fn push_core(
 
     crate::progress::phase("Comparing local and remote history");
     let repository = &context.repository;
-    let ahead = repository
-        .rev_list_count(remote_tip, target.ours)
-        .map_err(git_error)?;
-    let behind = repository
-        .rev_list_count(target.ours, remote_tip)
+    let (ahead, behind) = repository
+        .ahead_behind(target.ours, remote_tip)
         .map_err(git_error)?;
     let same_target = target.lease_allowed
         && target
@@ -674,10 +683,7 @@ pub(super) fn push_core(
         "up-to-date"
     } else if options.force {
         "force-with-lease"
-    } else if repository
-        .is_ancestor(remote_tip, target.ours)
-        .map_err(git_error)?
-    {
+    } else if behind == 0 {
         "fast-forward"
     } else if same_target {
         "force-with-lease"
@@ -875,11 +881,28 @@ pub(super) fn ensure_no_pending_merge(
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FETCH_BRANCH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_fetch_branch_calls() {
+    FETCH_BRANCH_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn fetch_branch_calls() -> usize {
+    FETCH_BRANCH_CALLS.with(std::cell::Cell::get)
+}
+
 pub(crate) fn fetch_branch(
     repository: &GitRepository,
     remote: &str,
     branch: &str,
 ) -> Result<Option<Oid>, RemoteSyncError> {
+    #[cfg(test)]
+    FETCH_BRANCH_CALLS.with(|count| count.set(count.get() + 1));
     repository
         .fetch_branch_tracking(remote, branch)
         .map_err(git_error)

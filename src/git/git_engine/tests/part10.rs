@@ -1034,3 +1034,178 @@ fn checkout_reference_cas_rolls_back_index_and_worktree_when_ref_commit_fails() 
     assert_eq!(tracked.oid, c1_blob, "index must be restored to c1");
     assert!(!original_index.is_empty());
 }
+
+#[test]
+fn materialize_checkout_reuses_single_filter_process_across_multiple_files() {
+    let (test_repository, repository) = committed_test_repository("filter-process-reuse");
+    let worktree = repository
+        .workdir()
+        .required("test repository has a worktree")
+        .to_path_buf();
+    let base_commit = repository
+        .head()
+        .required("head")
+        .peel_to_commit()
+        .required("base commit")
+        .id();
+
+    let mut cfg = repository.config().required("open config");
+    cfg.set_bool("core.autocrlf", false)
+        .required("disable autocrlf");
+    let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
+    let trace_path = test_repository
+        .path()
+        .join(".git")
+        .join("filter-spawns.log");
+    let trace_arg = trace_path.to_string_lossy().replace('\\', "/");
+    cfg.set_str(
+        "filter.owned.process",
+        &format!("{prefix} process-trace \"{trace_arg}\""),
+    )
+    .required("configure process filter");
+    cfg.set_bool("filter.owned.required", true)
+        .required("require process filter");
+    drop(cfg);
+
+    commit_file(&repository, ".gitattributes", "*.flt filter=owned\n");
+    let mut index = repository.index().required("open index");
+    for i in 0..5usize {
+        let name = format!("f{i}.flt");
+        let blob_oid = repository
+            .blob(format!("payload-{i}\n").as_bytes())
+            .required("create filtered blob");
+        let entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: format!("payload-{i}\n").len() as u32,
+            id: blob_oid,
+            flags: 0,
+            flags_extended: 0,
+            path: name.into_bytes(),
+        };
+        index.add(&entry).required("stage filtered blob");
+    }
+    index.write().required("write index");
+    let tree = repository
+        .find_tree(index.write_tree().required("write filtered tree"))
+        .required("find filtered tree");
+    let parent = repository
+        .head()
+        .required("head")
+        .peel_to_commit()
+        .required("parent commit");
+    let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("sig");
+    let target_commit = repository
+        .commit(
+            Some("refs/heads/filtered"),
+            &sig,
+            &sig,
+            "add 5 filtered files",
+            &tree,
+            &[&parent],
+        )
+        .required("commit filtered branch");
+    drop(parent);
+    drop(tree);
+    drop(index);
+    let base_obj = repository
+        .find_object(base_commit, None)
+        .required("base obj");
+    repository
+        .reset(&base_obj, git2::ResetType::Hard, None)
+        .required("reset to base");
+    drop(base_obj);
+    let _ = fs::remove_file(&trace_path);
+    drop(repository);
+
+    let sdk = GitRepository::discover(test_repository.path()).required("discover sdk");
+    sdk.checkout_branch("filtered")
+        .required("checkout filtered branch");
+
+    for i in 0..5usize {
+        let content = fs::read_to_string(worktree.join(format!("f{i}.flt")))
+            .required("read smudged filtered file");
+        assert_eq!(content, format!("WORK:payload-{i}\n"));
+    }
+    let trace = fs::read_to_string(&trace_path).required("read process spawn trace");
+    let spawn_count = trace.lines().filter(|line| *line == "spawn").count();
+    assert_eq!(
+        spawn_count, 1,
+        "5-file filtered checkout must reuse one filter-process session; got {spawn_count} spawns (target={target_commit})"
+    );
+}
+
+#[test]
+fn ahead_behind_reports_counts_for_equal_linear_diverged_and_unrelated_histories() {
+    let test_repository = TestRepository::new("ahead-behind");
+    let repo = Repository::init(test_repository.path()).required("init repo");
+    let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("sig");
+
+    let empty_tree = {
+        let builder = repo.treebuilder(None).required("treebuilder");
+        let tree_oid = builder.write().required("write empty tree");
+        repo.find_tree(tree_oid).required("find empty tree")
+    };
+    let base = repo
+        .commit(
+            Some("refs/heads/main"),
+            &sig,
+            &sig,
+            "base",
+            &empty_tree,
+            &[],
+        )
+        .required("base commit");
+    let base_commit = repo.find_commit(base).required("find base");
+    let child_a = repo
+        .commit(
+            Some("refs/heads/branch-a"),
+            &sig,
+            &sig,
+            "child a",
+            &empty_tree,
+            &[&base_commit],
+        )
+        .required("child a");
+    let child_b = repo
+        .commit(
+            Some("refs/heads/branch-b"),
+            &sig,
+            &sig,
+            "child b",
+            &empty_tree,
+            &[&base_commit],
+        )
+        .required("child b");
+    let orphan = repo
+        .commit(
+            Some("refs/heads/orphan"),
+            &sig,
+            &sig,
+            "orphan root",
+            &empty_tree,
+            &[],
+        )
+        .required("orphan root");
+    drop(base_commit);
+    drop(empty_tree);
+    drop(repo);
+
+    let sdk = GitRepository::discover(test_repository.path()).required("discover sdk");
+    assert_eq!(sdk.ahead_behind(base, base).required("equal"), (0, 0));
+    assert_eq!(sdk.ahead_behind(child_a, base).required("ahead"), (1, 0));
+    assert_eq!(sdk.ahead_behind(base, child_a).required("behind"), (0, 1));
+    assert_eq!(
+        sdk.ahead_behind(child_a, child_b).required("diverged"),
+        (1, 1)
+    );
+    let (orphan_ahead, orphan_behind) = sdk
+        .ahead_behind(child_a, orphan)
+        .required("unrelated histories");
+    assert!(orphan_ahead > 0 && orphan_behind > 0);
+}

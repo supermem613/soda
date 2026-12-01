@@ -180,6 +180,33 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "process-trace" => {
+            if let Some(trace_path) = args.get(2) {
+                match std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(trace_path)
+                {
+                    Ok(mut file) => {
+                        if let Err(error) = writeln!(file, "spawn") {
+                            let _ = writeln!(io::stderr(), "failed to write process trace: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = writeln!(io::stderr(), "failed to open process trace: {error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            match run_process() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    let _ = writeln!(io::stderr(), "{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         other => {
             let _ = writeln!(io::stderr(), "unknown owned filter operation: {other}");
             ExitCode::FAILURE
