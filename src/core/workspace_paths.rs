@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
