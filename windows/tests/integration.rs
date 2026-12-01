@@ -13,5 +13,5 @@ mod native_single_file;
 mod native_usability_shell;
 #[path = "cases/native_vdiff_shell.rs"]
 mod native_vdiff_shell;
-#[path = "cases/native_visual_shell.rs"]
+#[path = "cases/native_visual_shell/mod.rs"]
 mod native_visual_shell;

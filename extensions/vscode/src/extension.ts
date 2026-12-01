@@ -20,9 +20,9 @@ import {
   type FileDiffRecord,
   type MaterializedFileRecord,
   type SchemaSummary,
-} from "./generated/sodaCore.js";
+} from "./sodaCore.js";
 
-const MINIMUM_SD_VERSION = "0.5.0";
+const MINIMUM_SD_VERSION = "1.0.0";
 const REQUIRED_COMMANDS = [
   "schema",
   "status",

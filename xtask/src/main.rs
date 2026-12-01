@@ -335,19 +335,32 @@ fn run_soda_lints(root: &Path, target_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Measured across `src tests windows ui-contract xtask` at Slice 09: 963 existing narration
+/// comments. Keep this ratchet non-increasing while every other policy rule enforces zero findings.
+const CI_MAX_PROSE_COMMENTS: &str = "963";
+
 fn ci_soda_lints_commands() -> Vec<Vec<String>> {
-    // Parse each workspace Rust file once across env, source, UI, and test-sleep lints.
-    vec![vec![
-        "check-ci",
-        "src",
-        "tests",
-        "windows",
-        "ui-contract",
-        "xtask",
-    ]]
-    .into_iter()
-    .map(|args| args.into_iter().map(str::to_owned).collect())
-    .collect()
+    vec![
+        owned_args(&[
+            "check-ci",
+            "src",
+            "tests",
+            "windows",
+            "ui-contract",
+            "xtask",
+        ]),
+        owned_args(&["check-structure", "src", "windows", "ui-contract", "xtask"]),
+        owned_args(&[
+            "check-policy",
+            "--max-prose-comments",
+            CI_MAX_PROSE_COMMENTS,
+            "src",
+            "tests",
+            "windows",
+            "ui-contract",
+            "xtask",
+        ]),
+    ]
 }
 
 fn soda_lints_binary(target_dir: &Path) -> PathBuf {
@@ -544,11 +557,17 @@ fn verify_expected_test_binaries(
     let has_soda_integration = binaries.iter().any(|b| {
         b.package_name == "soda-rs" && b.target_name == "integration" && is_integration_test(b)
     });
+    let has_git2_integration = binaries.iter().any(|b| {
+        b.package_name == "git2" && b.target_name == "integration" && is_integration_test(b)
+    });
     if !has_soda_lib {
         return Err("expected compiled soda-rs lib test binary".to_owned());
     }
     if !has_soda_integration {
         return Err("expected compiled soda-rs integration test binary".to_owned());
+    }
+    if !has_git2_integration {
+        return Err("expected compiled git2 integration test binary".to_owned());
     }
     if windows_dual_lane {
         let has_windows_integration = binaries.iter().any(|b| {
@@ -561,6 +580,13 @@ fn verify_expected_test_binaries(
         }
     }
     Ok(())
+}
+
+fn vendor_git2_integration_source(root: &Path) -> PathBuf {
+    root.join("vendor")
+        .join("git2")
+        .join("tests")
+        .join("integration.rs")
 }
 
 fn build_workspace_test_binaries(
@@ -965,14 +991,40 @@ mod tests {
         let lint_commands = super::ci_soda_lints_commands();
         assert_eq!(
             lint_commands,
-            vec![vec![
-                "check-ci",
-                "src",
-                "tests",
-                "windows",
-                "ui-contract",
-                "xtask",
-            ]]
+            vec![
+                vec![
+                    "check-ci",
+                    "src",
+                    "tests",
+                    "windows",
+                    "ui-contract",
+                    "xtask"
+                ],
+                vec!["check-structure", "src", "windows", "ui-contract", "xtask"],
+                vec![
+                    "check-policy",
+                    "--max-prose-comments",
+                    super::CI_MAX_PROSE_COMMENTS,
+                    "src",
+                    "tests",
+                    "windows",
+                    "ui-contract",
+                    "xtask",
+                ],
+            ]
+        );
+        assert!(
+            super::vendor_git2_integration_source(root).is_file(),
+            "vendored git2 integration suite must exist for CI compilation"
+        );
+        assert!(
+            root.join("vendor")
+                .join("git2")
+                .join("tests")
+                .join("cases")
+                .join("soda_checkout.rs")
+                .is_file(),
+            "vendored git2 soda_checkout test cases must exist"
         );
     }
 
@@ -1131,6 +1183,13 @@ mod tests {
                 executable: PathBuf::from("C:\\repo\\target\\windows_integration.exe"),
             },
             super::CompiledTestBinary {
+                package_name: "git2".to_owned(),
+                target_name: "integration".to_owned(),
+                target_kinds: vec!["test".to_owned()],
+                manifest_dir: PathBuf::from("C:\\repo\\vendor\\git2"),
+                executable: PathBuf::from("C:\\repo\\target\\git2_integration.exe"),
+            },
+            super::CompiledTestBinary {
                 package_name: "xtask".to_owned(),
                 target_name: "xtask".to_owned(),
                 target_kinds: vec!["bin".to_owned()],
@@ -1142,6 +1201,15 @@ mod tests {
         assert_eq!(
             super::verify_expected_test_binaries(&binaries, true),
             Ok(())
+        );
+        let without_git2: Vec<_> = binaries
+            .iter()
+            .filter(|binary| binary.package_name != "git2")
+            .cloned()
+            .collect();
+        assert!(
+            super::verify_expected_test_binaries(&without_git2, true).is_err(),
+            "CI must fail if vendored git2 integration tests disappear from the workspace build"
         );
 
         let lanes = super::plan_ci_test_lanes(&binaries, 6, 6, true);
@@ -1163,15 +1231,17 @@ mod tests {
 
         assert_eq!(
             lanes.shared_aux.len(),
-            5,
+            6,
             "Windows shared work-stealing queue must own auxiliary workspace targets and split soda-rs unit modules"
         );
         assert_eq!(lanes.shared_aux[0].label, "soda-rs (sd)");
         assert_eq!(lanes.shared_aux[0].args, ["--test-threads", "2"]);
-        assert_eq!(lanes.shared_aux[1].label, "xtask (xtask)");
+        assert_eq!(lanes.shared_aux[1].label, "git2 (integration)");
         assert_eq!(lanes.shared_aux[1].args, ["--test-threads", "2"]);
+        assert_eq!(lanes.shared_aux[2].label, "xtask (xtask)");
+        assert_eq!(lanes.shared_aux[2].args, ["--test-threads", "2"]);
         assert_eq!(
-            lanes.shared_aux[2].args,
+            lanes.shared_aux[3].args,
             [
                 "dpk_sidequest::",
                 "--skip",
@@ -1181,7 +1251,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            lanes.shared_aux[3].args,
+            lanes.shared_aux[4].args,
             [
                 "remote_sync::",
                 "--skip",
@@ -1191,7 +1261,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            lanes.shared_aux[4].args,
+            lanes.shared_aux[5].args,
             [
                 "git_engine::",
                 "--skip",

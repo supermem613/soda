@@ -22,17 +22,48 @@ fn parts(path: &[String]) -> Vec<&str> {
     path.iter().map(String::as_str).collect()
 }
 
-pub(super) fn sleep_or_yield(call: &syn::ExprCall, scope: &Scope) -> bool {
+pub(super) fn is_sleep(call: &syn::ExprCall, scope: &Scope) -> bool {
     call_path(call, scope).is_some_and(|path| {
         matches!(
             parts(&path).as_slice(),
-            ["std", "thread", "sleep" | "sleep_until" | "yield_now"]
+            ["std", "thread", "sleep" | "sleep_until"]
                 | ["tokio", "time", "sleep" | "sleep_until"]
-                | ["tokio" | "async_std", "task", "yield_now"]
                 | ["async_std", "task", "sleep"]
                 | ["#sleep"]
         )
     })
+}
+
+pub(super) fn sleep_or_yield(call: &syn::ExprCall, scope: &Scope) -> bool {
+    is_sleep(call, scope)
+        || call_path(call, scope).is_some_and(|path| {
+            matches!(
+                parts(&path).as_slice(),
+                ["std", "thread", "yield_now"] | ["tokio" | "async_std", "task", "yield_now"]
+            )
+        })
+}
+
+pub(super) fn is_instant_now(call: &syn::ExprCall, scope: &Scope) -> bool {
+    call_path(call, scope).is_some_and(|path| parts(&path) == ["std", "time", "Instant", "now"])
+}
+
+pub(super) fn is_negated_atomic_load(expression: &syn::Expr, scope: &Scope) -> bool {
+    match expression {
+        syn::Expr::Paren(paren) => is_negated_atomic_load(&paren.expr, scope),
+        syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Not(_)) => {
+            let mut inner = unary.expr.as_ref();
+            while let syn::Expr::Paren(paren) = inner {
+                inner = paren.expr.as_ref();
+            }
+            matches!(
+                inner,
+                syn::Expr::MethodCall(call)
+                    if call.method == "load" && role(&call.receiver, scope) == Some(Role::Recorder)
+            )
+        }
+        _ => false,
+    }
 }
 
 fn listener(path: &[String]) -> bool {
@@ -64,7 +95,7 @@ fn loopback_literal(text: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-fn loopback(expression: &syn::Expr, scope: &Scope) -> bool {
+pub(super) fn loopback(expression: &syn::Expr, scope: &Scope) -> bool {
     if role(expression, scope) == Some(Role::Endpoint) {
         return true;
     }
@@ -105,6 +136,16 @@ fn loopback(expression: &syn::Expr, scope: &Scope) -> bool {
 pub(super) fn role(expression: &syn::Expr, scope: &Scope) -> Option<Role> {
     match expression {
         syn::Expr::Path(path) => scope.role(&path.path),
+        syn::Expr::Field(field) => {
+            if let (syn::Expr::Path(base), syn::Member::Named(name)) =
+                (field.base.as_ref(), &field.member)
+            {
+                if base.path.is_ident("self") && scope.is_loopback_self_field(&name.to_string()) {
+                    return Some(Role::Endpoint);
+                }
+            }
+            None
+        }
         syn::Expr::Reference(reference) if reference.mutability.is_none() => {
             role(&reference.expr, scope)
         }

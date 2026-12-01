@@ -7,12 +7,12 @@ if errorlevel 1 (
   exit /b 1
 )
 
-cargo test --workspace --locked %*
+cargo xtask ci %*
 set "test_exit_code=%ERRORLEVEL%"
 popd >nul
 
 if not "%test_exit_code%"=="0" (
-  echo ERROR: cargo test failed with exit code %test_exit_code%. 1>&2
+  echo ERROR: cargo xtask ci failed with exit code %test_exit_code%. 1>&2
   exit /b %test_exit_code%
 )
 

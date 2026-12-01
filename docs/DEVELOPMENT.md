@@ -24,7 +24,7 @@ cargo xtask ci
 On Windows, batch helpers wrap the common Cargo commands from the repository root (or by full path from another directory):
 
 - `build.cmd` builds the release binary at `target\release\sd.exe`.
-- `test.cmd` runs `cargo test --workspace --locked` and forwards extra Cargo arguments.
+- `test.cmd` runs `cargo xtask ci` and forwards extra `xtask ci` arguments.
 - `build-install.cmd` (or `install.cmd`, which delegates to it) installs `sd.exe` for the current account via `cargo install --path . --locked --bin sd --force`.
 
 Cargo installs `sd.exe` into `%USERPROFILE%\.cargo\bin` (or the configured Cargo install root's `bin` directory). Ensure that directory is on `PATH`.

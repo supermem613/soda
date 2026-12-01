@@ -5,7 +5,12 @@ use std::collections::HashSet;
 use sha2::{Digest, Sha256};
 use soda_ui_contract::TextFile;
 
-use crate::window::SourceIdentity;
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum SourceIdentity {
+    WorkingSet,
+    History { oid: String },
+    Unspecified,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ReviewedDiffOptions {

@@ -28,12 +28,19 @@ fn format_git_command_path(path: &Path) -> String {
     }
 }
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("tests/support has a repository root parent")
+        .to_path_buf()
+}
+
 fn compile_fixture_binary(name: &str, source_file: &str, source_bytes: &[u8]) -> PathBuf {
-    // Store compiled helpers inside the repository-owned target directory so
+    // WHY: Store compiled helpers inside the repository-owned target directory so
     // tests never trust executables in a shared system temp directory.
-    let cache_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join("soda-test-fixtures");
+    let root = repo_root();
+    let cache_dir = root.join("target").join("soda-test-fixtures");
     fs::create_dir_all(&cache_dir).expect("create test fixture binary cache dir");
     let hash = fnv1a64(source_bytes);
     let exe_suffix = std::env::consts::EXE_SUFFIX;
@@ -42,10 +49,7 @@ fn compile_fixture_binary(name: &str, source_file: &str, source_bytes: &[u8]) ->
         return final_path;
     }
 
-    let source_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("support")
-        .join(source_file);
+    let source_path = root.join("tests").join("support").join(source_file);
     let pid = std::process::id();
     let tid = format!("{:?}", std::thread::current().id())
         .chars()
@@ -78,7 +82,7 @@ fn compile_fixture_binary(name: &str, source_file: &str, source_bytes: &[u8]) ->
     final_path
 }
 
-pub(crate) fn checkout_filter_command_prefix() -> &'static str {
+pub fn checkout_filter_command_prefix() -> &'static str {
     static PREFIX: OnceLock<String> = OnceLock::new();
     PREFIX.get_or_init(|| {
         let binary = compile_fixture_binary(
@@ -90,7 +94,7 @@ pub(crate) fn checkout_filter_command_prefix() -> &'static str {
     })
 }
 
-pub(crate) fn process_probe_binary() -> &'static Path {
+pub fn process_probe_binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY
         .get_or_init(|| {
@@ -101,4 +105,19 @@ pub(crate) fn process_probe_binary() -> &'static Path {
             )
         })
         .as_path()
+}
+
+pub fn run_isolated_git(
+    dir: &Path,
+    empty_gitconfig: &Path,
+    args: &[&str],
+) -> std::io::Result<std::process::Output> {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", empty_gitconfig)
+        .env("GIT_CONFIG_SYSTEM", empty_gitconfig)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
 }

@@ -987,6 +987,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     let pending = Arc::new(Mutex::new(VecDeque::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
+    let (adopt_tx, adopt_rx) = mpsc::channel::<String>();
     let held_old_source = live_source_adopt(&session);
     let live = live_source_runtime(&session, &held_old, commands.clone(), pending.clone());
     let files = held_old.files.clone();
@@ -994,6 +995,7 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     thread::Builder::new()
         .name("soda-native-live-sta-test".to_owned())
         .spawn(move || {
+            let inner_diagnostic = sta_diagnostic_callback("soda-native-live-sta-test");
             let result = soda_windows::run_live_sources(
                 files,
                 generation,
@@ -1003,7 +1005,12 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
                         .map_err(|error| error.to_string())?;
                     Ok(())
                 },
-                sta_diagnostic_callback("soda-native-live-sta-test"),
+                move |line| {
+                    if line.contains("stage=adopt ") {
+                        let _ = adopt_tx.send(line.to_owned());
+                    }
+                    inner_diagnostic(line)
+                },
                 live,
             );
             finish_sta_result("soda-native-live-sta-test", done_tx, result);
@@ -1056,41 +1063,25 @@ fn live_sta_drops_held_older_hydrate_after_newer_adopt() {
     }
     soda_windows::wake_ui_thread(ui_thread).expect("wake STA for held older adopt");
     let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
-    let mut last_text = refreshed;
+    let held_gen_token = format!("generation={} ", held_old.generation);
     loop {
-        let empty = pending.lock().expect("pending adopt queue").is_empty();
-        if let Ok(text) = soda_native_test_support::document_text_for_pid(pid) {
-            last_text = text;
-        }
-        if empty
-            && last_text.contains(LIVE_FIRST_REFRESHED)
-            && !last_text.contains(LIVE_FIRST_SOURCE)
-        {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let line = adopt_rx
+            .recv_timeout(remaining)
+            .expect("STA must drain the held older hydrate");
+        if line.contains(&held_gen_token) {
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "STA must drop the held older hydrate and keep the newer source, pending empty={}, text={last_text}",
-            pending.lock().expect("pending adopt queue").is_empty()
-        );
-        thread::yield_now();
     }
+    assert!(
+        pending.lock().expect("pending adopt queue").is_empty(),
+        "STA must drain the held older hydrate from the pending queue"
+    );
+    let last_text = soda_native_test_support::document_text_for_pid(pid).unwrap_or(refreshed);
     live_frame.close().expect("close in-process live frame");
-    let ui_result = loop {
-        match done_rx.try_recv() {
-            Ok(result) => break result,
-            Err(mpsc::TryRecvError::Empty) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "in-process live STA must exit after WM_CLOSE"
-                );
-                thread::yield_now();
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                panic!("in-process live STA dropped the completion channel")
-            }
-        }
-    };
+    let ui_result = done_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("in-process live STA must exit after WM_CLOSE");
     live_frame.mark_already_ended();
     drop(live_frame);
     drop(desktop);
@@ -1392,16 +1383,30 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
         let document = soda_native_test_support::document_text_for_pid(pid).ok();
         let title = soda_native_test_support::frame_title_for_pid(pid).ok();
         let visible = soda_native_test_support::visible_text_for_pid(pid).ok();
-        let sta = done_rx.try_recv();
+        let remaining = loading_deadline.saturating_duration_since(Instant::now());
         if document
             .as_deref()
             .is_some_and(|text| text.contains("Loading — first.txt"))
-            || !matches!(sta, Err(mpsc::TryRecvError::Empty))
-            || Instant::now() >= loading_deadline
         {
+            break (
+                document,
+                title,
+                visible,
+                done_rx.recv_timeout(Duration::ZERO),
+            );
+        }
+        if remaining.is_zero() {
+            break (
+                document,
+                title,
+                visible,
+                done_rx.recv_timeout(Duration::ZERO),
+            );
+        }
+        let sta = done_rx.recv_timeout(remaining.min(Duration::from_millis(25)));
+        if !matches!(sta, Err(mpsc::RecvTimeoutError::Timeout)) {
             break (document, title, visible, sta);
         }
-        thread::yield_now();
     };
     println!(
         "notice-refresh-loading identity={:?} loading_gen={} title={:?} document={loading_document:?} visible={loading_visible:?} sta={sta_during_loading:?}",
@@ -1410,7 +1415,7 @@ fn live_sta_source_notice_refresh_loading_shows_loading_notice() {
         loading_title
     );
     assert!(
-        matches!(sta_during_loading, Err(mpsc::TryRecvError::Empty)),
+        matches!(sta_during_loading, Err(mpsc::RecvTimeoutError::Timeout)),
         "notice refresh loading must keep the owned window, STA already exited: {sta_during_loading:?}"
     );
     let loading_document =
@@ -1680,23 +1685,14 @@ fn live_sta_bare_launch_defers_history_combo_and_binds_advertised_oid() {
     }
     soda_native_test_support::select_history_source_for_pid(pid, &first[..8])
         .expect("select advertised history oid in ComboBox");
-    let submitted = {
-        let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
-        loop {
-            match command_rx.try_recv() {
-                Ok(soda_windows::SourceLiveCommand::RequestHistory { oid, .. }) => break oid,
-                Ok(other) => panic!("history ComboBox must submit RequestHistory, got {other:?}"),
-                Err(mpsc::TryRecvError::Empty) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "history ComboBox did not submit RequestHistory"
-                    );
-                    thread::yield_now();
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    panic!("history command channel closed during selector")
-                }
-            }
+    let submitted = match command_rx.recv_timeout(NATIVE_LIVE_TIMEOUT) {
+        Ok(soda_windows::SourceLiveCommand::RequestHistory { oid, .. }) => oid,
+        Ok(other) => panic!("history ComboBox must submit RequestHistory, got {other:?}"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("history ComboBox did not submit RequestHistory")
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("history command channel closed during selector")
         }
     };
     assert_eq!(
@@ -1780,23 +1776,14 @@ fn live_sta_history_keeps_committed_a_when_queued_b_fails() {
         .expect("initial in-process native worktree");
     soda_native_test_support::select_history_source_for_pid(pid, &first[..8])
         .expect("select committed source A");
-    let submitted = {
-        let deadline = Instant::now() + NATIVE_LIVE_TIMEOUT;
-        loop {
-            match command_rx.try_recv() {
-                Ok(soda_windows::SourceLiveCommand::RequestHistory { oid, .. }) => break oid,
-                Ok(other) => panic!("history ComboBox must submit RequestHistory, got {other:?}"),
-                Err(mpsc::TryRecvError::Empty) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "history ComboBox did not submit RequestHistory for A"
-                    );
-                    thread::yield_now();
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    panic!("history command channel closed during A selector")
-                }
-            }
+    let submitted = match command_rx.recv_timeout(NATIVE_LIVE_TIMEOUT) {
+        Ok(soda_windows::SourceLiveCommand::RequestHistory { oid, .. }) => oid,
+        Ok(other) => panic!("history ComboBox must submit RequestHistory, got {other:?}"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("history ComboBox did not submit RequestHistory for A")
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("history command channel closed during A selector")
         }
     };
     assert_eq!(submitted, first);
