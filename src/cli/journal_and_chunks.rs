@@ -1,0 +1,1115 @@
+use super::*;
+
+pub(super) const DEFAULT_JOURNAL_LIMIT: usize = 50;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum JournalQuery {
+    List,
+    Detail,
+    Undoable,
+    Redoable,
+}
+
+#[derive(Debug)]
+pub(super) struct JournalOptions {
+    query: JournalQuery,
+    event_id: Option<String>,
+    limit: usize,
+    since: Option<IsoTimestamp>,
+    command: Option<String>,
+    status: Option<JournalStatus>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct JournalOperation {
+    event_id: String,
+    command: Option<String>,
+    argv: Option<Vec<String>>,
+    worktree: Option<String>,
+    started_at: Option<String>,
+    ended_at: Option<String>,
+    status: Option<JournalStatus>,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+    error_message: Option<String>,
+    error: Option<crate::journal::ErrorMetadata>,
+    output_preview: Option<String>,
+    recovery: Option<crate::journal::RecoveryMetadata>,
+    lifecycle_hooks: Option<crate::journal::LifecycleHooks>,
+    undo: Option<crate::journal::UndoMetadata>,
+}
+
+pub(super) fn run_journal(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let options = parse_journal_options(args)?;
+    let context = workspace_context(repo_root)?;
+    let history = crate::undo::read_history(context.store.undo_history_path())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let read = crate::journal::read_records(context.store.journal_dir(), isize::MAX);
+    if let Some(error) = read.io_error {
+        return Err(CliCommandError::Failed(format!(
+            "could not read journal: {error}"
+        )));
+    }
+
+    let undo_ids = history
+        .undo
+        .iter()
+        .map(|operation| operation.event_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let redo_ids = history
+        .redo
+        .iter()
+        .map(|operation| operation.event_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let operations = journal_operations(read.records);
+    if options.query == JournalQuery::Detail {
+        let event_id = match options.event_id.as_deref() {
+            Some(event_id) => event_id,
+            None => {
+                return Err(CliCommandError::Invalid(
+                    "journal detail event is required".to_owned(),
+                ));
+            }
+        };
+        let operation = operations
+            .into_iter()
+            .find(|operation| operation.event_id.as_str() == event_id)
+            .map(|operation| {
+                let metadata_undoable = operation
+                    .undo
+                    .as_ref()
+                    .and_then(|undo| undo.eligible)
+                    .unwrap_or(false);
+                let undoable = undo_ids.contains(operation.event_id.as_str()) || metadata_undoable;
+                let redoable = redo_ids.contains(operation.event_id.as_str());
+                render_journal_operation(operation, undoable, redoable)
+            });
+        return Ok(json!({
+            "eventId": event_id,
+            "operation": operation,
+        }));
+    }
+    if options.limit == 0 {
+        return Ok(json!({
+            "count": 0,
+            "operations": [],
+        }));
+    }
+    let mut result = Vec::new();
+    for operation in operations {
+        let metadata_undoable = operation
+            .undo
+            .as_ref()
+            .and_then(|undo| undo.eligible)
+            .unwrap_or(false);
+        let undoable = undo_ids.contains(operation.event_id.as_str()) || metadata_undoable;
+        let redoable = redo_ids.contains(operation.event_id.as_str());
+        if options.query == JournalQuery::Undoable && !undoable {
+            continue;
+        }
+        if options.query == JournalQuery::Redoable && !redoable {
+            continue;
+        }
+        let recorded_at = operation
+            .ended_at
+            .as_deref()
+            .or(operation.started_at.as_deref());
+        if let Some(since) = options.since {
+            let Some(recorded_at) = recorded_at else {
+                continue;
+            };
+            if parse_recorded_timestamp(recorded_at).is_none_or(|recorded| recorded < since) {
+                continue;
+            }
+        }
+        if options
+            .command
+            .as_deref()
+            .is_some_and(|command| operation.command.as_deref() != Some(command))
+        {
+            continue;
+        }
+        if options
+            .status
+            .as_ref()
+            .is_some_and(|status| operation.status.as_ref() != Some(status))
+        {
+            continue;
+        }
+        result.push(render_journal_operation(operation, undoable, redoable));
+        if result.len() >= options.limit {
+            break;
+        }
+    }
+    Ok(json!({
+        "count": result.len(),
+        "operations": result,
+    }))
+}
+
+pub(super) fn parse_journal_options(args: &[String]) -> Result<JournalOptions, CliCommandError> {
+    let mut query = JournalQuery::List;
+    let mut event_id = None;
+    let mut limit = DEFAULT_JOURNAL_LIMIT;
+    let mut since = None;
+    let mut command = None;
+    let mut status = None;
+    let usage = "usage: journal [event-id|undoable|redoable] [-m <limit>] [-s <timestamp>] [-c <command>] [-t ok|error]";
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-m" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                limit = value.parse::<usize>().map_err(|_| {
+                    CliCommandError::Invalid(format!("invalid journal limit '{value}'"))
+                })?;
+            }
+            "-s" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                since =
+                    Some(parse_iso_timestamp(value).ok_or_else(|| invalid_iso_timestamp(value))?);
+            }
+            "-c" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                if value.is_empty() {
+                    return Err(CliCommandError::Invalid(
+                        "journal command filter must not be empty".to_owned(),
+                    ));
+                }
+                command = Some(value.clone());
+            }
+            "-t" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                };
+                status = Some(match value.as_str() {
+                    "ok" => JournalStatus::Ok,
+                    "error" => JournalStatus::Error,
+                    _ => {
+                        return Err(CliCommandError::Invalid(
+                            "journal status filter must be ok or error".to_owned(),
+                        ));
+                    }
+                });
+            }
+            "undoable" => {
+                if query != JournalQuery::List {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Undoable;
+            }
+            "redoable" => {
+                if query != JournalQuery::List {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Redoable;
+            }
+            value if value.starts_with('-') => {
+                return Err(CliCommandError::Invalid(usage.to_owned()));
+            }
+            value => {
+                if query != JournalQuery::List || event_id.is_some() {
+                    return Err(CliCommandError::Invalid(usage.to_owned()));
+                }
+                query = JournalQuery::Detail;
+                event_id = Some(value.to_owned());
+            }
+        }
+        index += 1;
+    }
+
+    Ok(JournalOptions {
+        query,
+        event_id,
+        limit,
+        since,
+        command,
+        status,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct IsoTimestamp(i64);
+
+pub(super) fn invalid_iso_timestamp(value: &str) -> CliCommandError {
+    CliCommandError::Invalid(format!("invalid ISO timestamp '{value}'"))
+}
+
+pub(super) fn parse_ascii_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    bytes.iter().try_fold(0_i64, |value, digit| {
+        value.checked_mul(10)?.checked_add(i64::from(*digit - b'0'))
+    })
+}
+
+pub(super) fn parse_recorded_timestamp(value: &str) -> Option<IsoTimestamp> {
+    if let Some(timestamp) = parse_iso_timestamp(value) {
+        return Some(timestamp);
+    }
+    if value.as_bytes().iter().all(u8::is_ascii_digit) {
+        let millis = value.parse::<i64>().ok()?;
+        return Some(IsoTimestamp(millis));
+    }
+    None
+}
+
+pub(super) fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+pub(super) fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = if adjusted_year >= 0 {
+        adjusted_year / 400
+    } else {
+        (adjusted_year - 399) / 400
+    };
+    let year_of_era = adjusted_year - era * 400;
+    let month_of_year = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+pub(super) fn parse_iso_timestamp(value: &str) -> Option<IsoTimestamp> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = parse_ascii_digits(&bytes[..4])?;
+    let month = parse_ascii_digits(&bytes[5..7])?;
+    let day = parse_ascii_digits(&bytes[8..10])?;
+    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
+    }
+    if bytes.len() == 10 {
+        return Some(IsoTimestamp(days_from_civil(year, month, day) * 86_400_000));
+    }
+    if bytes.len() < 20
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let (mut hour, minute, second) = (
+        parse_ascii_digits(&bytes[11..13])?,
+        parse_ascii_digits(&bytes[14..16])?,
+        parse_ascii_digits(&bytes[17..19])?,
+    );
+    let mut fraction_millis = 0_i64;
+    let timezone_start = if bytes[19] == b'.' {
+        let mut index = 20;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == 20 {
+            return None;
+        }
+        let fraction = &bytes[20..index];
+        let digits = fraction.len().min(3);
+        fraction_millis = parse_ascii_digits(&fraction[..digits])?;
+        for _ in digits..3 {
+            fraction_millis *= 10;
+        }
+        index
+    } else {
+        19
+    };
+    let timezone = &bytes[timezone_start..];
+    let offset_minutes = if timezone == b"Z" || timezone == b"z" {
+        0
+    } else {
+        if timezone.len() != 6 || !matches!(timezone[0], b'+' | b'-') || timezone[3] != b':' {
+            return None;
+        }
+        let offset_hours = parse_ascii_digits(&timezone[1..3])?;
+        let offset_minutes_part = parse_ascii_digits(&timezone[4..6])?;
+        if offset_hours > 23 || offset_minutes_part > 59 {
+            return None;
+        }
+        let offset_minutes = offset_hours * 60 + offset_minutes_part;
+        if timezone[0] == b'-' {
+            -offset_minutes
+        } else {
+            offset_minutes
+        }
+    };
+
+    if minute > 59 || second > 59 || fraction_millis > 999 {
+        return None;
+    }
+    let mut day = days_from_civil(year, month, day);
+    if hour == 24 {
+        if minute != 0 || second != 0 || fraction_millis != 0 {
+            return None;
+        }
+        day = day.checked_add(1)?;
+        hour = 0;
+    } else if hour > 23 {
+        return None;
+    }
+    let local_millis = day
+        .checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000)?
+        .checked_add(minute * 60_000)?
+        .checked_add(second * 1_000)?
+        .checked_add(fraction_millis)?;
+    Some(IsoTimestamp(
+        local_millis.checked_sub(offset_minutes * 60_000)?,
+    ))
+}
+
+pub(super) fn journal_operations(records: Vec<JournalRecord>) -> Vec<JournalOperation> {
+    let mut positions = BTreeMap::new();
+    let mut operations = Vec::new();
+    for record in records {
+        let event_id = match &record {
+            JournalRecord::Begin { event_id, .. } | JournalRecord::End { event_id, .. } => event_id,
+            JournalRecord::Sentinel { .. } => continue,
+        };
+        let index = match positions.get(event_id) {
+            Some(index) => *index,
+            None => {
+                let index = operations.len();
+                positions.insert(event_id.clone(), index);
+                operations.push(JournalOperation {
+                    event_id: event_id.clone(),
+                    ..JournalOperation::default()
+                });
+                index
+            }
+        };
+        let operation = &mut operations[index];
+        match record {
+            JournalRecord::Begin {
+                ts,
+                command,
+                argv,
+                worktree,
+                recovery,
+                undo,
+                ..
+            } => {
+                operation.started_at = Some(ts);
+                operation.command = Some(command);
+                operation.argv = Some(argv);
+                operation.worktree = worktree;
+                if recovery.is_some() {
+                    operation.recovery = recovery;
+                }
+                if undo.is_some() {
+                    operation.undo = undo;
+                }
+            }
+            JournalRecord::End {
+                ts,
+                status,
+                exit_code,
+                duration_ms,
+                error_message,
+                error,
+                output_preview,
+                recovery,
+                lifecycle_hooks,
+                undo,
+                ..
+            } => {
+                operation.ended_at = Some(ts);
+                operation.status = Some(status);
+                operation.exit_code = exit_code;
+                operation.duration_ms = Some(duration_ms);
+                operation.error_message = error_message;
+                operation.error = error;
+                operation.output_preview = output_preview;
+                if recovery.is_some() {
+                    operation.recovery = recovery;
+                }
+                if lifecycle_hooks.is_some() {
+                    operation.lifecycle_hooks = lifecycle_hooks;
+                }
+                if undo.is_some() {
+                    operation.undo = undo;
+                }
+            }
+            JournalRecord::Sentinel { .. } => {}
+        }
+    }
+    operations
+}
+
+pub(super) fn render_journal_operation(
+    operation: JournalOperation,
+    undoable: bool,
+    redoable: bool,
+) -> Value {
+    let output = operation
+        .output_preview
+        .as_deref()
+        .map(|preview| {
+            serde_json::from_str::<Value>(preview)
+                .unwrap_or_else(|_| Value::String(preview.to_owned()))
+        })
+        .unwrap_or(Value::Null);
+    json!({
+        "eventId": operation.event_id,
+        "command": operation.command,
+        "argv": operation.argv,
+        "worktree": operation.worktree,
+        "status": operation.status.as_ref().map(journal_status_name),
+        "recordedAt": operation.ended_at.as_deref().or(operation.started_at.as_deref()),
+        "startedAt": operation.started_at,
+        "endedAt": operation.ended_at,
+        "exitCode": operation.exit_code,
+        "durationMs": operation.duration_ms,
+        "errorMessage": operation.error_message,
+        "error": operation.error,
+        "output": output,
+        "recovery": operation.recovery,
+        "lifecycleHooks": operation.lifecycle_hooks,
+        "undoable": undoable,
+        "undoReason": operation.undo.and_then(|undo| undo.reason),
+        "redoable": redoable,
+    })
+}
+
+pub(super) fn journal_status_name(status: &JournalStatus) -> &'static str {
+    match status {
+        JournalStatus::Ok => "ok",
+        JournalStatus::Error => "error",
+    }
+}
+
+pub(super) fn run_assign(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let usage = || {
+        CliCommandError::Invalid(
+            "usage: assign -c <changelist> [-d <description>] <files...>".to_owned(),
+        )
+    };
+    let mut target = None;
+    let mut description = None;
+    let mut file_arguments = Vec::new();
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "-c" => target = Some(arguments.next().ok_or_else(usage)?),
+            "-d" => description = Some(arguments.next().ok_or_else(usage)?.as_str()),
+            "--" => {
+                file_arguments.extend(arguments);
+                break;
+            }
+            flag if flag.starts_with('-') => return Err(usage()),
+            _ => file_arguments.push(argument),
+        }
+    }
+    let target = target.ok_or_else(usage)?;
+    if file_arguments.is_empty() {
+        return Err(usage());
+    }
+    crate::workspace::validate_changelist_name(target)
+        .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+
+    let context = workspace_context(repo_root)?;
+    let mut state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    let mut stored_paths = Vec::new();
+    let mut records = Vec::new();
+    for argument in file_arguments {
+        let requested_path = repo_relative_argument(repo_root, argument)?;
+        if opened_entry(&state, repo_root, &requested_path).is_none() {
+            auto_open_for_assign(&context, &requested_path)?;
+            state = context
+                .store
+                .read(timestamp_now()?)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+        let Some((mut source, stored_path, _depot_path)) =
+            opened_entry(&state, repo_root, &requested_path)
+        else {
+            return Err(CliCommandError::Invalid(format!(
+                "file is not opened: {requested_path}"
+            )));
+        };
+        if stored_paths.contains(&stored_path) {
+            continue;
+        }
+        stored_paths.push(stored_path);
+        if source == *target {
+            if let Some((name, _)) = state.changelists.iter().find(|(name, change)| {
+                *name != target
+                    && change.files.iter().any(|file| {
+                        state_relative_path(repo_root, &file.workspace_path) == requested_path
+                            && !crate::workspace_ops::has_explicit_chunk_owner(
+                                &state,
+                                &file.depot_path,
+                                name,
+                            )
+                    })
+            }) {
+                source = name.clone();
+            }
+        }
+        let target_rows = state.changelists.get(target).map_or(0, |change| {
+            change
+                .files
+                .iter()
+                .filter(|file| {
+                    state_relative_path(repo_root, &file.workspace_path) == requested_path
+                })
+                .count()
+        });
+        let action = if source == *target && target_rows == 1 {
+            "already"
+        } else {
+            "assigned"
+        };
+        let mut record = serde_json::Map::new();
+        record.insert("path".to_owned(), json!(requested_path));
+        record.insert("action".to_owned(), json!(action));
+        record.insert("cl".to_owned(), json!(target));
+        if source != *target {
+            record.insert("from".to_owned(), json!(source));
+        }
+        records.push(Value::Object(record));
+    }
+    context
+        .store
+        .assign_files_with_description(&stored_paths, target, description, &timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    Ok(Value::Array(records))
+}
+
+pub(super) fn auto_open_for_assign(
+    context: &WorkspaceContext,
+    requested_path: &str,
+) -> Result<(), CliCommandError> {
+    let repository = context.repository.native_repository();
+    let status = repository
+        .status_file(Path::new(requested_path))
+        .map_err(|error| {
+            CliCommandError::Failed(format!("could not inspect {requested_path}: {error}"))
+        })?;
+    if status.is_empty() {
+        return Ok(());
+    }
+    let action = if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
+        "add"
+    } else if status.intersects(Status::INDEX_DELETED | Status::WT_DELETED) {
+        "delete"
+    } else {
+        "edit"
+    };
+    let file_type = if action == "delete" {
+        "text".to_owned()
+    } else {
+        classify_workspace_file(context.repo_root.join(requested_path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            .as_str()
+            .to_owned()
+    };
+    let (workspace_path, have_rev) = if action == "add" {
+        (requested_path.to_owned(), "0".to_owned())
+    } else {
+        let head = context.repository.head_commit().map_err(|error| {
+            CliCommandError::Failed(format!("could not read HEAD for {requested_path}: {error}"))
+        })?;
+        match context
+            .repository
+            .lookup_blob_at(head, requested_path)
+            .map_err(|error| {
+                CliCommandError::Failed(format!(
+                    "could not read {requested_path} revision: {error}"
+                ))
+            })? {
+            Some(oid) => (requested_path.to_owned(), oid.to_string()),
+            None => {
+                let entries = context.repository.list_tree(head).map_err(|error| {
+                    CliCommandError::Failed(format!("could not resolve {requested_path}: {error}"))
+                })?;
+                let mut matches = entries.into_iter().filter(|entry| {
+                    entry.kind == Some(git2::ObjectType::Blob)
+                        && normalize_workspace_path(&entry.path) == requested_path
+                });
+                let entry = matches.next().ok_or_else(|| {
+                    CliCommandError::Failed(format!("HEAD has no file matching '{requested_path}'"))
+                })?;
+                if matches.next().is_some() {
+                    return Err(CliCommandError::Failed(format!(
+                        "multiple HEAD paths match '{requested_path}'"
+                    )));
+                }
+                (entry.path, entry.oid.to_string())
+            }
+        }
+    };
+    let timestamp = timestamp_now()?;
+    context
+        .store
+        .open_file(
+            DEFAULT_CHANGELIST,
+            OpenedFile {
+                workspace_path,
+                depot_path: format!("//depot/{requested_path}"),
+                action: action.to_owned(),
+                file_type,
+                have_rev,
+                opened_at: timestamp.clone(),
+                auto: Some(true),
+                moved_from: None,
+            },
+            &timestamp,
+        )
+        .map_err(|error| CliCommandError::Failed(error.to_string()))
+}
+
+pub(super) fn parse_chunk_spec(
+    repo_root: &Path,
+    spec: &str,
+) -> Result<(String, usize, usize), CliCommandError> {
+    let Some((file, range)) = spec.rsplit_once(':') else {
+        return Err(CliCommandError::Invalid(format!(
+            "expected <file>:<startLine>-<endLine>, got \"{spec}\""
+        )));
+    };
+    let Some((start, end)) = range.split_once('-') else {
+        return Err(CliCommandError::Invalid(format!(
+            "expected <file>:<startLine>-<endLine>, got \"{spec}\""
+        )));
+    };
+    let start = start
+        .parse::<usize>()
+        .map_err(|_| CliCommandError::Invalid(format!("invalid line range in \"{spec}\"")))?;
+    let end = end
+        .parse::<usize>()
+        .map_err(|_| CliCommandError::Invalid(format!("invalid line range in \"{spec}\"")))?;
+    if start == 0 || end < start {
+        return Err(CliCommandError::Invalid(format!(
+            "invalid line range {start}-{end}"
+        )));
+    }
+    Ok((repo_relative_argument(repo_root, file)?, start, end))
+}
+
+pub(super) fn chunk_intersects(view: &ChunkView, start: usize, end: usize) -> bool {
+    let view_end = view.worktree_start + view.worktree_lines.max(1) - 1;
+    view.worktree_start <= end && start <= view_end
+}
+
+pub(super) fn run_chunk(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    run_chunk_with_source(args, repo_root, None)
+}
+
+pub(crate) fn run_review_chunk(
+    args: &[String],
+    repo_root: &Path,
+    source: &str,
+) -> Result<(), String> {
+    run_chunk_with_source(args, repo_root, Some(source))
+        .map(|_| ())
+        .map_err(|error| match error {
+            CliCommandError::Invalid(message) | CliCommandError::Failed(message) => message,
+            CliCommandError::FailedWithHint { error, hint }
+            | CliCommandError::FailedWithDetail { error, hint, .. } => format!("{error} {hint}"),
+        })
+}
+
+pub(super) fn run_chunk_with_source(
+    args: &[String],
+    repo_root: &Path,
+    source: Option<&str>,
+) -> Result<Value, CliCommandError> {
+    let (unassign, target, spec) = match args {
+        [flag, target, spec] if flag == "-c" => (false, Some(target.as_str()), spec.as_str()),
+        [flag, spec] if flag == "-d" => (true, None, spec.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: chunk -c <changelist> <file>:<start>-<end> | chunk -d <file>:<start>-<end>"
+                    .to_owned(),
+            ));
+        }
+    };
+    if target == Some(DEFAULT_CHANGELIST) {
+        return Err(CliCommandError::Invalid(
+            "assign chunks to a named changelist; unassigned chunks already belong to default"
+                .to_owned(),
+        ));
+    }
+    if let Some(target) = target {
+        crate::workspace::validate_changelist_name(target)
+            .map_err(|error| CliCommandError::Invalid(error.to_string()))?;
+    }
+
+    let context = workspace_context(repo_root)?;
+    let (requested_path, start, end) = parse_chunk_spec(repo_root, spec)?;
+    let mut state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if source.is_none() && opened_entry(&state, repo_root, &requested_path).is_none() {
+        auto_open_for_assign(&context, &requested_path)?;
+        state = context
+            .store
+            .read(timestamp_now()?)
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    }
+    let Some((_source, _stored_path, depot_path)) =
+        opened_entry(&state, repo_root, &requested_path)
+    else {
+        return Err(CliCommandError::Invalid(format!(
+            "file is not opened: {requested_path}"
+        )));
+    };
+    let head_lookup_path = find_opened_file(&state, &requested_path)
+        .map(|file| state_relative_path(repo_root, file.head_workspace_path()))
+        .unwrap_or_else(|| requested_path.clone());
+    let head = context
+        .repository
+        .read_head_worktree_form(Path::new(&head_lookup_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Invalid(format!(
+                "{requested_path} has no HEAD version; chunk assignment needs an existing text file"
+            ))
+        })?;
+    let work = context
+        .repository
+        .read_worktree_bytes(Path::new(&requested_path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .ok_or_else(|| {
+            CliCommandError::Invalid(format!("{requested_path} does not exist in the worktree"))
+        })?;
+    let views = crate::workspace_ops::chunks_for_file(
+        &state,
+        &depot_path,
+        &head,
+        &work,
+        DEFAULT_CHANGELIST,
+    );
+    let selected: Vec<usize> = views
+        .iter()
+        .filter(|view| chunk_intersects(view, start, end))
+        .map(|view| view.index)
+        .collect();
+    if selected.is_empty() {
+        return Err(CliCommandError::Invalid(format!(
+            "no changed lines in {requested_path} within {start}-{end}"
+        )));
+    }
+
+    let timestamp = timestamp_now()?;
+    for index in &selected {
+        if unassign {
+            context
+                .store
+                .unassign_chunk_from_source(&depot_path, &head, &work, *index, source, &timestamp)
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        } else {
+            let Some(assignment_target) = target else {
+                return Err(CliCommandError::Invalid(
+                    "usage: chunk -c <changelist> <file>:<start>-<end>".to_owned(),
+                ));
+            };
+            context
+                .store
+                .assign_chunk_from_source(
+                    ChunkAssignmentRequest {
+                        depot_path: &depot_path,
+                        head: &head,
+                        work: &work,
+                        index: *index,
+                        changelist: assignment_target,
+                        fallback_cl: DEFAULT_CHANGELIST,
+                        timestamp: &timestamp,
+                    },
+                    source,
+                )
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+        }
+    }
+
+    let mut record = serde_json::Map::new();
+    record.insert("path".to_owned(), json!(requested_path));
+    record.insert("chunkCount".to_owned(), json!(selected.len()));
+    if let Some(target) = target {
+        record.insert("cl".to_owned(), json!(target));
+    }
+    Ok(Value::Array(vec![Value::Object(record)]))
+}
+
+pub(super) fn run_chunks(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let filter = match args {
+        [] => None,
+        [argument] => Some(repo_relative_argument(repo_root, argument)?),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: chunks [<path>]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let timestamp = timestamp_now()?;
+    let mut state = context
+        .store
+        .read(timestamp.clone())
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    reconcile_auto_discovered_files(&context, &mut state, &timestamp)?;
+    let mut files = BTreeMap::new();
+    for changelist in state.changelists.values() {
+        for file in &changelist.files {
+            if matches!(file.action.as_str(), "edit" | "move") && file.file_type == "text" {
+                let path = state_relative_path(repo_root, &file.workspace_path);
+                files
+                    .entry(path)
+                    .or_insert_with(|| (file.depot_path.clone(), file.clone()));
+            }
+        }
+    }
+    if let Some(filter) = &filter {
+        if !files.contains_key(filter) {
+            return Err(CliCommandError::Invalid(format!(
+                "no opened files match {filter}"
+            )));
+        }
+    }
+
+    let mut records = Vec::new();
+    for (path, (depot_path, file)) in files {
+        if filter.as_ref().is_some_and(|value| value != &path) {
+            continue;
+        }
+        let head_path = state_relative_path(repo_root, file.head_workspace_path());
+        let Some(head) = context
+            .repository
+            .read_head_worktree_form(Path::new(&head_path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        else {
+            continue;
+        };
+        let Some(work) = context
+            .repository
+            .read_worktree_bytes(Path::new(&path))
+            .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        else {
+            continue;
+        };
+        for view in crate::workspace_ops::chunks_for_file(
+            &state,
+            &depot_path,
+            &head,
+            &work,
+            DEFAULT_CHANGELIST,
+        ) {
+            records.push(chunk_record(&path, &view));
+        }
+    }
+    Ok(Value::Array(records))
+}
+
+pub(super) fn chunk_record(path: &str, view: &ChunkView) -> Value {
+    json!({
+        "path": path,
+        "index": view.index,
+        "worktreeStart": view.worktree_start,
+        "worktreeLines": view.worktree_lines,
+        "headStart": view.head_start,
+        "headLines": view.head_lines,
+        "cl": view.cl,
+    })
+}
+
+pub(super) fn opened_workspace_type(
+    repo_root: &Path,
+    action: &str,
+    path: &str,
+    status_type: &str,
+) -> Result<String, CliCommandError> {
+    if action == "delete" || path.is_empty() {
+        return Ok(status_type.to_owned());
+    }
+    Ok(classify_workspace_file(repo_root.join(path))
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?
+        .as_str()
+        .to_owned())
+}
+
+pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, CliCommandError> {
+    let changelist = match args {
+        [] => None,
+        [all] if all == "-a" => None,
+        [flag, name] if flag == "-c" => Some(name.as_str()),
+        [all, flag, name] if all == "-a" && flag == "-c" => Some(name.as_str()),
+        [flag, name, all] if flag == "-c" && all == "-a" => Some(name.as_str()),
+        _ => {
+            return Err(CliCommandError::Invalid(
+                "usage: opened [-c <changelist>] [-a]".to_owned(),
+            ));
+        }
+    };
+    let context = workspace_context(repo_root)?;
+    let state = context
+        .store
+        .read(timestamp_now()?)
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
+    if let Some(name) = changelist {
+        if !state.changelists.contains_key(name) {
+            return Err(CliCommandError::Invalid(format!(
+                "changelist '{name}' does not exist"
+            )));
+        }
+    }
+    let status = crate::status::run_for_opened(&[], repo_root).map_err(|error| match error {
+        crate::status::StatusError::Invalid(message) => CliCommandError::Invalid(message),
+        crate::status::StatusError::Failed(message) => CliCommandError::Failed(message),
+    })?;
+    let mut files_by_cl: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut pending_paths = BTreeSet::new();
+    for (name, value) in &state.changelists {
+        for file in &value.files {
+            let path = if file.action == "move" {
+                normalize_workspace_path_preserving_case(&git_relative_path(
+                    repo_root,
+                    &file.workspace_path,
+                ))
+            } else {
+                state_relative_path(repo_root, &file.workspace_path)
+            };
+            pending_paths.insert(path.clone());
+            if changelist.is_some_and(|requested| requested != name)
+                || !crate::workspace_ops::file_visible_for_changelist_from_repository(
+                    &state,
+                    name,
+                    file,
+                    &context.repository,
+                )
+                .map_err(|error| CliCommandError::Failed(error.to_string()))?
+            {
+                continue;
+            }
+            let action = status["files"]
+                .as_array()
+                .and_then(|files| files.iter().find(|file| file["path"] == path))
+                .and_then(|file| file["action"].as_str())
+                .unwrap_or(&file.action);
+            let file_type = opened_workspace_type(repo_root, action, &path, &file.file_type)?;
+            let mut record = serde_json::Map::new();
+            record.insert("path".to_owned(), json!(path));
+            if let Some(moved_from) = file.moved_from.as_deref() {
+                record.insert(
+                    "oldPath".to_owned(),
+                    json!(normalize_workspace_path_preserving_case(
+                        &git_relative_path(repo_root, moved_from)
+                    )),
+                );
+            }
+            record.insert("cl".to_owned(), json!(name));
+            record.insert(
+                "rev".to_owned(),
+                json!(if action == "add" { "1" } else { "head" }),
+            );
+            record.insert("action".to_owned(), json!(action));
+            record.insert("type".to_owned(), json!(file_type));
+            files_by_cl
+                .entry(name.clone())
+                .or_default()
+                .push(Value::Object(record));
+        }
+    }
+    for file in status["files"].as_array().cloned().unwrap_or_default() {
+        if file["path"]
+            .as_str()
+            .is_some_and(|path| pending_paths.contains(path))
+        {
+            continue;
+        }
+        let file_changelist = file["cl"].as_str().unwrap_or(DEFAULT_CHANGELIST);
+        if changelist.is_some_and(|name| name != file_changelist) {
+            continue;
+        }
+        let action = file["action"].as_str().unwrap_or_default();
+        let path = file["path"].as_str().unwrap_or("");
+        let file_type = opened_workspace_type(
+            repo_root,
+            action,
+            path,
+            if action == "delete" && !path.is_empty() {
+                state
+                    .changelists
+                    .get(file_changelist)
+                    .and_then(|cl| {
+                        cl.files.iter().find(|f| {
+                            f.action == "delete"
+                                && normalize_workspace_path(&f.workspace_path)
+                                    == normalize_workspace_path(path)
+                        })
+                    })
+                    .map_or(file["type"].as_str().unwrap_or(""), |f| {
+                        f.file_type.as_str()
+                    })
+            } else {
+                file["type"].as_str().unwrap_or("")
+            },
+        )?;
+        files_by_cl
+            .entry(file_changelist.to_owned())
+            .or_default()
+            .push(json!({
+                "path": file["path"],
+                "cl": file_changelist,
+                "rev": if action == "add" { "1" } else { "head" },
+                "action": action,
+                "type": file_type,
+            }));
+    }
+
+    let mut changelists = Vec::new();
+    for (name, value) in &state.changelists {
+        let Some(files) = files_by_cl.remove(name) else {
+            continue;
+        };
+        let mut record = serde_json::Map::new();
+        record.insert("cl".to_owned(), json!(name));
+        record.insert("description".to_owned(), json!(value.description));
+        record.insert("files".to_owned(), Value::Array(files));
+        let blocked: Vec<&str> = value
+            .blocks
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|block| block.op == "submit")
+            .map(|_| "submit")
+            .collect();
+        if !blocked.is_empty() {
+            record.insert("blockedOperations".to_owned(), json!(blocked));
+        }
+        changelists.push(Value::Object(record));
+    }
+    Ok(json!({
+        "changelists": changelists,
+        "conflicts": status["conflicts"],
+        "diagnostics": status["diagnostics"],
+    }))
+}

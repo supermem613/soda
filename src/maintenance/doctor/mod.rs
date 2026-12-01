@@ -1,0 +1,1279 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use git2::Oid;
+use serde_json::{Map, Value};
+
+use crate::config::{parse_index_lock_stale_age, ConfigKey, ConfigResolver};
+use crate::git_engine::{GitRepository, GitRepositoryError};
+use crate::interlock;
+use crate::reconcile;
+use crate::sidecar::{self, PendingState};
+use crate::undo;
+use crate::workspace::normalize_workspace_path;
+use crate::workspace_init;
+use crate::workspace_paths::WorkspacePaths;
+use crate::workspace_repair;
+use crate::workspace_store::WorkspaceStore;
+
+const PERF_REPORT_RETENTION: usize = 20;
+const UNDO_HYGIENE_GRACE_MS: u128 = 5 * 60 * 1_000;
+const STREAMS_SCHEMA_VERSION: u64 = 4;
+
+#[derive(Debug)]
+pub struct DoctorResult {
+    pub data: Value,
+    pub failed: bool,
+}
+
+#[derive(Debug)]
+pub enum DoctorError {
+    Invalid(String),
+    Failed(String),
+}
+
+#[derive(Debug)]
+struct Check {
+    name: &'static str,
+    ok: bool,
+    detail: String,
+    hint: Option<String>,
+    records: Vec<Value>,
+}
+
+struct CheckRecord {
+    record_type: String,
+    name: String,
+    ok: bool,
+    issue_kind: Option<String>,
+    detail: String,
+    action: String,
+    path: Option<PathBuf>,
+}
+
+impl CheckRecord {
+    fn new(
+        record_type: &str,
+        name: &str,
+        ok: bool,
+        issue_kind: Option<&str>,
+        detail: &str,
+        action: &str,
+        path: Option<&Path>,
+    ) -> Self {
+        Self {
+            record_type: record_type.to_owned(),
+            name: name.to_owned(),
+            ok,
+            issue_kind: issue_kind.map(str::to_owned),
+            detail: detail.to_owned(),
+            action: action.to_owned(),
+            path: path.map(Path::to_path_buf),
+        }
+    }
+
+    fn into_value(self) -> Value {
+        record(
+            &self.record_type,
+            &self.name,
+            self.ok,
+            self.issue_kind.as_deref(),
+            &self.detail,
+            &self.action,
+            self.path.as_deref(),
+        )
+    }
+}
+
+struct RepoContext {
+    repository: GitRepository,
+    workspace: WorkspacePaths,
+    worktree: String,
+}
+
+impl Check {
+    fn ok(name: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            ok: true,
+            detail: detail.into(),
+            hint: None,
+            records: Vec::new(),
+        }
+    }
+
+    fn issue(
+        name: &'static str,
+        detail: impl Into<String>,
+        hint: impl Into<String>,
+        record: CheckRecord,
+    ) -> Self {
+        let record = record.into_value();
+        Self {
+            name,
+            ok: false,
+            detail: detail.into(),
+            hint: Some(hint.into()),
+            records: vec![record],
+        }
+    }
+}
+
+pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorError> {
+    let (fix, hook_baseline, hook_backup) = parse_args(args)?;
+    if let (Some(baseline), Some(backup)) = (&hook_baseline, &hook_backup) {
+        let check = recover_git_interlock_with_fresh_baseline(
+            repo_root,
+            &WorkspacePaths::from_repo_root(repo_root),
+            baseline,
+            backup,
+        );
+        return Ok(DoctorResult {
+            failed: !check.ok,
+            data: Value::Array(check.records),
+        });
+    }
+
+    let git_index = git_index_check(repo_root, fix);
+    let stat_cache = if git_index.ok {
+        index_stat_cache_check(repo_root, fix)
+    } else {
+        Check::ok("index-stat-cache", "deferred until the index is repaired")
+    };
+    let inspect_contents = git_index.ok && stat_cache.ok;
+    let mut checks = vec![git_index, stat_cache];
+    crate::progress::phase("Checking repository health");
+    checks.extend(stream_diagnostics(repo_root, fix));
+
+    checks.push(node_check());
+    checks.push(profile_sd_structure_check(repo_root, fix));
+    checks.push(repo_sd_structure_check(repo_root, fix));
+    checks.push(registered_temp_residue_check(repo_root, fix));
+    checks.push(undo_hygiene_check(repo_root, fix));
+    checks.push(persistent_state_schema_check(repo_root, fix));
+    checks.push(repo_meta_check(repo_root, fix));
+    checks.push(repo_identity_check(repo_root, fix));
+    checks.push(workspace_fs_parity_check(repo_root, fix));
+    checks.push(sidequest_identity_check(repo_root, fix));
+    checks.push(sidequest_metadata_check(repo_root, fix));
+    checks.push(sidequest_integrity_check(repo_root, fix));
+    checks.push(sidequest_root_check(repo_root, fix));
+    checks.push(worktree_ledger_check(repo_root, fix));
+    checks.push(git_worktrees_check(repo_root, fix));
+    checks.push(perf_reports_check(repo_root, fix));
+    checks.push(stale_opened_check(repo_root, fix));
+    checks.push(sidecar_opened_check(repo_root, fix));
+    checks.push(missing_workspace_opened_check(repo_root, fix));
+    checks.push(ownership_transition_check(repo_root, fix));
+    if inspect_contents {
+        checks.push(phantom_dirty_check(repo_root, fix));
+    }
+    checks.push(case_collision_check(repo_root, fix));
+    checks.push(ignored_opened_check(repo_root, fix));
+    checks.push(git_interlock_check(
+        repo_root,
+        fix,
+        hook_baseline.as_deref(),
+        hook_backup.as_deref(),
+    ));
+    checks.push(semantic_recovery_check(repo_root, fix));
+
+    let mut data = Vec::new();
+    for check in checks {
+        let mut records = check.records;
+        if records.is_empty() && !check.ok {
+            records.push(record(
+                "issue",
+                check.name,
+                false,
+                None,
+                &check.detail,
+                check
+                    .hint
+                    .as_deref()
+                    .unwrap_or("inspect and repair manually"),
+                None,
+            ));
+        }
+        data.extend(records);
+    }
+
+    let failed = data.iter().any(|entry| entry["ok"] == Value::Bool(false));
+    Ok(DoctorResult {
+        data: Value::Array(data),
+        failed,
+    })
+}
+
+fn parse_args(args: &[String]) -> Result<(bool, Option<PathBuf>, Option<PathBuf>), DoctorError> {
+    const USAGE: &str = "usage: sd doctor [fix [-p <user-hook-directory> -o <external-backup>]]";
+
+    if args.is_empty() {
+        return Ok((false, None, None));
+    }
+    if args.first().map(String::as_str) != Some("fix") {
+        return Err(DoctorError::Invalid(USAGE.to_owned()));
+    }
+
+    let mut baseline = None;
+    let mut backup = None;
+    let mut args = args[1..].iter();
+    while let Some(option) = args.next() {
+        let value = args
+            .next()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| DoctorError::Invalid(USAGE.to_owned()))?;
+        match option.as_str() {
+            "-p" if baseline.is_none() => baseline = Some(PathBuf::from(value)),
+            "-o" if backup.is_none() => backup = Some(PathBuf::from(value)),
+            _ => return Err(DoctorError::Invalid(USAGE.to_owned())),
+        }
+    }
+    if baseline.is_some() != backup.is_some() {
+        return Err(DoctorError::Invalid(USAGE.to_owned()));
+    }
+
+    Ok((true, baseline, backup))
+}
+
+fn record(
+    record_type: &str,
+    name: &str,
+    ok: bool,
+    issue_kind: Option<&str>,
+    detail: &str,
+    action: &str,
+    path: Option<&Path>,
+) -> Value {
+    let mut value = Map::new();
+    value.insert(
+        "recordType".to_owned(),
+        Value::String(record_type.to_owned()),
+    );
+    value.insert("name".to_owned(), Value::String(name.to_owned()));
+    value.insert("ok".to_owned(), Value::Bool(ok));
+    if let Some(issue_kind) = issue_kind {
+        value.insert("issueKind".to_owned(), Value::String(issue_kind.to_owned()));
+    }
+    if let Some(path) = path {
+        value.insert(
+            "path".to_owned(),
+            Value::String(path.to_string_lossy().into_owned()),
+        );
+    }
+    value.insert("detail".to_owned(), Value::String(detail.to_owned()));
+    value.insert("action".to_owned(), Value::String(action.to_owned()));
+    Value::Object(value)
+}
+
+fn fixed_record(
+    name: &str,
+    issue_kind: Option<&str>,
+    detail: &str,
+    action: &str,
+    path: Option<&Path>,
+    fix_status: &str,
+) -> Value {
+    let mut value = record("fix", name, true, issue_kind, detail, action, path);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("fixStatus".to_owned(), Value::String(fix_status.to_owned()));
+    }
+    value
+}
+
+fn ownership_transition_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("ownership-transition", "not a soda workspace; skipped"),
+        Err(_) => return Check::ok("ownership-transition", "not in a repo; skipped"),
+    };
+    let (store, state) = match pending_state(&context) {
+        Ok(value) => value,
+        Err(error) => return error_check("ownership-transition", error),
+    };
+    let Some(transition) = state.transition.as_ref() else {
+        return Check::ok("ownership-transition", "no ownership transition is pending");
+    };
+    let operation_id = transition.operation_id.clone();
+    match completed_ownership_transition(&context.repository, transition) {
+        Ok(()) => {}
+        Err(error) => {
+            return Check::issue(
+                "ownership-transition",
+                "ownership transition is active or unproven",
+                "preserve the transition and recover it with the current owner",
+                CheckRecord::new(
+                    "issue",
+                    "ownership-transition",
+                    false,
+                    Some("ownership-transition-unproven"),
+                    &format!("ownership transition {operation_id} is not proven complete: {error}"),
+                    "preserve the transition and use the TypeScript ownership recovery path",
+                    Some(&store.pending_path()),
+                ),
+            );
+        }
+    }
+    if !fix {
+        return Check::issue(
+            "ownership-transition",
+            "completed ownership transition is retained",
+            "run `sd doctor fix` to reclaim the completed transition marker",
+            CheckRecord::new(
+                "issue",
+                "ownership-transition",
+                false,
+                Some("completed-ownership-transition"),
+                &format!(
+                    "ownership transition {operation_id} completed at the recorded after-state but remains in pending.json"
+                ),
+                "run `sd doctor fix`",
+                Some(&store.pending_path()),
+            ),
+        );
+    }
+    let reclaimed = store.reclaim_completed_ownership_transition(|transition| {
+        completed_ownership_transition(&context.repository, transition)
+    });
+    let reclaimed = match reclaimed {
+        Ok(operation_id) => operation_id,
+        Err(error) => return error_check("ownership-transition", error),
+    };
+    Check {
+        name: "ownership-transition",
+        ok: true,
+        detail: format!("reclaimed completed ownership transition {reclaimed}"),
+        hint: None,
+        records: vec![fixed_record(
+            "ownership-transition",
+            Some("completed-ownership-transition"),
+            &format!("reclaimed completed ownership transition {reclaimed}"),
+            "reclaimed",
+            Some(&store.pending_path()),
+            "reclaimed",
+        )],
+    }
+}
+
+fn completed_ownership_transition(
+    repository: &GitRepository,
+    transition: &sidecar::OwnershipTransition,
+) -> Result<(), String> {
+    if transition.refs.is_empty() {
+        return Err("the transition recorded no references".to_owned());
+    }
+    let mut proved = BTreeSet::new();
+    for reference in &transition.refs {
+        let after = reference
+            .after
+            .as_deref()
+            .ok_or_else(|| format!("reference {} has no after-state", reference.name))?;
+        let actual = repository
+            .resolve_reference_oid(&reference.name)
+            .map_err(|error| {
+                format!(
+                    "could not resolve transition reference {}: {error}",
+                    reference.name
+                )
+            })?;
+        if actual.to_string() != after {
+            return Err(format!(
+                "reference {} is at {actual}, expected recorded after-state {after}",
+                reference.name
+            ));
+        }
+        let commit = repository
+            .resolve_commitish(after)
+            .map_err(|error| format!("could not resolve after commit {after}: {error}"))?;
+        if commit.to_string() != after {
+            return Err(format!(
+                "recorded after-state {after} did not name that commit"
+            ));
+        }
+        proved.insert(reference.name.clone());
+    }
+    if let Some(reference) = transition.head.reference.as_deref() {
+        if !proved.contains(reference) {
+            return Err(format!(
+                "HEAD reference {reference} is not part of the transition proof"
+            ));
+        }
+        let after_head = repository
+            .resolve_reference_oid(reference)
+            .map_err(|error| format!("could not re-resolve HEAD reference {reference}: {error}"))?;
+        let actual_head = repository
+            .resolve_reference_oid("HEAD")
+            .map_err(|error| format!("could not resolve current HEAD: {error}"))?;
+        if actual_head != after_head {
+            return Err(format!(
+                "current HEAD is {actual_head}, not transition reference {reference}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn error_check(name: &'static str, error: impl ToString) -> Check {
+    let detail = error.to_string();
+    Check::issue(
+        name,
+        detail.clone(),
+        "inspect the reported state and repair it manually",
+        CheckRecord::new(
+            "issue",
+            name,
+            false,
+            Some("inspection-error"),
+            &detail,
+            "manual action required",
+            None,
+        ),
+    )
+}
+
+fn repository_error_check(name: &'static str, error: GitRepositoryError) -> Check {
+    let Some(action) = error.recovery_hint() else {
+        return error_check(name, error);
+    };
+    let detail = error.to_string();
+    Check::issue(
+        name,
+        detail.clone(),
+        action.clone(),
+        CheckRecord::new(
+            "issue",
+            name,
+            false,
+            Some("inspection-error"),
+            &detail,
+            &action,
+            None,
+        ),
+    )
+}
+
+fn node_check() -> Check {
+    Check::ok("node", "not applicable; standalone Rust binary")
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+fn timestamp() -> String {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{}.{:03}Z", duration.as_secs(), duration.subsec_millis())
+}
+
+fn repo_context(repo_root: &Path) -> Result<RepoContext, String> {
+    let repository = GitRepository::discover(repo_root).map_err(|error| error.to_string())?;
+    let worktree = if repository.info().git_dir == repository.info().common_git_dir {
+        "main".to_owned()
+    } else {
+        repository
+            .info()
+            .git_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "could not derive the linked worktree name".to_owned())?
+            .to_owned()
+    };
+    Ok(RepoContext {
+        repository,
+        workspace: WorkspacePaths::from_repo_root(repo_root),
+        worktree,
+    })
+}
+
+fn read_json(path: &Path) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|error| format!("could not parse {}: {error}", path.display()))
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    sidecar::write_json_atomic(path, value).map_err(|error| error.to_string())
+}
+
+fn workspace_present(context: &RepoContext) -> bool {
+    context.workspace.root().is_dir()
+}
+
+fn repo_rel(repo_root: &Path, workspace_path: &str) -> Option<String> {
+    let path = Path::new(workspace_path);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(repo_root).ok()?.to_path_buf()
+    } else {
+        path.to_path_buf()
+    };
+    if relative.as_os_str().is_empty() || relative.starts_with("..") {
+        return None;
+    }
+    Some(
+        normalize_workspace_path(&relative.to_string_lossy())
+            .trim_start_matches('/')
+            .to_owned(),
+    )
+}
+
+fn pending_state(context: &RepoContext) -> Result<(WorkspaceStore, PendingState), String> {
+    let store = WorkspaceStore::new(context.workspace.clone(), &context.worktree);
+    let state = store.read(timestamp()).map_err(|error| error.to_string())?;
+    Ok((store, state))
+}
+
+fn stream_diagnostics(repo_root: &Path, fix: bool) -> Vec<Check> {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Vec::new(),
+        Err(_) => return Vec::new(),
+    };
+    let path = context.workspace.streams_path();
+    let Some(mut state) = (match read_json(&path) {
+        Ok(state) => state,
+        Err(error) => return vec![error_check("streams-schema", error)],
+    }) else {
+        return Vec::new();
+    };
+
+    let Some(object) = state.as_object() else {
+        return vec![Check::issue(
+            "streams-schema",
+            "workspace streams.json must contain an object",
+            "restore the stream store from backup; automatic repair would discard unknown state",
+            CheckRecord::new(
+                "issue",
+                "streams-schema",
+                false,
+                Some("invalid-streams-store"),
+                "workspace streams.json must contain an object",
+                "restore the stream store from backup",
+                Some(&path),
+            ),
+        )];
+    };
+
+    let mut checks = Vec::new();
+    let schema_version = object.get("schemaVersion").and_then(Value::as_u64);
+    if schema_version != Some(STREAMS_SCHEMA_VERSION) {
+        checks.push(Check::issue(
+            "streams-schema",
+            format!(
+                "workspace streams.json uses unsupported schema version {}",
+                schema_version.map_or_else(|| "missing".to_owned(), |version| version.to_string())
+            ),
+            "restore a supported stream store or use a compatible sd version",
+            CheckRecord::new(
+                "issue",
+                "streams-schema",
+                false,
+                Some("legacy-streams-schema"),
+                "workspace streams.json is not at the current schema version",
+                "restore a supported stream store or use a compatible sd version",
+                Some(&path),
+            ),
+        ));
+    }
+
+    let fix = fix && schema_version == Some(STREAMS_SCHEMA_VERSION);
+    if object
+        .get("current")
+        .is_some_and(|value| !value.is_object())
+    {
+        checks.push(error_check(
+            "streams-current-pointer",
+            "the current stream map is not an object; restore it from backup",
+        ));
+        return checks;
+    }
+    let mut streams = object.get("streams").and_then(Value::as_object).cloned();
+    let current = object
+        .get("current")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut current_name = current
+        .get(&context.worktree)
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if fix
+        && streams
+            .as_ref()
+            .is_some_and(|streams| !streams.contains_key("default"))
+    {
+        let entry = serde_json::json!({"name":"default","createdAt":timestamp()});
+        state["streams"]["default"] = entry.clone();
+        if let Some(streams) = streams.as_mut() {
+            streams.insert("default".to_owned(), entry);
+        }
+        match write_json(&path, &state) {
+            Ok(()) => checks.push(Check {
+                name: "streams-default-binding",
+                ok: true,
+                detail: "restored the default stream entry".to_owned(),
+                hint: None,
+                records: vec![fixed_record(
+                    "streams-default-binding",
+                    Some("missing-default-binding"),
+                    "restored the default stream entry",
+                    "repaired",
+                    Some(&path),
+                    "fixed",
+                )],
+            }),
+            Err(error) => {
+                checks.push(error_check("streams-default-binding", error));
+                return checks;
+            }
+        }
+    }
+    if current_name.is_none() {
+        if fix
+            && streams
+                .as_ref()
+                .is_some_and(|streams| streams.contains_key("default"))
+        {
+            if let Some(object) = state.as_object_mut() {
+                let current_object = object
+                    .entry("current")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(current_object) = current_object.as_object_mut() {
+                    current_object.insert(
+                        context.worktree.clone(),
+                        Value::String("default".to_owned()),
+                    );
+                }
+            }
+            current_name = Some("default".to_owned());
+            if let Err(error) = write_json(&path, &state) {
+                checks.push(error_check("streams-current-pointer", error));
+            } else {
+                checks.push(Check {
+                    name: "streams-current-pointer",
+                    ok: true,
+                    detail: "repaired the missing current stream pointer".to_owned(),
+                    hint: None,
+                    records: vec![fixed_record(
+                        "streams-current-pointer",
+                        Some("missing-current-pointer"),
+                        "repaired the missing current stream pointer",
+                        "repaired",
+                        Some(&path),
+                        "fixed",
+                    )],
+                });
+            }
+        } else {
+            checks.push(Check::issue(
+                "streams-current-pointer",
+                format!("stream state has no current worktree {}", context.worktree),
+                "restore the missing stream entry or select an existing stream with sd stream switch",
+                CheckRecord::new(
+                    "issue",
+                    "streams-current-pointer",
+                    false,
+                    Some("missing-current-pointer"),
+                    "stream state has no current worktree pointer",
+                    "restore the missing stream entry or select an existing stream with sd stream switch",
+                    Some(&path),
+                ),
+            ));
+        }
+    }
+
+    if let Some(current_name) = current_name.as_deref() {
+        if streams
+            .as_ref()
+            .is_none_or(|streams| !streams.contains_key(current_name))
+        {
+            checks.push(Check::issue(
+                "streams-stream-entry",
+                format!("current stream {current_name} has no stream entry"),
+                "inspect the stream binding and use sd stream switch to select the intended stream",
+                CheckRecord::new(
+                    "issue",
+                    "streams-stream-entry",
+                    false,
+                    Some("missing-stream-entry"),
+                    &format!("current stream {current_name} has no stream entry"),
+                    "inspect the stream binding and use sd stream switch to select the intended stream",
+                    Some(&path),
+                ),
+            ));
+        }
+    }
+    if streams
+        .as_ref()
+        .is_none_or(|streams| !streams.contains_key("default"))
+    {
+        checks.push(Check::issue(
+            "streams-default-binding",
+            "stream state has no default stream entry",
+            "run `sd doctor fix` to repair the stream binding",
+            CheckRecord::new(
+                "issue",
+                "streams-default-binding",
+                false,
+                Some("missing-default-binding"),
+                "stream state has no default stream entry",
+                "run `sd doctor fix`",
+                Some(&path),
+            ),
+        ));
+    }
+    if context.repository.info().detached && current_name.as_deref() == Some("default") {
+        checks.push(detached_default_head_check(&context, &state, &path, fix));
+    } else if !context.repository.info().detached
+        && current_name
+            .as_deref()
+            .is_some_and(|name| name != "default")
+    {
+        checks.push(Check::issue(
+            "streams-named-attached-head",
+            "a named stream is attached to a branch",
+            "run `sd doctor fix` to repair the stream binding",
+            CheckRecord::new(
+                "issue",
+                "streams-named-attached-head",
+                false,
+                Some("named-stream-attached-head"),
+                "a named stream is attached to a branch",
+                "run `sd doctor fix`",
+                Some(&path),
+            ),
+        ));
+    }
+    checks
+}
+
+fn detached_default_head_check(
+    context: &RepoContext,
+    state: &Value,
+    path: &Path,
+    fix: bool,
+) -> Check {
+    let branch = state.get("defaultBranch").and_then(Value::as_str);
+    let detail = if fix {
+        let repair = branch
+            .ok_or_else(|| "no recorded default local branch; attachment is unchanged".to_owned())
+            .and_then(|branch| {
+                let head = context
+                    .repository
+                    .head_commit()
+                    .map_err(|error| error.to_string())?;
+                context
+                    .repository
+                    .attach_branch(branch, head)
+                    .map_err(|error| error.to_string())?;
+                Ok(format!("reattached default HEAD to local branch {branch}"))
+            });
+        match repair {
+            Ok(detail) => {
+                return Check {
+                    name: "streams-detached-head",
+                    ok: true,
+                    detail: detail.clone(),
+                    hint: None,
+                    records: vec![fixed_record(
+                        "streams-detached-head",
+                        Some("detached-head"),
+                        &detail,
+                        "repaired",
+                        Some(path),
+                        "fixed",
+                    )],
+                };
+            }
+            Err(error) => format!("cannot repair detached default HEAD: {error}"),
+        }
+    } else {
+        "default stream HEAD is detached from its local branch".to_owned()
+    };
+    Check::issue(
+        "streams-detached-head",
+        &detail,
+        "run `sd doctor fix` to reattach the recorded local branch when its tip matches HEAD",
+        CheckRecord::new(
+            "issue",
+            "streams-detached-head",
+            false,
+            Some("detached-head"),
+            &detail,
+            "run `sd doctor fix`",
+            Some(path),
+        ),
+    )
+}
+
+fn profile_sd_structure_check(repo_root: &Path, _fix: bool) -> Check {
+    let profile = match profile_store_path(repo_root) {
+        Ok(profile) => profile,
+        Err(error) => return error_check("profile-sd-structure", error),
+    };
+    let metadata = match fs::symlink_metadata(&profile) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Check::ok("profile-sd-structure", "profile store is not present");
+        }
+        Err(error) => return error_check("profile-sd-structure", error),
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return error_check(
+            "profile-sd-structure",
+            format!(
+                "profile root {} must be a regular directory",
+                profile.display()
+            ),
+        );
+    }
+    for (name, directory) in [
+        ("config.json", false),
+        ("sidequests.json", false),
+        ("sidequests", true),
+    ] {
+        let path = profile.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || (directory && !metadata.is_dir())
+                    || (!directory && !metadata.is_file()) =>
+            {
+                return error_check(
+                    "profile-sd-structure",
+                    format!("unexpected file type at {}", path.display()),
+                );
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return error_check("profile-sd-structure", error),
+        }
+    }
+    Check::ok("profile-sd-structure", "native profile layout is healthy")
+}
+
+fn known_workspace_entries() -> BTreeSet<&'static str> {
+    [
+        "config.json",
+        "meta.json",
+        "repo-id",
+        "cl-counter",
+        "streams.json",
+        "worktrees",
+        "shelves",
+        "locks",
+        "journal",
+        "perf",
+        "dev",
+        "review",
+        "recovery",
+        "vdiff",
+        "git-hooks",
+        "git-hooks-trusted",
+        "git-hooks-meta.json",
+        "resolution-cache.json",
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn repo_sd_structure_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => return Check::ok("repo-sd-structure", "not in a repo; skipped"),
+    };
+    let root = context.workspace.root();
+    if !root.exists() {
+        return Check::ok(
+            "repo-sd-structure",
+            "repo sd workspace not present; skipped",
+        );
+    }
+    let known = known_workspace_entries();
+    let mut entries = match fs::read_dir(root) {
+        Ok(entries) => entries.filter_map(Result::ok).collect::<Vec<_>>(),
+        Err(error) => return error_check("repo-sd-structure", error),
+    };
+    entries.sort_by_key(|entry| entry.file_name());
+    let issues = entries
+        .iter()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == ".lock" || name.ends_with(".lock") {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file())
+                    || match entry.metadata() {
+                        Ok(metadata) => metadata.len() != 0,
+                        Err(_) => true,
+                    };
+            }
+            if name.ends_with(".lock.owner") {
+                return !entry.file_type().is_ok_and(|kind| kind.is_file());
+            }
+            name != "journal" && !known.contains(name.as_ref()) && !name.contains(".tmp.")
+        })
+        .collect::<Vec<_>>();
+    if issues.is_empty() {
+        return Check::ok("repo-sd-structure", "repo sd layout is healthy");
+    }
+    let mut records = Vec::new();
+    let mut retained = 0;
+    for entry in issues {
+        let path = entry.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("unknown");
+        let removal = fix.then(|| {
+            if name == ".lock" || name.ends_with(".lock") || name.ends_with(".lock.owner") {
+                return fs::remove_dir(&path);
+            }
+            entry.file_type().and_then(|kind| {
+                let is_directory = kind.is_dir();
+                #[cfg(windows)]
+                let is_directory = {
+                    use std::os::windows::fs::FileTypeExt;
+                    is_directory || kind.is_symlink_dir()
+                };
+                if is_directory {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                }
+            })
+        });
+        match removal {
+            Some(Ok(())) => {
+                records.push(fixed_record(
+                    "repo-sd-structure",
+                    Some("unexpected-entry"),
+                    &format!("removed unexpected entry {name}"),
+                    "removed",
+                    Some(&path),
+                    "removed",
+                ));
+            }
+            removal => {
+                let detail = match removal {
+                    Some(Err(error)) => {
+                        format!("could not remove unexpected entry {name}: {error}")
+                    }
+                    _ => format!("unexpected entry {name} in the repo sd workspace"),
+                };
+                retained += 1;
+                records.push(record(
+                    "issue",
+                    "repo-sd-structure",
+                    false,
+                    Some("unexpected-entry"),
+                    &detail,
+                    if fix {
+                        "manual action required"
+                    } else {
+                        "run sd doctor fix"
+                    },
+                    Some(&path),
+                ));
+            }
+        }
+    }
+    Check {
+        name: "repo-sd-structure",
+        ok: retained == 0,
+        detail: if fix {
+            format!(
+                "repo sd structure: removed {}, retained {retained}",
+                records.len() - retained
+            )
+        } else {
+            format!("{} repo sd structure issue(s)", records.len())
+        },
+        hint: Some("resolve removal errors and rerun sd doctor fix".to_owned()),
+        records,
+    }
+}
+
+fn registered_temp_residue_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => {
+            return Check::ok(
+                "registered-temp-residue",
+                "no registered atomic temp residue",
+            )
+        }
+        Err(_) => {
+            return Check::ok(
+                "registered-temp-residue",
+                "no registered atomic temp residue",
+            )
+        }
+    };
+    let mut residue = Vec::new();
+    collect_temp_files(context.workspace.root(), &mut residue);
+    if residue.is_empty() {
+        return Check::ok(
+            "registered-temp-residue",
+            "no registered atomic temp residue",
+        );
+    }
+    residue.sort();
+    let mut records = Vec::new();
+    let mut retained = 0;
+    for path in residue {
+        let Some((canonical, pid)) = legacy_atomic_temp_owner(&path) else {
+            retained += 1;
+            records.push(unverified_temp_record(&path));
+            continue;
+        };
+        let canonical_valid = canonical_atomic_target_is_valid(&canonical);
+        if is_process_alive(pid) || !canonical_valid {
+            retained += 1;
+            records.push(unverified_temp_record(&path));
+            continue;
+        }
+        let resource = crate::locks::LockResource::for_target_file(&canonical);
+        let cleanup = if fix {
+            Some(crate::locks::run_guarded_resource(
+                &resource,
+                crate::locks::LockOptions::default().with_max_retries(0),
+                || -> Result<(), String> {
+                    if is_process_alive(pid) {
+                        return Err("temporary-file owner is now alive".to_owned());
+                    }
+                    if !canonical_atomic_target_is_valid(&canonical) {
+                        return Err("canonical target changed before cleanup".to_owned());
+                    }
+                    let metadata =
+                        fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+                    if !metadata.is_file() || metadata.file_type().is_symlink() {
+                        return Err("temporary file changed type before cleanup".to_owned());
+                    }
+                    fs::remove_file(&path).map_err(|error| error.to_string())
+                },
+            ))
+        } else {
+            None
+        };
+        if matches!(cleanup, Some(Ok(()))) {
+            records.push(fixed_record(
+                "registered-temp-residue",
+                Some("registered-temp-residue"),
+                &format!("removed orphaned atomic temp file {}", path.display()),
+                "removed",
+                Some(&path),
+                "removed",
+            ));
+        } else {
+            retained += 1;
+            let detail = match cleanup {
+                Some(Err(error)) => format!(
+                    "orphaned atomic temp file at {} was retained after cleanup failed: {error}",
+                    path.display()
+                ),
+                Some(Ok(())) | None => format!(
+                    "orphaned atomic temp file at {} was retained; run fix to remove it",
+                    path.display()
+                ),
+            };
+            records.push(record(
+                "issue",
+                "registered-temp-residue",
+                false,
+                Some("registered-temp-residue"),
+                &detail,
+                if fix {
+                    "writer lease changed or cleanup failed; inspect before retrying"
+                } else {
+                    "run `sd doctor fix` to remove this dead-writer temporary file"
+                },
+                Some(&path),
+            ));
+        }
+    }
+    Check {
+        name: "registered-temp-residue",
+        ok: retained == 0,
+        detail: if fix {
+            format!(
+                "registered atomic temp residue: removed {}, retained {retained}",
+                records.len() - retained
+            )
+        } else {
+            format!(
+                "{} atomic temp file(s) require repair or inspection",
+                retained
+            )
+        },
+        hint: (!fix || retained > 0).then(|| {
+            "inspect retained temp files and retry safe cleanup after the writer stops".to_owned()
+        }),
+        records,
+    }
+}
+
+fn legacy_atomic_temp_owner(path: &Path) -> Option<(PathBuf, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let (canonical_name, suffix) = name.rsplit_once(".tmp.")?;
+    if canonical_name.is_empty() {
+        return None;
+    }
+    let (pid, timestamp) = suffix.split_once('.')?;
+    if timestamp.len() != 13 || !timestamp.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let pid = pid.parse::<u32>().ok()?;
+    Some((path.parent()?.join(canonical_name), pid))
+}
+
+fn canonical_atomic_target_is_valid(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+        && fs::read_to_string(path)
+            .ok()
+            .and_then(|contents| serde_json::from_str::<Value>(&contents).ok())
+            .is_some()
+}
+
+fn unverified_temp_record(path: &Path) -> Value {
+    record(
+        "issue",
+        "registered-temp-residue",
+        false,
+        Some("registered-temp-residue"),
+        &format!("retained unverified atomic temp file at {}", path.display()),
+        "inspect the writer before removing this file; ownership is not proven",
+        Some(path),
+    )
+}
+
+fn collect_temp_files(root: &Path, output: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.contains(".tmp.") {
+            output.push(path);
+        } else if file_type.is_dir() && name != "journal" {
+            collect_temp_files(&path, output);
+        }
+    }
+}
+
+fn is_process_alive(pid: u32) -> bool {
+    crate::locks::is_process_alive(pid)
+}
+
+fn undo_hygiene_check(repo_root: &Path, fix: bool) -> Check {
+    let context = match repo_context(repo_root) {
+        Ok(context) if workspace_present(&context) => context,
+        Ok(_) => return Check::ok("undo-hygiene", "not in a repo; skipped"),
+        Err(_) => return Check::ok("undo-hygiene", "not in a repo; skipped"),
+    };
+    let undo_root = context.workspace.journal_undo_dir();
+    if !undo_root.exists() {
+        return Check::ok("undo-hygiene", "undo hygiene: no residue");
+    }
+    let now = now_ms();
+    if fix {
+        match undo::reclaim_undo_hygiene(
+            context.workspace.root(),
+            &undo_root,
+            now,
+            UNDO_HYGIENE_GRACE_MS,
+        ) {
+            Ok(result) if result.errors.is_empty() => {
+                let detail = format!(
+                    "undo hygiene: removed {} object(s), reclaimed {} byte(s)",
+                    result.removed_objects, result.reclaimed_bytes
+                );
+                let records = if result.removed_objects == 0 {
+                    Vec::new()
+                } else {
+                    let mut receipt = fixed_record(
+                        "undo-hygiene",
+                        Some("undo-hygiene"),
+                        &detail,
+                        "removed",
+                        Some(&undo_root),
+                        "removed",
+                    );
+                    receipt["removedObjects"] = Value::from(result.removed_objects);
+                    receipt["reclaimedBytes"] = Value::from(result.reclaimed_bytes);
+                    vec![receipt]
+                };
+                Check {
+                    name: "undo-hygiene",
+                    ok: true,
+                    detail,
+                    hint: None,
+                    records,
+                }
+            }
+            Ok(result) => Check::issue(
+                "undo-hygiene",
+                "undo hygiene could not reclaim all residue",
+                "retry `sd doctor fix` after resolving the reported filesystem errors",
+                CheckRecord::new(
+                    "fix",
+                    "undo-hygiene",
+                    false,
+                    Some("undo-hygiene"),
+                    &result.errors.join("; "),
+                    "retry `sd doctor fix`",
+                    Some(&undo_root),
+                ),
+            ),
+            Err(error) => error_check("undo-hygiene", error),
+        }
+    } else {
+        match undo::scan_undo_hygiene(context.workspace.root(), now, UNDO_HYGIENE_GRACE_MS) {
+            Ok(scan) if scan.orphan_snapshot_dirs == 0 && scan.stale_temp_files == 0 => {
+                Check::ok("undo-hygiene", "undo hygiene: no residue to reclaim")
+            }
+            Ok(scan) => Check::issue(
+                "undo-hygiene",
+                format!(
+                    "undo hygiene: {} orphan snapshot dir(s), {} stale temp file(s) to reclaim",
+                    scan.orphan_snapshot_dirs, scan.stale_temp_files
+                ),
+                "run `sd doctor fix`",
+                CheckRecord::new(
+                    "issue",
+                    "undo-hygiene",
+                    false,
+                    Some("undo-hygiene"),
+                    "undo hygiene residue is eligible for reclaim",
+                    "run `sd doctor fix`",
+                    Some(&undo_root),
+                ),
+            ),
+            Err(error) => error_check("undo-hygiene", error),
+        }
+    }
+}
+
+mod schema_and_sidequests;
+mod workspace_and_index;
+use schema_and_sidequests::*;
+use workspace_and_index::*;
+
+#[cfg(test)]
+mod tests;

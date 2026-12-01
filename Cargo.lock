@@ -1861,6 +1861,7 @@ dependencies = [
  "sha2",
  "signal-hook",
  "soda-native-test-support",
+ "soda-test-support",
  "soda-ui-contract",
  "soda-windows",
  "sys-locale",
@@ -1872,6 +1873,10 @@ dependencies = [
  "windows-spawn",
  "zip",
 ]
+
+[[package]]
+name = "soda-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "soda-ui-contract"

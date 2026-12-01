@@ -211,9 +211,9 @@ fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
     // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public
     // boundary by `preprocess_public_args_inner`. Remove entries as they are retired; do not add new ones.
     let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.ends_with("src/diff.rs") {
+    if normalized.ends_with("src/inspect/diff.rs") {
         &["--changelist", "--stream", "--from-dpk", "--from", "--to"]
-    } else if normalized.ends_with("src/dpk_ops.rs") {
+    } else if normalized.ends_with("src/workflows/dpk_ops/mod.rs") {
         &[
             "--output",
             "--from-diff",
@@ -225,19 +225,19 @@ fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
             "--description",
             "--record",
         ]
-    } else if normalized.ends_with("src/merge.rs") {
+    } else if normalized.ends_with("src/ops/merge.rs") {
         &["--continue", "--abort", "--force"]
-    } else if normalized.ends_with("src/remote_sync.rs") {
+    } else if normalized.ends_with("src/workflows/remote_sync/transport.rs") {
         &["--fetch-only"]
-    } else if normalized.ends_with("src/repair.rs") {
+    } else if normalized.ends_with("src/maintenance/repair.rs") {
         &["--preview", "--publish"]
-    } else if normalized.ends_with("src/schema.rs") {
+    } else if normalized.ends_with("src/core/schema.rs") {
         &["--summary"]
-    } else if normalized.ends_with("src/sidequest_start.rs") {
+    } else if normalized.ends_with("src/workflows/sidequest_start.rs") {
         &["--from-stream"]
-    } else if normalized.ends_with("src/status.rs") {
+    } else if normalized.ends_with("src/inspect/status.rs") {
         &["--summary"]
-    } else if normalized.ends_with("src/stream_ops.rs") {
+    } else if normalized.ends_with("src/ops/stream_ops/mod.rs") {
         &[
             "--dry-run",
             "--force",
@@ -842,11 +842,16 @@ fn lint_syntax_at_path_with_test_context(
     syntax: &syn::File,
     inherited_test: bool,
 ) -> Vec<Diagnostic> {
-    let update_process_path = Path::new("src").join("update_process.rs");
-    let owned_process_path = Path::new("src").join("owned_process.rs");
-    let native_vdiff_worker_path = Path::new("src").join("review_vdiff.rs");
-    let hook_protocol_path = Path::new("src").join("hook_protocol.rs");
-    let git_engine_path = Path::new("src").join("git_engine.rs");
+    let update_process_path = Path::new("src")
+        .join("maintenance")
+        .join("update_process.rs");
+    let owned_process_path = Path::new("src").join("core").join("owned_process.rs");
+    let native_vdiff_worker_path = Path::new("src").join("review").join("review_vdiff.rs");
+    let hook_protocol_path = Path::new("src").join("guard").join("hook_protocol.rs");
+    let git_engine_remotes_path = Path::new("src")
+        .join("git")
+        .join("git_engine")
+        .join("remotes.rs");
     let process_probe_fixture_path = Path::new("tests")
         .join("support")
         .join("process_probe_fixture.rs");
@@ -855,7 +860,7 @@ fn lint_syntax_at_path_with_test_context(
             || path.ends_with(owned_process_path)
             || path.ends_with(native_vdiff_worker_path)
             || path.ends_with(&hook_protocol_path),
-        allow_configured_credential_helper: path.ends_with(git_engine_path),
+        allow_configured_credential_helper: path.ends_with(git_engine_remotes_path),
         allow_unsafe_code: path
             .to_string_lossy()
             .replace('\\', "/")
@@ -1105,8 +1110,23 @@ fn print_usage() {
     eprintln!("       soda-lints check-ci <rust-source>...");
     eprintln!("       soda-lints check-env <rust-source>...");
     eprintln!("       soda-lints check-tests <rust-source>...");
-    eprintln!("       soda-lints check-policy <source>...");
+    eprintln!("       soda-lints check-policy [--max-prose-comments <n>] <source>...");
     eprintln!("       soda-lints check-structure <rust-source>...");
+}
+
+fn parse_policy_args(arguments: &[String]) -> Result<(Option<usize>, &[String]), String> {
+    if let Some(first) = arguments.first() {
+        if first == "--max-prose-comments" {
+            let value = arguments
+                .get(1)
+                .ok_or_else(|| "--max-prose-comments requires a non-negative integer".to_owned())?;
+            let max_prose = value
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --max-prose-comments value: {value}"))?;
+            return Ok((Some(max_prose), &arguments[2..]));
+        }
+    }
+    Ok((None, arguments))
 }
 
 fn main() -> ExitCode {
@@ -1128,7 +1148,17 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let paths = arguments.as_slice();
+    let (max_prose_comments, paths) = if command == "check-policy" {
+        match parse_policy_args(&arguments) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        (None, arguments.as_slice())
+    };
     if paths.is_empty() {
         print_usage();
         return ExitCode::from(2);
@@ -1151,6 +1181,51 @@ fn main() -> ExitCode {
         }
     };
     let findings = filter_findings_for_command(&command, findings);
+
+    if let Some(max_prose) = max_prose_comments {
+        let mut prose = Vec::new();
+        let mut blocking = Vec::new();
+        for finding in findings {
+            if finding.diagnostic.rule == "no-prose-comments" {
+                prose.push(finding);
+            } else {
+                blocking.push(finding);
+            }
+        }
+        for finding in &blocking {
+            println!(
+                "{}:{}:{}: {}: {}",
+                finding.path,
+                finding.diagnostic.line,
+                finding.diagnostic.column,
+                finding.diagnostic.rule,
+                finding.diagnostic.message
+            );
+        }
+        let prose_exceeded = prose.len() > max_prose;
+        if prose_exceeded {
+            println!(
+                "no-prose-comments ratchet exceeded: found {}, max allowed {}",
+                prose.len(),
+                max_prose
+            );
+            for finding in &prose {
+                println!(
+                    "{}:{}:{}: {}: {}",
+                    finding.path,
+                    finding.diagnostic.line,
+                    finding.diagnostic.column,
+                    finding.diagnostic.rule,
+                    finding.diagnostic.message
+                );
+            }
+        }
+        return if blocking.is_empty() && !prose_exceeded {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
+    }
 
     for finding in &findings {
         println!(
@@ -1301,7 +1376,7 @@ mod tests {
     #[test]
     fn configured_credential_helper_is_allowed_in_git_engine() {
         let diagnostics = lint_source_at_path(
-            Path::new("src/git_engine.rs"),
+            Path::new("src/git/git_engine/remotes.rs"),
             r#"
             fn credentials() {
                 let _ = git2::CredentialHelper::new("https://example.invalid/repo.git");
@@ -1314,16 +1389,17 @@ mod tests {
 
     #[test]
     fn dedicated_update_process_source_passes_the_process_exception() {
-        let source = read_repo_fixture("src/update_process.rs");
-        let diagnostics = lint_source_at_path(Path::new("src/update_process.rs"), &source)
-            .expect("update process source parses");
+        let source = read_repo_fixture("src/maintenance/update_process.rs");
+        let diagnostics =
+            lint_source_at_path(Path::new("src/maintenance/update_process.rs"), &source)
+                .expect("update process source parses");
         assert!(diagnostics.is_empty());
     }
 
     #[test]
     fn literal_child_command_is_rejected_in_update_process_boundary() {
         let diagnostics = lint_source_at_path(
-            Path::new("src/update_process.rs"),
+            Path::new("src/maintenance/update_process.rs"),
             r#"
             use std::process::Command;
             fn launch() {
@@ -1340,7 +1416,7 @@ mod tests {
     #[test]
     fn dedicated_owned_process_source_passes_the_process_exception() {
         let diagnostics = lint_source_at_path(
-            Path::new("src/owned_process.rs"),
+            Path::new("src/core/owned_process.rs"),
             r#"
             use std::process::Command;
             fn launch(program: &std::ffi::OsStr) -> std::io::Result<()> {
@@ -1357,7 +1433,7 @@ mod tests {
     #[test]
     fn owned_process_source_allows_a_configured_command() {
         let diagnostics = lint_source_at_path(
-            Path::new("src/owned_process.rs"),
+            Path::new("src/core/owned_process.rs"),
             r#"
             use std::process::Command;
             fn launch(program: &std::ffi::OsStr, key: &std::ffi::OsStr, value: &std::ffi::OsStr) -> std::io::Result<()> {
@@ -1375,7 +1451,7 @@ mod tests {
     #[test]
     fn literal_child_command_is_rejected_in_owned_process_boundary() {
         let diagnostics = lint_source_at_path(
-            Path::new("src/owned_process.rs"),
+            Path::new("src/core/owned_process.rs"),
             r#"
             use std::process::Command;
             fn launch() {
@@ -1445,7 +1521,7 @@ mod tests {
 
     #[test]
     fn hook_protocol_allows_only_path_environment_contract() {
-        let hook_path = Path::new("src").join("hook_protocol.rs");
+        let hook_path = Path::new("src").join("guard").join("hook_protocol.rs");
         let allowed = lint_source_at_path(&hook_path, r#"fn read() { std::env::var_os("PATH"); }"#)
             .expect("parse allowed hook_protocol PATH lookup");
         assert!(
@@ -1621,7 +1697,7 @@ mod tests {
     #[test]
     fn native_vdiff_worker_allows_resolved_executable_spawn() {
         let diagnostics = lint_source_at_path(
-            Path::new("src/review_vdiff.rs"),
+            Path::new("src/review/review_vdiff.rs"),
             r#"
             fn spawn(executable: &std::path::Path) {
                 let _ = std::process::Command::new(executable);

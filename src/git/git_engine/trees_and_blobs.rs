@@ -1,0 +1,782 @@
+use super::*;
+
+impl GitRepository {
+    pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
+        let object = self
+            ._repository
+            .find_object(commit, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(commit)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(commit));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = Vec::new();
+        let mut path_error = None;
+        let walk_result = tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+            let name = match entry.name() {
+                Ok(name) => name,
+                Err(_) => {
+                    path_error = Some(GitRepositoryError::NonUtf8Path);
+                    return git2::TreeWalkResult::Abort;
+                }
+            };
+            entries.push(GitTreeEntry {
+                path: format!("{root}{name}"),
+                oid: entry.id(),
+                mode: entry.filemode(),
+                kind: entry.kind(),
+            });
+            git2::TreeWalkResult::Ok
+        });
+        if let Some(error) = path_error {
+            return Err(error);
+        }
+        walk_result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(entries)
+    }
+
+    pub fn untracked_paths(
+        &self,
+        include_ignored: bool,
+    ) -> Result<Vec<String>, GitRepositoryError> {
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .include_ignored(include_ignored)
+            .recurse_untracked_dirs(true);
+        let statuses = self
+            ._repository
+            .statuses(Some(&mut options))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut paths = BTreeSet::new();
+        for status_entry in statuses.iter() {
+            let status = status_entry.status();
+            let is_untracked = status.contains(LibgitStatus::WT_NEW)
+                || (include_ignored && status.contains(LibgitStatus::IGNORED));
+            if !is_untracked {
+                continue;
+            }
+            let path = std::str::from_utf8(status_entry.path_bytes())
+                .map_err(|_| GitRepositoryError::NonUtf8Path)?;
+            paths.insert(path.to_owned());
+        }
+        Ok(paths.into_iter().collect())
+    }
+
+    pub fn is_path_ignored(&self, path: &str) -> Result<bool, GitRepositoryError> {
+        self._repository
+            .is_path_ignored(Path::new(path))
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))
+    }
+
+    pub fn tree_path<P: AsRef<Path>>(
+        &self,
+        commit: Oid,
+        path: P,
+    ) -> Result<Option<GitTreeEntry>, GitRepositoryError> {
+        let object = self
+            ._repository
+            .find_object(commit, None)
+            .map_err(|error| {
+                if error.code() == ErrorCode::NotFound {
+                    missing_commit_start_error(commit)
+                } else {
+                    GitRepositoryError::Reference(error_details(error))
+                }
+            })?;
+        if object.kind() != Some(git2::ObjectType::Commit) {
+            return Err(non_commit_start_error(commit));
+        }
+
+        let commit = self
+            ._repository
+            .find_commit(commit)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let path = path.as_ref();
+        let path_string = path
+            .to_str()
+            .ok_or(GitRepositoryError::NonUtf8Path)?
+            .to_owned();
+        let entry = match tree.get_path(path) {
+            Ok(entry) => entry,
+            Err(error) if error.code() == ErrorCode::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(GitRepositoryError::Reference(error_details(error)));
+            }
+        };
+        entry.name().map_err(|_| GitRepositoryError::NonUtf8Path)?;
+        Ok(Some(GitTreeEntry {
+            path: path_string,
+            oid: entry.id(),
+            mode: entry.filemode(),
+            kind: entry.kind(),
+        }))
+    }
+
+    pub fn lookup_tree_entries_at_batch(
+        &self,
+        commit: Oid,
+        paths: &[PathBuf],
+    ) -> Result<BTreeMap<PathBuf, Option<GitTreeEntry>>, GitRepositoryError> {
+        let mut unique_paths = paths.to_vec();
+        unique_paths.sort();
+        unique_paths.dedup();
+
+        unique_paths
+            .into_iter()
+            .map(|path| {
+                let entry = self.tree_path(commit, &path)?;
+                Ok((path, entry))
+            })
+            .collect()
+    }
+
+    pub fn lookup_blob_at<P: AsRef<Path>>(
+        &self,
+        commit: Oid,
+        path: P,
+    ) -> Result<Option<Oid>, GitRepositoryError> {
+        Ok(self
+            .tree_path(commit, path)?
+            .and_then(|entry| (entry.kind == Some(git2::ObjectType::Blob)).then_some(entry.oid)))
+    }
+
+    pub fn lookup_blobs_at_batch(
+        &self,
+        commit: Oid,
+        paths: &[PathBuf],
+    ) -> Result<BTreeMap<PathBuf, Option<Oid>>, GitRepositoryError> {
+        let mut unique_paths = paths.to_vec();
+        unique_paths.sort();
+        unique_paths.dedup();
+
+        unique_paths
+            .into_iter()
+            .map(|path| {
+                let oid = self.lookup_blob_at(commit, &path)?;
+                Ok((path, oid))
+            })
+            .collect()
+    }
+
+    pub fn read_blobs_at_batch(
+        &self,
+        commit: Oid,
+        paths: &[PathBuf],
+    ) -> Result<BTreeMap<PathBuf, Option<Vec<u8>>>, GitRepositoryError> {
+        let mut unique_paths = paths.to_vec();
+        unique_paths.sort();
+        unique_paths.dedup();
+
+        unique_paths
+            .into_iter()
+            .map(|path| {
+                let contents = self
+                    .lookup_blob_at(commit, &path)?
+                    .map(|oid| self.read_blob(oid))
+                    .transpose()?;
+                Ok((path, contents))
+            })
+            .collect()
+    }
+
+    pub fn diff_commits(
+        &self,
+        old: Oid,
+        new: Oid,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        let old_commit = self.commit_start(old)?;
+        let new_commit = self.commit_start(new)?;
+        let old_tree = old_commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let new_tree = new_commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let diff = self
+            ._repository
+            .diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = diff
+            .deltas()
+            .map(|delta| {
+                let old_path = diff_path(delta.old_file().path())?;
+                let new_path = diff_path(delta.new_file().path())?;
+                let (old_path, new_path) = match delta.status() {
+                    git2::Delta::Added => (None, new_path),
+                    git2::Delta::Deleted => (old_path, None),
+                    _ => (old_path, new_path),
+                };
+                Ok(GitDiffEntry {
+                    status: delta.status(),
+                    old_path,
+                    new_path,
+                    old_oid: diff_oid(delta.old_file().id()),
+                    new_oid: diff_oid(delta.new_file().id()),
+                })
+            })
+            .collect::<Result<Vec<_>, GitRepositoryError>>()?;
+        entries.sort_by(|left, right| {
+            left.new_path
+                .as_deref()
+                .or(left.old_path.as_deref())
+                .cmp(&right.new_path.as_deref().or(right.old_path.as_deref()))
+                .then_with(|| left.old_path.cmp(&right.old_path))
+                .then_with(|| left.new_path.cmp(&right.new_path))
+        });
+        Ok(entries)
+    }
+
+    pub(crate) fn diff_commit_from_first_parent(
+        &self,
+        commit: Oid,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        if let Some(parent) = self.commit_parents(commit)?.into_iter().next() {
+            return self.diff_commits(parent, commit);
+        }
+        Ok(self
+            .list_tree(commit)?
+            .into_iter()
+            .filter(|entry| entry.kind == Some(git2::ObjectType::Blob))
+            .map(|entry| GitDiffEntry {
+                status: git2::Delta::Added,
+                old_path: None,
+                new_path: Some(entry.path),
+                old_oid: None,
+                new_oid: Some(entry.oid),
+            })
+            .collect())
+    }
+
+    pub fn commit_name_status(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        let commit = self.commit_start(oid)?;
+        let new_tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let parent = if commit.parent_count() == 0 {
+            None
+        } else {
+            Some(
+                commit
+                    .parent(0)
+                    .map_err(|error| GitRepositoryError::Reference(error_details(error)))?,
+            )
+        };
+        let old_tree = parent
+            .as_ref()
+            .map(|parent| parent.tree())
+            .transpose()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut diff = self
+            ._repository
+            .diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        diff.find_similar(None)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+
+        let mut output = Vec::new();
+        diff.print(git2::DiffFormat::NameStatus, |_, _, line| {
+            output.extend_from_slice(line.content());
+            true
+        })
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(output)
+    }
+
+    pub fn diff_commit_to_worktree(
+        &self,
+        start: Oid,
+    ) -> Result<Vec<GitDiffEntry>, GitRepositoryError> {
+        let commit = self.commit_start(start)?;
+        let tree = commit
+            .tree()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut options = DiffOptions::new();
+        options.include_untracked(true).recurse_untracked_dirs(true);
+        let diff = self
+            ._repository
+            .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut entries = Vec::new();
+        for delta in diff.deltas() {
+            let old_path = diff_path(delta.old_file().path())?;
+            let new_path = diff_path(delta.new_file().path())?;
+            if delta.status() == git2::Delta::Modified
+                && matches!(
+                    delta.new_file().mode(),
+                    git2::FileMode::Blob | git2::FileMode::BlobExecutable
+                )
+            {
+                if let Some(path) = new_path.as_deref() {
+                    let bytes = self.read_worktree_bytes(path)?.ok_or_else(|| {
+                        GitRepositoryError::Reference(GitErrorDetails {
+                            code: "NotFound".to_owned(),
+                            message: format!("worktree diff path disappeared: {path}"),
+                        })
+                    })?;
+                    let clean = self.clean_worktree_form(path, &bytes)?;
+                    let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+                    if oid == delta.old_file().id()
+                        && delta.old_file().mode() == delta.new_file().mode()
+                    {
+                        continue;
+                    }
+                }
+            }
+            let (old_path, new_path) = match delta.status() {
+                git2::Delta::Added | git2::Delta::Untracked => (None, new_path),
+                git2::Delta::Deleted => (old_path, None),
+                _ => (old_path, new_path),
+            };
+            entries.push(GitDiffEntry {
+                status: delta.status(),
+                old_path,
+                new_path,
+                old_oid: diff_oid(delta.old_file().id()),
+                new_oid: diff_oid(delta.new_file().id()),
+            });
+        }
+        entries.sort_by(|left, right| {
+            left.new_path
+                .as_deref()
+                .or(left.old_path.as_deref())
+                .cmp(&right.new_path.as_deref().or(right.old_path.as_deref()))
+                .then_with(|| left.old_path.cmp(&right.old_path))
+                .then_with(|| left.new_path.cmp(&right.new_path))
+        });
+        Ok(entries)
+    }
+
+    pub fn object_kind(&self, oid: Oid) -> Result<git2::ObjectType, GitRepositoryError> {
+        let object = self._repository.find_object(oid, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_object_error(oid)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        object.kind().ok_or_else(|| unknown_object_kind_error(oid))
+    }
+
+    pub fn object_sizes(&self, oids: &[Oid]) -> Result<BTreeMap<Oid, usize>, GitRepositoryError> {
+        let mut unique_oids = oids.to_vec();
+        unique_oids.sort_unstable();
+        unique_oids.dedup();
+
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut sizes = BTreeMap::new();
+        for oid in unique_oids {
+            let object = match odb.read(oid) {
+                Ok(object) => object,
+                Err(error) if error.code() == ErrorCode::NotFound => continue,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
+            sizes.insert(oid, object.data().len());
+        }
+        Ok(sizes)
+    }
+
+    pub fn list_objects(
+        &self,
+        base: Oid,
+        head: Oid,
+    ) -> Result<Vec<GitObjectEntry>, GitRepositoryError> {
+        self.commit_start(base)?;
+        self.commit_start(head)?;
+
+        let mut excluded_objects = BTreeMap::new();
+        let no_exclusions = BTreeSet::new();
+        let mut base_walk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        base_walk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        base_walk
+            .push(base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for result in base_walk {
+            let oid =
+                result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            excluded_objects.entry(oid).or_insert(None);
+            let tree = commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            self.collect_tree_objects(&tree, &no_exclusions, &mut excluded_objects)?;
+        }
+        let excluded_oids = excluded_objects.into_keys().collect::<BTreeSet<_>>();
+
+        let mut objects = BTreeMap::new();
+        let mut head_walk = self
+            ._repository
+            .revwalk()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        head_walk
+            .set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        head_walk
+            .push(head)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        head_walk
+            .hide(base)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for result in head_walk {
+            let oid =
+                result.map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let commit = self
+                ._repository
+                .find_commit(oid)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            objects.entry(oid).or_insert(None);
+            let tree = commit
+                .tree()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            self.collect_tree_objects(&tree, &excluded_oids, &mut objects)?;
+        }
+
+        Ok(objects
+            .into_iter()
+            .map(|(oid, path)| GitObjectEntry { oid, path })
+            .collect())
+    }
+
+    pub fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, GitRepositoryError> {
+        let object = self._repository.find_object(oid, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_object_error(oid)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        if object.kind() != Some(git2::ObjectType::Blob) {
+            return Err(non_blob_object_error(oid));
+        }
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(blob.content().to_vec())
+    }
+
+    pub fn read_blob_at_head<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
+        let head = self.head_commit()?;
+        self.lookup_blob_at(head, path)?
+            .map(|oid| self.read_blob(oid))
+            .transpose()
+    }
+
+    pub(super) fn filter_checkout_bytes(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        operation: gix_filter::driver::Operation,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let Some(driver) =
+            self.checkout_filter_driver(path, AttrCheckFlags::default(), operation)?
+        else {
+            return Ok(bytes.to_vec());
+        };
+        driver
+            .apply(
+                self.info.worktree.as_deref().unwrap_or(&self.info.git_dir),
+                path,
+                bytes,
+                operation,
+            )
+            .map_err(GitRepositoryError::CheckoutForm)
+    }
+
+    pub(super) fn checkout_filter_driver(
+        &self,
+        path: &Path,
+        flags: AttrCheckFlags,
+        operation: gix_filter::driver::Operation,
+    ) -> Result<Option<crate::checkout_filter::Driver>, GitRepositoryError> {
+        let filter = checkout_form_attribute(&self._repository, path, "filter", flags)?;
+        let name = match filter {
+            AttrValue::String(name) => name,
+            AttrValue::Bytes(bytes) => {
+                return Err(malformed_checkout_attribute_bytes("filter", bytes));
+            }
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True => {
+                return Ok(None);
+            }
+        };
+        let process = self
+            .config_value(&format!("filter.{name}.process"))?
+            .filter(|command| !command.is_empty());
+        let command = match &process {
+            Some(command) => Some(command.clone()),
+            None => self
+                .config_value(&format!("filter.{name}.{}", operation.as_str()))?
+                .filter(|command| !command.is_empty()),
+        };
+        let config = self
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let required = match config.get_bool(&format!("filter.{name}.required")) {
+            Ok(value) => value,
+            Err(error) if error.code() == ErrorCode::NotFound => false,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        Ok(Some(crate::checkout_filter::Driver {
+            name: name.to_owned(),
+            command,
+            process: process.is_some(),
+            required,
+        }))
+    }
+
+    pub fn clean_worktree_form<P: AsRef<Path>>(
+        &self,
+        path: P,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let path = path.as_ref();
+        let policy = self.checkout_form_policy(path)?;
+        let bytes =
+            self.filter_checkout_bytes(path, bytes, gix_filter::driver::Operation::Clean)?;
+        let bytes = if policy.has_encoding() {
+            policy
+                .clean(&bytes)
+                .map_err(GitRepositoryError::CheckoutForm)?
+        } else {
+            bytes
+        };
+        let bytes = bytes.as_slice();
+        // The supplied bytes can be a partial submit, not the file currently on disk.
+        // The path hint preserves Git's attribute and automatic binary-detection rules.
+        let mut writer = self
+            ._repository
+            .blob_writer(Some(path))
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        writer.write_all(bytes).map_err(|error| {
+            GitRepositoryError::Reference(GitErrorDetails {
+                code: format!("Io({:?})", error.kind()),
+                message: format!("could not clean {}: {error}", path.display()),
+            })
+        })?;
+        let oid = writer
+            .commit()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        self.read_blob(oid)
+    }
+
+    pub fn read_blob_worktree_form<P: AsRef<Path>>(
+        &self,
+        oid: Oid,
+        path: P,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let bytes = self.read_blob(oid)?;
+        self.worktree_form_from_bytes(path, &bytes)
+    }
+
+    pub(crate) fn worktree_form_from_bytes<P: AsRef<Path>>(
+        &self,
+        path: P,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let path = path.as_ref();
+        let policy = self.checkout_form_policy(path)?;
+        let bytes = self.checkout_builtin_form(path, bytes, policy, AttrCheckFlags::default())?;
+        self.filter_checkout_bytes(path, &bytes, gix_filter::driver::Operation::Smudge)
+    }
+
+    pub(crate) fn checkout_form_reader_at(&self, commit: Oid) -> Result<Self, GitRepositoryError> {
+        let reader = Self::open(&self.info.git_dir)?;
+        let tree = reader
+            ._repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let mut index = git2::Index::new()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        index
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        drop(tree);
+        // Base attributes must not come from pending edits. This index is memory-only
+        // and belongs to a separate repository handle, not the source handle.
+        reader
+            ._repository
+            .set_index(&mut index)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(reader)
+    }
+
+    pub(crate) fn read_blob_index_worktree_form(
+        &self,
+        oid: Oid,
+        path: &Path,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let policy = self.checkout_form_policy_with_flags(path, AttrCheckFlags::INDEX_ONLY)?;
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        self.checkout_builtin_form(path, blob.content(), policy, AttrCheckFlags::INDEX_ONLY)
+    }
+
+    pub(super) fn checkout_builtin_form(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        policy: CheckoutFormPolicy,
+        flags: AttrCheckFlags,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let (encoding, policy) = match policy {
+            CheckoutFormPolicy::Encoded { encoding, eol } => (
+                Some(encoding),
+                match eol {
+                    CheckoutFormEol::Preserve => CheckoutFormPolicy::Preserve,
+                    CheckoutFormEol::Lf => CheckoutFormPolicy::Lf,
+                    CheckoutFormEol::Crlf => CheckoutFormPolicy::Crlf,
+                },
+            ),
+            policy => (None, policy),
+        };
+        let bytes = self.checkout_eol_form(path, bytes, policy, flags)?;
+        // Reads fail before smudge on malformed encoding. SDK mutation's diagnostic
+        // and continue behavior must not be used for reads or public DPK apply.
+        convert_checkout_form(
+            &bytes,
+            &CheckoutFormPolicy::with_encoding(encoding, CheckoutFormPolicy::Preserve),
+        )
+        .map_err(GitRepositoryError::CheckoutForm)
+    }
+
+    pub(super) fn checkout_eol_form(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        policy: CheckoutFormPolicy,
+        flags: AttrCheckFlags,
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        if matches!(policy, CheckoutFormPolicy::UnsupportedFilter { .. }) {
+            return Ok(bytes.to_vec());
+        }
+        // Git checkout expands LF only for CRLF output. It never cleans stored CRLF.
+        // Automatic expansion preserves existing CR and full-buffer binary data.
+        match self
+            .checkout_eol_inputs(path, flags, true)?
+            .resolve_worktree_eol_mode()
+        {
+            WorktreeEolMode::Preserve => return Ok(bytes.to_vec()),
+            WorktreeEolMode::CrlfAuto if automatic_checkout_preserves(bytes) => {
+                return Ok(bytes.to_vec());
+            }
+            WorktreeEolMode::CrlfAuto | WorktreeEolMode::CrlfExact => {}
+        }
+        let mut bytes = bytes.to_vec();
+        convert_checkout_eol(
+            &mut bytes,
+            gix_filter::eol::AttributesDigest::TextCrlf,
+            gix_filter::eol::Configuration::default(),
+        )?;
+        Ok(bytes)
+    }
+
+    pub fn read_head_worktree_form<P: AsRef<Path>>(
+        &self,
+        path: P,
+    ) -> Result<Option<Vec<u8>>, GitRepositoryError> {
+        let path = path.as_ref();
+        let Some(bytes) = self.read_blob_at_head(path)? else {
+            return Ok(None);
+        };
+        self.worktree_form_from_bytes(path, &bytes).map(Some)
+    }
+
+    pub fn visit_blob_chunks<F>(
+        &self,
+        oid: Oid,
+        chunk_size: usize,
+        mut visitor: F,
+    ) -> Result<(), GitRepositoryError>
+    where
+        F: FnMut(&[u8]),
+    {
+        if chunk_size == 0 {
+            return Err(invalid_blob_chunk_size_error());
+        }
+        let object = self._repository.find_object(oid, None).map_err(|error| {
+            if error.code() == ErrorCode::NotFound {
+                missing_object_error(oid)
+            } else {
+                GitRepositoryError::Reference(error_details(error))
+            }
+        })?;
+        if object.kind() != Some(git2::ObjectType::Blob) {
+            return Err(non_blob_object_error(oid));
+        }
+        let blob = self
+            ._repository
+            .find_blob(oid)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        for chunk in blob.content().chunks(chunk_size) {
+            visitor(chunk);
+        }
+        Ok(())
+    }
+
+    pub fn read_blobs(
+        &self,
+        oids: &[Oid],
+    ) -> Result<BTreeMap<Oid, Option<Vec<u8>>>, GitRepositoryError> {
+        let mut unique_oids = oids.to_vec();
+        unique_oids.sort_unstable();
+        unique_oids.dedup();
+
+        let mut blobs = BTreeMap::new();
+        for oid in unique_oids {
+            let contents = match self._repository.find_object(oid, None) {
+                Ok(object) if object.kind() == Some(git2::ObjectType::Blob) => Some(
+                    self._repository
+                        .find_blob(oid)
+                        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?
+                        .content()
+                        .to_vec(),
+                ),
+                Ok(_) => None,
+                Err(error) if error.code() == ErrorCode::NotFound => None,
+                Err(error) => {
+                    return Err(GitRepositoryError::Reference(error_details(error)));
+                }
+            };
+            blobs.insert(oid, contents);
+        }
+        Ok(blobs)
+    }
+}

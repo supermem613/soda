@@ -28,15 +28,13 @@ Only `src/build.rs`, `src/lib.rs`, and `src/odb.rs` differ from the imported fil
    ODB read backends intact. No dependency version or feature change is part of
    this patch.
 
-The root Cargo patch selects this package. It is excluded from workspace
-membership because upstream dependency internals are not Soda application
-source. Soda's semantic checker continues to cover `src`. Validate the
-edited upstream file separately with Rust 2021 formatting. The added
-`tests/soda_checkout.rs` is a standalone Rust test source. Compile it with
-`rustc --edition=2021 --test`, `--extern git2=<workspace-built-git2-rlib>`,
-and `-L dependency=<workspace-target-debug-deps>`, then run the test executable.
-It needs no upstream dev-dependencies. Cargo cannot test an excluded dependency
-with `cargo test --package git2` from this workspace.
+The root Cargo patch selects this package as a workspace path dependency
+(`vendor/git2`, opting out of workspace Clippy lints in its own `Cargo.toml`).
+Soda's semantic checker continues to cover `src`. Validate the edited upstream
+files separately with Rust 2021 formatting. The added
+`tests/cases/soda_checkout.rs` module is mounted by `tests/integration.rs`,
+which `cargo xtask ci` builds and runs automatically in the workspace test
+graph (and fails loudly if the `git2` integration target is missing).
 
 The tests preserve the predecessor's per-file selected-path oracle and full
 fixture file snapshots. They qualify FORCE ordering, SAFE conflicts, literal

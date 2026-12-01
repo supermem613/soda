@@ -334,3 +334,118 @@ fn ci_rejects_long_cli_flag_matches_outside_closed_exceptions() {
         ("src/lib.rs", 8, 34, "no-long-cli-flags"),
     ]);
 }
+
+#[test]
+fn testing_owned_loopback_struct_fields_allow_self_connect_and_reject_unowned_or_mutated() {
+    Fixture::new(
+        r#"#[cfg(test)]
+mod checks {
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    struct OwnedServer {
+        address: SocketAddr,
+    }
+    impl OwnedServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            Self { address }
+        }
+        fn wake(&mut self) {
+            let _ = TcpStream::connect(self.address);
+        }
+    }
+    impl Drop for OwnedServer {
+        fn drop(&mut self) {
+            let _ = TcpStream::connect(self.address);
+        }
+    }
+    struct MutatedServer {
+        address: SocketAddr,
+    }
+    impl MutatedServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            Self { address }
+        }
+        fn retarget(&mut self, remote: SocketAddr) {
+            self.address = remote;
+            let _ = TcpStream::connect(self.address);
+        }
+    }
+    struct UnownedServer {
+        address: SocketAddr,
+    }
+    impl UnownedServer {
+        fn new(address: SocketAddr) -> Self {
+            Self { address }
+        }
+        fn connect(&self) {
+            let _ = TcpStream::connect(self.address);
+        }
+    }
+}
+"#,
+    )
+    .assert_findings(&[
+        ("src/lib.rs", 33, 21, "no-unowned-test-network"),
+        ("src/lib.rs", 44, 21, "no-unowned-test-network"),
+    ]);
+}
+
+#[test]
+fn testing_stop_flag_stress_loop_is_distinct_from_spin_wait() {
+    Fixture::new(
+        r#"use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+#[test]
+fn stresses_and_spins() {
+    let finished = Arc::new(AtomicBool::new(false));
+    while !finished.load(Ordering::Acquire) {
+        let _ = std::fs::read("ready.json");
+        std::thread::yield_now();
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    while !done.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+}
+"#,
+    )
+    .assert_findings(&[("src/lib.rs", 11, 5, "no-recorder-busy-poll")]);
+}
+
+#[test]
+fn policy_cli_enforces_max_prose_comments_ratchet() {
+    let fixture = Fixture::new("// narration one\n// narration two\nfn product() {}\n");
+    let pass = std::process::Command::new(env!("CARGO_BIN_EXE_soda-lints"))
+        .current_dir(&fixture.0)
+        .args(["check-policy", "--max-prose-comments", "2", "src"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        pass.status.code(),
+        Some(0),
+        "ratchet at exact count must pass: stdout={} stderr={}",
+        String::from_utf8_lossy(&pass.stdout),
+        String::from_utf8_lossy(&pass.stderr)
+    );
+
+    let fail = std::process::Command::new(env!("CARGO_BIN_EXE_soda-lints"))
+        .current_dir(&fixture.0)
+        .args(["check-policy", "--max-prose-comments", "1", "src"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fail.status.code(),
+        Some(1),
+        "ratchet below count must fail: stdout={} stderr={}",
+        String::from_utf8_lossy(&fail.stdout),
+        String::from_utf8_lossy(&fail.stderr)
+    );
+    let stdout = String::from_utf8(fail.stdout).unwrap();
+    assert!(
+        stdout.contains("no-prose-comments"),
+        "failing ratchet must report prose findings: {stdout}"
+    );
+}

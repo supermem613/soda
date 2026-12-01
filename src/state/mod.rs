@@ -1,0 +1,13 @@
+pub mod chunks;
+pub mod conflicts;
+pub mod reconcile;
+pub mod resolution_cache;
+pub mod review_conflict_chunks;
+pub mod sidequest_process;
+pub mod sidequest_registry;
+pub(crate) mod transaction_markers;
+pub mod workspace;
+pub mod workspace_init;
+pub mod workspace_ops;
+pub mod workspace_repair;
+pub mod workspace_store;

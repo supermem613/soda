@@ -26,10 +26,18 @@ fn lint_with_rules(
     inherited_test: bool,
     all_rules: bool,
 ) -> Vec<Diagnostic> {
+    let loopback_struct_fields = if all_rules {
+        Rc::new(collect_loopback_struct_fields(syntax))
+    } else {
+        Rc::new(HashSet::new())
+    };
     let mut visitor = SleepVisitor {
         path,
         in_test: inherited_test || path.components().any(|part| part.as_os_str() == "tests"),
-        scope: Scope::default(),
+        scope: Scope {
+            loopback_struct_fields,
+            ..Scope::default()
+        },
         symbols: Vec::new(),
         waiting: false,
         summarizing: false,
@@ -39,6 +47,252 @@ fn lint_with_rules(
     };
     visitor.visit_file(syntax);
     visitor.diagnostics
+}
+
+fn impl_target_struct_name(self_ty: &syn::Type) -> Option<String> {
+    match self_ty {
+        syn::Type::Path(type_path) => type_path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        syn::Type::Group(group) => impl_target_struct_name(&group.elem),
+        syn::Type::Paren(paren) => impl_target_struct_name(&paren.elem),
+        _ => None,
+    }
+}
+
+fn collect_loopback_struct_fields(syntax: &syn::File) -> HashSet<(String, String)> {
+    struct Collector {
+        scope: Scope,
+        candidates: HashMap<(String, String), bool>,
+        structs_with_rest: HashSet<String>,
+        invalidated_global_fields: HashSet<String>,
+        invalidated_struct_fields: HashSet<(String, String)>,
+    }
+
+    impl Collector {
+        fn enter_items(&mut self, items: &[&syn::Item]) {
+            for item in items {
+                let name = match item {
+                    syn::Item::Fn(item) => Some(&item.sig.ident),
+                    syn::Item::Mod(item) => Some(&item.ident),
+                    syn::Item::Struct(item) => Some(&item.ident),
+                    syn::Item::Enum(item) => Some(&item.ident),
+                    syn::Item::Const(item) => Some(&item.ident),
+                    syn::Item::Static(item) => Some(&item.ident),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    self.scope
+                        .bindings
+                        .insert(name.to_string(), Binding::Shadowed);
+                }
+            }
+            for item in items {
+                if let syn::Item::Use(item) = item {
+                    self.scope.import(&item.tree, &mut Vec::new());
+                }
+            }
+        }
+
+        fn invalidate_field_expr(&mut self, expr: &syn::Expr) {
+            let mut current = expr;
+            while let syn::Expr::Paren(paren) = current {
+                current = &paren.expr;
+            }
+            let syn::Expr::Field(field) = current else {
+                return;
+            };
+            let syn::Member::Named(name) = &field.member else {
+                return;
+            };
+            let field_name = name.to_string();
+            if let (syn::Expr::Path(base), Some(struct_name)) =
+                (field.base.as_ref(), &self.scope.current_impl_struct)
+            {
+                if base.path.is_ident("self") {
+                    self.invalidated_struct_fields
+                        .insert((struct_name.clone(), field_name));
+                    return;
+                }
+            }
+            self.invalidated_global_fields.insert(field_name);
+        }
+    }
+
+    impl<'ast> Visit<'ast> for Collector {
+        fn visit_file(&mut self, node: &'ast syn::File) {
+            self.enter_items(&node.items.iter().collect::<Vec<_>>());
+            visit::visit_file(self, node);
+        }
+
+        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+            let Some((_, items)) = &node.content else {
+                return;
+            };
+            let parent = self.scope.clone();
+            self.scope = Scope {
+                bindings: HashMap::new(),
+                parent_module: Some(Box::new(parent.clone())),
+                loopback_struct_fields: parent.loopback_struct_fields.clone(),
+                current_impl_struct: None,
+            };
+            self.enter_items(&items.iter().collect::<Vec<_>>());
+            visit::visit_item_mod(self, node);
+            self.scope = parent;
+        }
+
+        fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+            let previous = self.scope.current_impl_struct.clone();
+            self.scope.current_impl_struct = impl_target_struct_name(&node.self_ty);
+            visit::visit_item_impl(self, node);
+            self.scope.current_impl_struct = previous;
+        }
+
+        fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+            let scope = self.scope.clone();
+            for argument in &node.sig.inputs {
+                if let syn::FnArg::Typed(argument) = argument {
+                    self.scope.shadow_pattern(&argument.pat);
+                }
+            }
+            self.visit_block(&node.block);
+            self.scope = scope;
+        }
+
+        fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+            let scope = self.scope.clone();
+            for argument in &node.sig.inputs {
+                if let syn::FnArg::Typed(argument) = argument {
+                    self.scope.shadow_pattern(&argument.pat);
+                }
+            }
+            self.visit_block(&node.block);
+            self.scope = scope;
+        }
+
+        fn visit_block(&mut self, node: &'ast syn::Block) {
+            let previous = self.scope.clone();
+            let items: Vec<_> = node
+                .stmts
+                .iter()
+                .filter_map(|statement| {
+                    if let syn::Stmt::Item(item) = statement {
+                        Some(item)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            self.enter_items(&items);
+            visit::visit_block(self, node);
+            self.scope = previous;
+        }
+
+        fn visit_local(&mut self, node: &'ast syn::Local) {
+            if let Some(initializer) = &node.init {
+                self.scope
+                    .invalidate_pattern_borrow(&node.pat, &initializer.expr);
+            }
+            let role = node
+                .init
+                .as_ref()
+                .and_then(|initializer| test_policy::role(&initializer.expr, &self.scope));
+            if let Some(initializer) = &node.init {
+                self.visit_expr(&initializer.expr);
+                if let Some((_, diverges)) = &initializer.diverge {
+                    self.visit_expr(diverges);
+                }
+            }
+            self.scope.shadow_pattern(&node.pat);
+            if let Some(role) = role {
+                self.scope.bind_role(&node.pat, role);
+            }
+        }
+
+        fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+            let struct_name = node.path.segments.last().and_then(|segment| {
+                let ident = segment.ident.to_string();
+                if ident == "Self" {
+                    self.scope.current_impl_struct.clone()
+                } else {
+                    Some(ident)
+                }
+            });
+            if let Some(struct_name) = struct_name {
+                if node.rest.is_some() {
+                    self.structs_with_rest.insert(struct_name.clone());
+                }
+                for field in &node.fields {
+                    if let syn::Member::Named(name) = &field.member {
+                        let is_loopback = test_policy::loopback(&field.expr, &self.scope);
+                        let key = (struct_name.clone(), name.to_string());
+                        self.candidates
+                            .entry(key)
+                            .and_modify(|valid| *valid &= is_loopback)
+                            .or_insert(is_loopback);
+                    }
+                }
+            }
+            visit::visit_expr_struct(self, node);
+        }
+
+        fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+            visit::visit_expr_assign(self, node);
+            self.invalidate_field_expr(&node.left);
+            let role = test_policy::role(&node.right, &self.scope);
+            self.scope.invalidate_role(&node.left);
+            if let (syn::Expr::Path(path), Some(role)) = (node.left.as_ref(), role) {
+                if path.path.segments.len() == 1 {
+                    self.scope.bindings.insert(
+                        path.path.segments[0].ident.to_string(),
+                        Binding::Role(role, Rc::new(Cell::new(true))),
+                    );
+                }
+            }
+        }
+
+        fn visit_expr_reference(&mut self, node: &'ast syn::ExprReference) {
+            if node.mutability.is_some() {
+                self.invalidate_field_expr(&node.expr);
+                if test_policy::role(&node.expr, &self.scope) == Some(Role::Endpoint) {
+                    self.scope.invalidate_role(&node.expr);
+                }
+            }
+            visit::visit_expr_reference(self, node);
+        }
+
+        fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+            visit::visit_expr_method_call(self, node);
+            if node.method == "set_ip" {
+                self.invalidate_field_expr(&node.receiver);
+                self.scope.invalidate_role(&node.receiver);
+            }
+        }
+    }
+
+    let mut collector = Collector {
+        scope: Scope::default(),
+        candidates: HashMap::new(),
+        structs_with_rest: HashSet::new(),
+        invalidated_global_fields: HashSet::new(),
+        invalidated_struct_fields: HashSet::new(),
+    };
+    collector.visit_file(syntax);
+    collector
+        .candidates
+        .into_iter()
+        .filter(|((struct_name, field_name), valid)| {
+            *valid
+                && !collector.structs_with_rest.contains(struct_name)
+                && !collector.invalidated_global_fields.contains(field_name)
+                && !collector
+                    .invalidated_struct_fields
+                    .contains(&(struct_name.clone(), field_name.clone()))
+        })
+        .map(|(key, _)| key)
+        .collect()
 }
 
 #[derive(Clone)]
@@ -54,9 +308,19 @@ enum Binding {
 pub(super) struct Scope {
     bindings: HashMap<String, Binding>,
     parent_module: Option<Box<Scope>>,
+    loopback_struct_fields: Rc<HashSet<(String, String)>>,
+    current_impl_struct: Option<String>,
 }
 
 impl Scope {
+    pub(super) fn is_loopback_self_field(&self, field: &str) -> bool {
+        self.current_impl_struct
+            .as_ref()
+            .is_some_and(|struct_name| {
+                self.loopback_struct_fields
+                    .contains(&(struct_name.clone(), field.to_owned()))
+            })
+    }
     pub(super) fn resolve(&self, path: &syn::Path) -> Option<Vec<String>> {
         let parts: Vec<_> = path
             .segments
@@ -220,7 +484,12 @@ impl Scope {
 struct LoopState {
     span: proc_macro2::Span,
     recorder: bool,
+    body_recorder: bool,
     paced: bool,
+    paced_by_sleep: bool,
+    stop_flag_header: bool,
+    body_work: bool,
+    in_while_cond: bool,
     retry: bool,
 }
 
@@ -277,7 +546,12 @@ impl SleepVisitor<'_> {
         self.loops.push(LoopState {
             span,
             recorder: false,
+            body_recorder: false,
             paced: false,
+            paced_by_sleep: false,
+            stop_flag_header: false,
+            body_work: false,
+            in_while_cond: false,
             retry: false,
         });
     }
@@ -289,7 +563,14 @@ impl SleepVisitor<'_> {
         if !self.all_rules || !self.in_test || self.summarizing {
             return;
         }
-        if state.recorder && state.paced {
+        // WHY: A `while !stop_flag.load(...) { do_work(); yield_now(); }` loop is a
+        // concurrent stress worker exercising a subject until cancelled, not a busy-poll
+        // waiting on recorder state. Pure spin-waits (no body work) and sleep loops stay flagged.
+        let is_stop_flag_stress_loop = state.stop_flag_header
+            && !state.body_recorder
+            && !state.paced_by_sleep
+            && state.body_work;
+        if state.recorder && state.paced && !is_stop_flag_stress_loop {
             self.diagnostics.push(diagnostic("no-recorder-busy-poll", "await a producer-owned completion signal instead of polling test-owned recorder state", state.span));
         }
         if state.retry {
@@ -367,7 +648,7 @@ impl SleepVisitor<'_> {
         let symbol = self.symbols.join("::");
         [
             (
-                "src",
+                "src/guard",
                 "hook_protocol.rs",
                 "tests::timeout_kills_hook_descendants",
             ),
@@ -466,6 +747,8 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
         self.scope = Scope {
             bindings: HashMap::new(),
             parent_module: Some(Box::new(parent.clone())),
+            loopback_struct_fields: parent.loopback_struct_fields.clone(),
+            current_impl_struct: None,
         };
         self.symbols.push(node.ident.to_string());
         self.enter_items(&items.iter().collect::<Vec<_>>());
@@ -489,8 +772,11 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
         let previous = self.in_test;
+        let previous_impl = self.scope.current_impl_struct.clone();
         self.in_test |= test_attributes(&node.attrs);
+        self.scope.current_impl_struct = impl_target_struct_name(&node.self_ty);
         visit::visit_item_impl(self, node);
+        self.scope.current_impl_struct = previous_impl;
         self.in_test = previous;
     }
 
@@ -561,11 +847,20 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
 
     fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
         self.enter_loop(node.span());
+        if let Some(state) = self.loops.last_mut() {
+            state.stop_flag_header =
+                self.all_rules && test_policy::is_negated_atomic_load(&node.cond, &self.scope);
+            state.in_while_cond = true;
+        }
         let previous = self.waiting;
         let scope = self.scope.clone();
         self.waiting =
             self.reviewed_wait_boundary() && self.deadline_guard(Some(&node.cond), &node.body);
-        visit::visit_expr_while(self, node);
+        self.visit_expr(&node.cond);
+        if let Some(state) = self.loops.last_mut() {
+            state.in_while_cond = false;
+        }
+        self.visit_block(&node.body);
         self.scope = scope;
         self.waiting = previous;
         self.leave_loop();
@@ -661,13 +956,18 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
                 self.diagnostics.push(finding);
             }
         }
-        if self.all_rules
-            && self.in_test
-            && !self.summarizing
-            && test_policy::polls(node, &self.scope)
-        {
-            if let Some(state) = self.loops.last_mut() {
-                state.recorder = true;
+        if self.all_rules && self.in_test && !self.summarizing {
+            if test_policy::polls(node, &self.scope) {
+                if let Some(state) = self.loops.last_mut() {
+                    state.recorder = true;
+                    if !state.in_while_cond {
+                        state.body_recorder = true;
+                    }
+                }
+            } else if let Some(state) = self.loops.last_mut() {
+                if !state.in_while_cond {
+                    state.body_work = true;
+                }
             }
         }
         visit::visit_expr_method_call(self, node);
@@ -710,6 +1010,15 @@ impl<'ast> Visit<'ast> for SleepVisitor<'_> {
             if test_policy::sleep_or_yield(node, &self.scope) {
                 if let Some(state) = self.loops.last_mut() {
                     state.paced = true;
+                    if test_policy::is_sleep(node, &self.scope) {
+                        state.paced_by_sleep = true;
+                    }
+                }
+            } else if !test_policy::is_instant_now(node, &self.scope) {
+                if let Some(state) = self.loops.last_mut() {
+                    if !state.in_while_cond {
+                        state.body_work = true;
+                    }
                 }
             }
         }
