@@ -144,6 +144,7 @@ pub fn select_revert_targets(
             && target.file.action != "edit"
             && target.file.action != "delete"
             && target.file.action != "move"
+            && target.file.action != crate::workspace::UNTRACK_ACTION
         {
             return Err(WorkspaceOpError::UnsupportedRevertAction {
                 path: target.file.workspace_path.clone(),
@@ -180,7 +181,7 @@ pub fn select_submit_targets(
         .collect::<Vec<_>>();
     for target in &targets {
         match target.file.action.as_str() {
-            "add" | "delete" | "edit" | "move" => {}
+            "add" | "delete" | "edit" | "move" | crate::workspace::UNTRACK_ACTION => {}
             action => {
                 return Err(WorkspaceOpError::UnsupportedSubmitAction {
                     path: target.file.workspace_path.clone(),

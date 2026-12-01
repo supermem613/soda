@@ -183,6 +183,15 @@ impl WorkspaceStore {
                 };
                 let mut original_files = std::collections::BTreeMap::new();
                 for target in &targets {
+                    if target.file.action == crate::workspace::UNTRACK_ACTION {
+                        if options.shelved_archive.is_some() {
+                            return Err(MutationError::Reconcile(format!(
+                                "{} - keep-local removals (untrack) cannot be shelved or reverted with a shelf",
+                                target.file.depot_path
+                            )));
+                        }
+                        continue;
+                    }
                     let archived_record = if options.shelved_archive.is_some() {
                         let record = archived_records
                             .get(&normalize_workspace_path(&target.file.depot_path))
@@ -364,6 +373,9 @@ impl WorkspaceStore {
                 let mut extra_planned_files =
                     std::collections::BTreeMap::<PathBuf, Option<Vec<u8>>>::new();
                 for target in &targets {
+                    if target.file.action == crate::workspace::UNTRACK_ACTION {
+                        continue;
+                    }
                     let path = repo_root.join(&target.file.workspace_path);
                     let recorded_path = Path::new(&target.file.workspace_path);
                     let repository_path = if recorded_path.is_absolute() {
@@ -634,9 +646,12 @@ impl WorkspaceStore {
                 let mut result_indices = std::collections::BTreeMap::<PathBuf, Vec<usize>>::new();
                 let mut results = Vec::with_capacity(targets.len());
                 for target in targets.iter().cloned() {
+                    let is_untrack = target.file.action == crate::workspace::UNTRACK_ACTION;
                     let path = repo_root.join(&target.file.workspace_path);
                     let index = results.len();
-                    result_indices.entry(path.clone()).or_default().push(index);
+                    if !is_untrack {
+                        result_indices.entry(path.clone()).or_default().push(index);
+                    }
                     results.push(workspace_ops::RevertResult {
                         target,
                         replacement: None,

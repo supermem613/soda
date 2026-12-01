@@ -397,7 +397,9 @@ pub(crate) fn render_non_interactive_body<P: AsRef<Path>>(
     let mut hook_journal = Vec::new();
     let mut start_diagnostics = Vec::new();
     let mut runtime_journal = if args.first().is_some_and(|command| {
-        is_workspace_command(command) && !matches!(command.as_str(), "journal" | "uninit")
+        is_workspace_command(command)
+            && !matches!(command.as_str(), "journal" | "uninit")
+            && !(command == "remove" && staging_read_only)
     }) {
         RuntimeJournalCapture::start_with_repository(
             repo_root.as_ref(),
@@ -724,7 +726,11 @@ fn manages_staged_index(args: &[String], read_only: bool) -> bool {
         return true;
     }
     match (args[0].as_str(), args.get(1).map(String::as_str)) {
-        ("submit" | "resolve" | "revert" | "merge" | "abort" | "continue" | "conflicts", _)
+        (
+            "submit" | "resolve" | "revert" | "remove" | "merge" | "abort" | "continue"
+            | "conflicts",
+            _,
+        )
         | ("doctor", Some("fix")) => false,
         ("stream", Some("bind")) => false,
         ("recovery", Some("import")) => false,

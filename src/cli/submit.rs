@@ -140,11 +140,29 @@ pub(super) fn run_submit(
                 .assert_submit_allowed(&submitted_depot_paths)
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?;
             let mut paths = Vec::with_capacity(targets.len() * 2);
+            let mut snapshot_paths = Vec::with_capacity(targets.len() * 2);
             for target in &targets {
-                paths.push(git_relative_path(repo_root, &target.file.workspace_path));
+                let rel = git_relative_path(repo_root, &target.file.workspace_path);
+                if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+                    match context.repository.is_path_ignored(&rel) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return Err(CliCommandError::Invalid(format!(
+                                "cannot submit keep-local removal '{rel}': path is not ignored"
+                            )));
+                        }
+                        Err(error) => return Err(CliCommandError::Failed(error.to_string())),
+                    }
+                    paths.push(rel);
+                    continue;
+                }
+                paths.push(rel.clone());
+                snapshot_paths.push(rel);
                 if target.file.action == "move" {
                     if let Some(moved_from) = target.file.moved_from.as_deref() {
-                        paths.push(git_relative_path(repo_root, moved_from));
+                        let old_rel = git_relative_path(repo_root, moved_from);
+                        paths.push(old_rel.clone());
+                        snapshot_paths.push(old_rel);
                     }
                 }
             }
@@ -231,6 +249,7 @@ pub(super) fn run_submit(
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
                     let matches_head = match target.file.action.as_str() {
                         "delete" => head_bytes.is_none() && worktree_bytes.is_none(),
+                        crate::remove_ops::UNTRACK_ACTION => head_bytes.is_none(),
                         "move" => {
                             let old_rel = git_relative_path(
                                 repo_root,
@@ -368,6 +387,10 @@ pub(super) fn run_submit(
                 ));
                 if target.file.action == "delete" {
                     deleted_paths.push(path.clone());
+                    changes.push(crate::git_engine::GitCommitFile::Delete { path });
+                    continue;
+                }
+                if target.file.action == crate::remove_ops::UNTRACK_ACTION {
                     changes.push(crate::git_engine::GitCommitFile::Delete { path });
                     continue;
                 }
@@ -530,7 +553,7 @@ pub(super) fn run_submit(
                 state,
                 &before_snapshot_path,
                 &timestamp,
-                Some(paths.as_slice()),
+                Some(snapshot_paths.as_slice()),
             )
             .map_err(CliCommandError::Failed)?;
             let commit = context
@@ -730,10 +753,16 @@ pub(super) fn run_submit(
                         .repository
                         .read_worktree_bytes(&path)
                         .map_err(|error| CliCommandError::Failed(error.to_string()))?;
-                    let consumed = match (&head_bytes, &worktree_bytes) {
-                        (None, None) => true,
-                        (Some(head_bytes), Some(worktree_bytes)) => head_bytes == worktree_bytes,
-                        _ => false,
+                    let consumed = if target.file.action == crate::remove_ops::UNTRACK_ACTION {
+                        head_bytes.is_none()
+                    } else {
+                        match (&head_bytes, &worktree_bytes) {
+                            (None, None) => true,
+                            (Some(head_bytes), Some(worktree_bytes)) => {
+                                head_bytes == worktree_bytes
+                            }
+                            _ => false,
+                        }
                     };
                     if consumed {
                         Ok(Some(target.file.workspace_path.clone()))
@@ -804,7 +833,7 @@ pub(super) fn run_submit(
                 state,
                 &after_snapshot_path,
                 &timestamp,
-                Some(paths.as_slice()),
+                Some(snapshot_paths.as_slice()),
             )
             .map_err(|error| {
                 CliCommandError::Failed(format!(

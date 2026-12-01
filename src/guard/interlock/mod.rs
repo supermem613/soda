@@ -564,6 +564,27 @@ pub(crate) fn migrate_legacy_interlock_for_doctor(
                         &owner_managed,
                     )
                 });
+            let mut inheriting_worktrees = Vec::new();
+            for worktree in repository.list_worktrees()? {
+                let candidate_root = normalize_path(&worktree.path);
+                if paths_equal(&candidate_root, &owner_root) {
+                    continue;
+                }
+                if let Some(candidate_owner_hooks) =
+                    legacy_hooks_dir_with_repository(&repository, &candidate_root)?
+                {
+                    if paths_equal(&candidate_owner_hooks, &owner_hooks_dir) {
+                        inheriting_worktrees.push(candidate_root);
+                    }
+                }
+            }
+            if !paths_equal(&owner_root, &root)
+                && !inheriting_worktrees
+                    .iter()
+                    .any(|candidate| paths_equal(candidate, &root))
+            {
+                inheriting_worktrees.push(root.clone());
+            }
             let scope = "install-adopt-prior-hooks";
             publish_hook_generation(
                 &owner_root,
@@ -576,9 +597,9 @@ pub(crate) fn migrate_legacy_interlock_for_doctor(
                     update_config: configured_points_to_owner,
                 },
             )?;
-            if !paths_equal(&owner_root, &root) {
+            for candidate_root in &inheriting_worktrees {
                 publish_hook_generation(
-                    &root,
+                    candidate_root,
                     GenerationPublishSpec {
                         prior_hooks_path: "",
                         resolved_prior_pointer: None,
@@ -614,9 +635,7 @@ fn legacy_hooks_dir_with_repository(
         return Ok(None);
     }
     let current_workspace = WorkspacePaths::from_repo_root(current_root);
-    if !non_redirected_directory(current_workspace.root(), true)? {
-        return Ok(None);
-    }
+    non_redirected_directory(current_workspace.root(), true)?;
     if !provenance_record_missing(&current_workspace.git_interlock_meta_path())? {
         return Ok(None);
     }

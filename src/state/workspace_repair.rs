@@ -237,7 +237,7 @@ fn classify_missing(
     cl_name: &str,
     file: &OpenedFile,
 ) -> Result<Option<MissingWorkspaceOpenedRecord>, WorkspaceRepairError> {
-    if file.action == "delete" || file.action == crate::remove_ops::UNTRACK_ACTION {
+    if file.action == "delete" || file.action == crate::workspace::UNTRACK_ACTION {
         return Ok(None);
     }
 

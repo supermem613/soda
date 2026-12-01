@@ -1648,7 +1648,7 @@ fn has_pending_untrack(pending: &PendingState, repo_root: &Path, rel_path: &str)
         .values()
         .flat_map(|cl| cl.files.iter())
         .any(|opened| {
-            if opened.action != crate::remove_ops::UNTRACK_ACTION {
+            if opened.action != crate::workspace::UNTRACK_ACTION {
                 return false;
             }
             let candidate = Path::new(&opened.workspace_path);
@@ -1669,7 +1669,7 @@ fn parse_action(value: &str) -> Result<DpkAction, DpkOpsError> {
         "edit" => Ok(DpkAction::Edit),
         "add" => Ok(DpkAction::Add),
         "delete" => Ok(DpkAction::Delete),
-        crate::remove_ops::UNTRACK_ACTION => Err(DpkOpsError::Invalid(
+        crate::workspace::UNTRACK_ACTION => Err(DpkOpsError::Invalid(
             "keep-local removals (untrack) cannot be packed into a DPK; submit or revert them first"
                 .to_owned(),
         )),

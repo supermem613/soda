@@ -233,7 +233,7 @@ fn run_internal(
         .filter(|file| {
             let path = workspace_path(&repo_root, &file.workspace_path);
             file.action != "delete"
-                && file.action != crate::remove_ops::UNTRACK_ACTION
+                && file.action != crate::workspace::UNTRACK_ACTION
                 && !repo_root.join(path).exists()
         })
         .count();
@@ -701,7 +701,7 @@ fn project_files(
 
     for (changelist, value) in &pending.changelists {
         for opened in &value.files {
-            if opened.action != crate::remove_ops::UNTRACK_ACTION {
+            if opened.action != crate::workspace::UNTRACK_ACTION {
                 continue;
             }
             let path = workspace_path_preserving_case(repo_root, &opened.workspace_path);

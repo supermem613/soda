@@ -340,7 +340,6 @@ fn remove_keep_local_submit_untracks_and_preserves_local_bytes() -> TestResult {
 
     fixture.sd_json(&["remove", "-k", "-c", "scratch", "Scratchpad/..."])?;
 
-    // Unignoring a pending keep-local path before submit must fail closed.
     fixture.write(".gitignore", b"")?;
     let (_, err) = fixture.sd_fail(&["submit", "-c", "scratch", "-d", "Should fail unignored"])?;
     assert!(
@@ -349,7 +348,6 @@ fn remove_keep_local_submit_untracks_and_preserves_local_bytes() -> TestResult {
     );
     assert_eq!(fixture.read("Scratchpad/a.txt")?, retained_a);
 
-    // Restore ignore rule and submit keep-local changelist.
     fixture.write(".gitignore", b"/Scratchpad/\n")?;
     let submitted = fixture.sd_json(&["submit", "-c", "scratch", "-d", "Untrack scratchpad"])?;
     assert!(submitted[0]["commit"].as_str().is_some());
@@ -425,7 +423,6 @@ fn remove_keep_local_revert_undo_redo_preserves_later_local_edits() -> TestResul
         b"post-revert local edit\n"
     );
 
-    // Submit keep-local, edit disk afterwards, then undo submit: local bytes must survive!
     let head_before = fixture.head_id()?;
     fixture.sd_json(&["submit", "-c", "scratch", "-d", "Untrack a"])?;
     let submit_event = fixture.latest_undo_event_id()?;
@@ -445,7 +442,6 @@ fn remove_keep_local_refuses_pack_shelf_and_overlapping_apply_or_restore() -> Te
     let dpk_path = fixture.base.join("overlap.dpk");
     let dpk_str = dpk_path.to_string_lossy().to_string();
 
-    // Seed a valid DPK and shelf targeting Scratchpad/a.txt before opening keep-local.
     fixture.write("Scratchpad/a.txt", b"archived edit\n")?;
     fixture.sd_json(&["change", "seed"])?;
     fixture.sd_json(&["assign", "-c", "seed", "Scratchpad/a.txt"])?;

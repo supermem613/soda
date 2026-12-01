@@ -555,6 +555,53 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
+#[derive(Debug)]
+pub(crate) enum RepoRelativeLiteralError {
+    Invalid(String),
+    Failed(String),
+}
+
+pub(crate) fn repo_relative_literal_for_root(
+    raw_path: &str,
+    repo_root: &Path,
+    requested_root: &Path,
+) -> Result<String, RepoRelativeLiteralError> {
+    let repo_root = repo_root.canonicalize().map_err(|error| {
+        RepoRelativeLiteralError::Failed(format!("could not resolve repository root: {error}"))
+    })?;
+    let cwd = requested_root.canonicalize().map_err(|error| {
+        RepoRelativeLiteralError::Failed(format!("could not resolve invocation directory: {error}"))
+    })?;
+    let normalized = raw_path.replace('\\', "/");
+    let cleaned = normalized.strip_prefix("//depot/").unwrap_or(&normalized);
+    let joined = cwd.join(cleaned);
+    let mut absolute = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !absolute.pop() {
+                    return Err(RepoRelativeLiteralError::Invalid(format!(
+                        "path '{raw_path}' must stay inside the repository"
+                    )));
+                }
+            }
+            component => absolute.push(component.as_os_str()),
+        }
+    }
+    let relative = absolute.strip_prefix(&repo_root).map_err(|_| {
+        RepoRelativeLiteralError::Invalid(format!(
+            "path '{raw_path}' must stay inside the repository"
+        ))
+    })?;
+    relative
+        .to_str()
+        .map(|path| path.replace('\\', "/"))
+        .ok_or_else(|| {
+            RepoRelativeLiteralError::Invalid(format!("path '{raw_path}' is not valid UTF-8"))
+        })
+}
+
 #[cfg(test)]
 mod path_policy_tests {
     use super::{

@@ -28,12 +28,15 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
     })?;
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
     let mut moved_from_paths = BTreeSet::new();
+    let mut untrack_paths = BTreeSet::new();
     for changelist in state.changelists.values() {
         for file in &changelist.files {
             if file.action == "move" {
                 if let Some(moved_from) = file.moved_from.as_deref() {
                     moved_from_paths.insert(normalize_workspace_path(moved_from));
                 }
+            } else if file.action == crate::workspace::UNTRACK_ACTION {
+                untrack_paths.insert(normalize_workspace_path(&file.workspace_path));
             }
         }
     }
@@ -48,7 +51,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
         if normalized_path == ".sd" || normalized_path.starts_with(".sd/") {
             continue;
         }
-        if moved_from_paths.contains(&normalized_path) {
+        if moved_from_paths.contains(&normalized_path) || untrack_paths.contains(&normalized_path) {
             continue;
         }
         let status = if forced_paths.contains(&normalized_path) {

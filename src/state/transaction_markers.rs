@@ -14,6 +14,7 @@ use crate::sidecar;
 use crate::workspace_paths::WorkspacePaths;
 
 pub(crate) const MERGE_TRANSACTION_VERSION: u32 = 2;
+pub(crate) const MERGE_TRANSACTION_RESOLUTION_VERSION: u32 = 3;
 pub(crate) const STREAM_REF_PREFIX: &str = "refs/sd/streams/";
 pub(crate) const UNSUBMIT_TRANSACTION_VERSION: u32 = 1;
 pub(crate) const UNSUBMIT_RANGE_TRANSACTION_VERSION: u32 = 2;
@@ -33,6 +34,12 @@ pub struct MergeTransaction {
     pub partial_tree: String,
     #[serde(rename = "conflictPaths")]
     pub conflict_paths: Vec<String>,
+    #[serde(
+        rename = "resolutionPaths",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub resolution_paths: Vec<String>,
     #[serde(rename = "targetRef")]
     pub target_ref: String,
     #[serde(rename = "sourceStream", skip_serializing_if = "Option::is_none")]
@@ -49,6 +56,16 @@ pub struct MergeTransaction {
     pub sidequest_name: Option<String>,
 }
 
+impl MergeTransaction {
+    pub(crate) fn accepted_paths(&self) -> Vec<String> {
+        self.conflict_paths
+            .iter()
+            .chain(&self.resolution_paths)
+            .cloned()
+            .collect()
+    }
+}
+
 pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransaction>, String> {
     let fallback = MergeTransaction {
         version: MERGE_TRANSACTION_VERSION,
@@ -59,6 +76,7 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
         base: String::new(),
         partial_tree: String::new(),
         conflict_paths: Vec::new(),
+        resolution_paths: Vec::new(),
         target_ref: String::new(),
         source_stream: None,
         touched_paths: Vec::new(),
@@ -70,12 +88,16 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
     if !existed {
         return Ok(None);
     }
-    if transaction.version != MERGE_TRANSACTION_VERSION {
+    if !matches!(
+        transaction.version,
+        MERGE_TRANSACTION_VERSION | MERGE_TRANSACTION_RESOLUTION_VERSION
+    ) {
         return Err(format!(
-            "unsupported merge transaction version {} at {} (expected {})",
+            "unsupported merge transaction version {} at {} (expected {} or {})",
             transaction.version,
             path.display(),
-            MERGE_TRANSACTION_VERSION
+            MERGE_TRANSACTION_VERSION,
+            MERGE_TRANSACTION_RESOLUTION_VERSION
         ));
     }
     if transaction.id.trim().is_empty()
@@ -108,6 +130,12 @@ pub(crate) fn read_merge_transaction(path: &Path) -> Result<Option<MergeTransact
             .is_some_and(|source| source.trim().is_empty())
         || !valid_unique_paths(&transaction.conflict_paths)
         || !valid_unique_paths(&transaction.touched_paths)
+        || !valid_unique_paths(&transaction.resolution_paths)
+        || (!transaction.resolution_paths.is_empty()
+            && transaction.version != MERGE_TRANSACTION_RESOLUTION_VERSION)
+        || transaction.resolution_paths.iter().any(|path| {
+            !transaction.touched_paths.contains(path) || transaction.conflict_paths.contains(path)
+        })
     {
         return Err(format!(
             "merge transaction {} has invalid recovery metadata",

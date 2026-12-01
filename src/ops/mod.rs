@@ -3,6 +3,7 @@ pub mod lifecycle;
 pub mod merge;
 pub mod move_ops;
 pub mod recovery;
+pub mod remove_ops;
 pub mod restore;
 pub mod shelf_restore;
 pub mod snapshot;

@@ -14,6 +14,7 @@ pub const DEFAULT_CHANGELIST_NAME: &str = DEFAULT_CHANGELIST;
 pub const DEFAULT_CHANGELIST_DESCRIPTION: &str =
     "<created by soda; use 'sd change' to add description>";
 pub const FILE_TYPE_SAMPLE_BYTES: usize = 64 * 1024;
+pub(crate) const UNTRACK_ACTION: &str = "untrack";
 
 const KNOWN_BINARY_EXTENSIONS: &[&str] = &[
     "7z", "a", "avi", "bin", "bmp", "class", "dll", "dylib", "eot", "exe", "flac", "gif", "gz",

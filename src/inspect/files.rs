@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::Path;
 
 use git2::{ObjectType, Oid};
 use serde_json::{json, Value};
@@ -154,36 +154,16 @@ pub(crate) fn repo_relative_literal(
         repository.info().worktree.as_ref().ok_or_else(|| {
             FilesError::Failed("the current repository has no worktree".to_owned())
         })?;
-    let repo_root = repo_root.canonicalize().map_err(|error| {
-        FilesError::Failed(format!("could not resolve repository root: {error}"))
-    })?;
-    let cwd = requested_root.canonicalize().map_err(|error| {
-        FilesError::Failed(format!("could not resolve invocation directory: {error}"))
-    })?;
-    let normalized = raw_path.replace('\\', "/");
-    let cleaned = normalized.strip_prefix("//depot/").unwrap_or(&normalized);
-    let joined = cwd.join(cleaned);
-    let mut absolute = std::path::PathBuf::new();
-    for component in joined.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !absolute.pop() {
-                    return Err(FilesError::Invalid(format!(
-                        "path '{raw_path}' must stay inside the repository"
-                    )));
-                }
+    crate::path_policy::repo_relative_literal_for_root(raw_path, repo_root, requested_root).map_err(
+        |error| match error {
+            crate::path_policy::RepoRelativeLiteralError::Invalid(message) => {
+                FilesError::Invalid(message)
             }
-            component => absolute.push(component.as_os_str()),
-        }
-    }
-    let relative = absolute.strip_prefix(&repo_root).map_err(|_| {
-        FilesError::Invalid(format!("path '{raw_path}' must stay inside the repository"))
-    })?;
-    relative
-        .to_str()
-        .map(|path| path.replace('\\', "/"))
-        .ok_or_else(|| FilesError::Invalid(format!("path '{raw_path}' is not valid UTF-8")))
+            crate::path_policy::RepoRelativeLiteralError::Failed(message) => {
+                FilesError::Failed(message)
+            }
+        },
+    )
 }
 
 enum GlobToken {

@@ -220,6 +220,12 @@ pub(super) fn build_shelf_archive(
 
     let mut records = Vec::with_capacity(files.len());
     for file in files {
+        if file.action == crate::remove_ops::UNTRACK_ACTION {
+            return Err(format!(
+                "{} - keep-local removals (untrack) cannot be shelved; submit or revert them first",
+                file.depot_path
+            ));
+        }
         let relative =
             repo_relative_argument_preserving_case(&context.repo_root, &file.workspace_path)
                 .map_err(|error| match error {

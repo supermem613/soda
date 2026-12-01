@@ -421,6 +421,7 @@ pub(super) const WORKSPACE_COMMANDS: &[&str] = &[
     "change",
     "reword",
     "move",
+    "remove",
     "revert",
     "undo",
     "redo",
@@ -517,6 +518,7 @@ pub(super) fn run_workspace_command(
             | "repair"
             | "labels"
             | "print"
+            | "remove"
             | "status"
             | "update"
     ) {
@@ -527,6 +529,7 @@ pub(super) fn run_workspace_command(
         "change" => run_change(args, repo_root),
         "reword" => run_reword(args, repo_root),
         "move" => run_move(args, repo_root, journal_event_id),
+        "remove" => run_remove(args, repo_root, journal_event_id),
         "revert" => run_revert(args, repo_root, journal_event_id),
         "undo" => run_history_move(args, repo_root, HistoryDirection::Undo),
         "redo" => run_history_move(args, repo_root, HistoryDirection::Redo),

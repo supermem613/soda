@@ -342,14 +342,22 @@ pub(super) fn prepare_pending_for_history_restore(
 ) -> PendingState {
     let mut pending_for_restore = pending.clone();
     for changelist in pending_for_restore.changelists.values_mut() {
-        for file in &mut changelist.files {
+        changelist.files.retain_mut(|file| {
             let path = state_relative_path(repo_root, &file.workspace_path);
-            let was_in_source = source_worktree_paths.iter().any(|source| source == &path);
-            let is_in_target = target_worktree_paths.iter().any(|target| target == &path);
+            let was_in_source = source_worktree_paths
+                .iter()
+                .any(|source| normalize_workspace_path(source) == path);
+            let is_in_target = target_worktree_paths
+                .iter()
+                .any(|target| normalize_workspace_path(target) == path);
+            if file.action == "delete" && is_in_target {
+                return false;
+            }
             if file.action == "add" && was_in_source && !is_in_target {
                 file.action = "delete".to_owned();
             }
-        }
+            true
+        });
     }
     pending_for_restore
 }

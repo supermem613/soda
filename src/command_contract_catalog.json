@@ -95,6 +95,9 @@
           "required": true,
           "variadic": true
         }
+      ],
+      "valueFlags": [
+        "-c"
       ]
     },
     {

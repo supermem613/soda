@@ -6,7 +6,6 @@ mod inspect;
 mod maintenance;
 mod ops;
 mod pack;
-pub mod remove_ops;
 mod review;
 mod state;
 pub mod undo;
@@ -27,8 +26,8 @@ pub use self::inspect::{annotate, describe, diff, filelog, files, history, label
 pub use self::maintenance::{doctor, repair, report};
 pub(crate) use self::maintenance::{update, update_process};
 pub use self::ops::{
-    hook_recovery, lifecycle, merge, move_ops, recovery, restore, shelf_restore, snapshot, stream,
-    stream_ops, unsubmit,
+    hook_recovery, lifecycle, merge, move_ops, recovery, remove_ops, restore, shelf_restore,
+    snapshot, stream, stream_ops, unsubmit,
 };
 pub use self::pack::{dpk, dpk_diff, dpk_transform, shelf, shelf_manifest};
 pub use self::review::{

@@ -989,7 +989,8 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
     let mut pending_paths = BTreeSet::new();
     for (name, value) in &state.changelists {
         for file in &value.files {
-            let path = if file.action == "move" {
+            let is_untrack = file.action == crate::remove_ops::UNTRACK_ACTION;
+            let path = if file.action == "move" || is_untrack {
                 normalize_workspace_path_preserving_case(&git_relative_path(
                     repo_root,
                     &file.workspace_path,
@@ -998,6 +999,9 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 state_relative_path(repo_root, &file.workspace_path)
             };
             pending_paths.insert(path.clone());
+            if is_untrack {
+                pending_paths.insert(state_relative_path(repo_root, &file.workspace_path));
+            }
             if changelist.is_some_and(|requested| requested != name)
                 || !crate::workspace_ops::file_visible_for_changelist_from_repository(
                     &state,
@@ -1009,11 +1013,15 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
             {
                 continue;
             }
-            let action = status["files"]
-                .as_array()
-                .and_then(|files| files.iter().find(|file| file["path"] == path))
-                .and_then(|file| file["action"].as_str())
-                .unwrap_or(&file.action);
+            let action = if is_untrack {
+                "delete"
+            } else {
+                status["files"]
+                    .as_array()
+                    .and_then(|files| files.iter().find(|file| file["path"] == path))
+                    .and_then(|file| file["action"].as_str())
+                    .unwrap_or(&file.action)
+            };
             let file_type = opened_workspace_type(repo_root, action, &path, &file.file_type)?;
             let mut record = serde_json::Map::new();
             record.insert("path".to_owned(), json!(path));
@@ -1031,6 +1039,9 @@ pub(super) fn run_opened(args: &[String], repo_root: &Path) -> Result<Value, Cli
                 json!(if action == "add" { "1" } else { "head" }),
             );
             record.insert("action".to_owned(), json!(action));
+            if is_untrack {
+                record.insert("keepLocal".to_owned(), json!(true));
+            }
             record.insert("type".to_owned(), json!(file_type));
             files_by_cl
                 .entry(name.clone())

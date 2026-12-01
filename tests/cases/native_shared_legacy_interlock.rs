@@ -381,27 +381,47 @@ fn native_empty_prior_baseline_survives_linked_worktree_adoption() -> TestResult
 #[test]
 fn doctor_fix_accepts_shared_legacy_hooks_without_local_workspace() -> TestResult {
     let fixture = Fixture::new()?;
-    let policy_before = fixture.policy_snapshot()?;
     let linked_workspace = fixture.linked.join(".sd");
-    let linked_hooks = Fixture::managed_hooks_dir(&fixture.linked);
+    let linked_hooks = linked_workspace.join("git-hooks");
     fs::remove_file(linked_hooks.join(".lock"))?;
     fs::remove_dir(&linked_hooks)?;
     fs::remove_dir(&linked_workspace)?;
+
+    let pre_doctor = fixture.output(&fixture.linked, &["hooks", "status"])?;
+    assert_eq!(
+        pre_doctor.status.code(),
+        Some(1),
+        "normal hooks status must refuse provenance-less legacy hooks before doctor migration:\n{}",
+        output_text(&pre_doctor)
+    );
+    assert!(
+        output_text(&pre_doctor).contains("sd doctor fix"),
+        "expected `sd doctor fix` hint:\n{}",
+        output_text(&pre_doctor)
+    );
 
     let repaired = fixture.output(&fixture.origin, &["doctor", "fix"])?;
     assert_eq!(
         repaired.status.code(),
         Some(0),
-        "doctor fix must accept verified shared legacy guards when the linked checkout has no local workspace:\n{}",
+        "doctor fix must migrate verified shared legacy guards when the linked checkout has no local workspace:\n{}",
         output_text(&repaired)
     );
+    let policy_after_migration = fixture.policy_snapshot()?;
     let linked_status = fixture.cli(&fixture.linked, &["hooks", "status"])?;
     assert_eq!(linked_status["healthy"], true);
     assert_eq!(linked_status["protected"], true);
+    let second_repair = fixture.output(&fixture.origin, &["doctor", "fix"])?;
+    assert_eq!(
+        second_repair.status.code(),
+        Some(0),
+        "repeat doctor fix must preserve migrated shared hooks:\n{}",
+        output_text(&second_repair)
+    );
     assert_eq!(
         fixture.policy_snapshot()?,
-        policy_before,
-        "doctor fix must preserve the shared configuration, guard bytes, and provenance"
+        policy_after_migration,
+        "repeat doctor fix must preserve the migrated shared configuration, guard bytes, and provenance"
     );
     Ok(())
 }
@@ -418,6 +438,22 @@ fn empty_sidequest_finish_preserves_healthy_legacy_origin_hooks() -> TestResult 
 
 fn assert_finish_preserves_legacy_origin(name: &str, with_commit: bool) -> TestResult {
     let fixture = Fixture::new()?;
+    let refused_start =
+        fixture.output(&fixture.origin, &["sidequest", "start", name, "-s", "off"])?;
+    assert_eq!(
+        refused_start.status.code(),
+        Some(1),
+        "sidequest start must refuse unmigrated provenance-less legacy hooks:\n{}",
+        output_text(&refused_start)
+    );
+    assert!(
+        output_text(&refused_start).contains("sd doctor fix"),
+        "expected `sd doctor fix` hint:\n{}",
+        output_text(&refused_start)
+    );
+
+    fixture.cli(&fixture.origin, &["doctor", "fix"])?;
+    let policy_before = fixture.policy_snapshot()?;
     let started = fixture.cli(&fixture.origin, &["sidequest", "start", name, "-s", "off"])?;
     let sidequest = PathBuf::from(started[0]["path"].as_str().ok_or("sidequest path")?);
     let expected_bytes = if with_commit {
@@ -430,13 +466,12 @@ fn assert_finish_preserves_legacy_origin(name: &str, with_commit: bool) -> TestR
     } else {
         b"original\n".as_slice()
     };
-    let policy_before = fixture.policy_snapshot()?;
 
     let finished = fixture.output(&fixture.origin, &["sidequest", "finish", name])?;
     assert_eq!(
         finished.status.code(),
         Some(0),
-        "finish must preserve healthy origin-owned legacy hooks without inventing provenance:\n{}",
+        "finish must preserve migrated origin-owned hooks:\n{}",
         output_text(&finished)
     );
     let response: Value = serde_json::from_slice(&finished.stdout)?;
@@ -460,7 +495,7 @@ fn assert_finish_preserves_legacy_origin(name: &str, with_commit: bool) -> TestR
     assert_eq!(
         fixture.policy_snapshot()?,
         policy_before,
-        "finish must preserve the origin hook configuration, guard bytes, and provenance"
+        "finish must preserve the migrated origin hook configuration, guard bytes, and provenance"
     );
     Ok(())
 }

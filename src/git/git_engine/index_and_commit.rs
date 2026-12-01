@@ -89,6 +89,120 @@ impl GitRepository {
             .map_err(|error| GitRepositoryError::Index(error_details(error)))
     }
 
+    pub(crate) fn write_tree_with_index_paths(
+        &self,
+        base: Oid,
+        paths: &[String],
+    ) -> Result<Oid, GitRepositoryError> {
+        let tree = self
+            ._repository
+            .find_tree(base)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let mut projected =
+            git2::Index::new().map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        projected
+            .read_tree(&tree)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for path in paths {
+            let path = Path::new(path);
+            validate_repository_relative_path(path)?;
+            if let Some(entry) = index.get_path(path, 0) {
+                projected
+                    .add(&entry)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            } else if projected.get_path(path, 0).is_some() {
+                projected
+                    .remove_path(path)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        }
+        projected
+            .write_tree_to(&self._repository)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
+    pub(crate) fn advance_unchanged_index_paths(
+        &self,
+        previous: Oid,
+        next: Oid,
+        excluded: &[String],
+    ) -> Result<(), GitRepositoryError> {
+        let read_index = |tree| -> Result<_, GitRepositoryError> {
+            let tree = self
+                ._repository
+                .find_tree(tree)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            let mut index = git2::Index::new()
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            index
+                .read_tree(&tree)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            Ok(index
+                .iter()
+                .map(|entry| (entry.path.clone(), entry))
+                .collect::<BTreeMap<_, _>>())
+        };
+        let previous = read_index(previous)?;
+        let next = read_index(next)?;
+        let mut index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        let original = index
+            .iter()
+            .map(|entry| (entry.path, (entry.id, entry.mode)))
+            .collect::<BTreeMap<_, _>>();
+        let paths = previous
+            .keys()
+            .chain(next.keys())
+            .chain(original.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut protected = BTreeMap::new();
+        for path in paths {
+            let before = previous.get(&path).map(|entry| (entry.id, entry.mode));
+            let staged = original.get(&path).copied();
+            if staged != before || excluded.iter().any(|entry| entry.as_bytes() == path) {
+                protected.insert(path, staged);
+                continue;
+            }
+            if staged == next.get(&path).map(|entry| (entry.id, entry.mode)) {
+                continue;
+            }
+            if let Some(entry) = next.get(&path) {
+                index
+                    .add(entry)
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            } else if staged.is_some() {
+                let path = std::str::from_utf8(&path).map_err(|error| {
+                    index_input_error(&format!("merge index path is not UTF-8: {error}"))
+                })?;
+                index
+                    .remove_path(Path::new(path))
+                    .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+            }
+        }
+        let advanced = index
+            .iter()
+            .map(|entry| (entry.path, (entry.id, entry.mode)))
+            .collect::<BTreeMap<_, _>>();
+        if protected
+            .iter()
+            .any(|(path, entry)| advanced.get(path).copied() != *entry)
+        {
+            return Err(index_input_error(
+                "automatic merge paths overlap staged changes; preserve the index and resolve the overlap before retrying",
+            ));
+        }
+        index
+            .write()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))
+    }
+
     pub(crate) fn check_ignored_checkout_collisions(
         &self,
         target: Oid,
