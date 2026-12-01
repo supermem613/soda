@@ -16,10 +16,10 @@ or multi-step workflows.
 ## Non-negotiable rules
 
 - **Single-letter flags only**: `sd` rejects all public `--long` flags and
-  bundled `-ab` flags at runtime (exit 2). The only `--` forms are `--home <dir>`
+  bundled `-ab` flags at runtime (exit 1). The only `--` forms are `--home <dir>`
   and `--` end-of-options.
-- **JSON-only output**: parse `data` from stdout. Only `sd help` and `--help`
-  emit plain text.
+- **JSON-only output**: parse `data` from stdout. Only `sd help`, `-h`, and
+  `sd -V` emit plain text.
 - **Adoption and off-ramp**: `.sd/` is created only by `sd init`, `sd clone`,
   `sd connect`, or `sd doctor fix`. Other commands fail loudly with
   `run \`sd init\`` until adopted (`sd status` returns a read-only Git snapshot
@@ -60,8 +60,7 @@ VCS). Guard tests: `node --test scripts/vcs-mode.test.mjs` and
 | --- | --- |
 | `git status` | `sd status` (or `sd status -s` for fast summary) |
 | `git add <f>` | Auto-tracked in `default`; `sd assign -c <cl> <f>` / `sd chunk -c <cl> <f:a-b>` |
-| `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <src...> <dst>` |
-| `git mv <a> <b>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
+| `git mv <src> <dst>` | `sd move [-f] [-n] [-c <cl>] <source...> <destination>` (handles case-only renames, CL/chunk ownership, undo) |
 | `git rm <f>` / `git rm --cached <f>` | `sd remove [-n] [-c <cl>] <path...>` / `sd remove -k [-n] [-c <cl>] <path...>` (keep-local requires an ignore rule) |
 | `git commit -m "..."` | `sd submit -d "..."` (or `-c <cl>`) |
 | `git commit --amend -m "..."` | `sd reword -d "..."` (or `-c <cl>`) |
@@ -83,7 +82,7 @@ Load the reference that matches the task before running multi-step commands:
 | Need | Reference | Covers |
 | --- | --- | --- |
 | Pending work, commits, undo-commit, tags | [Changelists, chunks, and commits](references/changelists-and-commits.md) | `opened`, `change`, `assign`, `move`, `remove`, `chunk`, `chunks`, `submit`, `unsubmit`, `reword`, `revert`, `rewind`, `clean`, `label`, `labels`, path selectors, freezing verified work |
-| Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`), `push` (`-f`/`-t`), `sync`, `repair` |
+| Repo setup, streams, remote sync | [Streams, adoption, and remote sync](references/streams-and-sync.md) | `init`, `clone`, `connect`, `uninit`, `stream` (`create`/`switch`/`delete`/`bind`/`unbind`/`compact`), `pull` (`-e`/`-f`/`-n`/`-k`), `push` (`-f`/`-t`/`-e`/`-b`), `sync`, `repair` |
 | Folding streams or recording ancestry | [Merging streams](references/merge.md) | `merge <stream>`, `merge -f`, `merge ancestry`, `merge continue`, `merge abort` |
 | Resolving conflicts in any transaction | [Conflict workflow](references/conflict-workflow.md) | `conflicts`, `resolve` (`-u`/`-i`/`-b`/`-a`/`-c`), `continue`, `abort`, transaction matrix |
 | Isolated worktrees & PR-backed sidequests | [Sidequest workflows](references/sidequest/README.md) | All 15 `sidequest` verbs → [start](references/sidequest/start.md), [finish](references/sidequest/finish.md), [target-pull](references/sidequest/target-pull.md) |

@@ -30,7 +30,9 @@ sd opened <path>       # scope to one subtree
 sd chunks [file]       # per-chunk CL ownership mapped onto worktree line numbers
 ```
 
-Read-only inspection commands never mutate workspace state.
+Read-only inspection commands never mutate workspace state. `sd status` and
+`sd opened` preserve original path casing on Windows (no lowercase folding) and
+emit `oldPath` for auto-detected moves alongside the destination `path`.
 
 ## Managing named changelists (`sd change`)
 
@@ -53,8 +55,12 @@ sd move -n old-dir new-dir               # preview planned moves without mutatin
 sd move -f old.txt existing.txt          # overwrite an existing destination file
 ```
 
-Changelist assignment and per-chunk ownership follow moved files automatically.
-`sd undo`, `sd redo`, and `sd revert` restore the original path and casing.
+Changelist assignment and per-chunk ownership follow moved files automatically
+(unless `-c <cl>` reassigns them), multiple sources require `<destination>` to
+be an existing directory, and case-only renames on case-insensitive filesystems
+use a two-step rename and reconcile files already renamed on disk. Each move
+records an undoable journal `eventId`, and `sd undo`, `sd redo`, and `sd revert`
+restore the original path and casing.
 
 ## Removing and untracking files (`sd remove`)
 
@@ -79,6 +85,11 @@ Move whole opened files into a named CL:
 sd assign -c <cl> [-d "<description>"] <files...>
 ```
 
+`sd assign` preserves original path casing on Windows. When assigning the
+destination of an auto-detected move, it also co-assigns the paired source
+deletion if that source is still unowned (`default`), without stealing a source
+already owned by another named CL.
+
 Assign changed line ranges of a shared file without absorbing other slices:
 
 ```text
@@ -86,24 +97,6 @@ sd chunks src/app.rs                        # read worktree line ranges and curr
 sd chunk -c <cl> src/app.rs:10-25           # move lines 10..25 to <cl>
 sd chunk -d src/app.rs:10-25                # unassign lines 10..25 back to default
 ```
-
-## Moving and renaming files and directories (`sd move`)
-
-Move or rename files or directories across both disk and Soda pending state
-(replaces `git mv`):
-
-```text
-sd move <source...> <destination>            # move/rename file(s) or directory
-sd move -n <source...> <destination>         # preview planned moves without mutating disk or state
-sd move -f <source...> <destination>         # overwrite an existing destination file
-sd move -c <cl> <source...> <destination>    # assign moved files to a target pending CL
-```
-
-- Multiple sources require `<destination>` to be an existing directory.
-- Handles case-only renames on case-insensitive filesystems safely via two-step
-  rename and reconciles files already renamed on disk.
-- Preserves pending changelist ownership across the move unless `-c <cl>`
-  reassigns it, and records an undoable journal `eventId`.
 
 ## Stacked changes and freezing verified work
 

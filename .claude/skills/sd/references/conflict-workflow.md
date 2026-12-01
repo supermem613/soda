@@ -55,7 +55,7 @@ transaction metadata to version 3, which older executables reject.
 
 ## Related workflows
 
-- Stream merges and ancestry recording: [Merging streams](merge.md)
+- Stream merges and ancestry recording: `references/merge.md`
 - Refresh-first sidequest finish: [Sidequest finish workflow](sidequest/finish.md)
 - PR target pull on a bound sidequest: [Sidequest target-pull workflow](sidequest/target-pull.md)
 
