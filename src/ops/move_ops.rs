@@ -10,7 +10,8 @@ use uuid::Uuid;
 use crate::sidecar::{OpenedFile, PendingChangelist, PendingState};
 use crate::workspace::classify_workspace_file;
 use crate::workspace::{
-    normalize_workspace_path, normalize_workspace_path_preserving_case, validate_changelist_name,
+    normalize_workspace_path, normalize_workspace_path_preserving_case,
+    same_workspace_path_for_case_mode, validate_changelist_name,
 };
 use crate::workspace_init::WorkspaceContext;
 
@@ -173,10 +174,9 @@ pub fn plan_moves(
     for raw_source in &options.sources {
         let (src_rel, _) = normalize_repo_rel(&context.repo_root, raw_source)?;
         let src_abs = context.repo_root.join(&src_rel);
-        let src_folded = normalize_workspace_path(&src_rel);
-        let dst_folded = normalize_workspace_path(&dst_rel);
         let single_source = options.sources.len() == 1;
-        let same_folded_root = single_source && src_folded == dst_folded;
+        let same_folded_root =
+            single_source && same_workspace_path_for_case_mode(&src_rel, &dst_rel, true);
 
         let head_has_src_dir = has_prefix_in_set(&head_paths, &src_rel);
         let pending_has_src_dir = has_prefix_in_pending(state, &context.repo_root, &src_rel);
@@ -213,9 +213,14 @@ pub fn plan_moves(
                 dst_rel.clone()
             };
 
-            let dir_case_only =
-                normalize_workspace_path(&src_rel) == normalize_workspace_path(&target_dir);
-            let actual_dir = exact_disk_rel(&context.repo_root, &canonical_root, &src_rel)?;
+            let dir_case_only = same_workspace_path_for_case_mode(&src_rel, &target_dir, true);
+            let actual_dir = match exact_disk_rel(&context.repo_root, &canonical_root, &src_rel)? {
+                Some(actual) => Some(actual),
+                None if dir_case_only => {
+                    exact_disk_rel(&context.repo_root, &canonical_root, &target_dir)?
+                }
+                None => None,
+            };
             let dir_already_renamed = dir_case_only
                 && actual_dir
                     .as_deref()
@@ -276,9 +281,8 @@ pub fn plan_moves(
     let mut planned = Vec::with_capacity(raw_pairs.len());
 
     for (raw_from, to, via_dir_rename) in raw_pairs {
-        let from_folded = normalize_workspace_path(&raw_from);
         let to_folded = normalize_workspace_path(&to);
-        let case_only = from_folded == to_folded;
+        let case_only = same_workspace_path_for_case_mode(&raw_from, &to, true);
 
         if !seen_destinations_folded.insert(to_folded.clone()) {
             return Err(MoveError::Invalid(format!(
@@ -319,7 +323,11 @@ pub fn plan_moves(
             }
         }
 
-        let actual_disk_from = exact_disk_rel(&context.repo_root, &canonical_root, &from)?;
+        let actual_disk_from = match exact_disk_rel(&context.repo_root, &canonical_root, &from)? {
+            Some(actual) => Some(actual),
+            None if case_only => exact_disk_rel(&context.repo_root, &canonical_root, &to)?,
+            None => None,
+        };
         let from_is_tracked_exact = head_paths.contains(&from);
         let existing_entries =
             find_opened_entries_for_source(state, &context.repo_root, &from, case_only);

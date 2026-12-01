@@ -693,6 +693,11 @@ fn native_https_refuses_authenticated_compatibility_redirects(
 #[test]
 fn native_https_reports_certificate_rejection(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let expected_error = if cfg!(windows) {
+        "user cancelled certificate check"
+    } else {
+        "test HTTPS certificate pin mismatch"
+    };
     for push in [false, true] {
         authenticated_https_transfer_case(
             push,
@@ -700,7 +705,7 @@ fn native_https_reports_certificate_rejection(
             HttpsAuthBehavior::Accept,
             true,
             false,
-            Some("user cancelled certificate check"),
+            Some(expected_error),
         )?;
     }
     Ok(())

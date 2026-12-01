@@ -19,6 +19,18 @@ const LIFECYCLE_HOOK: &[u8] =
 const MISSING_PROVENANCE: &str = "missing Git interlock provenance";
 const RESTORE_GUIDANCE: &str = "restore the original provenance";
 
+fn write_executable_hook(path: &Path, bytes: &[u8]) -> TestResult {
+    fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
 struct Fixture {
     base: PathBuf,
     root: PathBuf,
@@ -40,8 +52,8 @@ impl Fixture {
         fs::create_dir_all(&fixture.home)?;
         fs::write(fixture.global_config(), b"")?;
         fs::create_dir_all(&fixture.prior)?;
-        fs::write(fixture.prior.join("pre-commit"), GUARD_HOOK)?;
-        fs::write(fixture.prior.join("post-commit"), LIFECYCLE_HOOK)?;
+        write_executable_hook(&fixture.prior.join("pre-commit"), GUARD_HOOK)?;
+        write_executable_hook(&fixture.prior.join("post-commit"), LIFECYCLE_HOOK)?;
 
         let repository = Repository::init_opts(
             &fixture.root,
@@ -270,7 +282,7 @@ fn moved_repository_recovers_hook_provenance(legacy: bool, policy: MovedHookPoli
         MovedHookPolicy::Default => root.join(".git").join("hooks"),
     };
     fs::create_dir_all(&prior)?;
-    fs::write(prior.join("post-commit"), LIFECYCLE_HOOK)?;
+    write_executable_hook(&prior.join("post-commit"), LIFECYCLE_HOOK)?;
     let setting = match policy {
         MovedHookPolicy::Internal => ".husky/_".to_owned(),
         MovedHookPolicy::External => slash_path(&prior),

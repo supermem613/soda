@@ -228,15 +228,26 @@ fn submit_targets_deduplicate_case_variant_workspace_paths() {
     ]);
 
     let targets = select_submit_targets(&state, "feature").required("deduplicate submit targets");
-    assert_eq!(
-        targets.len(),
-        1,
-        "case variants of one physical file must submit once"
-    );
-    assert_eq!(
-        targets[0].file.workspace_path, "Cargo.lock",
-        "the canonical case variant wins"
-    );
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            targets.len(),
+            1,
+            "case variants of one physical file must submit once"
+        );
+        assert_eq!(
+            targets[0].file.workspace_path, "Cargo.lock",
+            "the canonical case variant wins"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(
+            targets.len(),
+            2,
+            "case-sensitive hosts keep distinct path casings as separate submit targets"
+        );
+    }
 }
 
 fn assigned_state(changelist: &str) -> PendingState {

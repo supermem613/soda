@@ -890,15 +890,23 @@ fn count_actions(files: &[Value]) -> (usize, usize, usize) {
     (added, changed, deleted)
 }
 
-fn display_path(path: &Path) -> String {
-    let mut value = path.to_string_lossy().into_owned();
-    if cfg!(windows) {
+fn format_display_path(raw: &str, windows: bool) -> String {
+    let mut value = raw.to_owned();
+    if windows {
         value = value.replace('/', "\\");
         while value.len() > 3 && value.ends_with('\\') {
             value.pop();
         }
+    } else {
+        while value.len() > 1 && value.ends_with('/') {
+            value.pop();
+        }
     }
     value
+}
+
+fn display_path(path: &Path) -> String {
+    format_display_path(&path.to_string_lossy(), cfg!(windows))
 }
 
 fn workspace_path(repo_root: &Path, path: &str) -> String {
@@ -1331,5 +1339,14 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).required("cleanup");
+    }
+
+    #[test]
+    fn format_display_path_strips_trailing_separators_on_both_platforms() {
+        assert_eq!(format_display_path("/tmp/repo/", false), "/tmp/repo");
+        assert_eq!(format_display_path("/tmp/repo///", false), "/tmp/repo");
+        assert_eq!(format_display_path("/", false), "/");
+        assert_eq!(format_display_path("C:/repo/", true), r"C:\repo");
+        assert_eq!(format_display_path(r"C:\", true), r"C:\");
     }
 }

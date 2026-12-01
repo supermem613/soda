@@ -190,6 +190,7 @@ fn current_stream_inventory_is_ready_before_unselected_commit_bodies() {
     session.close().expect("close current-stream session");
 }
 
+#[cfg(windows)]
 #[test]
 fn plain_vdiff_launch_reports_native_window_not_browser_worker() {
     let (fixture, _) = live_repo();

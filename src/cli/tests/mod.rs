@@ -157,6 +157,20 @@ impl TestRepository {
                 &[&parent],
             )
             .required("create mode test commit");
+        if matches!(mode, 0o100644 | 0o100755) {
+            let file_path = self.path.join("src/main.rs");
+            fs::write(&file_path, contents).required("write mode test file");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(&file_path)
+                    .required("read mode test file permissions")
+                    .permissions();
+                permissions.set_mode(mode & 0o777);
+                fs::set_permissions(&file_path, permissions)
+                    .required("set mode test file permissions");
+            }
+        }
         blob.to_string()
     }
 

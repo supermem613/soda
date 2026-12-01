@@ -22,9 +22,14 @@ fn default_vdiff_requires_a_workspace_before_opening_a_viewer() {
         .output()
         .expect("run default vdiff");
     assert_eq!(output.status.code(), Some(1));
+    let expected = if cfg!(windows) {
+        "not a soda workspace"
+    } else {
+        "native vdiff requires Windows"
+    };
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("not a soda workspace"),
-        "default route must require an initialized workspace: {}",
+        String::from_utf8_lossy(&output.stdout).contains(expected),
+        "unexpected default vdiff error: {}",
         String::from_utf8_lossy(&output.stdout)
     );
     fs::remove_dir_all(&root).expect("remove default review fixture");

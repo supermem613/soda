@@ -829,6 +829,7 @@ fn quality_submit_retains_mode_only_change() {
         .set_str("user.email", "mode-submit@example.invalid")
         .required("configure mode-only submit author email");
 
+    assert_success(&render_at(root, ["change", "feature"]), "change");
     let context = crate::workspace_init::cli_workspace(root, "seed")
         .required("open mode-only submit workspace");
     context

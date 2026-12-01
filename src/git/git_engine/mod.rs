@@ -704,21 +704,53 @@ mod rel_repo_path_tests {
 
     #[test]
     fn matches_typescript_path_relative_for_same_volume_paths() {
-        let repo_root = Path::new(r"C:\workspace\repo");
-        let cases = [
-            (r"C:\workspace\repo", ""),
-            (r"C:\workspace\repo\file.ts", "file.ts"),
-            (
-                r"C:\workspace\repo\src\generated\file.ts",
-                "src/generated/file.ts",
-            ),
-            (r"C:\workspace\sibling\file.ts", "../sibling/file.ts"),
-            (r"C:\outside\file.ts", "../../outside/file.ts"),
-        ];
+        #[cfg(windows)]
+        let (repo_root, cases) = (
+            Path::new(r"C:\workspace\repo"),
+            [
+                (r"C:\workspace\repo", ""),
+                (r"C:\workspace\repo\file.ts", "file.ts"),
+                (
+                    r"C:\workspace\repo\src\generated\file.ts",
+                    "src/generated/file.ts",
+                ),
+                (r"C:\workspace\sibling\file.ts", "../sibling/file.ts"),
+                (r"C:\outside\file.ts", "../../outside/file.ts"),
+            ],
+        );
+        #[cfg(not(windows))]
+        let (repo_root, cases) = (
+            Path::new("/workspace/repo"),
+            [
+                ("/workspace/repo", ""),
+                ("/workspace/repo/file.ts", "file.ts"),
+                (
+                    "/workspace/repo/src/generated/file.ts",
+                    "src/generated/file.ts",
+                ),
+                ("/workspace/sibling/file.ts", "../sibling/file.ts"),
+                ("/outside/file.ts", "../../outside/file.ts"),
+            ],
+        );
 
         for (path, expected) in cases {
             assert_eq!(rel_repo_path(Path::new(path), repo_root), expected);
         }
+    }
+
+    #[test]
+    fn materialization_blocker_flags_regular_file_before_gitlink_directory() {
+        use crate::test_support::Required;
+        let dir = std::env::temp_dir().join(format!(
+            "soda-materialization-blocker-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).required("create temp dir");
+        std::fs::write(dir.join("slot"), b"old slot\n").required("write regular slot");
+        let blocker = super::materialization_blocker(&dir, Path::new("slot"), 0o160000)
+            .required("check blocker");
+        assert_eq!(blocker, Some(std::path::PathBuf::from("slot")));
+        std::fs::remove_dir_all(&dir).required("cleanup temp dir");
     }
 }
 
@@ -950,7 +982,7 @@ fn materialization_blocker(
         match std::fs::symlink_metadata(root.join(&prefix)) {
             Ok(metadata) => {
                 let blocked = if prefix == path {
-                    metadata.is_dir() && target_mode != 0o160000
+                    metadata.is_dir() != (target_mode == 0o160000)
                 } else {
                     !metadata.is_dir()
                 };

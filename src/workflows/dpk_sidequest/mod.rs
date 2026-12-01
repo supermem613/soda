@@ -16,7 +16,7 @@ use crate::dpk_transform::{is_text, DpkOpsError};
 use crate::git_engine::{GitFileMode, GitRepository};
 use crate::path_policy::resolve_filesystem_artifact_path;
 use crate::sidequest_registry::{read_profile_sidequests, SidequestEntry};
-use crate::workspace::normalize_workspace_path;
+use crate::workspace::{normalize_workspace_path, normalize_workspace_path_preserving_case};
 use crate::workspace_init::{
     readonly_workspace, repo_identity_for_repository, same_repo_identity, WorkspaceContext,
 };
@@ -640,7 +640,7 @@ fn records(capture: &Capture) -> Result<Vec<DpkRecord>> {
     for path in paths {
         let before = capture.original.get(path);
         let after = capture.final_state.get(path);
-        if !identities.insert(normalize_workspace_path(path)) {
+        if !identities.insert(normalize_workspace_path_preserving_case(path).to_lowercase()) {
             return Err(invalid(format!("case-colliding sidequest path {path}")));
         }
         if before == after {

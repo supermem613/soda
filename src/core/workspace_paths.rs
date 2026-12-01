@@ -269,7 +269,8 @@ mod tests {
     fn worktree_sidecar_recovery_and_shelf_paths_are_exact() {
         let workspace = paths();
         let worktree = "feature";
-        let root = Path::new(r"C:\nonexistent\soda\.sd\worktrees\feature");
+        let sd_root = Path::new(r"C:\nonexistent\soda\.sd");
+        let root = sd_root.join("worktrees").join(worktree);
 
         assert_eq!(workspace.worktree_dir(worktree), root);
         assert_eq!(workspace.pending_path(worktree), root.join("pending.json"));
@@ -288,7 +289,7 @@ mod tests {
         );
         assert_eq!(
             workspace.resolution_cache_path(),
-            Path::new(r"C:\nonexistent\soda\.sd\resolution-cache.json")
+            sd_root.join("resolution-cache.json")
         );
         assert_eq!(
             workspace.carry_journal_path(worktree),
@@ -331,7 +332,7 @@ mod tests {
     #[test]
     fn shelf_paths_are_exact_without_filesystem_access() {
         let workspace = paths();
-        let shelves = Path::new(r"C:\nonexistent\soda\.sd\shelves");
+        let shelves = Path::new(r"C:\nonexistent\soda\.sd").join("shelves");
 
         assert_eq!(workspace.shelf_manifest_path(), shelves.join("index.json"));
         assert_eq!(

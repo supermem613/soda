@@ -694,25 +694,21 @@ fn snapshot_drift_old_manifest_defaults_deleted_paths_and_omits_empty_list() {
 #[test]
 fn snapshot_paths_match_source_layout_and_labels() {
     let root = Path::new(r"C:\workspace\.sd");
-    assert_eq!(
-        undo_history_path(root),
-        PathBuf::from(r"C:\workspace\.sd\journal\undo\history.json")
-    );
-    assert_eq!(
-        snapshot_root(root),
-        PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots")
-    );
+    let undo = root.join("journal").join("undo");
+    let snapshots = undo.join("snapshots");
+    assert_eq!(undo_history_path(root), undo.join("history.json"));
+    assert_eq!(snapshot_root(root), snapshots);
     assert_eq!(
         snapshot_path(root, "event-1", SnapshotLabel::Before).required("before"),
-        PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-before")
+        snapshots.join("event-1-before")
     );
     assert_eq!(
         snapshot_path(root, "event-1", SnapshotLabel::After).required("after"),
-        PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-after")
+        snapshots.join("event-1-after")
     );
     assert_eq!(
         snapshot_path(root, "event-1", SnapshotLabel::Current).required("current"),
-        PathBuf::from(r"C:\workspace\.sd\journal\undo\snapshots\event-1-current")
+        snapshots.join("event-1-current")
     );
 }
 

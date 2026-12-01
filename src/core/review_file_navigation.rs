@@ -6,19 +6,34 @@ use icu_locale::Locale;
 use serde_json::Value;
 use sys_locale::get_locale;
 
-pub(crate) fn task_collator() -> Result<CollatorBorrowed<'static>, ReviewFileNavigationError> {
-    let locale_name = get_locale().ok_or_else(|| {
-        ReviewFileNavigationError::Collation("host locale is unavailable".to_owned())
-    })?;
-    let locale = locale_name.parse::<Locale>().map_err(|error| {
-        ReviewFileNavigationError::Collation(format!(
-            "invalid host locale {locale_name:?}: {error:?}"
-        ))
-    })?;
+fn parse_host_locale(locale_name: Option<&str>) -> Result<Locale, ReviewFileNavigationError> {
+    let Some(raw) = locale_name.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(Locale::UNKNOWN);
+    };
+    let without_codeset = raw.split('.').next().unwrap_or(raw);
+    let base = without_codeset.split('@').next().unwrap_or(without_codeset);
+    if base.is_empty() || base.eq_ignore_ascii_case("C") || base.eq_ignore_ascii_case("POSIX") {
+        return Ok(Locale::UNKNOWN);
+    }
+    let normalized = base.replace('_', "-");
+    normalized.parse::<Locale>().map_err(|error| {
+        ReviewFileNavigationError::Collation(format!("invalid host locale {raw:?}: {error:?}"))
+    })
+}
+
+fn collator_for_host_locale(
+    locale_name: Option<&str>,
+) -> Result<CollatorBorrowed<'static>, ReviewFileNavigationError> {
+    let locale = parse_host_locale(locale_name)?;
     let preferences: CollatorPreferences = locale.into();
     CollatorBorrowed::try_new(preferences, CollatorOptions::default()).map_err(|error| {
         ReviewFileNavigationError::Collation(format!("collator setup failed: {error:?}"))
     })
+}
+
+pub(crate) fn task_collator() -> Result<CollatorBorrowed<'static>, ReviewFileNavigationError> {
+    let locale_name = get_locale();
+    collator_for_host_locale(locale_name.as_deref())
 }
 
 pub(crate) fn is_ecmascript_whitespace(character: char) -> bool {
@@ -673,4 +688,28 @@ pub fn format_unmodified_gap_label(count: usize) -> String {
         "{count} unmodified line{}",
         if count == 1 { "" } else { "s" }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collator_for_host_locale;
+    use crate::test_support::Required;
+
+    #[test]
+    fn posix_and_utf8_host_locales_produce_unicode_collator() {
+        for locale in [
+            None,
+            Some(""),
+            Some("C"),
+            Some("POSIX"),
+            Some("C.UTF-8"),
+            Some("en_US.UTF-8"),
+            Some("de_DE.UTF-8@euro"),
+        ] {
+            let collator = collator_for_host_locale(locale).required("create collator");
+            let mut files = ["z.txt", "ä.txt", "a.txt"];
+            files.sort_by(|left, right| collator.compare(left, right));
+            assert_eq!(files, ["a.txt", "ä.txt", "z.txt"], "locale={locale:?}");
+        }
+    }
 }
