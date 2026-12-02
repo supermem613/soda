@@ -1,7 +1,7 @@
 ---
 name: sd
 description: |
-  Use when running version control in a soda-managed repo (one containing a `.sd/` directory): changelists, chunks, move/rename, remove/untrack, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Prefer `sd` over raw `git` there. Does not apply in a plain-git repo with no `.sd/`; use git directly.
+  Use when editing files or running version control in a soda-managed repo (one containing a `.sd/` directory): organizing changes into named changelists, chunks, move/rename, remove/untrack, submit, unsubmit, reword, revert, rewind, clean, labels, streams, bind, compact, pull, push, sync, merge, conflict resolution, sidequests (start, refresh, finish, target-pull, metadata, review, recover), DPK packs, shelves, history/diff/blame inspection, journal/undo/redo, recovery/doctor/repair/hooks, or config/perf/diagnostics. Prefer `sd` over raw `git` there. Does not apply in a plain-git repo with no `.sd/`; use git directly.
 ---
 
 # sd — drive version control through soda, not git
@@ -25,16 +25,20 @@ or multi-step workflows.
   `sd connect`, or `sd doctor fix`. Other commands fail loudly with
   `run \`sd init\`` until adopted (`sd status` returns a read-only Git snapshot
   with `"initialized": false`). `sd uninit` cleanly returns to plain Git.
-- **No staging step**: edits, additions, and deletions auto-track into `default`
-  at chunk granularity (`sd assign` for files, `sd chunk` for line ranges).
+- **No staging step; assign work out of `default`**: edits, additions, and
+  deletions auto-track into `default` at chunk granularity. Move each task,
+  turn, or unrelated fix into its own named CL as you work (`sd assign -c <cl>
+  <files>` for whole files; `sd chunk -c <cl> <file:a-b>` for shared files so
+  you never absorb another slice). Do not leave finished or parallel work in
+  `default`.
 - **No interactive viewers for agents**: never launch `sd vdiff` or `sd tdiff`
   from an agent; use `sd status`, `sd diff`, `sd opened`, and `sd describe`.
 - **No landing on red tests**: do not submit a CL or finish a sidequest while
   known tests fail. Fix or isolate failures and rerun the smallest relevant
   test first.
-- **Freeze verified work before widening scope**: submit (if approved), move
-  into a named CL (`sd assign` / `sd chunk`), or snapshot (`sd pack`) before
-  starting follow-up work, replans, or speculative fixes.
+- **Freeze verified work before widening scope**: submit (if approved), isolate
+  in a named CL (`sd assign` / `sd chunk`), or snapshot (`sd pack`) before
+  follow-up work, replans, or speculative fixes.
 - **Unexpected `sd` failure**: capture and inspect a bundle with
   `sd report create` → `sd report inspect <zip>` before root-causing.
 

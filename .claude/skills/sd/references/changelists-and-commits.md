@@ -100,8 +100,9 @@ sd chunk -d src/app.rs:10-25                # unassign lines 10..25 back to defa
 
 ## Stacked changes and freezing verified work
 
-Keep each task, turn, or verified slice isolated in its own named CL so it can
-be diffed, packed, reverted, or submitted independently:
+Never leave work in `default`. Keep each task, turn, new request, or unrelated
+fix isolated in its own named CL so it can be diffed, packed, reverted, or
+submitted independently:
 
 ```text
 sd assign -c step-1 src/a.rs
