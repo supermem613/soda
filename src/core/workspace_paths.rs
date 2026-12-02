@@ -121,7 +121,7 @@ pub(crate) fn is_reserved_soda_component(component: &str) -> bool {
     trimmed.eq_ignore_ascii_case(".sd") || is_ntfs_short_name(trimmed, "SD")
 }
 
-pub(crate) fn is_safe_repo_path_component(component: &str) -> bool {
+fn is_safe_repo_path_component_for_os(component: &str, windows_rules: bool) -> bool {
     if component.is_empty()
         || component == "."
         || component == ".."
@@ -134,8 +134,7 @@ pub(crate) fn is_safe_repo_path_component(component: &str) -> bool {
     {
         return false;
     }
-    #[cfg(windows)]
-    {
+    if windows_rules {
         if component.ends_with('.') || component.ends_with(' ') {
             return false;
         }
@@ -170,6 +169,10 @@ pub(crate) fn is_safe_repo_path_component(component: &str) -> bool {
         }
     }
     true
+}
+
+pub(crate) fn is_safe_repo_path_component(component: &str) -> bool {
+    is_safe_repo_path_component_for_os(component, cfg!(windows))
 }
 
 /// Rejects any repository-relative target whose existing ancestor directories
@@ -395,7 +398,7 @@ impl WorkspacePaths {
 
 #[cfg(test)]
 mod tests {
-    use super::WorkspacePaths;
+    use super::{is_safe_repo_path_component_for_os, WorkspacePaths};
     use std::path::{Path, PathBuf};
 
     fn paths() -> WorkspacePaths {
@@ -519,5 +522,44 @@ mod tests {
         );
         assert_eq!(workspace.locks_dir(), root.join("locks"));
         assert_eq!(workspace.ref_locks_dir(), root.join("locks").join("refs"));
+    }
+
+    #[test]
+    fn safe_repo_path_component_enforces_common_and_windows_rules() {
+        for rejected in [
+            "", ".", "..", "a\0b", "a/b", "a\\b", "a:b", ".git", ".GIT.", "GIT~1", ".sd", "SD~1",
+        ] {
+            assert!(
+                !is_safe_repo_path_component_for_os(rejected, false),
+                "linux rules must reject {rejected:?}"
+            );
+            assert!(
+                !is_safe_repo_path_component_for_os(rejected, true),
+                "windows rules must reject {rejected:?}"
+            );
+        }
+
+        for windows_only in [
+            "CON",
+            "nul.txt",
+            "COM1",
+            "LPT9.log",
+            "trailing.",
+            "trailing ",
+        ] {
+            assert!(
+                is_safe_repo_path_component_for_os(windows_only, false),
+                "linux rules allow {windows_only:?}"
+            );
+            assert!(
+                !is_safe_repo_path_component_for_os(windows_only, true),
+                "windows rules must reject {windows_only:?}"
+            );
+        }
+
+        for allowed in ["src", "workspace_paths.rs", "CON2", ".gitignore"] {
+            assert!(is_safe_repo_path_component_for_os(allowed, false));
+            assert!(is_safe_repo_path_component_for_os(allowed, true));
+        }
     }
 }
