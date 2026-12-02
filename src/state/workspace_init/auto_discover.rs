@@ -41,6 +41,7 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
         }
     }
     let mut discovered = Vec::new();
+    let mut normalizer = context.repository.worktree_status_normalizer();
 
     for entry in statuses.iter() {
         let raw_path = entry.path().map_err(|error| {
@@ -67,9 +68,8 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
             }
             forced
         } else {
-            context
-                .repository
-                .normalize_worktree_status(Path::new(&workspace_path), entry.status())
+            normalizer
+                .normalize(Path::new(&workspace_path), entry.status())
                 .map_err(|error| CliCommandError::Failed(error.to_string()))?
         };
         if !status.intersects(
@@ -159,6 +159,9 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
             moved_from: None,
         });
     }
+    normalizer
+        .finish()
+        .map_err(|error| CliCommandError::Failed(error.to_string()))?;
 
     if !discovered.is_empty() {
         let default = state

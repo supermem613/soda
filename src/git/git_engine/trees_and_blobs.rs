@@ -1,4 +1,234 @@
+use std::collections::HashMap;
+
 use super::*;
+
+pub(crate) struct WorktreeCleanSession<'a> {
+    repo: &'a GitRepository,
+    filter_pool: crate::checkout_filter::FilterSessionPool,
+    clean_drivers: HashMap<String, crate::checkout_filter::Driver>,
+    local_autocrlf: Option<AutoCrlfPolicy>,
+    local_core_eol: Option<Option<CoreEolPolicy>>,
+    ephemeral_blob_writer: bool,
+}
+
+impl<'a> WorktreeCleanSession<'a> {
+    pub(crate) fn new(repo: &'a GitRepository) -> Self {
+        Self {
+            repo,
+            filter_pool: crate::checkout_filter::FilterSessionPool::new(),
+            clean_drivers: HashMap::new(),
+            local_autocrlf: None,
+            local_core_eol: None,
+            ephemeral_blob_writer: false,
+        }
+    }
+
+    pub(crate) fn new_read_only(repo: &'a GitRepository) -> Self {
+        Self {
+            ephemeral_blob_writer: true,
+            ..Self::new(repo)
+        }
+    }
+
+    fn cached_local_eol_config(
+        &mut self,
+    ) -> Result<(AutoCrlfPolicy, Option<CoreEolPolicy>), GitRepositoryError> {
+        let autocrlf = match self.local_autocrlf {
+            Some(value) => value,
+            None => {
+                let parsed = AutoCrlfPolicy::parse_config(
+                    self.repo.local_config_value("core.autocrlf")?.as_deref(),
+                )
+                .map_err(GitRepositoryError::CheckoutForm)?;
+                self.local_autocrlf = Some(parsed);
+                parsed
+            }
+        };
+        let core_eol = match self.local_core_eol {
+            Some(value) => value,
+            None => {
+                let parsed = CoreEolPolicy::parse_config(
+                    self.repo.local_config_value("core.eol")?.as_deref(),
+                )
+                .map_err(GitRepositoryError::CheckoutForm)?;
+                self.local_core_eol = Some(parsed);
+                parsed
+            }
+        };
+        Ok((autocrlf, core_eol))
+    }
+
+    fn clean_driver(
+        &mut self,
+        name: &str,
+    ) -> Result<crate::checkout_filter::Driver, GitRepositoryError> {
+        if let Some(driver) = self.clean_drivers.get(name) {
+            return Ok(driver.clone());
+        }
+        let process = self
+            .repo
+            .config_value(&format!("filter.{name}.process"))?
+            .filter(|command| !command.is_empty());
+        let command = match &process {
+            Some(command) => Some(command.clone()),
+            None => self
+                .repo
+                .config_value(&format!("filter.{name}.clean"))?
+                .filter(|command| !command.is_empty()),
+        };
+        let config = self
+            .repo
+            ._repository
+            .config()
+            .map_err(|error| GitRepositoryError::Config(error_details(error)))?;
+        let required = match config.get_bool(&format!("filter.{name}.required")) {
+            Ok(value) => value,
+            Err(error) if error.code() == ErrorCode::NotFound => false,
+            Err(error) => return Err(GitRepositoryError::Config(error_details(error))),
+        };
+        let driver = crate::checkout_filter::Driver {
+            name: name.to_owned(),
+            command,
+            process: process.is_some(),
+            required,
+        };
+        self.clean_drivers.insert(name.to_owned(), driver.clone());
+        Ok(driver)
+    }
+
+    pub(crate) fn clean_worktree_form(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, GitRepositoryError> {
+        let flags = AttrCheckFlags::default();
+        validate_checkout_form_path(path)?;
+
+        let encoding = self.repo.checkout_encoding_with_flags(path, flags)?;
+        let diff = checkout_form_attribute(&self.repo._repository, path, "diff", flags)?;
+        if let AttrValue::Bytes(diff) = diff {
+            return Err(malformed_checkout_attribute_bytes("diff", diff));
+        }
+
+        let filter_name = match checkout_form_attribute(&self.repo._repository, path, "filter", flags)? {
+            AttrValue::String(name) => Some(name.to_owned()),
+            AttrValue::Bytes(filter) => {
+                return Err(malformed_checkout_attribute_bytes("filter", filter));
+            }
+            AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
+        };
+
+        let eol = match checkout_form_attribute(&self.repo._repository, path, "eol", flags)? {
+            AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
+            AttrValue::False => CheckoutEolAttr::Unset,
+            AttrValue::True => return Err(malformed_checkout_attribute("eol", "true")),
+            AttrValue::String(value) => {
+                CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+            }
+            AttrValue::Bytes(value) => return Err(malformed_checkout_attribute_bytes("eol", value)),
+        };
+
+        let text = match checkout_form_attribute(&self.repo._repository, path, "text", flags)? {
+            AttrValue::Unspecified => CheckoutTextAttr::Unspecified,
+            AttrValue::True => CheckoutTextAttr::Set,
+            AttrValue::False => CheckoutTextAttr::Unset,
+            AttrValue::String(value) => {
+                CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
+            }
+            AttrValue::Bytes(value) => return Err(malformed_checkout_attribute_bytes("text", value)),
+        };
+
+        let (autocrlf, core_eol) = self.cached_local_eol_config()?;
+        let policy = CheckoutEolInputs {
+            text,
+            eol,
+            autocrlf,
+            core_eol,
+        }
+        .resolve_checkout_form_policy(encoding);
+
+        let bytes = match filter_name {
+            Some(name) => {
+                let driver = self.clean_driver(&name)?;
+                let root = self
+                    .repo
+                    .info
+                    .worktree
+                    .as_deref()
+                    .unwrap_or(&self.repo.info.git_dir);
+                self.filter_pool
+                    .apply(&driver, root, path, bytes, gix_filter::driver::Operation::Clean)
+                    .map_err(GitRepositoryError::CheckoutForm)?
+            }
+            None => bytes.to_vec(),
+        };
+        let bytes = if policy.has_encoding() {
+            policy
+                .clean(&bytes)
+                .map_err(GitRepositoryError::CheckoutForm)?
+        } else {
+            bytes
+        };
+
+        // `-text` disables Git EOL conversion; when `ident` is also unset, libgit2's
+        // blob_writer performs no clean transformation, so return the bytes directly
+        // without hashing or persisting a loose object.
+        if text == CheckoutTextAttr::Unset
+            && !matches!(
+                checkout_form_attribute(&self.repo._repository, path, "ident", flags)?,
+                AttrValue::True
+            )
+        {
+            return Ok(bytes);
+        }
+
+        if self.ephemeral_blob_writer {
+            // Read-only callers must not write loose blobs into `.git/objects/`.
+            let scratch = open_native_repository(&self.repo.info.git_dir)
+                .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
+            let odb = scratch
+                .odb()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            let _memory = odb
+                .add_new_mempack_backend(3)
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            blob_writer_clean(&scratch, path, &bytes)
+        } else {
+            blob_writer_clean(&self.repo._repository, path, &bytes)
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<(), GitRepositoryError> {
+        self.filter_pool
+            .finish()
+            .map_err(GitRepositoryError::CheckoutForm)
+    }
+}
+
+fn blob_writer_clean(
+    repository: &Repository,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Vec<u8>, GitRepositoryError> {
+    // The supplied bytes can be a partial submit, not the file currently on disk.
+    // The path hint preserves Git's attribute and automatic binary-detection rules.
+    let mut writer = repository
+        .blob_writer(Some(path))
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    writer.write_all(bytes).map_err(|error| {
+        GitRepositoryError::Reference(GitErrorDetails {
+            code: format!("Io({:?})", error.kind()),
+            message: format!("could not clean {}: {error}", path.display()),
+        })
+    })?;
+    let oid = writer
+        .commit()
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    let blob = repository
+        .find_blob(oid)
+        .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+    Ok(blob.content().to_vec())
+}
 
 impl GitRepository {
     pub fn list_tree(&self, commit: Oid) -> Result<Vec<GitTreeEntry>, GitRepositoryError> {
@@ -330,6 +560,7 @@ impl GitRepository {
             .diff_tree_to_workdir_with_index(Some(&tree), Some(&mut options))
             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
         let mut entries = Vec::new();
+        let mut clean_session = WorktreeCleanSession::new_read_only(self);
         for delta in diff.deltas() {
             let old_path = diff_path(delta.old_file().path())?;
             let new_path = diff_path(delta.new_file().path())?;
@@ -347,7 +578,7 @@ impl GitRepository {
                                 message: format!("worktree diff path disappeared: {path}"),
                             })
                         })?;
-                        let clean = self.clean_worktree_form(path, &bytes)?;
+                        let clean = clean_session.clean_worktree_form(Path::new(path), &bytes)?;
                         let oid = Oid::hash_object(git2::ObjectType::Blob, &clean)
                             .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
                         if oid == delta.old_file().id()
@@ -371,6 +602,7 @@ impl GitRepository {
                 new_oid: diff_oid(delta.new_file().id()),
             });
         }
+        clean_session.finish()?;
         entries.sort_by(|left, right| {
             left.new_path
                 .as_deref()

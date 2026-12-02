@@ -908,6 +908,7 @@ impl GitRepository {
             ._repository
             .diff_index_to_workdir(None, None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
+        let mut clean_session = trees_and_blobs::WorktreeCleanSession::new(&admission);
         for delta in diff.deltas() {
             if delta.status() != git2::Delta::Modified
                 || !matches!(
@@ -925,8 +926,9 @@ impl GitRepository {
             let bytes = admission
                 .read_worktree_bytes(&path)?
                 .ok_or_else(|| index_input_error("checkout admission path disappeared"))?;
-            admission.clean_worktree_form(&path, &bytes)?;
+            clean_session.clean_worktree_form(&path, &bytes)?;
         }
+        clean_session.finish()?;
         Ok(())
     }
 

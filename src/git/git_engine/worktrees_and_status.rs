@@ -1,5 +1,141 @@
 use super::*;
 
+pub(crate) struct WorktreeStatusNormalizer<'a> {
+    repo: &'a GitRepository,
+    index: Option<git2::Index>,
+    filemode_enabled: Option<bool>,
+    clean: trees_and_blobs::WorktreeCleanSession<'a>,
+}
+
+impl<'a> WorktreeStatusNormalizer<'a> {
+    pub(crate) fn new(repo: &'a GitRepository) -> Self {
+        Self {
+            repo,
+            index: None,
+            filemode_enabled: None,
+            clean: trees_and_blobs::WorktreeCleanSession::new_read_only(repo),
+        }
+    }
+
+    fn index(&mut self) -> Result<&git2::Index, GitRepositoryError> {
+        if self.index.is_none() {
+            let loaded = self
+                .repo
+                ._repository
+                .index()
+                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+            self.index = Some(loaded);
+        }
+        Ok(self.index.as_ref().expect("index initialized"))
+    }
+
+    fn filemode_enabled(&mut self) -> Result<bool, GitRepositoryError> {
+        if let Some(enabled) = self.filemode_enabled {
+            return Ok(enabled);
+        }
+        let enabled = match self.repo.local_config_value("core.filemode")? {
+            None => !cfg!(windows),
+            Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+                "" | "true" | "yes" | "on" | "1" => true,
+                "false" | "no" | "off" | "0" => false,
+                _ => return Err(malformed_checkout_config("core.filemode", &value)),
+            },
+        };
+        self.filemode_enabled = Some(enabled);
+        Ok(enabled)
+    }
+
+    pub(crate) fn normalize(
+        &mut self,
+        path: &Path,
+        mut status: LibgitStatus,
+    ) -> Result<LibgitStatus, GitRepositoryError> {
+        if status.contains(LibgitStatus::WT_DELETED) && !status.contains(LibgitStatus::CONFLICTED) {
+            let index = self.index()?;
+            if index.get_path(path, 0).is_some_and(|entry| {
+                entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
+            }) {
+                // libgit2 reports sparse omissions as deletes. Keep staged changes intact.
+                status.remove(LibgitStatus::WT_DELETED);
+            }
+        }
+        if !status.contains(LibgitStatus::WT_MODIFIED)
+            || status.intersects(
+                LibgitStatus::CONFLICTED
+                    | LibgitStatus::WT_NEW
+                    | LibgitStatus::WT_DELETED
+                    | LibgitStatus::WT_RENAMED
+                    | LibgitStatus::WT_TYPECHANGE,
+            )
+        {
+            return Ok(status);
+        }
+
+        if !self.repo.needs_checkout_form_normalization(path)? {
+            return Ok(status);
+        }
+
+        let Some(entry) = self.index()?.get_path(path, 0) else {
+            return Ok(status);
+        };
+        let index_executable = match entry.mode {
+            0o100644 => false,
+            0o100755 => true,
+            _ => return Ok(status),
+        };
+
+        let worktree = self.repo.info.worktree.as_deref().ok_or_else(|| {
+            GitRepositoryError::Status(GitErrorDetails {
+                code: "MissingWorktree".to_owned(),
+                message: "repository has no configured worktree".to_owned(),
+            })
+        })?;
+        let worktree_path = worktree.join(path);
+        let metadata = match std::fs::symlink_metadata(&worktree_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
+        };
+        if !metadata.file_type().is_file() {
+            return Ok(status);
+        }
+
+        if self.filemode_enabled()? {
+            #[cfg(unix)]
+            let worktree_executable = {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let worktree_executable = false;
+            if worktree_executable != index_executable {
+                return Ok(status);
+            }
+        }
+
+        let bytes = match std::fs::read(&worktree_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
+        };
+        let clean = self.clean.clean_worktree_form(path, &bytes)?;
+        let blob = self
+            .repo
+            ._repository
+            .find_blob(entry.id)
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        if clean == blob.content() {
+            Ok(status & !LibgitStatus::WT_MODIFIED)
+        } else {
+            Ok(status)
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<(), GitRepositoryError> {
+        self.clean.finish()
+    }
+}
+
 impl GitRepository {
     pub fn worktree_status(&self) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
         self.worktree_status_with_normalization(true)
@@ -97,6 +233,7 @@ impl GitRepository {
             .statuses(Some(&mut options))
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut entries = Vec::new();
+        let mut normalizer = self.worktree_status_normalizer();
 
         for status_entry in statuses.iter() {
             let raw_status = status_entry.status();
@@ -104,7 +241,7 @@ impl GitRepository {
                 .map_err(|_| GitRepositoryError::NonUtf8Path)?
                 .to_owned();
             let status = if normalize {
-                self.normalize_worktree_status(Path::new(&path), raw_status)?
+                normalizer.normalize(Path::new(&path), raw_status)?
             } else {
                 raw_status
             };
@@ -141,9 +278,14 @@ impl GitRepository {
                 ignored,
             });
         }
+        normalizer.finish()?;
 
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
+    }
+
+    pub(crate) fn worktree_status_normalizer(&self) -> WorktreeStatusNormalizer<'_> {
+        WorktreeStatusNormalizer::new(self)
     }
 
     pub(super) fn needs_checkout_form_normalization(
@@ -167,106 +309,6 @@ impl GitRepository {
         let eol =
             checkout_form_attribute(&self._repository, path, "eol", AttrCheckFlags::default())?;
         Ok(!matches!(eol, AttrValue::Unspecified | AttrValue::False))
-    }
-
-    pub(crate) fn normalize_worktree_status(
-        &self,
-        path: &Path,
-        mut status: LibgitStatus,
-    ) -> Result<LibgitStatus, GitRepositoryError> {
-        if status.contains(LibgitStatus::WT_DELETED) && !status.contains(LibgitStatus::CONFLICTED) {
-            let index = self
-                ._repository
-                .index()
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            if index.get_path(path, 0).is_some_and(|entry| {
-                entry.flags_extended & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
-            }) {
-                // libgit2 reports sparse omissions as deletes. Keep staged changes intact.
-                status.remove(LibgitStatus::WT_DELETED);
-            }
-        }
-        if !status.contains(LibgitStatus::WT_MODIFIED)
-            || status.intersects(
-                LibgitStatus::CONFLICTED
-                    | LibgitStatus::WT_NEW
-                    | LibgitStatus::WT_DELETED
-                    | LibgitStatus::WT_RENAMED
-                    | LibgitStatus::WT_TYPECHANGE,
-            )
-        {
-            return Ok(status);
-        }
-
-        if !self.needs_checkout_form_normalization(path)? {
-            return Ok(status);
-        }
-
-        let index = self
-            ._repository
-            .index()
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        let Some(entry) = index.get_path(path, 0) else {
-            return Ok(status);
-        };
-        let index_executable = match entry.mode {
-            0o100644 => false,
-            0o100755 => true,
-            _ => return Ok(status),
-        };
-
-        let worktree = self.info.worktree.as_deref().ok_or_else(|| {
-            GitRepositoryError::Status(GitErrorDetails {
-                code: "MissingWorktree".to_owned(),
-                message: "repository has no configured worktree".to_owned(),
-            })
-        })?;
-        let worktree_path = worktree.join(path);
-        let metadata = match std::fs::symlink_metadata(&worktree_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
-            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
-        };
-        if !metadata.file_type().is_file() {
-            return Ok(status);
-        }
-
-        let filemode_enabled = match self.local_config_value("core.filemode")? {
-            None => !cfg!(windows),
-            Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-                "" | "true" | "yes" | "on" | "1" => true,
-                "false" | "no" | "off" | "0" => false,
-                _ => return Err(malformed_checkout_config("core.filemode", &value)),
-            },
-        };
-        if filemode_enabled {
-            #[cfg(unix)]
-            let worktree_executable = {
-                use std::os::unix::fs::PermissionsExt;
-                metadata.permissions().mode() & 0o111 != 0
-            };
-            #[cfg(not(unix))]
-            let worktree_executable = false;
-            if worktree_executable != index_executable {
-                return Ok(status);
-            }
-        }
-
-        let bytes = match std::fs::read(&worktree_path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(status),
-            Err(error) => return Err(worktree_file_error(&worktree_path, error)),
-        };
-        let clean = self.clean_worktree_form(path, &bytes)?;
-        let blob = self
-            ._repository
-            .find_blob(entry.id)
-            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-        if clean == blob.content() {
-            Ok(status & !LibgitStatus::WT_MODIFIED)
-        } else {
-            Ok(status)
-        }
     }
 
     pub(crate) fn staged_index_paths(&self) -> Result<Vec<String>, GitRepositoryError> {

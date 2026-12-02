@@ -525,6 +525,7 @@ fn read_native_files(
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
     let mut files = Vec::new();
     let mut phantom_candidates = Vec::new();
+    let mut normalizer = git_repository.worktree_status_normalizer();
     for entry in statuses.iter() {
         let raw_status = entry.status();
         let old_path = if raw_status.intersects(Status::INDEX_RENAMED | Status::WT_RENAMED) {
@@ -583,8 +584,8 @@ fn read_native_files(
         {
             phantom_candidates.push(path.clone());
         }
-        let status = git_repository
-            .normalize_worktree_status(Path::new(&path), raw_status)
+        let status = normalizer
+            .normalize(Path::new(&path), raw_status)
             .map_err(|error| {
                 StatusError::Failed(format!(
                     "could not normalize worktree status for {path}: {error}"
@@ -624,6 +625,9 @@ fn read_native_files(
             conflicted: status.contains(Status::CONFLICTED),
         });
     }
+    normalizer.finish().map_err(|error| {
+        StatusError::Failed(format!("could not normalize worktree status: {error}"))
+    })?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok((files, phantom_candidates))
 }
