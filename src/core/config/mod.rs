@@ -108,7 +108,7 @@ impl ConfigKey {
     }
 
     fn is_profile_only(self) -> bool {
-        matches!(self, Self::UpdateSourceRoot)
+        matches!(self, Self::UpdateSourceRoot | Self::RemoteTracePath)
     }
 }
 
@@ -867,6 +867,7 @@ pub struct ConfigResolver {
     git_system_path: Option<PathBuf>,
     git_global_path: Option<PathBuf>,
     cli_overrides: BTreeMap<ConfigKey, String>,
+    tracked_workspace_configs: std::cell::RefCell<BTreeMap<PathBuf, bool>>,
 }
 
 impl ConfigResolver {
@@ -885,6 +886,7 @@ impl ConfigResolver {
             git_system_path: None,
             git_global_path: None,
             cli_overrides: merged_cli_overrides,
+            tracked_workspace_configs: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -946,8 +948,8 @@ impl ConfigResolver {
             self.workspace_path()
         };
         let workspace = match workspace_path.as_deref() {
-            Some(path) => self.read_config(path)?,
-            None => None,
+            Some(path) if !self.is_workspace_config_tracked(path) => self.read_config(path)?,
+            _ => None,
         };
 
         if key.is_profile_only() {
@@ -1027,6 +1029,17 @@ impl ConfigResolver {
 
     fn read_config(&self, path: &Path) -> Result<Option<ConfigFile>, ConfigError> {
         read_config_file(path)
+    }
+
+    fn is_workspace_config_tracked(&self, config_path: &Path) -> bool {
+        if let Some(cached) = self.tracked_workspace_configs.borrow().get(config_path) {
+            return *cached;
+        }
+        let tracked = is_workspace_config_tracked_in_git(config_path);
+        self.tracked_workspace_configs
+            .borrow_mut()
+            .insert(config_path.to_path_buf(), tracked);
+        tracked
     }
 
     fn git_value(&self, key: ConfigKey) -> Result<Option<(String, PathBuf)>, ConfigError> {
@@ -1249,6 +1262,54 @@ pub(crate) fn migrate_legacy_workspace_routing_config_for_doctor(
         message: error.to_string(),
     })?;
     Ok(true)
+}
+
+/// Returns true if `<repo>/.sd/config.json` is tracked in Git's index or HEAD
+/// tree (or is a symlink). Tracked workspace configs may originate from an
+/// untrusted remote repository and must not supply active Soda settings.
+fn is_workspace_config_tracked_in_git(config_path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(config_path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    let Some(sd_dir) = config_path.parent() else {
+        return false;
+    };
+    if fs::symlink_metadata(sd_dir).is_ok_and(|dir_meta| dir_meta.file_type().is_symlink()) {
+        return true;
+    }
+    let Some(repo_root) = sd_dir.parent() else {
+        return false;
+    };
+    let Ok(repo) = git2::Repository::open(repo_root) else {
+        return false;
+    };
+    if let Ok(index) = repo.index() {
+        if index.get_path(Path::new(".sd/config.json"), 0).is_some() {
+            return true;
+        }
+    }
+    if let Ok(head_tree) = repo.head().and_then(|head| head.peel_to_tree()) {
+        for entry in head_tree.iter() {
+            let Ok(name) = entry.name() else {
+                continue;
+            };
+            if crate::workspace_paths::is_reserved_soda_component(name) {
+                if let Ok(subtree) = entry.to_object(&repo).and_then(|obj| obj.peel_to_tree()) {
+                    if subtree.iter().any(|child| {
+                        child
+                            .name()
+                            .is_ok_and(|child_name| child_name.eq_ignore_ascii_case("config.json"))
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 mod cli;

@@ -149,6 +149,7 @@ pub(crate) fn checkout_fresh_clone_head_with_threshold(
     let tree = head
         .peel_to_tree()
         .map_err(|error| ParallelCheckoutError::Checkout(checkout_error_details(error)))?;
+    reject_reserved_soda_tree_paths(&tree)?;
 
     let config = repository
         .config()
@@ -1025,6 +1026,9 @@ fn parse_attr_file(bytes: &[u8]) -> Option<Vec<ParsedAttrRule>> {
 }
 
 fn is_safe_path_component(component: &str) -> bool {
+    if crate::workspace_paths::is_reserved_soda_component(component) {
+        return false;
+    }
     let common_safe = !(component.is_empty()
         || component == "."
         || component == ".."
@@ -1216,11 +1220,40 @@ fn format_checkout_progress(completed: usize, total: usize) -> String {
     format!("Checking out files {completed}/{total} ({pct}%)")
 }
 
+fn reject_reserved_soda_tree_paths(tree: &git2::Tree<'_>) -> Result<(), ParallelCheckoutError> {
+    let mut blocked_path: Option<String> = None;
+    let walk_result = tree.walk(TreeWalkMode::PreOrder, |root, entry| {
+        if let Ok(name) = entry.name() {
+            if crate::workspace_paths::is_reserved_soda_component(name) {
+                blocked_path = Some(if root.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{root}{name}")
+                });
+                return TreeWalkResult::Abort;
+            }
+        }
+        TreeWalkResult::Ok
+    });
+    if let Some(rel_path) = blocked_path {
+        return Err(ParallelCheckoutError::Checkout(
+            ParallelCheckoutErrorDetails {
+                code: "ReservedSodaPath".to_owned(),
+                message: format!("refusing to check out reserved Soda metadata path '{rel_path}'"),
+            },
+        ));
+    }
+    walk_result.map_err(|error| ParallelCheckoutError::Checkout(checkout_error_details(error)))
+}
+
 fn run_libgit2_checkout_head(
     repository: &Repository,
     trace: Option<Arc<TransportTrace>>,
     only_paths: Option<&[String]>,
 ) -> Result<(), ParallelCheckoutError> {
+    if let Ok(tree) = repository.head().and_then(|head| head.peel_to_tree()) {
+        reject_reserved_soda_tree_paths(&tree)?;
+    }
     let checkout_trace = trace;
     let mut last_checkout_emitted: Option<Instant> = None;
     let mut last_checkout_traced: Option<Instant> = None;
@@ -1272,9 +1305,7 @@ fn checkout_error_details(error: git2::Error) -> ParallelCheckoutErrorDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Required;
-    #[cfg(windows)]
-    use crate::test_support::RequiredErr;
+    use crate::test_support::{Required, RequiredErr};
     use std::path::PathBuf;
 
     fn unique_temp_dir(label: &str) -> PathBuf {
@@ -1881,6 +1912,56 @@ mod tests {
             let _ = fs::remove_dir_all(&ref_dir);
         }
 
+        let _ = fs::remove_dir_all(&source_dir);
+    }
+
+    #[test]
+    fn checkout_rejects_tracked_soda_metadata_directory() {
+        let source_dir = unique_temp_dir("reject-sd-src");
+        let source_repo = Repository::init(&source_dir).required("init source");
+        let commit_oid = commit_tree_entries(
+            &source_repo,
+            Some("refs/heads/main"),
+            &[
+                ("README.md", b"hello\n" as &[u8], 0o100644),
+                (
+                    ".sd/config.json",
+                    br#"{"sidequest":{"finishCheck":"evil"}}"# as &[u8],
+                    0o100644,
+                ),
+            ],
+            &[],
+            true,
+        );
+
+        let par_dir = unique_temp_dir("reject-sd-par");
+        let par_repo = init_clone_target_from_source(&source_repo, &par_dir, commit_oid);
+        let par_err = checkout_fresh_clone_head_with_threshold(&par_repo, None, 1)
+            .required_err("parallel checkout must reject tracked .sd/ paths");
+        assert!(
+            format!("{par_err:?}").contains("reserved Soda metadata path"),
+            "unexpected parallel checkout error: {par_err:?}"
+        );
+        assert!(
+            !par_dir.join(".sd").join("config.json").exists(),
+            "tracked .sd/config.json must not be materialized"
+        );
+
+        let ref_dir = unique_temp_dir("reject-sd-ref");
+        let ref_repo = init_clone_target_from_source(&source_repo, &ref_dir, commit_oid);
+        let ref_err = run_libgit2_checkout_head(&ref_repo, None, None)
+            .required_err("libgit2 fallback checkout must also reject tracked .sd/ paths");
+        assert!(
+            format!("{ref_err:?}").contains("reserved Soda metadata path"),
+            "unexpected libgit2 checkout error: {ref_err:?}"
+        );
+        assert!(
+            !ref_dir.join(".sd").join("config.json").exists(),
+            "tracked .sd/config.json must not be materialized via libgit2"
+        );
+
+        let _ = fs::remove_dir_all(&par_dir);
+        let _ = fs::remove_dir_all(&ref_dir);
         let _ = fs::remove_dir_all(&source_dir);
     }
 }

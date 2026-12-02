@@ -1,4 +1,3 @@
-#[cfg(windows)]
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -97,6 +96,159 @@ pub fn normalize_workspace_path_preserving_case(path: &str) -> String {
 
 pub fn fold_workspace_path_for_case_comparison(path: &str) -> String {
     normalize_workspace_path_preserving_case(path).to_lowercase()
+}
+
+fn is_ntfs_short_name(component: &str, prefix: &str) -> bool {
+    let trimmed = component.trim_end_matches(['.', ' ']);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    let Some(suffix) = upper.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some(digits) = suffix.strip_prefix('~') else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub(crate) fn is_reserved_git_component(component: &str) -> bool {
+    let trimmed = component.trim_end_matches(['.', ' ']);
+    trimmed.eq_ignore_ascii_case(".git") || is_ntfs_short_name(trimmed, "GIT")
+}
+
+pub(crate) fn is_reserved_soda_component(component: &str) -> bool {
+    let trimmed = component.trim_end_matches(['.', ' ']);
+    trimmed.eq_ignore_ascii_case(".sd") || is_ntfs_short_name(trimmed, "SD")
+}
+
+pub(crate) fn is_safe_repo_path_component(component: &str) -> bool {
+    if component.is_empty()
+        || component == "."
+        || component == ".."
+        || component.contains('\0')
+        || component.contains('/')
+        || component.contains('\\')
+        || component.contains(':')
+        || is_reserved_git_component(component)
+        || is_reserved_soda_component(component)
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if component.ends_with('.') || component.ends_with(' ') {
+            return false;
+        }
+        let stem = component.split('.').next().unwrap_or(component);
+        let upper = stem.to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Rejects any repository-relative target whose existing ancestor directories
+/// (or target leaf) are symlinks or resolve outside `repo_root` (including
+/// Windows NTFS directory junctions).
+pub(crate) fn ensure_no_symlink_ancestors(repo_root: &Path, rel_path: &str) -> Result<(), String> {
+    let normalized = rel_path.replace('\\', "/");
+    let components = normalized.split('/').collect::<Vec<_>>();
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|component| !is_safe_repo_path_component(component))
+    {
+        return Err(format!("unsafe repository path {rel_path:?}"));
+    }
+
+    let canonical_root = fs::canonicalize(repo_root)
+        .map(|path| strip_windows_verbatim_path(&path))
+        .unwrap_or_else(|_| normalize_path(repo_root));
+    let mut current = repo_root.to_path_buf();
+    for component in components {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(format!(
+                        "refusing to follow symlink along repository path {rel_path:?}"
+                    ));
+                }
+                if metadata.is_dir() {
+                    if let Ok(resolved) = fs::canonicalize(&current) {
+                        let resolved = strip_windows_verbatim_path(&resolved);
+                        if !path_starts_with_root(&resolved, &canonical_root) {
+                            return Err(format!(
+                                "refusing repository path {rel_path:?} that resolves outside repository root"
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(format!(
+                    "could not inspect path {}: {error}",
+                    current.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_windows_verbatim_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        strip_windows_verbatim(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+fn path_starts_with_root(candidate: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let cand = slash_path(candidate).to_ascii_lowercase();
+        let base = slash_path(root)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        cand == base
+            || cand
+                .strip_prefix(&base)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(root)
+    }
 }
 
 fn normalize_nfc(value: &str) -> String {

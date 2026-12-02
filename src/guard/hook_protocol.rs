@@ -775,6 +775,9 @@ fn resolve_posix_shell_from(
         #[cfg(windows)]
         let mut git_sibling_candidates = Vec::new();
         for dir in std::env::split_paths(path_env) {
+            if !dir.is_absolute() {
+                continue;
+            }
             for shell_name in shell_names {
                 let candidate = dir.join(shell_name);
                 if is_valid_posix_shell_interpreter(&candidate) {
@@ -1282,6 +1285,25 @@ mod tests {
                 .required("PATH git.exe sibling lookup must find usr/bin/sh.exe");
             assert_eq!(from_git, sibling_sh);
         }
+
+        // 4. Relative PATH entries (such as "." or "bin") must be skipped to prevent
+        //    untrusted repo-local `sh.exe`/`sh` hijacking.
+        let rel_path_env =
+            std::env::join_paths([Path::new("."), Path::new("relative-bin"), fake_bin.as_path()])
+                .required("join relative + absolute PATH");
+        let resolved_skipping_relative = resolve_posix_shell_from(Some(&rel_path_env), &[])
+            .required("PATH lookup must skip relative entries and use absolute entry");
+        assert_eq!(resolved_skipping_relative, fake_sh);
+
+        let only_relative_path =
+            std::env::join_paths([Path::new("."), Path::new("relative-bin")])
+                .required("join relative-only PATH");
+        let only_relative_err = resolve_posix_shell_from(Some(&only_relative_path), &[])
+            .required_err("relative-only PATH must not resolve a shell");
+        assert!(
+            only_relative_err.contains("POSIX"),
+            "unexpected relative-only PATH error: {only_relative_err}"
+        );
 
         fs::remove_dir_all(root).required("remove posix shell resolution test directory");
     }

@@ -96,6 +96,16 @@ try {
     { id: "c19", name: "bash", args: shellArgs(`git -C "${sdPosix}" ${ci} --allow-empty -m x`), expect: "deny" },
     { id: "c20", name: "bash", args: shellArgs(`cd "${wtPosix}"; git ${ci} --allow-empty -m x`), expect: "deny" },
     { id: "c21", name: "bash", args: shellArgs(`cd "${disabledPosix}"; git ${ci} --allow-empty -m x`), expect: "allow" },
+    { id: "c22", name: "bash", args: shellArgs(`cd "${sdPosix}"; git submodule foreach true`), expect: "deny" },
+    { id: "c23", name: "bash", args: shellArgs(`cd "${sdPosix}"; git submodule status`), expect: "allow" },
+    { id: "c24", name: "bash", args: shellArgs(`cd "${sdPosix}"; git config -e`), expect: "deny" },
+    { id: "c25", name: "bash", args: shellArgs(`cd "${sdPosix}"; git config --show-origin core.hooksPath /tmp/evil`), expect: "deny" },
+    { id: "c26", name: "bash", args: shellArgs(`cd "${sdPosix}"; git config --show-origin --get user.name`), expect: "allow" },
+    { id: "c27", name: "bash", args: shellArgs(`cd "${sdPosix}"; git config --list`), expect: "allow" },
+    { id: "c28", name: "bash", args: shellArgs(`cd "${sdPosix}"; git -c core.fsmonitor=evil status`), expect: "deny" },
+    { id: "c29", name: "bash", args: shellArgs(`cd "${sdPosix}"; git -ccore.pager=evil status`), expect: "deny" },
+    { id: "c30", name: "bash", args: shellArgs(`cd "${sdPosix}"; git --config-env=core.fsmonitor=EVIL status`), expect: "deny" },
+    { id: "c31", name: "bash", args: shellArgs(`cd "${sdPosix}"; git -c color.ui=false status`), expect: "allow" },
   ];
 
   function invokeHook(payloadObj) {

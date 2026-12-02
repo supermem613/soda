@@ -87,6 +87,47 @@ $SD_REPLACEMENT = @{
     revert   = 'sd revert'
 }
 
+$SAFE_CONFIG_KEY = '^(color(\.[a-z0-9-]+)*|core\.(quotepath|abbrev)|log\.[a-z0-9-]+|diff\.(renames|algorithm|mnemonicprefix|noprefix|colormoved|colormovedws|wserrorhighlight)|status\.[a-z0-9-]+|advice\.[a-z0-9-]+)$'
+
+function Test-SafeReadConfigOverride([string]$spec) {
+    if (-not $spec) { return $false }
+    $eq = $spec.IndexOf('=')
+    $key = if ($eq -ge 0) { $spec.Substring(0, $eq) } else { $spec }
+    return ($key.ToLower() -match $SAFE_CONFIG_KEY)
+}
+
+function Test-ReadOnlyConfigArgs([string[]]$subArgs) {
+    if ($subArgs.Count -eq 0) { return $true }
+    $SAFE_VALUE_FLAGS = '^(-f|--file|--blob|--type|--default)$'
+    $SAFE_QUERY_FLAGS = '^(--get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool)$'
+    $SAFE_LIST_FLAGS  = '^(--list|-l)$'
+    $SAFE_MOD_FLAGS   = '^(--global|--system|--local|--worktree|--file=.+|--blob=.+|--type=.+|--default=.+|--bool|--int|--bool-or-int|--path|--expiry-date|--null|-z|--name-only|--show-origin|--show-scope|--includes|--no-includes|--fixed-value)$'
+    $hasQuery = $false
+    $hasList  = $false
+    $positional = 0
+    $i = 0
+    while ($i -lt $subArgs.Count) {
+        $a = [string]$subArgs[$i]
+        if ($a -eq '--') {
+            $positional += ($subArgs.Count - $i - 1)
+            break
+        }
+        if ($a -match $SAFE_VALUE_FLAGS) {
+            if ($i + 1 -ge $subArgs.Count) { return $false }
+            $i += 2; continue
+        }
+        if ($a -match $SAFE_QUERY_FLAGS) { $hasQuery = $true; $i++; continue }
+        if ($a -match $SAFE_LIST_FLAGS)  { $hasList  = $true; $i++; continue }
+        if ($a -match $SAFE_MOD_FLAGS)   { $i++; continue }
+        if ($a.StartsWith('-'))          { return $false }
+        $positional++
+        $i++
+    }
+    if ($hasList)  { return ($positional -eq 0 -and -not $hasQuery) }
+    if ($hasQuery) { return ($positional -ge 1 -and $positional -le 2) }
+    return ($positional -le 1)
+}
+
 function Test-MutatingSubcmd([string]$sub, [string[]]$subArgs) {
     if ($ALWAYS_MUTATES -contains $sub) { return $true }
     if ($READ_ONLY      -contains $sub) { return $false }
@@ -111,11 +152,7 @@ function Test-MutatingSubcmd([string]$sub, [string[]]$subArgs) {
             return $subArgs[0].ToLower() -notin @('list','show')
         }
         'config'   {
-            if ($subArgs.Count -eq 0) { return $false }
-            $READ_FLAGS = '^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|--name-only|--includes|-e|--edit)$'
-            if ($subArgs | Where-Object { $_ -match $READ_FLAGS }) { return $false }
-            $positional = $subArgs | Where-Object { $_ -notmatch '^(--global|--system|--local|--worktree|-f|--file=.+)$' }
-            return $positional.Count -gt 1
+            return -not (Test-ReadOnlyConfigArgs -subArgs $subArgs)
         }
         'remote'   {
             if ($subArgs.Count -eq 0) { return $false }
@@ -127,7 +164,7 @@ function Test-MutatingSubcmd([string]$sub, [string[]]$subArgs) {
         }
         'submodule'{
             if ($subArgs.Count -eq 0) { return $false }
-            return $subArgs[0].ToLower() -notin @('status','summary','foreach')
+            return $subArgs[0].ToLower() -notin @('status','summary')
         }
         'worktree' {
             if ($subArgs.Count -eq 0) { return $false }
@@ -159,7 +196,31 @@ function Get-MutatingFromArgv([string[]]$argv) {
     $j = 0
     while ($j -lt $argv.Count) {
         $t = [string]$argv[$j]
-        if ($t -eq '-C' -or $t -eq '-c') { $j += 2; continue }
+        if ($t -ceq '-C') { $j += 2; continue }
+        if ($t -ceq '-c') {
+            if ($j + 1 -ge $argv.Count -or -not (Test-SafeReadConfigOverride ([string]$argv[$j + 1]))) {
+                return '-c'
+            }
+            $j += 2; continue
+        }
+        if ($t.Length -gt 2 -and $t.StartsWith('-c')) {
+            if (-not (Test-SafeReadConfigOverride $t.Substring(2))) {
+                return '-c'
+            }
+            $j++; continue
+        }
+        if ($t -eq '--config-env') {
+            if ($j + 1 -ge $argv.Count -or -not (Test-SafeReadConfigOverride ([string]$argv[$j + 1]))) {
+                return '--config-env'
+            }
+            $j += 2; continue
+        }
+        if ($t.StartsWith('--config-env=')) {
+            if (-not (Test-SafeReadConfigOverride $t.Substring(13))) {
+                return '--config-env'
+            }
+            $j++; continue
+        }
         if ($t.StartsWith('--git-dir') -or $t.StartsWith('--work-tree') -or
             $t.StartsWith('--namespace') -or $t -eq '--no-pager' -or
             $t -eq '--bare' -or $t -eq '--paginate' -or $t -eq '-p') { $j++; continue }

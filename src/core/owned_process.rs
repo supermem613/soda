@@ -938,6 +938,7 @@ mod windows_process {
     use std::io::Read;
     use std::os::windows::io::{AsHandle, OwnedHandle};
     use std::os::windows::process::ExitStatusExt;
+    use std::path::Path;
     use std::process::{ExitStatus, Output};
     use std::sync::atomic::AtomicUsize;
     use std::sync::{mpsc, Arc};
@@ -953,35 +954,100 @@ mod windows_process {
         Overflow,
     }
 
-    fn quote_windows_argument(value: &str) -> String {
-        let mut quoted = String::from("\"");
-        let mut backslashes = 0usize;
-        for character in value.chars() {
-            if character == '\\' {
-                backslashes += 1;
-            } else if character == '"' {
-                quoted.extend(std::iter::repeat_n('\\', backslashes.saturating_mul(2) + 1));
-                quoted.push('"');
-                backslashes = 0;
-            } else {
-                quoted.extend(std::iter::repeat_n('\\', backslashes));
-                backslashes = 0;
-                quoted.push(character);
-            }
-        }
-        quoted.extend(std::iter::repeat_n('\\', backslashes.saturating_mul(2)));
-        quoted.push('"');
-        quoted
+    fn is_windows_batch_script(path: &Path) -> bool {
+        path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+        })
     }
 
-    fn command_line(program: &OsStr, args: &[String]) -> Result<String, String> {
-        let program = program
+    fn windows_pathext_entries() -> Vec<String> {
+        let raw = std::env::var_os("PATHEXT")
+            .and_then(|value| value.into_string().ok())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+        let mut entries: Vec<String> = raw
+            .split(';')
+            .map(str::trim)
+            .filter(|ext| ext.starts_with('.') && ext.len() > 1)
+            .map(ToOwned::to_owned)
+            .collect();
+        if entries.is_empty() {
+            entries.extend([
+                ".COM".to_owned(),
+                ".EXE".to_owned(),
+                ".BAT".to_owned(),
+                ".CMD".to_owned(),
+            ]);
+        }
+        entries
+    }
+
+    fn resolve_candidate_with_pathext(base: &Path, pathext: &[String]) -> Option<std::path::PathBuf> {
+        if base.extension().is_some() && base.is_file() {
+            return Some(base.to_path_buf());
+        }
+        let base_str = base.to_string_lossy();
+        for ext in pathext {
+            let candidate = std::path::PathBuf::from(format!("{base_str}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        if base.is_file() {
+            return Some(base.to_path_buf());
+        }
+        None
+    }
+
+    fn resolve_windows_program(program: &OsStr, cwd: &Path) -> Option<std::path::PathBuf> {
+        let path = Path::new(program);
+        let pathext = windows_pathext_entries();
+        let has_separator = program
+            .to_string_lossy()
+            .chars()
+            .any(|ch| ch == '\\' || ch == '/' || ch == ':');
+        if has_separator {
+            let candidate = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            };
+            return resolve_candidate_with_pathext(&candidate, &pathext);
+        }
+        let path_env = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_env) {
+            // Skip relative PATH entries so CWD cannot hijack bare tool names.
+            if !dir.is_absolute() {
+                continue;
+            }
+            let candidate = dir.join(path);
+            if let Some(resolved) = resolve_candidate_with_pathext(&candidate, &pathext) {
+                return Some(resolved);
+            }
+        }
+        None
+    }
+
+    fn quote_windows_batch_argument(value: &str) -> Result<String, String> {
+        if value
+            .chars()
+            .any(|ch| matches!(ch, '"' | '%' | '\0' | '\r' | '\n'))
+        {
+            return Err(
+                "Windows batch command argument contains unsafe shell metacharacter".to_owned(),
+            );
+        }
+        Ok(format!("\"{value}\""))
+    }
+
+    fn batch_command_line(batch_program: &Path, args: &[String]) -> Result<String, String> {
+        let program = batch_program
             .to_str()
-            .ok_or_else(|| "Windows process command is not valid UTF-8".to_owned())?;
-        let values = std::iter::once(program)
-            .chain(args.iter().map(String::as_str))
-            .map(quote_windows_argument)
-            .collect::<Vec<_>>();
+            .ok_or_else(|| "Windows batch command path is not valid UTF-8".to_owned())?;
+        let mut values = Vec::with_capacity(args.len() + 1);
+        values.push(quote_windows_batch_argument(program)?);
+        for arg in args {
+            values.push(quote_windows_batch_argument(arg)?);
+        }
         Ok(values.join(" "))
     }
 
@@ -1084,25 +1150,37 @@ mod windows_process {
                 command
             }
             ProcessCommand::Legacy { program, args, cwd } => {
-                let line = match command_line(program, args) {
-                    Ok(line) => line,
-                    Err(error) => {
-                        return ProcessOutput {
-                            status: -1,
-                            stdout: Vec::new(),
-                            stderr: error.into_bytes(),
-                            timed_out: false,
-                            capture_limit_hit: false,
-                            duration_ms: 0,
+                if let Some(resolved) = resolve_windows_program(program, cwd) {
+                    if is_windows_batch_script(&resolved) {
+                        let line = match batch_command_line(&resolved, args) {
+                            Ok(line) => line,
+                            Err(error) => {
+                                return ProcessOutput {
+                                    status: -1,
+                                    stdout: Vec::new(),
+                                    stderr: error.into_bytes(),
+                                    timed_out: false,
+                                    capture_limit_hit: false,
+                                    duration_ms: 0,
+                                };
+                            }
                         };
+                        let mut command = Command::new(OsString::from("cmd.exe"));
+                        command
+                            .args(["/d", "/s", "/c"])
+                            .raw_arg(format!("\"{line}\""))
+                            .current_dir(cwd);
+                        command
+                    } else {
+                        let mut command = Command::new(resolved);
+                        command.args(args).current_dir(cwd);
+                        command
                     }
-                };
-                let mut command = Command::new(OsString::from("cmd.exe"));
-                command
-                    .args(["/d", "/s", "/c"])
-                    .raw_arg(format!("\"{line}\""))
-                    .current_dir(cwd);
-                command
+                } else {
+                    let mut command = Command::new(program);
+                    command.args(args).current_dir(cwd);
+                    command
+                }
             }
         };
         let has_input = input.is_some();
@@ -1978,6 +2056,67 @@ mod tests {
             stderr.contains("incomplete containment"),
             "expected incomplete containment diagnostic, got: {stderr}"
         );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_runs_exe_directly_and_rejects_batch_injection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "soda-owned-proc-sec-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let marker = dir.join("pwned.txt");
+        let shim = dir.join("echo-arg.cmd");
+        std::fs::write(&shim, "@echo off\r\necho %~1\r\n")?;
+
+        // Safe batch argument runs cleanly through the .cmd shim.
+        let ok = run_process(
+            shim.as_os_str(),
+            &["safe-value".to_owned()],
+            &dir,
+            DEFAULT_TIMEOUT,
+            true,
+        );
+        assert_eq!(ok.status, 0, "stderr: {}", String::from_utf8_lossy(&ok.stderr));
+        assert!(String::from_utf8_lossy(&ok.stdout).contains("safe-value"));
+
+        // Batch quote-breakout and percent expansion payloads must be rejected before cmd.exe runs.
+        for payload in [
+            format!(r#"x"&echo pwned>"{}"&"#, marker.display()),
+            "%OS%".to_owned(),
+            "line1\nline2".to_owned(),
+        ] {
+            let blocked = run_process(
+                shim.as_os_str(),
+                &[payload.clone()],
+                &dir,
+                DEFAULT_TIMEOUT,
+                true,
+            );
+            assert_eq!(blocked.status, -1, "expected batch payload {payload:?} to be rejected");
+            assert!(!marker.exists(), "batch payload executed command: {payload:?}");
+        }
+
+        // Native .exe runs directly without cmd.exe even when windows_shell is true.
+        let exe_payload = r#"literal"&%OS%&"#;
+        let native = run_process(
+            OsStr::new("node"),
+            &[
+                "-e".to_owned(),
+                "process.stdout.write(process.argv[1])".to_owned(),
+                exe_payload.to_owned(),
+            ],
+            &dir,
+            DEFAULT_TIMEOUT,
+            true,
+        );
+        if native.status == 0 {
+            assert_eq!(String::from_utf8_lossy(&native.stdout), exe_payload);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

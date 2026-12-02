@@ -14,8 +14,8 @@ const boundary = source.statements
   .join("\n");
 
 // Test the real command boundary without starting a VS Code extension host.
-function spawnCommand(configured) {
-  const code = ts.transpileModule(`${boundary}\ncreateSdSpawnCommand(getSdPath(), ["status", "-s"]);`, {
+function spawnCommand(configured, args = ["status", "-s"]) {
+  const code = ts.transpileModule(`${boundary}\ncreateSdSpawnCommand(getSdPath(), ${JSON.stringify(args)});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const result = vm.runInNewContext(code, {
@@ -63,4 +63,30 @@ test("VS Code extension targets Node 26", () => {
   );
   assert.equal(manifest.engines?.node, ">=26.0.0");
   assert.match(manifest.devDependencies?.["@types/node"] ?? "", /^\^26\./);
+});
+
+test("soda.sdPath is application-scoped and restricted in untrusted workspaces", () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(manifest.contributes?.configuration?.properties?.["soda.sdPath"]?.scope, "application");
+  assert.equal(manifest.capabilities?.untrustedWorkspaces?.supported, "limited");
+  assert.ok(
+    manifest.capabilities?.untrustedWorkspaces?.restrictedConfigurations?.includes("soda.sdPath"),
+  );
+});
+
+test("Windows batch wrappers reject cmd.exe breakout metacharacters", () => {
+  for (const wrapper of ["C:\\tools\\sd.cmd", "C:\\tools\\sd.bat"]) {
+    const safe = spawnCommand(wrapper, ["submit", "-d", "hello world"]);
+    assert.equal(safe.executable, "cmd.exe");
+    for (const bad of ["foo\"&calc&", "%OS%", "line1\nline2"]) {
+      assert.throws(
+        () => spawnCommand(wrapper, ["submit", "-d", bad]),
+        /unsafe shell metacharacter/i,
+      );
+    }
+  }
+  const native = spawnCommand("C:\\tools\\sd.exe", ["submit", "-d", "foo\"&%OS%&\nline2"]);
+  assert.equal(native.executable, "C:\\tools\\sd.exe");
 });

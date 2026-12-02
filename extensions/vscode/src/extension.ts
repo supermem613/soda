@@ -1824,7 +1824,7 @@ function findRepositoryRoot(startPath: string): string | undefined {
 }
 
 function createSdSpawnCommand(executable: string, args: string[]): SdSpawnCommand {
-  if (process.platform === "win32" && executable.toLowerCase().endsWith(".cmd")) {
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(executable)) {
     return {
       executable: "cmd.exe",
       args: ["/d", "/s", "/c", `call ${commandLine([executable, ...args])}`],
@@ -1844,10 +1844,13 @@ function commandLine(args: string[]): string {
 }
 
 function quoteCmdArg(value: string): string {
+  if (/["%\0\r\n]/.test(value)) {
+    throw new Error("Cannot pass unsafe shell metacharacter to Windows batch wrapper.");
+  }
   if (/^[A-Za-z0-9_.:\\/-]+$/.test(value)) {
     return value;
   }
-  return `"${value.replace(/"/g, "\\\"")}"`;
+  return `"${value}"`;
 }
 
 async function promptChangelist(title: string, value = ""): Promise<string | undefined> {

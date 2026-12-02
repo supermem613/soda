@@ -69,6 +69,16 @@ $cases = @(
   @{ id = 'c16'; name = 'powershell'; args = (ShellArgs "cd $root; cd a; false && cd b; cd ..\sdrepo; git $ci --allow-empty -m x"); expect = 'deny' }   # guarded hop reaches sd from a skipped branch
   @{ id = 'c17'; name = 'powershell'; args = (ShellArgs "cd $plain; cd sub; git $ci --allow-empty -m x");      expect = 'allow' }  # multi-hop that never reaches an sd repo
   @{ id = 'c18'; name = 'powershell'; args = (ShellArgs "cd a; cd b; cd c; cd d; cd e; cd f; cd g; cd h; cd $sd; git $ci --allow-empty -m x"); expect = 'deny' }  # candidate cap saturates, later absolute cd into sd dropped -> fail closed
+  @{ id = 'c19'; name = 'powershell'; args = (ShellArgs "cd $sd; git submodule foreach true");                  expect = 'deny' }   # submodule foreach runs arbitrary command
+  @{ id = 'c20'; name = 'powershell'; args = (ShellArgs "cd $sd; git submodule status");                        expect = 'allow' }  # read-only submodule status
+  @{ id = 'c21'; name = 'powershell'; args = (ShellArgs "cd $sd; git config -e");                               expect = 'deny' }   # config -e opens editor / writes config
+  @{ id = 'c22'; name = 'powershell'; args = (ShellArgs "cd $sd; git config --show-origin core.hooksPath /tmp/evil"); expect = 'deny' } # display flag must not hide config write
+  @{ id = 'c23'; name = 'powershell'; args = (ShellArgs "cd $sd; git config --show-origin --get user.name");    expect = 'allow' }  # read-only config query with display flag
+  @{ id = 'c24'; name = 'powershell'; args = (ShellArgs "cd $sd; git config --list");                           expect = 'allow' }  # read-only config list
+  @{ id = 'c25'; name = 'powershell'; args = (ShellArgs "cd $sd; git -c core.fsmonitor=evil status");           expect = 'deny' }   # unsafe -c execution override
+  @{ id = 'c26'; name = 'powershell'; args = (ShellArgs "cd $sd; git -ccore.pager=evil status");                expect = 'deny' }   # attached -c execution override
+  @{ id = 'c27'; name = 'powershell'; args = (ShellArgs "cd $sd; git --config-env=core.fsmonitor=EVIL status"); expect = 'deny' }   # unsafe --config-env override
+  @{ id = 'c28'; name = 'powershell'; args = (ShellArgs "cd $sd; git -c color.ui=false status");                expect = 'allow' }  # safe display -c override
 )
 
 # --- Batch contract: one preToolUse turn carrying every case ---------------

@@ -699,3 +699,64 @@ fn archive_path_round_trip_uses_exact_temp_root() {
     );
     fs::remove_dir_all(&root).required("test root should be removed");
 }
+
+#[test]
+fn decode_archive_rejects_oversized_decompressed_entry_and_archive() {
+    let oversized_payload = vec![b'A'; 4096];
+    let manifest = DpkManifest::new(
+        "p:1",
+        "u",
+        "c",
+        1,
+        vec!["zip bomb guard".to_owned()],
+        vec![record(
+            0,
+            DpkAction::Add,
+            DpkFileType::Text,
+            "//depot/big.txt",
+            None,
+            Some(&oversized_payload),
+        )],
+    );
+    let encoded = encode_archive(&manifest).required("encode archive");
+
+    // Tight per-entry cap must reject decompression without reading unbounded data.
+    let small_entry_limits = ArchiveReadLimits {
+        max_entries: 16,
+        max_manifest_bytes: 64 * 1024,
+        max_entry_bytes: 1024,
+        max_total_bytes: 64 * 1024,
+    };
+    let err = decode_archive_reader_with_limits(Cursor::new(&encoded), small_entry_limits)
+        .required_err("oversized entry must fail decompression cap");
+    assert!(
+        err.to_string().contains("exceeds maximum allowed size"),
+        "unexpected entry-limit error: {err}"
+    );
+
+    // Tight cumulative cap must also reject archives whose combined facets exceed the budget.
+    let small_total_limits = ArchiveReadLimits {
+        max_entries: 16,
+        max_manifest_bytes: 64 * 1024,
+        max_entry_bytes: 8192,
+        max_total_bytes: 2048,
+    };
+    let err = decode_archive_reader_with_limits(Cursor::new(&encoded), small_total_limits)
+        .required_err("oversized total archive must fail cumulative cap");
+    assert!(
+        err.to_string().contains("exceeds maximum allowed"),
+        "unexpected total-limit error: {err}"
+    );
+
+    // Diff decoder must enforce the same caps.
+    let err = decode_archive_for_diff_reader_with_limits(
+        Cursor::new(&encoded),
+        None,
+        small_entry_limits,
+    )
+    .required_err("diff decoder must reject oversized entry");
+    assert!(
+        err.to_string().contains("exceeds maximum allowed size"),
+        "unexpected diff-decoder limit error: {err}"
+    );
+}

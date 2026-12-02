@@ -332,6 +332,7 @@ fn preflight_file(
 ) -> Result<PlannedFile, String> {
     let path = depot_to_repo_relative(&file.depot_path);
     validate_repo_relative_path(&path)?;
+    crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &path)?;
     let folded = normalize_workspace_path(&path);
     if pending
         .changelists
@@ -782,6 +783,8 @@ fn add_provenance_blocks(
 
 fn apply_worktree_files(context: &WorkspaceContext, files: &[PlannedFile]) -> Result<(), String> {
     for file in files {
+        validate_repo_relative_path(&file.path)?;
+        crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &file.path)?;
         let path = context.repo_root.join(&file.path);
         match file.content.as_deref() {
             Some(bytes) => {
@@ -991,7 +994,11 @@ fn validate_repo_relative_path(path: &str) -> Result<(), String> {
     if normalized.is_empty()
         || normalized == "."
         || normalized.starts_with('/')
-        || normalized.split('/').any(|component| component == "..")
+        || normalized.contains(':')
+        || normalized.contains('\0')
+        || normalized
+            .split('/')
+            .any(|component| !crate::workspace_paths::is_safe_repo_path_component(component))
     {
         return Err(format!(
             "shelf path '{path}' must stay inside the repository"
@@ -1431,5 +1438,26 @@ mod tests {
             fs::read(root.join("file.txt")).required("read committed file"),
             b"restored-after-commit\n"
         );
+    }
+
+    #[test]
+    fn shelf_validate_repo_relative_path_rejects_vcs_metadata_and_unsafe_paths() {
+        for unsafe_path in [
+            ".git/hooks/pre-commit",
+            ".GIT/config",
+            ".git./config",
+            "sub/.git/config",
+            "GIT~1/config",
+            ".sd/config.json",
+            ".SD/config.json",
+            "SD~1/config.json",
+            "C:/Windows/win.ini",
+            "foo\0bar.txt",
+        ] {
+            assert!(
+                super::validate_repo_relative_path(unsafe_path).is_err(),
+                "expected shelf path {unsafe_path:?} to be rejected"
+            );
+        }
     }
 }

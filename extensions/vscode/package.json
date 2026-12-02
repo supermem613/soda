@@ -13,6 +13,14 @@
   "categories": [
     "SCM Providers"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "soda.sdPath"
+      ]
+    }
+  },
   "activationEvents": [
     "onStartupFinished",
     "workspaceContains:.git",
@@ -150,6 +158,7 @@
       "properties": {
         "soda.sdPath": {
           "type": "string",
+          "scope": "application",
           "default": "sd",
           "description": "Path to the sd executable. Use a full path if VS Code was launched outside the shell that has sd on PATH."
         }

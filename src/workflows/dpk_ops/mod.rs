@@ -1183,6 +1183,8 @@ fn preflight_apply(
         if let Some(issue) = staged.get(&normalize_workspace_path(&rel_path)) {
             return Err(DpkOpsError::Invalid(staged_index_detail(&rel_path, issue)));
         }
+        crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &rel_path)
+            .map_err(DpkOpsError::Invalid)?;
         let absolute_path = context.repo_root.join(&rel_path);
         let mode = context
             .repository
@@ -1267,6 +1269,8 @@ fn preflight_apply(
 }
 
 fn apply_step(context: &WorkspaceContext, step: &ApplyStep) -> Result<(), WorkspaceStoreError> {
+    crate::workspace_paths::ensure_no_symlink_ancestors(&context.repo_root, &step.rel_path)
+        .map_err(WorkspaceStoreError::Reconcile)?;
     match step.action {
         DpkAction::Delete => {
             fs::remove_file(&step.absolute_path).map_err(|source| WorkspaceStoreError::Filesystem {
@@ -1624,7 +1628,13 @@ fn validate_mapped_path(value: &str) -> Result<(), DpkOpsError> {
 }
 
 fn safe_relative_path(value: &str) -> Result<String, DpkOpsError> {
-    if value.is_empty() || value == "." || value.starts_with('/') || value.contains(':') {
+    if value.is_empty()
+        || value == "."
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value.contains(':')
+        || value.contains('\0')
+    {
         return Err(DpkOpsError::Invalid(format!(
             "unsafe repository path {value:?}"
         )));
@@ -1632,7 +1642,7 @@ fn safe_relative_path(value: &str) -> Result<String, DpkOpsError> {
     let components = value.split('/').collect::<Vec<_>>();
     if components
         .iter()
-        .any(|component| component.is_empty() || *component == "." || *component == "..")
+        .any(|component| !crate::workspace_paths::is_safe_repo_path_component(component))
     {
         return Err(DpkOpsError::Invalid(format!(
             "unsafe repository path {value:?}"

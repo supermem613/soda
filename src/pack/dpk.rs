@@ -326,9 +326,63 @@ pub fn encode_archive(manifest: &DpkManifest) -> Result<Vec<u8>, DpkError> {
     Ok(write_archive_to_writer(Cursor::new(Vec::new()), manifest)?.into_inner())
 }
 
+// Typical DPK archives in Soda and Sunshine range from a few KB to low tens of MB.
+// These ceilings stay well above normal multi-file binary changelists while stopping
+// deflate zip bombs before they exhaust host RAM.
+#[derive(Clone, Copy, Debug)]
+struct ArchiveReadLimits {
+    max_entries: usize,
+    max_manifest_bytes: usize,
+    max_entry_bytes: usize,
+    max_total_bytes: usize,
+}
+
+const DEFAULT_ARCHIVE_READ_LIMITS: ArchiveReadLimits = ArchiveReadLimits {
+    max_entries: 100_000,
+    max_manifest_bytes: 32 * 1024 * 1024,
+    max_entry_bytes: 256 * 1024 * 1024,
+    max_total_bytes: 1024 * 1024 * 1024,
+};
+
+fn read_bounded_bytes<R: Read>(
+    reader: R,
+    name: &str,
+    max_entry_bytes: usize,
+    total_read: &mut usize,
+    max_total_bytes: usize,
+    read_path: Option<&Path>,
+) -> Result<Vec<u8>, DpkError> {
+    let remaining = max_total_bytes.saturating_sub(*total_read);
+    let effective_limit = max_entry_bytes.min(remaining);
+    let mut contents = Vec::new();
+    reader
+        .take(effective_limit.saturating_add(1) as u64)
+        .read_to_end(&mut contents)
+        .map_err(|error| map_archive_entry_read_error(name, error, read_path))?;
+    if contents.len() > effective_limit {
+        if contents.len() > max_entry_bytes {
+            return Err(DpkError::InvalidArchive(format!(
+                "archive entry {name} exceeds maximum allowed size of {max_entry_bytes} bytes"
+            )));
+        }
+        return Err(DpkError::InvalidArchive(format!(
+            "archive decompressed content exceeds maximum allowed total size of {max_total_bytes} bytes while reading {name}"
+        )));
+    }
+    *total_read = total_read.saturating_add(contents.len());
+    Ok(contents)
+}
+
 fn index_zip_entries<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
+    max_entries: usize,
 ) -> Result<BTreeMap<String, usize>, DpkError> {
+    if archive.len() > max_entries {
+        return Err(DpkError::InvalidArchive(format!(
+            "archive contains {} entries, exceeding maximum allowed limit of {max_entries}",
+            archive.len()
+        )));
+    }
     let mut entry_indices = BTreeMap::new();
     for index in 0..archive.len() {
         let name = archive
@@ -355,23 +409,44 @@ fn read_zip_entry_by_index<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     index: usize,
     name: &str,
+    max_entry_bytes: usize,
+    total_read: &mut usize,
+    max_total_bytes: usize,
 ) -> Result<Vec<u8>, DpkError> {
-    let mut entry = archive.by_index(index)?;
-    let mut contents = Vec::new();
-    entry.read_to_end(&mut contents).map_err(|error| {
-        DpkError::InvalidArchive(format!("could not read archive entry {name}: {error}"))
-    })?;
-    Ok(contents)
+    let entry = archive.by_index(index)?;
+    read_bounded_bytes(
+        entry,
+        name,
+        max_entry_bytes,
+        total_read,
+        max_total_bytes,
+        None,
+    )
 }
 
 fn decode_archive_reader<R: Read + Seek>(reader: R) -> Result<DpkArchive, DpkError> {
+    decode_archive_reader_with_limits(reader, DEFAULT_ARCHIVE_READ_LIMITS)
+}
+
+fn decode_archive_reader_with_limits<R: Read + Seek>(
+    reader: R,
+    limits: ArchiveReadLimits,
+) -> Result<DpkArchive, DpkError> {
     let mut archive = ZipArchive::new(reader)?;
-    let mut entry_indices = index_zip_entries(&mut archive)?;
+    let mut entry_indices = index_zip_entries(&mut archive, limits.max_entries)?;
+    let mut total_read = 0usize;
 
     let manifest_index = entry_indices
         .remove("_MANIFEST")
         .ok_or_else(|| DpkError::InvalidArchive("missing _MANIFEST entry".to_owned()))?;
-    let manifest_bytes = read_zip_entry_by_index(&mut archive, manifest_index, "_MANIFEST")?;
+    let manifest_bytes = read_zip_entry_by_index(
+        &mut archive,
+        manifest_index,
+        "_MANIFEST",
+        limits.max_manifest_bytes,
+        &mut total_read,
+        limits.max_total_bytes,
+    )?;
     let manifest_text = String::from_utf8(manifest_bytes)
         .map_err(|_| DpkError::InvalidManifest("manifest is not ASCII".to_owned()))?;
     if !manifest_text.is_ascii() {
@@ -436,15 +511,36 @@ fn decode_archive_reader<R: Read + Seek>(reader: R) -> Result<DpkArchive, DpkErr
         let record = &mut manifest.records[planned.record_idx];
         let stem = facet_stem(record)?;
         if let Some(index) = planned.orig_index {
-            record.orig = Some(read_zip_entry_by_index(&mut archive, index, &stem)?);
+            record.orig = Some(read_zip_entry_by_index(
+                &mut archive,
+                index,
+                &stem,
+                limits.max_entry_bytes,
+                &mut total_read,
+                limits.max_total_bytes,
+            )?);
         }
         if let Some(index) = planned.changed_index {
             let name = format!("{stem}_changed");
-            record.changed = Some(read_zip_entry_by_index(&mut archive, index, &name)?);
+            record.changed = Some(read_zip_entry_by_index(
+                &mut archive,
+                index,
+                &name,
+                limits.max_entry_bytes,
+                &mut total_read,
+                limits.max_total_bytes,
+            )?);
         }
         if let Some(index) = planned.diff_index {
             let name = format!("{stem}_diff");
-            record.diff = Some(read_zip_entry_by_index(&mut archive, index, &name)?);
+            record.diff = Some(read_zip_entry_by_index(
+                &mut archive,
+                index,
+                &name,
+                limits.max_entry_bytes,
+                &mut total_read,
+                limits.max_total_bytes,
+            )?);
         }
         validate_record_shape(record)?;
     }
@@ -504,12 +600,20 @@ fn verify_archive_reader_matches_manifest<R: Read + Seek>(
     expected: &DpkManifest,
 ) -> Result<bool, DpkError> {
     let mut archive = ZipArchive::new(reader)?;
-    let mut entry_indices = index_zip_entries(&mut archive)?;
+    let mut entry_indices = index_zip_entries(&mut archive, DEFAULT_ARCHIVE_READ_LIMITS.max_entries)?;
+    let mut total_read = 0usize;
 
     let manifest_index = entry_indices
         .remove("_MANIFEST")
         .ok_or_else(|| DpkError::InvalidArchive("missing _MANIFEST entry".to_owned()))?;
-    let manifest_bytes = read_zip_entry_by_index(&mut archive, manifest_index, "_MANIFEST")?;
+    let manifest_bytes = read_zip_entry_by_index(
+        &mut archive,
+        manifest_index,
+        "_MANIFEST",
+        DEFAULT_ARCHIVE_READ_LIMITS.max_manifest_bytes,
+        &mut total_read,
+        DEFAULT_ARCHIVE_READ_LIMITS.max_total_bytes,
+    )?;
     let manifest_text = String::from_utf8(manifest_bytes)
         .map_err(|_| DpkError::InvalidManifest("manifest is not ASCII".to_owned()))?;
     if !manifest_text.is_ascii() {
@@ -637,8 +741,23 @@ fn decode_archive_for_diff_reader<R: Read + Seek>(
     reader: R,
     read_path: Option<&Path>,
 ) -> Result<DpkDiffArchive, DpkError> {
+    decode_archive_for_diff_reader_with_limits(reader, read_path, DEFAULT_ARCHIVE_READ_LIMITS)
+}
+
+fn decode_archive_for_diff_reader_with_limits<R: Read + Seek>(
+    reader: R,
+    read_path: Option<&Path>,
+    limits: ArchiveReadLimits,
+) -> Result<DpkDiffArchive, DpkError> {
     let mut archive = ZipArchive::new(SourceTrackingReader(reader))
         .map_err(|error| map_zip_error(error, read_path))?;
+    if archive.len() > limits.max_entries {
+        return Err(DpkError::InvalidArchive(format!(
+            "archive contains {} entries, exceeding maximum allowed limit of {}",
+            archive.len(),
+            limits.max_entries
+        )));
+    }
     let mut entry_names = BTreeSet::new();
     for index in 0..archive.len() {
         let entry = archive
@@ -661,7 +780,15 @@ fn decode_archive_for_diff_reader<R: Read + Seek>(
             "missing _MANIFEST entry".to_owned(),
         ));
     }
-    let manifest_bytes = read_archive_entry(&mut archive, "_MANIFEST", read_path)?;
+    let mut total_read = 0usize;
+    let manifest_bytes = read_archive_entry(
+        &mut archive,
+        "_MANIFEST",
+        read_path,
+        limits.max_manifest_bytes,
+        &mut total_read,
+        limits.max_total_bytes,
+    )?;
     let manifest_text = String::from_utf8(manifest_bytes)
         .map_err(|_| DpkError::InvalidManifest("manifest is not ASCII".to_owned()))?;
     if !manifest_text.is_ascii() {
@@ -694,7 +821,14 @@ fn decode_archive_for_diff_reader<R: Read + Seek>(
             if selected && entry_names.contains(&name) {
                 entries.insert(
                     name.clone(),
-                    read_archive_entry(&mut archive, &name, read_path)?,
+                    read_archive_entry(
+                        &mut archive,
+                        &name,
+                        read_path,
+                        limits.max_entry_bytes,
+                        &mut total_read,
+                        limits.max_total_bytes,
+                    )?,
                 );
             }
         }
@@ -730,15 +864,21 @@ fn read_archive_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
     read_path: Option<&Path>,
+    max_entry_bytes: usize,
+    total_read: &mut usize,
+    max_total_bytes: usize,
 ) -> Result<Vec<u8>, DpkError> {
-    let mut entry = archive
+    let entry = archive
         .by_name(name)
         .map_err(|error| map_zip_error(error, read_path))?;
-    let mut contents = Vec::new();
-    entry
-        .read_to_end(&mut contents)
-        .map_err(|error| map_archive_entry_read_error(name, error, read_path))?;
-    Ok(contents)
+    read_bounded_bytes(
+        entry,
+        name,
+        max_entry_bytes,
+        total_read,
+        max_total_bytes,
+        read_path,
+    )
 }
 
 #[derive(Debug)]

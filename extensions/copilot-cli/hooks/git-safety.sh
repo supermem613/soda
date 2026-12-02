@@ -69,6 +69,47 @@ function writeDeny(reason) {
   process.exit(0);
 }
 
+const SAFE_CONFIG_KEY = /^(color(\.[a-z0-9-]+)*|core\.(quotepath|abbrev)|log\.[a-z0-9-]+|diff\.(renames|algorithm|mnemonicprefix|noprefix|colormoved|colormovedws|wserrorhighlight)|status\.[a-z0-9-]+|advice\.[a-z0-9-]+)$/;
+
+function isSafeReadConfigOverride(spec) {
+  if (!spec) return false;
+  const s = String(spec);
+  const eq = s.indexOf("=");
+  const key = (eq >= 0 ? s.slice(0, eq) : s).toLowerCase();
+  return SAFE_CONFIG_KEY.test(key);
+}
+
+function isReadOnlyConfigArgs(subArgs) {
+  if (subArgs.length === 0) return true;
+  const safeValueFlags = /^(-f|--file|--blob|--type|--default)$/;
+  const safeQueryFlags = /^(--get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool)$/;
+  const safeListFlags = /^(--list|-l)$/;
+  const safeModFlags = /^(--global|--system|--local|--worktree|--file=.+|--blob=.+|--type=.+|--default=.+|--bool|--int|--bool-or-int|--path|--expiry-date|--null|-z|--name-only|--show-origin|--show-scope|--includes|--no-includes|--fixed-value)$/;
+  let hasQuery = false;
+  let hasList = false;
+  let positional = 0;
+  for (let i = 0; i < subArgs.length; i += 1) {
+    const a = String(subArgs[i]);
+    if (a === "--") {
+      positional += subArgs.length - i - 1;
+      break;
+    }
+    if (safeValueFlags.test(a)) {
+      if (i + 1 >= subArgs.length) return false;
+      i += 1;
+      continue;
+    }
+    if (safeQueryFlags.test(a)) { hasQuery = true; continue; }
+    if (safeListFlags.test(a)) { hasList = true; continue; }
+    if (safeModFlags.test(a)) { continue; }
+    if (a.startsWith("-")) return false;
+    positional += 1;
+  }
+  if (hasList) return positional === 0 && !hasQuery;
+  if (hasQuery) return positional >= 1 && positional <= 2;
+  return positional <= 1;
+}
+
 function testMutatingSubcmd(sub, subArgs) {
   if (ALWAYS_MUTATES.has(sub)) return true;
   if (READ_ONLY.has(sub)) return false;
@@ -94,13 +135,8 @@ function testMutatingSubcmd(sub, subArgs) {
     case "stash":
       if (subArgs.length === 0) return true;
       return !["list", "show"].includes(String(subArgs[0]).toLowerCase());
-    case "config": {
-      if (subArgs.length === 0) return false;
-      const readFlags = /^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|--name-only|--includes|-e|--edit)$/;
-      if (subArgs.some((a) => readFlags.test(a))) return false;
-      const positional = subArgs.filter((a) => !/^(--global|--system|--local|--worktree|-f|--file=.+)$/.test(a));
-      return positional.length > 1;
-    }
+    case "config":
+      return !isReadOnlyConfigArgs(subArgs);
     case "remote":
       if (subArgs.length === 0) return false;
       return !["-v", "--verbose", "show", "get-url"].includes(String(subArgs[0]).toLowerCase());
@@ -109,7 +145,7 @@ function testMutatingSubcmd(sub, subArgs) {
       return !["list", "show", "get-ref"].includes(String(subArgs[0]).toLowerCase());
     case "submodule":
       if (subArgs.length === 0) return false;
-      return !["status", "summary", "foreach"].includes(String(subArgs[0]).toLowerCase());
+      return !["status", "summary"].includes(String(subArgs[0]).toLowerCase());
     case "worktree":
       if (subArgs.length === 0) return false;
       return String(subArgs[0]).toLowerCase() !== "list";
@@ -135,7 +171,23 @@ function getMutatingFromArgv(argv) {
   let j = 0;
   while (j < argv.length) {
     const t = String(argv[j]);
-    if (t === "-C" || t === "-c") { j += 2; continue; }
+    if (t === "-C") { j += 2; continue; }
+    if (t === "-c") {
+      if (j + 1 >= argv.length || !isSafeReadConfigOverride(argv[j + 1])) return "-c";
+      j += 2; continue;
+    }
+    if (t.length > 2 && t.startsWith("-c")) {
+      if (!isSafeReadConfigOverride(t.slice(2))) return "-c";
+      j += 1; continue;
+    }
+    if (t === "--config-env") {
+      if (j + 1 >= argv.length || !isSafeReadConfigOverride(argv[j + 1])) return "--config-env";
+      j += 2; continue;
+    }
+    if (t.startsWith("--config-env=")) {
+      if (!isSafeReadConfigOverride(t.slice(13))) return "--config-env";
+      j += 1; continue;
+    }
     if (
       t.startsWith("--git-dir") || t.startsWith("--work-tree") ||
       t.startsWith("--namespace") || t === "--no-pager" ||
@@ -454,6 +506,42 @@ def write_deny(reason):
     }) + "\n")
     sys.exit(0)
 
+SAFE_CONFIG_KEY = re.compile(r"^(color(\.[a-z0-9-]+)*|core\.(quotepath|abbrev)|log\.[a-z0-9-]+|diff\.(renames|algorithm|mnemonicprefix|noprefix|colormoved|colormovedws|wserrorhighlight)|status\.[a-z0-9-]+|advice\.[a-z0-9-]+)$")
+
+def is_safe_read_config_override(spec):
+    if not spec: return False
+    s = str(spec)
+    key = (s.split("=", 1)[0]).lower()
+    return bool(SAFE_CONFIG_KEY.match(key))
+
+def is_read_only_config_args(sub_args):
+    if not sub_args: return True
+    safe_value_flags = re.compile(r"^(-f|--file|--blob|--type|--default)$")
+    safe_query_flags = re.compile(r"^(--get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool)$")
+    safe_list_flags = re.compile(r"^(--list|-l)$")
+    safe_mod_flags = re.compile(r"^(--global|--system|--local|--worktree|--file=.+|--blob=.+|--type=.+|--default=.+|--bool|--int|--bool-or-int|--path|--expiry-date|--null|-z|--name-only|--show-origin|--show-scope|--includes|--no-includes|--fixed-value)$")
+    has_query = False
+    has_list = False
+    positional = 0
+    i = 0
+    while i < len(sub_args):
+        a = str(sub_args[i])
+        if a == "--":
+            positional += len(sub_args) - i - 1
+            break
+        if safe_value_flags.match(a):
+            if i + 1 >= len(sub_args): return False
+            i += 2; continue
+        if safe_query_flags.match(a): has_query = True; i += 1; continue
+        if safe_list_flags.match(a): has_list = True; i += 1; continue
+        if safe_mod_flags.match(a): i += 1; continue
+        if a.startswith("-"): return False
+        positional += 1
+        i += 1
+    if has_list: return positional == 0 and not has_query
+    if has_query: return 1 <= positional <= 2
+    return positional <= 1
+
 def test_mutating_subcmd(sub, sub_args):
     if sub in ALWAYS_MUTATES: return True
     if sub in READ_ONLY: return False
@@ -465,15 +553,10 @@ def test_mutating_subcmd(sub, sub_args):
         return any(not pat.match(a) for a in sub_args)
     if sub == "checkout": return len(sub_args) > 0
     if sub == "stash": return len(sub_args) == 0 or sub_args[0].lower() not in ("list", "show")
-    if sub == "config":
-        if not sub_args: return False
-        rf = re.compile(r"^(--get|--get-all|--get-regexp|--get-urlmatch|--list|-l|--show-origin|--show-scope|--name-only|--includes|-e|--edit)$")
-        if any(rf.match(a) for a in sub_args): return False
-        sf = re.compile(r"^(--global|--system|--local|--worktree|-f|--file=.+)$")
-        return len([a for a in sub_args if not sf.match(a)]) > 1
+    if sub == "config": return not is_read_only_config_args(sub_args)
     if sub == "remote": return len(sub_args) > 0 and sub_args[0].lower() not in ("-v", "--verbose", "show", "get-url")
     if sub == "notes": return len(sub_args) > 0 and sub_args[0].lower() not in ("list", "show", "get-ref")
-    if sub == "submodule": return len(sub_args) > 0 and sub_args[0].lower() not in ("status", "summary", "foreach")
+    if sub == "submodule": return len(sub_args) > 0 and sub_args[0].lower() not in ("status", "summary")
     if sub == "worktree": return len(sub_args) > 0 and sub_args[0].lower() != "list"
     if sub == "replace":
         pat = re.compile(r"^(-l|--list|--format=.*)$")
@@ -487,7 +570,19 @@ def get_mutating_from_argv(argv):
     j = 0
     while j < len(argv):
         t = str(argv[j])
-        if t in ("-C", "-c"): j += 2; continue
+        if t == "-C": j += 2; continue
+        if t == "-c":
+            if j + 1 >= len(argv) or not is_safe_read_config_override(argv[j + 1]): return "-c"
+            j += 2; continue
+        if len(t) > 2 and t.startswith("-c"):
+            if not is_safe_read_config_override(t[2:]): return "-c"
+            j += 1; continue
+        if t == "--config-env":
+            if j + 1 >= len(argv) or not is_safe_read_config_override(argv[j + 1]): return "--config-env"
+            j += 2; continue
+        if t.startswith("--config-env="):
+            if not is_safe_read_config_override(t[13:]): return "--config-env"
+            j += 1; continue
         if t.startswith(("--git-dir","--work-tree","--namespace")) or t in ("--no-pager","--bare","--paginate","-p"):
             j += 1; continue
         if t.startswith("-"): j += 1; continue

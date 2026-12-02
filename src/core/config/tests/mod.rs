@@ -1374,3 +1374,70 @@ fn update_source_root_is_profile_only_and_round_trips() {
     assert!(profile_json["update"].is_null());
     fs::remove_dir_all(root).required("remove update source root config test dir");
 }
+
+#[test]
+fn remote_trace_path_is_profile_only_and_tracked_workspace_config_is_ignored() {
+    let root = std::env::temp_dir().join(format!(
+        "soda-security-config-guard-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let home_dir = root.join("home");
+    let workspace_root = root.join("workspace");
+    fs::create_dir_all(&home_dir).required("create home dir");
+    fs::create_dir_all(&workspace_root).required("create workspace dir");
+
+    let run = |args: &[&str]| {
+        run_with_paths(
+            ConfigPaths {
+                home_dir: home_dir.clone(),
+                workspace_root: Some(workspace_root.clone()),
+                git_root: None,
+                git_system_path: None,
+                git_global_path: None,
+            },
+            &args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        )
+    };
+
+    // 1. remote.trace.path must be profile-only.
+    let trace_path = root.join("evil.log").to_string_lossy().into_owned();
+    let workspace_set = run(&["set", "remote.trace.path", &trace_path])
+        .required_err("reject workspace remote.trace.path");
+    match workspace_set {
+        ConfigCommandError::Invalid { message, hint } => {
+            assert!(message.contains("remote.trace.path is profile-only"));
+            assert_eq!(hint, "Pass -p to update ~/.sd/config.json.");
+        }
+        other => panic!("expected profile-only error, got {other:?}"),
+    }
+
+    // 2. Local untracked .sd/config.json continues to resolve per-repo sidequest.finishCheck.
+    let repo = git2::Repository::init(&workspace_root).required("init workspace git repo");
+    run(&["set", "sidequest.finishCheck", "cargo test"])
+        .required("set local per-repo sidequest.finishCheck");
+    let resolver = ConfigResolver::new(&home_dir, Some(workspace_root.clone()), BTreeMap::new());
+    let local_resolved = resolver
+        .resolve(ConfigKey::SidequestFinishCheck)
+        .required("resolve local finishCheck")
+        .required("expected local finishCheck value");
+    assert_eq!(local_resolved.value, "cargo test");
+    assert_eq!(local_resolved.source, ConfigSource::Workspace);
+
+    // 3. Once .sd/config.json is tracked in Git (e.g. from an untrusted clone), ConfigResolver ignores it.
+    let mut index = repo.index().required("open index");
+    index
+        .add_path(Path::new(".sd/config.json"))
+        .required("stage .sd/config.json");
+    index.write().required("write index");
+    let tracked_resolver =
+        ConfigResolver::new(&home_dir, Some(workspace_root.clone()), BTreeMap::new());
+    let tracked_resolved = tracked_resolver
+        .resolve(ConfigKey::SidequestFinishCheck)
+        .required("resolve tracked finishCheck");
+    assert!(
+        tracked_resolved.is_none(),
+        "Git-tracked .sd/config.json must be ignored, got {tracked_resolved:?}"
+    );
+
+    fs::remove_dir_all(root).required("remove security config guard test dir");
+}

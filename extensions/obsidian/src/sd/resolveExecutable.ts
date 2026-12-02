@@ -39,9 +39,12 @@ export function resolveExecutable(
 }
 
 function quote(value: string): string {
+  if (/["%\0\r\n]/.test(value)) {
+    throw new Error("Cannot pass unsafe shell metacharacter to Windows batch wrapper.");
+  }
   return /^[A-Za-z0-9_.:\\/-]+$/.test(value)
     ? value
-    : `"${value.replace(/"/g, "\\\"")}"`;
+    : `"${value}"`;
 }
 
 export function commandFor(
@@ -49,7 +52,7 @@ export function commandFor(
   args: string[],
   cwd: string,
 ): ProcessCommand {
-  if (executable.platform === "win32" && executable.path.toLowerCase().endsWith(".cmd")) {
+  if (executable.platform === "win32" && /\.(cmd|bat)$/i.test(executable.path)) {
     return {
       executable: "cmd.exe",
       args: ["/d", "/s", "/c", `call ${[executable.path, ...args].map(quote).join(" ")}`],

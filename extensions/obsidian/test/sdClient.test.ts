@@ -233,3 +233,17 @@ test("sd client classifies process spawn errors as setup failures", async () => 
   assert.equal(capabilityFailure.kind, "setup");
   assert.match(capabilityFailure.message, /ENOENT|cannot start|sd/i);
 });
+
+test("sd client rejects cmd.exe breakout metacharacters for Windows batch wrappers", async () => {
+  const { commandFor } = await import("../src/sd/resolveExecutable.ts");
+  for (const wrapper of ["C:\\tools\\sd.cmd", "C:\\tools\\sd.bat"]) {
+    const safe = commandFor({ path: wrapper, display: wrapper, platform: "win32" }, ["submit", "-d", "safe title"], process.cwd());
+    assert.equal(safe.executable, "cmd.exe");
+    for (const bad of ["foo\"&calc&", "%OS%", "line1\nline2"]) {
+      assert.throws(
+        () => commandFor({ path: wrapper, display: wrapper, platform: "win32" }, ["submit", "-d", bad], process.cwd()),
+        /unsafe shell metacharacter/i,
+      );
+    }
+  }
+});

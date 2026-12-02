@@ -1129,6 +1129,17 @@ impl GitRepository {
                 continue;
             }
             let path = materialization_path(&entry)?;
+            if path.components().any(|component| {
+                matches!(component, Component::Normal(name) if crate::workspace_paths::is_reserved_soda_component(&name.to_string_lossy()))
+            }) {
+                return Err(GitRepositoryError::Head(GitErrorDetails {
+                    code: "ReservedSodaPath".to_owned(),
+                    message: format!(
+                        "refusing to check out reserved Soda metadata path '{}'",
+                        path.display()
+                    ),
+                }));
+            }
             if !path.starts_with(scope) || sparse.is_some_and(|selected| !selected.contains(&path))
             {
                 continue;

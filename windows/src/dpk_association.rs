@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const DPK_EXTENSION: &str = ".dpk";
 pub const DPK_PROG_ID: &str = "Soda.Dpk";
@@ -22,6 +22,38 @@ pub struct DpkAssociationStatus {
     pub user_choice_prog_id: Option<String>,
     pub user_choice_conflict: bool,
     pub hint: Option<String>,
+}
+
+/// Validates and normalizes the executable path written to HKCU shell open commands.
+/// Rejects relative paths and shell-template metacharacters so Explorer cannot resolve
+/// a binary from an untrusted directory or interpret embedded quotes or `%` substitutions.
+pub fn validate_executable_path(executable: &Path) -> Result<PathBuf, String> {
+    let raw = executable
+        .to_str()
+        .ok_or_else(|| "executable path must be valid UTF-8".to_owned())?;
+    if raw.is_empty() {
+        return Err("executable path must not be empty".to_owned());
+    }
+    let normalized = raw
+        .strip_prefix(r"\\?\")
+        .filter(|rest| {
+            let bytes = rest.as_bytes();
+            bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+        })
+        .unwrap_or(raw);
+    if normalized
+        .chars()
+        .any(|ch| matches!(ch, '"' | '%' | '\0' | '\r' | '\n'))
+    {
+        return Err(
+            "executable path contains characters unsafe for Windows shell registration".to_owned(),
+        );
+    }
+    let path = PathBuf::from(normalized);
+    if !path.is_absolute() {
+        return Err("executable path must be absolute for Windows shell registration".to_owned());
+    }
+    Ok(path)
 }
 
 pub fn format_open_command(executable: &Path) -> String {
@@ -66,8 +98,9 @@ fn register_dpk_under(
     executable: &Path,
     notify_shell: bool,
 ) -> Result<DpkAssociationStatus, String> {
-    let command = format_open_command(executable);
-    let icon = format_default_icon(executable);
+    let executable = validate_executable_path(executable)?;
+    let command = format_open_command(&executable);
+    let icon = format_default_icon(&executable);
 
     let ext_key = format!(r"{classes_root}\{DPK_EXTENSION}");
     let open_with_key = format!(r"{ext_key}\OpenWithProgids");
@@ -403,6 +436,26 @@ mod tests {
             format_default_icon(exe),
             r#""C:\Users\marcusm\.cargo\bin\sd.exe",0"#
         );
+    }
+
+    #[test]
+    fn validate_executable_path_rejects_relative_and_shell_metacharacters() {
+        assert_eq!(
+            validate_executable_path(Path::new(r"\\?\C:\tools\soda\sd.exe")).unwrap(),
+            PathBuf::from(r"C:\tools\soda\sd.exe")
+        );
+        for bad in [
+            r"sd.exe",
+            r".\sd.exe",
+            r#"C:\tools\a"b\sd.exe"#,
+            r"C:\tools\a%1\sd.exe",
+            "C:\\tools\\bad\n\\sd.exe",
+        ] {
+            assert!(
+                validate_executable_path(Path::new(bad)).is_err(),
+                "expected validate_executable_path to reject {bad:?}"
+            );
+        }
     }
 
     #[cfg(windows)]
