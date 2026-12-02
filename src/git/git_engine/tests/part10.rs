@@ -1141,6 +1141,144 @@ fn materialize_checkout_reuses_single_filter_process_across_multiple_files() {
 }
 
 #[test]
+fn checkout_reference_cas_skips_unchanged_smudged_filtered_files_and_updates_changed_files() {
+    let (test_repository, repository) = committed_test_repository("cas-skip-unchanged-filtered");
+    let worktree = repository
+        .workdir()
+        .required("test repository has a worktree")
+        .to_path_buf();
+
+    let mut cfg = repository.config().required("open config");
+    cfg.set_bool("core.autocrlf", false)
+        .required("disable autocrlf");
+    let prefix = crate::test_filter_fixture::checkout_filter_command_prefix();
+    let trace_path = test_repository
+        .path()
+        .join(".git")
+        .join("cas-filter-spawns.log");
+    let trace_arg = trace_path.to_string_lossy().replace('\\', "/");
+    cfg.set_str(
+        "filter.owned.process",
+        &format!("{prefix} process-trace \"{trace_arg}\""),
+    )
+    .required("configure process filter");
+    cfg.set_bool("filter.owned.required", true)
+        .required("require process filter");
+    drop(cfg);
+
+    commit_file(&repository, ".gitattributes", "*.flt filter=owned\n");
+    let sig = Signature::now("Marcus Markiewicz", "marcusm@example.invalid").required("sig");
+
+    let write_commit = |repo: &Repository,
+                        parent_oid: Oid,
+                        flt_payload: &str,
+                        txt_payload: &str,
+                        message: &str|
+     -> Oid {
+        let mut index = repo.index().required("open index");
+        for (name, content) in [("unchanged.flt", flt_payload), ("plain.txt", txt_payload)] {
+            let blob_oid = repo.blob(content.as_bytes()).required("create blob");
+            let entry = git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0o100644,
+                uid: 0,
+                gid: 0,
+                file_size: content.len() as u32,
+                id: blob_oid,
+                flags: 0,
+                flags_extended: 0,
+                path: name.as_bytes().to_vec(),
+            };
+            index.add(&entry).required("stage entry");
+        }
+        index.write().required("write index");
+        let tree = repo
+            .find_tree(index.write_tree().required("write tree"))
+            .required("find tree");
+        let parent = repo.find_commit(parent_oid).required("find parent");
+        repo.commit(None, &sig, &sig, message, &tree, &[&parent])
+            .required("create commit")
+    };
+
+    let head0 = repository
+        .head()
+        .required("head")
+        .peel_to_commit()
+        .required("head commit")
+        .id();
+    let c1 = write_commit(&repository, head0, "keep\n", "v1\n", "c1");
+    let c2 = write_commit(&repository, c1, "keep\n", "v2\n", "c2");
+    let c3 = write_commit(&repository, c2, "updated\n", "v2\n", "c3");
+
+    let head_ref = repository
+        .head()
+        .required("head")
+        .name()
+        .required("head name")
+        .to_owned();
+    repository
+        .reference(&head_ref, c1, true, "point branch at c1")
+        .required("move head ref to c1");
+    let head0_obj = repository.find_object(head0, None).required("find head0");
+    repository
+        .reset(&head0_obj, git2::ResetType::Hard, None)
+        .required("reset to head0");
+    drop(head0_obj);
+    drop(repository);
+
+    let sdk = GitRepository::discover(test_repository.path()).required("discover sdk");
+    // Materialize c1 cleanly via reset_hard so unchanged.flt has smudged WORK:keep\n on disk.
+    sdk.reset_hard(c1).required("materialize c1");
+    assert_eq!(
+        fs::read_to_string(worktree.join("unchanged.flt")).required("read c1 flt"),
+        "WORK:keep\n"
+    );
+
+    // Skew unchanged.flt index mtime so status must run the clean filter while
+    // checkout materialization must skip re-smudging the unchanged file.
+    {
+        let native = Repository::open(test_repository.path()).required("open repo");
+        let mut idx = native.index().required("open index");
+        let mut entry = idx
+            .get_path(Path::new("unchanged.flt"), 0)
+            .required("unchanged.flt entry");
+        entry.mtime = git2::IndexTime::new(entry.mtime.seconds().saturating_sub(3600), 0);
+        idx.add(&entry).required("skew mtime");
+        idx.write().required("write index");
+    }
+
+    // Clear trace and fast-forward c1 -> c2 where only plain.txt changed.
+    let _ = fs::remove_file(&trace_path);
+    sdk.checkout_reference_cas(&head_ref, c1, c2, true)
+        .required("cas c1 -> c2");
+    assert_eq!(
+        fs::read_to_string(worktree.join("plain.txt")).required("read c2 plain"),
+        "v2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("unchanged.flt")).required("read c2 flt"),
+        "WORK:keep\n"
+    );
+    let trace = fs::read_to_string(&trace_path).required("read trace");
+    let spawn_count = trace.lines().filter(|line| *line == "spawn").count();
+    assert_eq!(
+        spawn_count, 1,
+        "c1 -> c2 must only spawn filter-process once (clean check), not re-smudge unchanged.flt; got {spawn_count}"
+    );
+
+    // Fast-forward c2 -> c3 where unchanged.flt actually changes must smudge it.
+    sdk.checkout_reference_cas(&head_ref, c2, c3, true)
+        .required("cas c2 -> c3");
+    assert_eq!(
+        fs::read_to_string(worktree.join("unchanged.flt")).required("read c3 flt"),
+        "WORK:updated\n"
+    );
+}
+
+#[test]
 fn ahead_behind_reports_counts_for_equal_linear_diverged_and_unrelated_histories() {
     let test_repository = TestRepository::new("ahead-behind");
     let repo = Repository::init(test_repository.path()).required("init repo");
