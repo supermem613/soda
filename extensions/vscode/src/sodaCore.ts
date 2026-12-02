@@ -59,16 +59,27 @@ export interface StatusOpenedFile {
   path: string;
   action: string;
   cl?: string;
+  oldPath?: string;
   type?: string;
   auto?: boolean;
+  keepLocal?: boolean;
+}
+
+export interface StatusSummary {
+  initialized?: boolean;
+  snapshotToken?: string;
+  sodaStateToken?: string;
+  branch?: string | null;
+  stream?: string | null;
 }
 
 export interface StatusSnapshot {
+  summary?: StatusSummary;
   files: StatusOpenedFile[];
 }
 
-export interface ChunkDiffRecord {
-  kind: "chunk";
+export interface ChunkRecord {
+  kind?: "chunk";
   path: string;
   index: number;
   worktreeStart: number;
@@ -76,6 +87,10 @@ export interface ChunkDiffRecord {
   headStart: number;
   headLines: number;
   cl: string;
+}
+
+export interface ChunkDiffRecord extends ChunkRecord {
+  kind: "chunk";
 }
 
 export interface MaterializedFileRecord {
@@ -146,15 +161,30 @@ export function isStatusOpenedFile<TUnparsed>(value: TUnparsed): value is TUnpar
   return isRuntimeString(value.path) &&
     isRuntimeString(value.action) &&
     (value.cl === undefined || isRuntimeString(value.cl)) &&
+    (value.oldPath === undefined || isRuntimeString(value.oldPath)) &&
     (value.type === undefined || isRuntimeString(value.type)) &&
-    (value.auto === undefined || isRuntimeBoolean(value.auto));
+    (value.auto === undefined || isRuntimeBoolean(value.auto)) &&
+    (value.keepLocal === undefined || isRuntimeBoolean(value.keepLocal));
+}
+
+export function isStatusSummary<TUnparsed>(value: TUnparsed): value is TUnparsed & StatusSummary {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (value.initialized === undefined || isRuntimeBoolean(value.initialized)) &&
+    (value.snapshotToken === undefined || isRuntimeString(value.snapshotToken)) &&
+    (value.sodaStateToken === undefined || isRuntimeString(value.sodaStateToken)) &&
+    (value.branch === undefined || value.branch === null || isRuntimeString(value.branch)) &&
+    (value.stream === undefined || value.stream === null || isRuntimeString(value.stream));
 }
 
 export function isStatusSnapshot<TUnparsed>(value: TUnparsed): value is TUnparsed & StatusSnapshot {
   if (!isRecord(value)) {
     return false;
   }
-  return Array.isArray(value.files) && value.files.every(isStatusOpenedFile);
+  return Array.isArray(value.files) &&
+    value.files.every(isStatusOpenedFile) &&
+    (value.summary === undefined || isStatusSummary(value.summary));
 }
 
 /** Map a status opened file into the list shape the SCM tree already consumes. */
@@ -164,7 +194,7 @@ export function fileDiffFromStatus(file: StatusOpenedFile): FileDiffRecord {
     path: file.path,
     action: file.action,
     cl: file.cl,
-    oldPath: file.path,
+    oldPath: file.oldPath ?? file.path,
     newPath: file.path,
     format: "status",
     additions: 0,
@@ -173,11 +203,11 @@ export function fileDiffFromStatus(file: StatusOpenedFile): FileDiffRecord {
   };
 }
 
-export function isChunkDiffRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & ChunkDiffRecord {
+export function isChunkRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & ChunkRecord {
   if (!isRecord(value)) {
     return false;
   }
-  return value.kind === "chunk" &&
+  return (value.kind === undefined || value.kind === "chunk") &&
     isRuntimeString(value.path) &&
     isRuntimeNumber(value.index) &&
     isRuntimeNumber(value.worktreeStart) &&
@@ -185,6 +215,10 @@ export function isChunkDiffRecord<TUnparsed>(value: TUnparsed): value is TUnpars
     isRuntimeNumber(value.headStart) &&
     isRuntimeNumber(value.headLines) &&
     isRuntimeString(value.cl);
+}
+
+export function isChunkDiffRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & ChunkDiffRecord {
+  return isChunkRecord(value) && value.kind === "chunk";
 }
 
 export function isMaterializedFileRecord<TUnparsed>(value: TUnparsed): value is TUnparsed & MaterializedFileRecord {
@@ -243,6 +277,13 @@ export function sodaActionDecoration(action: string): ActionDecoration {
         color: "gitDecoration.deletedResourceForeground",
         strikeThrough: true,
       };
+    case "move":
+      return {
+        label: "move",
+        icon: "diff-renamed",
+        color: "gitDecoration.renamedResourceForeground",
+        strikeThrough: false,
+      };
     case "edit":
       return {
         label: "update",
@@ -270,19 +311,25 @@ export function formatBinarySummary(filePath: string, materialized: Materialized
     "",
     "Base:",
     `  Size: ${formatBinaryValue(materialized.baseSize, "bytes")}`,
-    `  SHA-1: ${formatBinaryValue(materialized.baseSha)}`,
+    `  ${digestLabel(materialized.baseSha)}: ${formatBinaryValue(materialized.baseSha)}`,
     "",
     "Post:",
     `  Size: ${formatBinaryValue(materialized.postSize, "bytes")}`,
-    `  SHA-1: ${formatBinaryValue(materialized.postSha)}`,
+    `  ${digestLabel(materialized.postSha)}: ${formatBinaryValue(materialized.postSha)}`,
     "",
     "Binary file content is not rendered as text. Metadata comes from sd materialize.",
   ].join("\n");
 }
 
-export function findChunkAt(chunks: readonly ChunkDiffRecord[], filePath: string, line: number): ChunkDiffRecord | undefined {
+export function findChunkAt(
+  chunks: readonly ChunkRecord[],
+  filePath: string,
+  line: number,
+  caseInsensitive = false,
+): ChunkRecord | undefined {
+  const target = normalizeRepoPath(filePath, caseInsensitive);
   return chunks.find((chunk) => {
-    if (chunk.path !== filePath) {
+    if (normalizeRepoPath(chunk.path, caseInsensitive) !== target) {
       return false;
     }
     const start = chunk.worktreeStart;
@@ -291,9 +338,205 @@ export function findChunkAt(chunks: readonly ChunkDiffRecord[], filePath: string
   });
 }
 
-export function chunkSpec(filePath: string, chunk: ChunkDiffRecord): string {
+export function chunkSpec(filePath: string, chunk: ChunkRecord): string {
   const end = chunk.worktreeStart + Math.max(chunk.worktreeLines, 1) - 1;
   return `${filePath}:${chunk.worktreeStart}-${end}`;
+}
+
+export function formatSdFailure(stdout: string, stderr: string, code: number | null): string {
+  const trimmedStdout = stdout.trim();
+  if (trimmedStdout) {
+    try {
+      const envelope = parseSdEnvelope(trimmedStdout);
+      if (!envelope.ok) {
+        return envelope.hint ? `${envelope.error} (${envelope.hint})` : envelope.error;
+      }
+    } catch {
+      // Fall back to stderr or raw stdout when sd did not emit a JSON envelope.
+    }
+  }
+  const trimmedStderr = stderr.trim();
+  if (trimmedStderr) {
+    return trimmedStderr;
+  }
+  if (trimmedStdout) {
+    return trimmedStdout;
+  }
+  return `sd exited with code ${code ?? "unknown"}.`;
+}
+
+export function isPathInsideRoot(rootPath: string, targetPath: string, caseInsensitive = false): boolean {
+  const normalizedRoot = normalizeFsPath(rootPath, caseInsensitive);
+  const normalizedTarget = normalizeFsPath(targetPath, caseInsensitive);
+  if (!normalizedRoot || !normalizedTarget) {
+    return false;
+  }
+  if (normalizedTarget === normalizedRoot) {
+    return true;
+  }
+  const prefix = normalizedRoot.endsWith("/") ? normalizedRoot : `${normalizedRoot}/`;
+  return normalizedTarget.startsWith(prefix);
+}
+
+export function encodeMaterializedUriPath(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  return `/${normalized.split("/").map((segment) => encodeURIComponent(segment)).join("/")}`;
+}
+
+export function decodeMaterializedUriPath(uriPath: string): string {
+  const trimmed = uriPath.replace(/^\/+/, "");
+  if (!trimmed) {
+    return "";
+  }
+  return trimmed.split("/").map((segment) => decodeURIComponent(segment)).join("/");
+}
+
+export class RefreshScheduler {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private inFlight: Promise<void> | undefined;
+  private dirty = false;
+  private dirtyImmediate = false;
+  private disposed = false;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(
+    private readonly run: () => Promise<void>,
+    private readonly debounceMs: number,
+  ) {}
+
+  schedule(immediate = false): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.inFlight) {
+      this.dirty = true;
+      this.dirtyImmediate = this.dirtyImmediate || immediate;
+      return;
+    }
+    if (immediate) {
+      this.clearTimer();
+      void this.startRun();
+      return;
+    }
+    this.clearTimer();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (!this.disposed) {
+        void this.startRun();
+      }
+    }, this.debounceMs);
+  }
+
+  runNow(): Promise<void> {
+    if (this.disposed) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.waiters.push(resolve);
+      this.schedule(true);
+    });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.dirty = false;
+    this.dirtyImmediate = false;
+    this.clearTimer();
+    this.flushWaiters();
+  }
+
+  private async startRun(): Promise<void> {
+    if (this.disposed || this.inFlight) {
+      return;
+    }
+    const runPromise = (async () => {
+      try {
+        await this.run();
+      } finally {
+        this.inFlight = undefined;
+        if (this.disposed) {
+          this.flushWaiters();
+          return;
+        }
+        if (this.dirty) {
+          const immediate = this.dirtyImmediate;
+          this.dirty = false;
+          this.dirtyImmediate = false;
+          if (immediate) {
+            void this.startRun();
+          } else {
+            this.schedule(false);
+          }
+          return;
+        }
+        this.flushWaiters();
+      }
+    })();
+    this.inFlight = runPromise;
+    await runPromise;
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private flushWaiters(): void {
+    while (this.waiters.length > 0) {
+      this.waiters.shift()?.();
+    }
+  }
+}
+
+export class MaterializeCache<T> {
+  private readonly entries = new Map<string, Promise<T>>();
+
+  // Cap cache size to keep memory bounded in long-lived VS Code sessions.
+  constructor(private readonly maxEntries = 64) {}
+
+  getOrLoad(cl: string, filePath: string, loader: () => Promise<T>): Promise<T> {
+    const key = this.key(cl, filePath);
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.entries.delete(key);
+      this.entries.set(key, existing);
+      return existing;
+    }
+    const pending = Promise.resolve().then(loader).catch((error) => {
+      if (this.entries.get(key) === pending) {
+        this.entries.delete(key);
+      }
+      throw error;
+    });
+    this.entries.set(key, pending);
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.entries.delete(oldestKey);
+    }
+    return pending;
+  }
+
+  invalidatePath(filePath: string): void {
+    const suffix = `\0${filePath}`;
+    for (const key of [...this.entries.keys()]) {
+      if (key.endsWith(suffix)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  invalidateAll(): void {
+    this.entries.clear();
+  }
+
+  private key(cl: string, filePath: string): string {
+    return `${cl}\0${filePath}`;
+  }
 }
 
 /** True when sd cannot operate here. The VS Code host must stop later soda work. */
@@ -323,6 +566,29 @@ function isSdErrorEnvelope<TUnparsed>(value: TUnparsed): value is TUnparsed & Sd
     isRuntimeNumber(value.timingMs) &&
     isRuntimeString(value.error) &&
     (value.hint === undefined || isRuntimeString(value.hint));
+}
+
+function digestLabel(sha: string | null | undefined): string {
+  if (!sha) {
+    return "Digest";
+  }
+  if (/^[0-9a-f]{64}$/i.test(sha)) {
+    return "SHA-256";
+  }
+  if (/^[0-9a-f]{40}$/i.test(sha)) {
+    return "SHA-1";
+  }
+  return "Digest";
+}
+
+function normalizeRepoPath(filePath: string, caseInsensitive: boolean): string {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return caseInsensitive ? normalized.toLowerCase() : normalized;
+}
+
+function normalizeFsPath(filePath: string, caseInsensitive: boolean): string {
+  const normalized = filePath.replace(/\\/g, "/").replace(/\/+$/, "");
+  return caseInsensitive ? normalized.toLowerCase() : normalized;
 }
 
 function formatBinaryValue(value: number | string | null | undefined, suffix = ""): string {

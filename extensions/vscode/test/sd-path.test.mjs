@@ -49,6 +49,14 @@ test("configured executable paths stay authoritative", () => {
   });
 });
 
+test("whitespace-only sdPath falls back to sd on PATH", () => {
+  assert.deepEqual(spawnCommand("   "), {
+    executable: "sd",
+    args: ["status", "-s"],
+    display: "sd status -s",
+  });
+});
+
 test("VS Code extension targets Node 26", () => {
   const manifest = JSON.parse(
     fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),

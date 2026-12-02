@@ -1,22 +1,29 @@
 import * as cp from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   chunkSpec,
+  decodeMaterializedUriPath,
+  encodeMaterializedUriPath,
   fileDiffFromStatus,
   findChunkAt as findCoreChunkAt,
   formatBinarySummary,
+  formatSdFailure,
   groupChangelists,
-  isChunkDiffRecord,
+  isChunkRecord,
   isFileDiffRecord,
   isMaterializedFileRecord,
+  isPathInsideRoot,
   isSchemaSummary,
   isSodaIneligibleWorkspaceError,
   isStatusSnapshot,
+  MaterializeCache,
   parseSdEnvelope,
+  RefreshScheduler,
   sodaActionDecoration,
-  type ChunkDiffRecord,
+  type ChunkRecord,
   type FileDiffRecord,
   type MaterializedFileRecord,
   type SchemaSummary,
@@ -26,13 +33,20 @@ const MINIMUM_SD_VERSION = "1.0.0";
 const REQUIRED_COMMANDS = [
   "schema",
   "status",
-  "diff",
+  "chunks",
   "materialize",
   "chunk",
   "assign",
   "revert",
   "submit",
 ];
+// Measured native sd status takes ~110ms and sd materialize ~100ms on this repo;
+// 250ms coalesces multi-file save/watcher bursts without visible lag.
+const REFRESH_DEBOUNCE_MS = 250;
+// 30s bounds hung read/assign commands; 120s allows submit hooks and git commit work.
+const SD_DEFAULT_TIMEOUT_MS = 30_000;
+const SD_SUBMIT_TIMEOUT_MS = 120_000;
+const IS_WINDOWS = process.platform === "win32";
 
 interface CapabilityIssue {
   reason: "setup" | "missing" | "malformed" | "skewed";
@@ -77,14 +91,17 @@ interface FileTreeElement {
   record: FileDiffRecord;
 }
 
-class SdClient {
+class SdClient implements vscode.Disposable {
+  private readonly activeChildren = new Set<cp.ChildProcess>();
+  private disposed = false;
+
   constructor(
     private readonly cwd: string,
     private readonly output: vscode.OutputChannel,
   ) {}
 
   async schemaSummary(): Promise<SchemaSummary> {
-    const raw = await this.runRaw(["schema", "-s"]);
+    const raw = await this.runRaw(["schema", "-s"], SD_DEFAULT_TIMEOUT_MS);
     const parsed: unknown = JSON.parse(raw);
     if (!isSchemaSummary(parsed)) {
       throw new Error("sd schema -s returned malformed output.");
@@ -92,11 +109,11 @@ class SdClient {
     return parsed;
   }
 
-  async data(args: string[]): Promise<unknown> {
-    const raw = await this.runRaw(args);
+  async data(args: string[], timeoutMs = SD_DEFAULT_TIMEOUT_MS): Promise<unknown> {
+    const raw = await this.runRaw(args, timeoutMs);
     const parsed = parseSdEnvelope(raw);
     if (!parsed.ok) {
-      throw new Error(parsed.hint ? `${parsed.error}\n${parsed.hint}` : parsed.error);
+      throw new Error(parsed.hint ? `${parsed.error} (${parsed.hint})` : parsed.error);
     }
     return parsed.data;
   }
@@ -105,18 +122,73 @@ class SdClient {
     const executable = getSdPath();
     const command = createSdSpawnCommand(executable, args);
     this.output.appendLine(`> ${command.display}`);
-    return cp.spawn(command.executable, command.args, { cwd: this.cwd });
+    return cp.spawn(command.executable, command.args, {
+      cwd: this.cwd,
+      windowsHide: true,
+    });
   }
 
-  private runRaw(args: string[]): Promise<string> {
+  spawnDetached(args: string[]): void {
+    const executable = getSdPath();
+    const command = createSdSpawnCommand(executable, args);
+    this.output.appendLine(`> ${command.display} (detached)`);
+    const child = cp.spawn(command.executable, command.args, {
+      cwd: this.cwd,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.on("error", (error) => {
+      void vscode.window.showErrorMessage(`Failed to launch ${command.display}: ${errorToMessage(error)}`);
+    });
+    child.unref();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const child of this.activeChildren) {
+      try {
+        child.kill();
+      } catch {
+        // Ignore errors for processes that already exited.
+      }
+    }
+    this.activeChildren.clear();
+  }
+
+  private runRaw(args: string[], timeoutMs: number): Promise<string> {
+    if (this.disposed) {
+      return Promise.reject(new Error("soda client was disposed."));
+    }
     return new Promise((resolve, reject) => {
       const child = this.spawn(args);
+      this.activeChildren.add(child);
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
+      let settled = false;
+
+      const finish = (fn: () => void) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        this.activeChildren.delete(child);
+        fn();
+      };
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill failures on timeout.
+        }
+        finish(() => reject(new Error(`sd ${args[0] ?? ""} timed out after ${Math.round(timeoutMs / 1000)}s.`)));
+      }, timeoutMs);
 
       child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
       child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-      child.on("error", (error) => reject(error));
+      child.on("error", (error) => finish(() => reject(error)));
       child.on("close", (code) => {
         const out = Buffer.concat(stdout).toString("utf8");
         const err = Buffer.concat(stderr).toString("utf8");
@@ -124,17 +196,20 @@ class SdClient {
           this.output.appendLine(err.trim());
         }
         if (code === 0) {
-          resolve(out);
+          finish(() => resolve(out));
           return;
         }
-        reject(new Error(err.trim() || out.trim() || `sd exited with code ${code ?? "unknown"}.`));
+        finish(() => reject(new Error(formatSdFailure(out, err, code))));
       });
     });
   }
 }
 
-class SodaDocumentProvider implements vscode.TextDocumentContentProvider {
+class SodaDocumentProvider implements vscode.TextDocumentContentProvider, vscode.Disposable {
   private readonly repositories = new Map<string, SodaRepository>();
+  private readonly trackedUris = new Map<string, Map<string, vscode.Uri>>();
+  private readonly changeEmitter = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this.changeEmitter.event;
 
   register(repository: SodaRepository): void {
     this.repositories.set(repository.id, repository);
@@ -142,13 +217,29 @@ class SodaDocumentProvider implements vscode.TextDocumentContentProvider {
 
   unregister(repository: SodaRepository): void {
     this.repositories.delete(repository.id);
+    this.trackedUris.delete(repository.id);
+  }
+
+  invalidateRepository(repositoryId: string): void {
+    const tracked = this.trackedUris.get(repositoryId);
+    if (!tracked || tracked.size === 0) {
+      return;
+    }
+    const openKeys = new Set(vscode.workspace.textDocuments.map((doc) => doc.uri.toString()));
+    for (const [key, uri] of [...tracked]) {
+      if (openKeys.has(key)) {
+        this.changeEmitter.fire(uri);
+      } else {
+        tracked.delete(key);
+      }
+    }
   }
 
   materializedUri(repository: SodaRepository, filePath: string, cl: string, side: "base" | "post"): vscode.Uri {
     return vscode.Uri.from({
       scheme: "soda-materialized",
       authority: repository.id,
-      path: `/${encodeURIComponent(filePath)}`,
+      path: encodeMaterializedUriPath(filePath),
       query: new URLSearchParams({ cl, side }).toString(),
     });
   }
@@ -157,7 +248,7 @@ class SodaDocumentProvider implements vscode.TextDocumentContentProvider {
     return vscode.Uri.from({
       scheme: "soda-empty",
       authority: repository.id,
-      path: `/${encodeURIComponent(filePath)}`,
+      path: encodeMaterializedUriPath(filePath),
     });
   }
 
@@ -165,7 +256,7 @@ class SodaDocumentProvider implements vscode.TextDocumentContentProvider {
     return vscode.Uri.from({
       scheme: "soda-binary-summary",
       authority: repository.id,
-      path: `/${encodeURIComponent(filePath)}`,
+      path: encodeMaterializedUriPath(filePath),
       query: new URLSearchParams({ cl }).toString(),
     });
   }
@@ -180,7 +271,8 @@ class SodaDocumentProvider implements vscode.TextDocumentContentProvider {
       throw new Error(`Unknown soda repository ${uri.authority}.`);
     }
 
-    const filePath = decodeURIComponent(uri.path.replace(/^\//, ""));
+    this.trackUri(uri.authority, uri);
+    const filePath = decodeMaterializedUriPath(uri.path);
     const params = new URLSearchParams(uri.query);
     const cl = params.get("cl") ?? "default";
     if (uri.scheme === "soda-binary-summary") {
@@ -194,6 +286,21 @@ class SodaDocumentProvider implements vscode.TextDocumentContentProvider {
     const materialized = await repository.readMaterialized(filePath, cl);
     const content = side === "base" ? materialized.base : materialized.post;
     return content ?? "";
+  }
+
+  dispose(): void {
+    this.repositories.clear();
+    this.trackedUris.clear();
+    this.changeEmitter.dispose();
+  }
+
+  private trackUri(repositoryId: string, uri: vscode.Uri): void {
+    let tracked = this.trackedUris.get(repositoryId);
+    if (!tracked) {
+      tracked = new Map<string, vscode.Uri>();
+      this.trackedUris.set(repositoryId, tracked);
+    }
+    tracked.set(uri.toString(), uri);
   }
 }
 
@@ -238,23 +345,29 @@ class SodaTreeProvider implements vscode.TreeDataProvider<SodaTreeElement> {
 
     if (element.kind === "changelist") {
       const item = new vscode.TreeItem(`${element.cl} (${element.files.length})`, vscode.TreeItemCollapsibleState.Expanded);
-      item.contextValue = "soda.changelist";
+      item.contextValue = element.cl === "default" ? "soda.changelist.default" : "soda.changelist.named";
       item.iconPath = new vscode.ThemeIcon("source-control");
       return item;
     }
 
     const action = sodaActionDecoration(element.record.action);
     const item = new vscode.TreeItem(element.record.path, vscode.TreeItemCollapsibleState.None);
+    const moveOrigin = element.record.action === "move" && element.record.oldPath !== element.record.path
+      ? ` from ${element.record.oldPath}`
+      : "";
     item.description = element.record.format === "status"
-      ? action.label
+      ? `${action.label}${moveOrigin}`
       : `${action.label} +${element.record.additions} -${element.record.deletions}`;
+    item.tooltip = moveOrigin
+      ? `${element.record.path} (${action.label}${moveOrigin})`
+      : `${element.record.path} (${action.label})`;
     item.iconPath = new vscode.ThemeIcon(action.icon, new vscode.ThemeColor(action.color));
     item.command = {
       command: "soda.openDiff",
       title: "Open Diff",
       arguments: [element.repository, element.record],
     };
-    item.contextValue = `soda.${element.record.action}`;
+    item.contextValue = `soda.file.${element.record.action}`;
     return item;
   }
 
@@ -297,11 +410,13 @@ class SodaRepositoriesTreeProvider implements vscode.TreeDataProvider<Repository
 
   getTreeItem(element: RepositoryTreeElement): vscode.TreeItem {
     const item = new vscode.TreeItem(element.repository.label, vscode.TreeItemCollapsibleState.None);
-    item.description = element.repository.isLoading
+    item.description = element.repository.isInitialLoading
       ? "loading…"
-      : `${element.repository.touchedFileCount} file(s)`;
+      : element.repository.isInactive
+        ? "not a soda workspace"
+        : `${element.repository.touchedFileCount} file(s)`;
     item.tooltip = element.repository.rootPath;
-    item.iconPath = new vscode.ThemeIcon(element.repository.isLoading ? "loading~spin" : "repo");
+    item.iconPath = new vscode.ThemeIcon(element.repository.isInitialLoading ? "loading~spin" : "repo");
     item.contextValue = "soda.repository";
     return item;
   }
@@ -316,29 +431,40 @@ interface SubmitTarget {
   cl: string;
 }
 
-class SodaSubmitViewProvider implements vscode.WebviewViewProvider {
+class SodaSubmitViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private target: SubmitTarget | undefined;
+  private submitting = false;
+  private readonly viewDisposables: vscode.Disposable[] = [];
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.clearViewDisposables();
     this.view = view;
     view.webview.options = { enableScripts: true };
-    view.webview.onDidReceiveMessage(async (message: unknown) => {
-      if (!isRecord(message) || typeof message.type !== "string") {
-        return;
-      }
+    this.viewDisposables.push(
+      view.webview.onDidReceiveMessage(async (message: unknown) => {
+        if (!isRecord(message) || typeof message.type !== "string") {
+          return;
+        }
 
-      if (message.type === "saveDraft" && typeof message.description === "string") {
-        await this.saveDraft(message.description);
-        return;
-      }
+        if (message.type === "saveDraft" && typeof message.description === "string") {
+          await this.saveDraft(message.description);
+          return;
+        }
 
-      if (message.type === "submit" && typeof message.description === "string") {
-        await this.submit(message.description);
-      }
-    });
+        if (message.type === "submit" && typeof message.description === "string") {
+          await this.submit(message.description);
+        }
+      }),
+      view.onDidDispose(() => {
+        this.clearViewDisposables();
+        if (this.view === view) {
+          this.view = undefined;
+        }
+      }),
+    );
     this.render();
   }
 
@@ -347,6 +473,39 @@ class SodaSubmitViewProvider implements vscode.WebviewViewProvider {
     await vscode.commands.executeCommand("soda.submit.focus");
     this.view?.show(false);
     this.render();
+  }
+
+  /** Update displayed file count without resetting an in-progress draft in the textarea. */
+  syncTarget(repositories: readonly SodaRepository[]): void {
+    if (!this.target) {
+      return;
+    }
+    if (!repositories.includes(this.target.repository)) {
+      this.target = undefined;
+      this.render();
+      return;
+    }
+    if (!this.view) {
+      return;
+    }
+    void this.view.webview.postMessage({
+      type: "meta",
+      repository: this.target.repository.label,
+      cl: this.target.cl,
+      fileCount: this.target.repository.fileCountForChangelist(this.target.cl),
+    });
+  }
+
+  dispose(): void {
+    this.clearViewDisposables();
+    this.view = undefined;
+    this.target = undefined;
+  }
+
+  private clearViewDisposables(): void {
+    while (this.viewDisposables.length > 0) {
+      this.viewDisposables.pop()?.dispose();
+    }
   }
 
   private async saveDraft(description: string): Promise<void> {
@@ -358,25 +517,32 @@ class SodaSubmitViewProvider implements vscode.WebviewViewProvider {
 
   private async submit(description: string): Promise<void> {
     const target = this.target;
-    if (!target) {
+    if (!target || this.submitting) {
       return;
     }
 
     const trimmed = description.trim();
     if (!trimmed) {
-      this.render("Description is required.");
+      this.render({ text: "Description is required.", kind: "error" });
       return;
     }
 
-    await this.context.workspaceState.update(this.draftKey(target), trimmed);
-    const submitted = await target.repository.submitWithDescription(target.cl, trimmed);
-    if (submitted) {
-      await this.context.workspaceState.update(this.draftKey(target), undefined);
-      this.render("Submitted.");
+    this.submitting = true;
+    void this.view?.webview.postMessage({ type: "busy", busy: true });
+    try {
+      await this.context.workspaceState.update(this.draftKey(target), trimmed);
+      const submitted = await target.repository.submitWithDescription(target.cl, trimmed);
+      if (submitted) {
+        await this.context.workspaceState.update(this.draftKey(target), undefined);
+        this.render({ text: "Submitted.", kind: "info" });
+      }
+    } finally {
+      this.submitting = false;
+      void this.view?.webview.postMessage({ type: "busy", busy: false });
     }
   }
 
-  private render(message = ""): void {
+  private render(status?: { text: string; kind: "info" | "error" }): void {
     const view = this.view;
     if (!view) {
       return;
@@ -385,7 +551,7 @@ class SodaSubmitViewProvider implements vscode.WebviewViewProvider {
     const nonce = createNonce();
     const target = this.target;
     if (!target) {
-      view.webview.html = submitViewHtml(view.webview, nonce, undefined, "", message);
+      view.webview.html = submitViewHtml(view.webview, nonce, undefined, "", status);
       return;
     }
 
@@ -394,7 +560,7 @@ class SodaSubmitViewProvider implements vscode.WebviewViewProvider {
       repository: target.repository.label,
       cl: target.cl,
       fileCount: target.repository.fileCountForChangelist(target.cl),
-    }, draft, message);
+    }, draft, status);
   }
 
   private draftKey(target: SubmitTarget): string {
@@ -408,10 +574,19 @@ class SodaRepository implements vscode.Disposable {
   private readonly client: SdClient;
   private readonly rootUri: vscode.Uri;
   private readonly groups = new Map<string, vscode.SourceControlResourceGroup>();
+  private readonly watchers: vscode.FileSystemWatcher[] = [];
+  private readonly materializeCache = new MaterializeCache<MaterializedFileRecord>();
+  private readonly scheduler: RefreshScheduler;
   private files: FileDiffRecord[] = [];
   private readonly pendingChangelists = new Set<string>();
   private issue: CapabilityIssue | undefined;
   private loading = false;
+  private hasLoadedOnce = false;
+  private capabilitiesVerified = false;
+  private forceNextCapabilityCheck = false;
+  private lastSnapshotKey: string | undefined;
+  private streamOrBranch: string | undefined;
+  private refreshGeneration = 0;
   private inactive = false;
   private sourceControl: vscode.SourceControl | undefined;
   private statusBar: vscode.StatusBarItem | undefined;
@@ -427,6 +602,7 @@ class SodaRepository implements vscode.Disposable {
     this.id = id;
     this.rootUri = vscode.Uri.file(findRepositoryRoot(folder.uri.fsPath) ?? folder.uri.fsPath);
     this.client = new SdClient(this.rootUri.fsPath, output);
+    this.scheduler = new RefreshScheduler(() => this.executeRefresh(), REFRESH_DEBOUNCE_MS);
   }
 
   get label(): string {
@@ -441,19 +617,41 @@ class SodaRepository implements vscode.Disposable {
     return this.files.length;
   }
 
-  get isLoading(): boolean {
-    return this.loading;
+  get isInitialLoading(): boolean {
+    return this.loading && !this.hasLoadedOnce;
+  }
+
+  get isInactive(): boolean {
+    return this.inactive;
   }
 
   fileCountForChangelist(cl: string): number {
     return this.files.filter((file) => (file.cl ?? "default") === cl).length;
   }
 
+  findRecordForUri(uri: vscode.Uri): FileDiffRecord | undefined {
+    if (!this.contains(uri)) {
+      return undefined;
+    }
+    const target = this.relativePath(uri);
+    const normalizedTarget = IS_WINDOWS ? target.toLowerCase() : target;
+    return this.files.find((file) => (IS_WINDOWS ? file.path.toLowerCase() : file.path) === normalizedTarget);
+  }
+
+  ownsResourceGroup(group: vscode.SourceControlResourceGroup): string | undefined {
+    for (const [cl, candidate] of this.groups) {
+      if (candidate === group) {
+        return cl;
+      }
+    }
+    return undefined;
+  }
+
   resourceUri(filePath: string): vscode.Uri {
     return vscode.Uri.file(path.join(this.rootUri.fsPath, filePath));
   }
 
-  /** Create SCM + status chrome without blocking on the first status snapshot. */
+  /** Create SCM + status chrome and watchers without blocking on the first status snapshot. */
   attach(): void {
     if (this.sourceControl || this.disposed) {
       return;
@@ -474,37 +672,91 @@ class SodaRepository implements vscode.Disposable {
     this.statusBar.show();
     this.documents.register(this);
     this.groupFor("default");
-    this.loading = true;
+    this.startWatchers();
+    this.loading = !this.hasLoadedOnce;
     this.output.appendLine(`Registered soda SCM provider for ${this.folder.name}.`);
     this.onDidRefresh();
   }
 
-  async refresh(): Promise<void> {
+  /** Debounced refresh for file saves, watcher events, and focus regain. */
+  scheduleRefresh(): void {
+    if (this.disposed || this.inactive) {
+      return;
+    }
+    this.scheduler.schedule(false);
+  }
+
+  /** Immediate single-flight refresh for explicit user actions and post-mutation updates. */
+  async refresh(options?: { forceCapabilityCheck?: boolean; reactivate?: boolean }): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    if (options?.forceCapabilityCheck) {
+      this.capabilitiesVerified = false;
+      this.forceNextCapabilityCheck = true;
+      this.lastSnapshotKey = undefined;
+    }
+    if (options?.reactivate && this.inactive) {
+      this.inactive = false;
+      this.issue = undefined;
+      this.lastSnapshotKey = undefined;
+      this.attach();
+    }
+    if (!this.sourceControl || this.inactive) {
+      return;
+    }
+    await this.scheduler.runNow();
+  }
+
+  private async executeRefresh(): Promise<void> {
     if (!this.sourceControl || this.disposed || this.inactive) {
       return;
     }
 
+    const generation = ++this.refreshGeneration;
+    const isFirstLoad = !this.hasLoadedOnce;
     this.loading = true;
-    if (this.statusBar) {
-      this.statusBar.text = "$(sync~spin) soda";
-      this.statusBar.tooltip = `soda SCM loading: ${path.basename(this.rootUri.fsPath)}`;
+    if (isFirstLoad) {
+      if (this.statusBar) {
+        this.statusBar.text = "$(sync~spin) soda";
+        this.statusBar.tooltip = `soda SCM loading: ${path.basename(this.rootUri.fsPath)}`;
+      }
+      this.onDidRefresh();
     }
-    this.onDidRefresh();
 
     try {
-      const issue = await this.checkCapabilities();
-      if (issue) {
-        this.loading = false;
-        this.stopIfIneligible(issue.message);
-        this.reportIssue(issue);
-        return;
+      const shouldCheckCapabilities = !this.capabilitiesVerified || this.forceNextCapabilityCheck || this.issue !== undefined;
+      this.forceNextCapabilityCheck = false;
+      if (shouldCheckCapabilities) {
+        const issue = await this.checkCapabilities();
+        if (this.disposed || generation !== this.refreshGeneration) {
+          return;
+        }
+        if (issue) {
+          this.loading = false;
+          this.hasLoadedOnce = true;
+          this.lastSnapshotKey = undefined;
+          if (this.stopIfIneligible(issue.message)) {
+            this.reportIssue(issue);
+            return;
+          }
+          this.reportIssue(issue);
+          return;
+        }
+        this.capabilitiesVerified = true;
       }
+
       this.issue = undefined;
       // List from status only. Full-tree sd diff is multi-minute on large opened sets
       // (kb measured ~197s / 3MB for 176 files) and is never needed for the tree.
       const data = await this.client.data(["status"]);
+      if (this.disposed || generation !== this.refreshGeneration) {
+        return;
+      }
       if (!isStatusSnapshot(data)) {
         this.loading = false;
+        this.hasLoadedOnce = true;
+        this.lastSnapshotKey = undefined;
         this.reportIssue({
           reason: "malformed",
           message: "sd status did not return a files array in its JSON envelope.",
@@ -513,15 +765,41 @@ class SodaRepository implements vscode.Disposable {
         this.clearGroups();
         return;
       }
+
+      if (data.summary?.initialized === false) {
+        this.loading = false;
+        this.hasLoadedOnce = true;
+        this.lastSnapshotKey = undefined;
+        this.markIneligible("Not a soda workspace.");
+        return;
+      }
+
+      const pendingKey = [...this.pendingChangelists].sort().join(",");
+      const snapshotToken = data.summary?.snapshotToken;
+      const snapshotKey = snapshotToken ? `${snapshotToken}|${pendingKey}` : undefined;
+      if (snapshotKey && snapshotKey === this.lastSnapshotKey && this.hasLoadedOnce) {
+        this.loading = false;
+        return;
+      }
+
       const files = data.files.map(fileDiffFromStatus);
       this.files = files;
+      this.streamOrBranch = data.summary?.stream ?? data.summary?.branch ?? undefined;
+      this.lastSnapshotKey = snapshotKey;
       this.loading = false;
+      this.hasLoadedOnce = true;
+      this.materializeCache.invalidateAll();
+      this.documents.invalidateRepository(this.id);
       this.updateResourceGroups(files);
       this.output.appendLine(`soda refresh for ${this.folder.name}: ${files.length} file(s) via status.`);
       this.onDidRefresh();
     } catch (error) {
+      if (this.disposed || generation !== this.refreshGeneration) {
+        return;
+      }
       this.loading = false;
-      this.onDidRefresh();
+      this.hasLoadedOnce = true;
+      this.lastSnapshotKey = undefined;
       const message = errorToMessage(error);
       this.output.appendLine(message);
       if (this.stopIfIneligible(message)) {
@@ -532,6 +810,7 @@ class SodaRepository implements vscode.Disposable {
         });
         return;
       }
+      this.onDidRefresh();
       void vscode.window.showErrorMessage(`soda refresh failed: ${message}`);
     }
   }
@@ -562,8 +841,7 @@ class SodaRepository implements vscode.Disposable {
     if (uri.scheme !== "file") {
       return false;
     }
-    const relative = path.relative(this.rootUri.fsPath, uri.fsPath);
-    return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
+    return isPathInsideRoot(this.rootUri.fsPath, uri.fsPath, IS_WINDOWS);
   }
 
   async createChangelist(): Promise<void> {
@@ -573,6 +851,7 @@ class SodaRepository implements vscode.Disposable {
     }
 
     this.pendingChangelists.add(cl);
+    this.lastSnapshotKey = undefined;
     this.output.appendLine(`Created pending soda changelist ${cl}.`);
     this.onDidRefresh();
   }
@@ -598,6 +877,7 @@ class SodaRepository implements vscode.Disposable {
     try {
       await this.client.data(["assign", "-c", target, record.path]);
       this.pendingChangelists.delete(target);
+      this.lastSnapshotKey = undefined;
       await this.refresh();
     } catch (error) {
       void vscode.window.showErrorMessage(`soda assign failed: ${errorToMessage(error)}`);
@@ -624,6 +904,7 @@ class SodaRepository implements vscode.Disposable {
     const created = await promptChangelist("Create changelist");
     if (created) {
       this.pendingChangelists.add(created);
+      this.lastSnapshotKey = undefined;
       this.onDidRefresh();
     }
     return created;
@@ -638,9 +919,29 @@ class SodaRepository implements vscode.Disposable {
   }
 
   async moveCurrentChunk(editor: vscode.TextEditor, target: string | undefined): Promise<void> {
+    if (editor.document.isDirty) {
+      const choice = await vscode.window.showWarningMessage(
+        "Save the file before moving a chunk so soda can match the on-disk change.",
+        "Save & Move",
+      );
+      if (choice !== "Save & Move") {
+        return;
+      }
+      const saved = await editor.document.save();
+      if (!saved) {
+        return;
+      }
+    }
+
     const filePath = this.relativePath(editor.document.uri);
     const line = editor.selection.active.line + 1;
-    const chunk = await this.findChunkAt(filePath, line);
+    let chunk: ChunkRecord | undefined;
+    try {
+      chunk = await this.findChunkAt(filePath, line);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`soda chunks failed: ${errorToMessage(error)}`);
+      return;
+    }
     if (!chunk) {
       void vscode.window.showErrorMessage(`No soda change chunk at ${filePath}:${line}.`);
       return;
@@ -653,10 +954,70 @@ class SodaRepository implements vscode.Disposable {
       if (target) {
         this.pendingChangelists.delete(target);
       }
+      this.lastSnapshotKey = undefined;
       await this.refresh();
     } catch (error) {
       void vscode.window.showErrorMessage(`soda chunk failed: ${errorToMessage(error)}`);
     }
+  }
+
+  async openFile(record: FileDiffRecord): Promise<void> {
+    if (record.action === "delete") {
+      void vscode.window.showInformationMessage(`${record.path} is deleted in the working tree. Use Open Diff to view its base content.`);
+      return;
+    }
+    const document = await vscode.workspace.openTextDocument(this.resourceUri(record.path));
+    await vscode.window.showTextDocument(document, { preview: false });
+  }
+
+  openVdiff(cl?: string): void {
+    this.client.spawnDetached(cl ? ["vdiff", "-c", cl] : ["vdiff"]);
+  }
+
+  async revertFile(record: FileDiffRecord): Promise<void> {
+    const cl = record.cl ?? "default";
+    const prompt = record.action === "add"
+      ? `Revert and delete untracked file ${record.path}?`
+      : `Revert changes to ${record.path} in soda changelist ${cl}?`;
+    const confirmed = await vscode.window.showWarningMessage(
+      prompt,
+      { modal: true },
+      "Revert",
+    );
+    if (confirmed !== "Revert") {
+      return;
+    }
+    try {
+      await this.client.data(["revert", "-c", cl, record.path]);
+      this.lastSnapshotKey = undefined;
+      await this.refresh();
+    } catch (error) {
+      void vscode.window.showErrorMessage(`soda revert failed: ${errorToMessage(error)}`);
+    }
+  }
+
+  async deleteChangelist(cl: string): Promise<void> {
+    if (cl === "default") {
+      void vscode.window.showErrorMessage("Cannot delete the default changelist.");
+      return;
+    }
+    const fileCount = this.fileCountForChangelist(cl);
+    if (fileCount > 0) {
+      void vscode.window.showErrorMessage(`Changelist ${cl} still has ${fileCount} file(s). Move or revert them first.`);
+      return;
+    }
+    const wasLocalPending = this.pendingChangelists.delete(cl);
+    try {
+      await this.client.data(["change", "delete", cl]);
+    } catch (error) {
+      const message = errorToMessage(error);
+      if (!wasLocalPending || !/not found|does not exist|no such changelist/i.test(message)) {
+        void vscode.window.showErrorMessage(`soda change delete failed: ${message}`);
+        return;
+      }
+    }
+    this.lastSnapshotKey = undefined;
+    await this.refresh();
   }
 
   async revertChangelist(cl: string): Promise<void> {
@@ -670,6 +1031,7 @@ class SodaRepository implements vscode.Disposable {
     }
     try {
       await this.client.data(["revert", "-c", cl, "-a"]);
+      this.lastSnapshotKey = undefined;
       await this.refresh();
     } catch (error) {
       void vscode.window.showErrorMessage(`soda revert failed: ${errorToMessage(error)}`);
@@ -677,15 +1039,26 @@ class SodaRepository implements vscode.Disposable {
   }
 
   async readMaterialized(filePath: string, cl: string): Promise<MaterializedFileRecord> {
-    const data = await this.client.data(["materialize", filePath, "-c", cl]);
-    if (!Array.isArray(data)) {
-      throw new Error("sd materialize returned malformed output.");
+    return this.materializeCache.getOrLoad(cl, filePath, async () => {
+      const data = await this.client.data(["materialize", filePath, "-c", cl]);
+      if (!Array.isArray(data)) {
+        throw new Error("sd materialize returned malformed output.");
+      }
+      const record = data.find(isMaterializedFileRecord);
+      if (!record) {
+        throw new Error(`sd materialize did not return content for ${filePath} in ${cl}.`);
+      }
+      return record;
+    });
+  }
+
+  async submitFromInputBox(): Promise<boolean> {
+    const description = this.sourceControl?.inputBox.value.trim() ?? "";
+    if (!description) {
+      return false;
     }
-    const record = data.find(isMaterializedFileRecord);
-    if (!record) {
-      throw new Error(`sd materialize did not return content for ${filePath} in ${cl}.`);
-    }
-    return record;
+    await this.submitWithDescription("default", description);
+    return true;
   }
 
   async submitWithDescription(cl: string, description: string): Promise<boolean> {
@@ -703,11 +1076,12 @@ class SodaRepository implements vscode.Disposable {
 
     const args = ["submit", "-c", cl, "-d", trimmed];
     try {
-      await this.client.data(args);
+      await this.client.data(args, SD_SUBMIT_TIMEOUT_MS);
       if (this.sourceControl) {
         this.sourceControl.inputBox.value = "";
       }
       this.pendingChangelists.delete(cl);
+      this.lastSnapshotKey = undefined;
       await this.refresh();
       return true;
     } catch (error) {
@@ -718,13 +1092,44 @@ class SodaRepository implements vscode.Disposable {
 
   dispose(): void {
     this.disposed = true;
+    this.scheduler.dispose();
+    this.client.dispose();
+    this.materializeCache.invalidateAll();
+    this.disposeWatchers();
+    this.disposeChrome();
+  }
+
+  private startWatchers(): void {
+    if (this.watchers.length > 0 || this.disposed) {
+      return;
+    }
+    const patterns = [".sd/**", ".git/HEAD", ".git/index"];
+    for (const pattern of patterns) {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(this.rootUri, pattern));
+      const trigger = () => this.scheduleRefresh();
+      watcher.onDidChange(trigger);
+      watcher.onDidCreate(trigger);
+      watcher.onDidDelete(trigger);
+      this.watchers.push(watcher);
+    }
+  }
+
+  private disposeWatchers(): void {
+    while (this.watchers.length > 0) {
+      this.watchers.pop()?.dispose();
+    }
+  }
+
+  private disposeChrome(): void {
     this.documents.unregister(this);
     for (const group of this.groups.values()) {
       group.dispose();
     }
     this.groups.clear();
     this.statusBar?.dispose();
+    this.statusBar = undefined;
     this.sourceControl?.dispose();
+    this.sourceControl = undefined;
   }
 
   private async checkCapabilities(): Promise<CapabilityIssue | undefined> {
@@ -777,6 +1182,9 @@ class SodaRepository implements vscode.Disposable {
   }
 
   private updateResourceGroups(files: FileDiffRecord[]): void {
+    if (!this.sourceControl) {
+      return;
+    }
     const groups = groupChangelists(files);
     for (const { cl, files: records } of groups) {
       const group = this.groupFor(cl);
@@ -793,10 +1201,11 @@ class SodaRepository implements vscode.Disposable {
     if (!groups.some((candidate) => candidate.cl === "default")) {
       this.groupFor("default").resourceStates = [];
     }
-    this.sourceControl!.count = files.length;
+    this.sourceControl.count = files.length;
     if (this.statusBar) {
+      const labelSuffix = this.streamOrBranch ? ` (${this.streamOrBranch})` : "";
       this.statusBar.text = `$(source-control) soda: ${files.length}`;
-      this.statusBar.tooltip = `soda SCM: ${files.length} changed file(s) in ${this.rootUri.fsPath}`;
+      this.statusBar.tooltip = `soda SCM${labelSuffix}: ${files.length} changed file(s) in ${this.rootUri.fsPath}`;
     }
   }
 
@@ -805,7 +1214,19 @@ class SodaRepository implements vscode.Disposable {
       return [{ kind: "issue", repository: this, issue: this.issue }];
     }
 
-    if (this.loading) {
+    if (this.inactive) {
+      return [{
+        kind: "issue",
+        repository: this,
+        issue: {
+          reason: "setup",
+          message: "Not a soda workspace.",
+          recovery: "Run sd init in this repository, then run Soda: Refresh.",
+        },
+      }];
+    }
+
+    if (this.isInitialLoading) {
       return [{ kind: "loading", repository: this, message: "Loading soda changelists…" }];
     }
 
@@ -822,9 +1243,12 @@ class SodaRepository implements vscode.Disposable {
     const resourceUri = this.resourceUri(record.path);
     const cl = record.cl ?? "default";
     const action = sodaActionDecoration(record.action);
+    const moveOrigin = record.action === "move" && record.oldPath !== record.path
+      ? ` from ${record.oldPath}`
+      : "";
     const tooltip = record.format === "status"
-      ? `${action.label} in ${cl}`
-      : `${action.label} in ${cl}: +${record.additions} -${record.deletions}`;
+      ? `${action.label}${moveOrigin} in ${cl}`
+      : `${action.label}${moveOrigin} in ${cl}: +${record.additions} -${record.deletions}`;
     return {
       resourceUri,
       command: {
@@ -837,19 +1261,19 @@ class SodaRepository implements vscode.Disposable {
         strikeThrough: action.strikeThrough,
         tooltip,
       },
-      contextValue: `soda.${record.action}`,
+      contextValue: `soda.file.${record.action}`,
       sodaRepository: this,
       sodaRecord: record,
     };
   }
 
-  private async findChunkAt(filePath: string, line: number): Promise<ChunkDiffRecord | undefined> {
-    // Path-scoped only — never full-tree diff from the extension.
-    const data = await this.client.data(["diff", filePath]);
+  private async findChunkAt(filePath: string, line: number): Promise<ChunkRecord | undefined> {
+    // Path-scoped sd chunks avoids generating full unified diff bodies.
+    const data = await this.client.data(["chunks", filePath]);
     if (!Array.isArray(data)) {
-      throw new Error("sd diff returned malformed output.");
+      throw new Error("sd chunks returned malformed output.");
     }
-    return findCoreChunkAt(data.filter(isChunkDiffRecord), filePath, line);
+    return findCoreChunkAt(data.filter(isChunkRecord), filePath, line, IS_WINDOWS);
   }
 
   private groupFor(cl: string): vscode.SourceControlResourceGroup {
@@ -876,12 +1300,21 @@ class SodaRepository implements vscode.Disposable {
     }
   }
 
+  private markIneligible(reason: string): void {
+    this.inactive = true;
+    this.files = [];
+    this.materializeCache.invalidateAll();
+    this.disposeWatchers();
+    this.disposeChrome();
+    this.output.appendLine(`Stopping soda for ${this.folder.name}: ${reason}`);
+    this.onDidRefresh();
+  }
+
   private stopIfIneligible(message: string): boolean {
     if (!isSodaIneligibleWorkspaceError(message)) {
       return false;
     }
-    this.inactive = true;
-    this.output.appendLine(`Stopping soda for ${this.folder.name}: not a soda repository.`);
+    this.markIneligible("not a soda repository.");
     return true;
   }
 
@@ -924,27 +1357,50 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const treeRefresh = new vscode.EventEmitter<void>();
   const submitView = new SodaSubmitViewProvider(context);
   const folders = vscode.workspace.workspaceFolders ?? [];
+  let nextRepoId = 0;
 
   output.appendLine(`soda extension ${extensionVersion(context)} activated. Workspace folders: ${folders.length}.`);
 
-  context.subscriptions.push(output);
-  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider("soda-materialized", documents));
-  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider("soda-empty", documents));
-  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider("soda-binary-summary", documents));
-  context.subscriptions.push(vscode.window.registerWebviewViewProvider("soda.submit", submitView));
-  context.subscriptions.push(treeRefresh);
+  context.subscriptions.push(
+    output,
+    documents,
+    submitView,
+    treeRefresh,
+    vscode.workspace.registerTextDocumentContentProvider("soda-materialized", documents),
+    vscode.workspace.registerTextDocumentContentProvider("soda-empty", documents),
+    vscode.workspace.registerTextDocumentContentProvider("soda-binary-summary", documents),
+    vscode.window.registerWebviewViewProvider("soda.submit", submitView),
+    {
+      dispose: () => {
+        while (repositories.length > 0) {
+          repositories.pop()?.dispose();
+        }
+      },
+    },
+  );
+
+  const repoKey = (rootPath: string) => IS_WINDOWS ? rootPath.toLowerCase() : rootPath;
+
+  const attachFolder = (folder: vscode.WorkspaceFolder): SodaRepository | undefined => {
+    const repoRoot = findRepositoryRoot(folder.uri.fsPath);
+    if (!repoRoot) {
+      output.appendLine(`Skipping soda for ${folder.name} at ${folder.uri.fsPath}: not a git repository.`);
+      return undefined;
+    }
+    const key = repoKey(repoRoot);
+    if (repositories.some((existing) => repoKey(existing.rootPath) === key)) {
+      return undefined;
+    }
+    const repository = new SodaRepository(`repo${nextRepoId++}`, folder, output, documents, () => treeRefresh.fire());
+    repositories.push(repository);
+    repository.attach();
+    return repository;
+  };
 
   // Attach SCM chrome and register tree providers before the first status
   // snapshot so VS Code never shows the missing-provider empty state while loading.
-  for (const [index, folder] of folders.entries()) {
-    if (!findRepositoryRoot(folder.uri.fsPath)) {
-      output.appendLine(`Skipping soda for ${folder.name} at ${folder.uri.fsPath}: not a git repository.`);
-      continue;
-    }
-    const repository = new SodaRepository(`repo${index}`, folder, output, documents, () => treeRefresh.fire());
-    repositories.push(repository);
-    context.subscriptions.push(repository);
-    repository.attach();
+  for (const folder of folders) {
+    attachFolder(folder);
   }
   const repositoriesView = vscode.window.createTreeView("soda.repositories", {
     treeDataProvider: new SodaRepositoriesTreeProvider(repositories, treeRefresh.event),
@@ -953,41 +1409,93 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     treeDataProvider: new SodaTreeProvider(repositories, treeRefresh.event),
     showCollapseAll: true,
   });
-  const updateViewBadges = () => {
+  const updateViews = () => {
+    const hasActiveRepo = repositories.some((repository) => !repository.isInactive);
+    void vscode.commands.executeCommand("setContext", "soda.hasWorkspace", hasActiveRepo);
     const count = repositories.reduce((total, repository) => total + repository.touchedFileCount, 0);
     const badge = count > 0 ? { value: count, tooltip: `${count} soda touched file(s)` } : undefined;
     repositoriesView.badge = badge;
     changelistsView.badge = badge;
+    submitView.syncTarget(repositories);
   };
-  context.subscriptions.push(repositoriesView, changelistsView, treeRefresh.event(updateViewBadges));
-  updateViewBadges();
+  context.subscriptions.push(repositoriesView, changelistsView, treeRefresh.event(updateViews));
+  updateViews();
   // Do not await the first status snapshot here. Returning from activate lets the
   // Loading tree row paint; refresh completes in the background.
   void Promise.all(repositories.map((repository) => repository.refresh()));
+
+  const scheduleForUris = (uris: readonly vscode.Uri[]) => {
+    const matched = new Set<SodaRepository>();
+    for (const uri of uris) {
+      for (const repository of repositories) {
+        if (repository.contains(uri)) {
+          matched.add(repository);
+        }
+      }
+    }
+    for (const repository of matched) {
+      repository.scheduleRefresh();
+    }
+  };
 
   context.subscriptions.push(vscode.commands.registerCommand("soda.showOutput", () => {
     output.show();
   }));
   context.subscriptions.push(vscode.commands.registerCommand("soda.refresh", async () => {
-    await Promise.all(repositories.map((repository) => repository.refresh()));
+    await Promise.all(repositories.map((repository) => repository.refresh({
+      forceCapabilityCheck: true,
+      reactivate: true,
+    })));
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("soda.openDiff", async (repositoryOrState?: SodaRepository | SodaResourceState | FileTreeElement, record?: FileDiffRecord) => {
-    const resolved = resolveResource(repositoryOrState, record);
+  context.subscriptions.push(vscode.commands.registerCommand("soda.openDiff", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolved = await resolveResource(target, record, repositories);
     if (!resolved) {
-      void vscode.window.showErrorMessage("No soda file is selected.");
+      void vscode.window.showInformationMessage("No soda changes found for the selected file.");
       return;
     }
     await resolved.repository.openDiff(resolved.record);
   }));
+  context.subscriptions.push(vscode.commands.registerCommand("soda.openFile", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolved = await resolveResource(target, record, repositories);
+    if (!resolved) {
+      void vscode.window.showErrorMessage("No soda file is selected.");
+      return;
+    }
+    await resolved.repository.openFile(resolved.record);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("soda.copyRelativePath", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolved = await resolveResource(target, record, repositories);
+    if (!resolved) {
+      void vscode.window.showErrorMessage("No soda file is selected.");
+      return;
+    }
+    await vscode.env.clipboard.writeText(resolved.record.path);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("soda.openVdiff", (target?: unknown) => {
+    const changelist = resolveChangelist(target, repositories);
+    if (changelist) {
+      changelist.repository.openVdiff(changelist.cl);
+      return;
+    }
+    const repository = resolveRepository(target, repositories);
+    if (!repository) {
+      void vscode.window.showErrorMessage("No soda workspace is active.");
+      return;
+    }
+    repository.openVdiff();
+  }));
   context.subscriptions.push(vscode.commands.registerCommand("soda.submit", async (repository?: SodaRepository) => {
-    const target = repository ?? repositories[0];
+    const target = repository ?? repositories.find((candidate) => !candidate.isInactive) ?? repositories[0];
     if (!target) {
       void vscode.window.showErrorMessage("No soda workspace is active.");
       return;
     }
+    if (await target.submitFromInputBox()) {
+      return;
+    }
     await submitView.show(target, "default");
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("soda.createChangelist", async (repository?: SodaRepository | RepositoryTreeElement) => {
+  context.subscriptions.push(vscode.commands.registerCommand("soda.createChangelist", async (repository?: unknown) => {
     const target = resolveRepository(repository, repositories);
     if (!target) {
       void vscode.window.showErrorMessage("No soda workspace is active.");
@@ -995,27 +1503,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     await target.createChangelist();
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("soda.submitChangelist", async (element?: ChangelistTreeElement | SodaRepository) => {
-    const target = isChangelistTreeElement(element) ? element.repository : element instanceof SodaRepository ? element : repositories[0];
-    const cl = isChangelistTreeElement(element) ? element.cl : await promptChangelist("Submit changelist", "default");
+  context.subscriptions.push(vscode.commands.registerCommand("soda.deleteChangelist", async (target?: unknown) => {
+    const resolved = resolveChangelist(target, repositories);
+    const repository = resolved?.repository ?? resolveRepository(target, repositories);
+    const cl = resolved?.cl ?? await promptChangelist("Delete changelist");
+    if (!repository || !cl) {
+      return;
+    }
+    await repository.deleteChangelist(cl);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("soda.submitChangelist", async (element?: unknown) => {
+    const resolved = resolveChangelist(element, repositories);
+    const target = resolved?.repository ?? resolveRepository(element, repositories);
+    const cl = resolved?.cl ?? await promptChangelist("Submit changelist", "default");
     if (!target || !cl) {
       void vscode.window.showErrorMessage("No soda changelist is selected.");
       return;
     }
     await submitView.show(target, cl);
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("soda.moveFileToChangelist", async (repositoryOrState?: SodaRepository | SodaResourceState | FileTreeElement, record?: FileDiffRecord) => {
-    const resolved = resolveResource(repositoryOrState, record);
+  context.subscriptions.push(vscode.commands.registerCommand("soda.moveFileToChangelist", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolved = await resolveResource(target, record, repositories);
     if (!resolved) {
-      void vscode.window.showErrorMessage("No soda file is selected.");
+      void vscode.window.showInformationMessage("No soda changes found for the selected file.");
       return;
     }
     await resolved.repository.moveFileToChangelist(resolved.record);
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("soda.moveFileToDefault", async (repositoryOrState?: SodaRepository | SodaResourceState | FileTreeElement, record?: FileDiffRecord) => {
-    const resolved = resolveResource(repositoryOrState, record);
+  context.subscriptions.push(vscode.commands.registerCommand("soda.moveFileToDefault", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolved = await resolveResource(target, record, repositories);
     if (!resolved) {
-      void vscode.window.showErrorMessage("No soda file is selected.");
+      void vscode.window.showInformationMessage("No soda changes found for the selected file.");
       return;
     }
     await resolved.repository.moveFileToDefault(resolved.record);
@@ -1026,7 +1544,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void vscode.window.showErrorMessage("Open a file and place the cursor inside a changed chunk.");
       return;
     }
-    const repository = repositories.find((candidate) => candidate.contains(editor.document.uri));
+    const repository = repositories.find((candidate) => !candidate.isInactive && candidate.contains(editor.document.uri));
     if (!repository) {
       void vscode.window.showErrorMessage("The active file is not inside a soda workspace.");
       return;
@@ -1043,37 +1561,88 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void vscode.window.showErrorMessage("Open a file and place the cursor inside a changed chunk.");
       return;
     }
-    const repository = repositories.find((candidate) => candidate.contains(editor.document.uri));
+    const repository = repositories.find((candidate) => !candidate.isInactive && candidate.contains(editor.document.uri));
     if (!repository) {
       void vscode.window.showErrorMessage("The active file is not inside a soda workspace.");
       return;
     }
     await repository.moveCurrentChunk(editor, undefined);
   }));
-  context.subscriptions.push(vscode.commands.registerCommand("soda.revertChangelist", async (repositoryOrState?: SodaRepository | SodaResourceState | ChangelistTreeElement, record?: FileDiffRecord) => {
-    const resolved = isChangelistTreeElement(repositoryOrState)
-      ? undefined
-      : resolveResource(repositoryOrState, record);
-    const cl = isChangelistTreeElement(repositoryOrState)
-      ? repositoryOrState.cl
-      : resolved?.record.cl ?? await promptChangelist("Revert changelist", "default");
+  context.subscriptions.push(vscode.commands.registerCommand("soda.revertFile", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolved = await resolveResource(target, record, repositories);
+    if (!resolved) {
+      void vscode.window.showInformationMessage("No soda changes found for the selected file.");
+      return;
+    }
+    await resolved.repository.revertFile(resolved.record);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand("soda.revertChangelist", async (target?: unknown, record?: FileDiffRecord) => {
+    const resolvedChangelist = resolveChangelist(target, repositories);
+    const resolvedFile = resolvedChangelist ? undefined : await resolveResource(target, record, repositories);
+    const cl = resolvedChangelist?.cl ?? resolvedFile?.record.cl ?? await promptChangelist("Revert changelist", "default");
     if (!cl) {
       return;
     }
-    const target = isChangelistTreeElement(repositoryOrState)
-      ? repositoryOrState.repository
-      : resolved?.repository ?? repositories[0];
-    if (!target) {
+    const repository = resolvedChangelist?.repository ?? resolvedFile?.repository ?? resolveRepository(target, repositories);
+    if (!repository) {
       void vscode.window.showErrorMessage("No soda workspace is active.");
       return;
     }
-    await target.revertChangelist(cl);
+    await repository.revertChangelist(cl);
   }));
-  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async (document) => {
-    await Promise.all(repositories
-      .filter((repository) => repository.contains(document.uri))
-      .map((repository) => repository.refresh()));
-  }));
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((document) => scheduleForUris([document.uri])),
+    vscode.workspace.onDidCreateFiles((event) => scheduleForUris(event.files)),
+    vscode.workspace.onDidDeleteFiles((event) => scheduleForUris(event.files)),
+    vscode.workspace.onDidRenameFiles((event) => {
+      const uris: vscode.Uri[] = [];
+      for (const item of event.files) {
+        uris.push(item.oldUri, item.newUri);
+      }
+      scheduleForUris(uris);
+    }),
+    vscode.window.onDidChangeWindowState((state) => {
+      if (!state.focused) {
+        return;
+      }
+      for (const repository of repositories) {
+        repository.scheduleRefresh();
+      }
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("soda.sdPath")) {
+        return;
+      }
+      void Promise.all(repositories.map((repository) => repository.refresh({
+        forceCapabilityCheck: true,
+        reactivate: true,
+      })));
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+      const activeRoots = new Set<string>();
+      for (const folder of vscode.workspace.workspaceFolders ?? []) {
+        const root = findRepositoryRoot(folder.uri.fsPath);
+        if (root) {
+          activeRoots.add(repoKey(root));
+        }
+      }
+      for (let index = repositories.length - 1; index >= 0; index -= 1) {
+        if (!activeRoots.has(repoKey(repositories[index].rootPath))) {
+          const [removed] = repositories.splice(index, 1);
+          removed.dispose();
+        }
+      }
+      const added: SodaRepository[] = [];
+      for (const folder of event.added) {
+        const repository = attachFolder(folder);
+        if (repository) {
+          added.push(repository);
+        }
+      }
+      treeRefresh.fire();
+      void Promise.all(added.map((repository) => repository.refresh()));
+    }),
+  );
 }
 
 export function deactivate(): void {
@@ -1086,7 +1655,9 @@ interface SdSpawnCommand {
 }
 
 function getSdPath(): string {
-  return vscode.workspace.getConfiguration("soda").get("sdPath", "sd");
+  const configured = vscode.workspace.getConfiguration("soda").get("sdPath", "sd");
+  const trimmed = typeof configured === "string" ? configured.trim() : "";
+  return trimmed.length > 0 ? trimmed : "sd";
 }
 
 function submitViewHtml(
@@ -1094,10 +1665,10 @@ function submitViewHtml(
   nonce: string,
   target: { repository: string; cl: string; fileCount: number } | undefined,
   draft: string,
-  message: string,
+  status: { text: string; kind: "info" | "error" } | undefined,
 ): string {
   const body = target
-    ? submitTargetHtml(target, draft, message)
+    ? submitTargetHtml(target, draft, status)
     : `<p class="empty">Click the submit icon next to a changelist to draft its submit description.</p>`;
 
   return `<!DOCTYPE html>
@@ -1144,13 +1715,20 @@ function submitViewHtml(
       padding: 9px 12px;
       width: 100%;
     }
-    button:hover {
+    button:hover:not(:disabled) {
       background: var(--vscode-button-hoverBackground);
     }
+    button:disabled {
+      cursor: default;
+      opacity: 0.6;
+    }
     .message {
-      color: var(--vscode-errorForeground);
+      color: var(--vscode-descriptionForeground);
       margin-top: 8px;
       min-height: 1.3em;
+    }
+    .message.error {
+      color: var(--vscode-errorForeground);
     }
     .empty {
       color: var(--vscode-descriptionForeground);
@@ -1161,41 +1739,64 @@ function submitViewHtml(
   ${body}
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
+    const meta = document.getElementById("meta");
     const textarea = document.getElementById("description");
     const submit = document.getElementById("submit");
     let timer;
+    const triggerSubmit = () => {
+      if (!submit || !textarea || submit.disabled) {
+        return;
+      }
+      vscode.postMessage({ type: "submit", description: textarea.value });
+    };
     if (textarea) {
       textarea.addEventListener("input", () => {
         clearTimeout(timer);
         timer = setTimeout(() => vscode.postMessage({ type: "saveDraft", description: textarea.value }), 200);
       });
-    }
-    if (submit && textarea) {
-      submit.addEventListener("click", () => {
-        vscode.postMessage({ type: "submit", description: textarea.value });
+      textarea.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+          event.preventDefault();
+          triggerSubmit();
+        }
       });
     }
+    if (submit && textarea) {
+      submit.addEventListener("click", triggerSubmit);
+    }
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") {
+        return;
+      }
+      if (msg.type === "meta" && meta) {
+        meta.textContent = msg.repository + " / " + msg.cl + " / " + msg.fileCount + " file(s)";
+      }
+      if (msg.type === "busy" && submit) {
+        submit.disabled = Boolean(msg.busy);
+      }
+    });
   </script>
 </body>
 </html>`;
 }
 
-function submitTargetHtml(target: { repository: string; cl: string; fileCount: number }, draft: string, message: string): string {
+function submitTargetHtml(
+  target: { repository: string; cl: string; fileCount: number },
+  draft: string,
+  status: { text: string; kind: "info" | "error" } | undefined,
+): string {
+  const statusClass = status?.kind === "error" ? "message error" : "message";
   return `
-    <div class="meta">${escapeHtml(target.repository)} / ${escapeHtml(target.cl)} / ${target.fileCount} file(s)</div>
+    <div id="meta" class="meta">${escapeHtml(target.repository)} / ${escapeHtml(target.cl)} / ${target.fileCount} file(s)</div>
     <label for="description">Submit description</label>
     <textarea id="description" autofocus spellcheck="true">${escapeHtml(draft)}</textarea>
     <button id="submit">Submit ${escapeHtml(target.cl)}</button>
-    <div class="message">${escapeHtml(message)}</div>`;
+    <div class="${statusClass}">${escapeHtml(status?.text ?? "")}</div>`;
 }
 
 function createNonce(): string {
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  let text = "";
-  for (let index = 0; index < 32; index += 1) {
-    text += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return text;
+  return crypto.randomBytes(16).toString("hex");
 }
 
 function escapeHtml(value: string): string {
@@ -1259,36 +1860,67 @@ async function promptChangelist(title: string, value = ""): Promise<string | und
   return input?.trim();
 }
 
-async function promptDescription(title: string): Promise<string | undefined> {
-  const input = await vscode.window.showInputBox({
-    title,
-    prompt: "Enter the sd submit description.",
-    validateInput: (text) => text.trim().length === 0 ? "Description is required." : undefined,
-  });
-  return input?.trim();
+async function resolveResource(
+  target: unknown,
+  record: FileDiffRecord | undefined,
+  repositories: readonly SodaRepository[],
+): Promise<{ repository: SodaRepository; record: FileDiffRecord } | undefined> {
+  if (target instanceof SodaRepository && record) {
+    return { repository: target, record };
+  }
+  if (isSodaResourceState(target)) {
+    return { repository: target.sodaRepository, record: target.sodaRecord };
+  }
+  if (isFileTreeElement(target)) {
+    return { repository: target.repository, record: target.record };
+  }
+  const uri = target instanceof vscode.Uri ? target : vscode.window.activeTextEditor?.document.uri;
+  if (!uri) {
+    return undefined;
+  }
+  const repository = repositories.find((candidate) => !candidate.isInactive && candidate.contains(uri));
+  if (!repository) {
+    return undefined;
+  }
+  const existing = repository.findRecordForUri(uri);
+  if (existing) {
+    return { repository, record: existing };
+  }
+  await repository.refresh();
+  const refreshed = repository.findRecordForUri(uri);
+  return refreshed ? { repository, record: refreshed } : undefined;
 }
 
-function resolveResource(repositoryOrState: SodaRepository | SodaResourceState | FileTreeElement | undefined, record: FileDiffRecord | undefined): { repository: SodaRepository; record: FileDiffRecord } | undefined {
-  if (repositoryOrState instanceof SodaRepository && record) {
-    return { repository: repositoryOrState, record };
+function resolveChangelist(
+  target: unknown,
+  repositories: readonly SodaRepository[],
+): { repository: SodaRepository; cl: string } | undefined {
+  if (isChangelistTreeElement(target)) {
+    return { repository: target.repository, cl: target.cl };
   }
-  if (isSodaResourceState(repositoryOrState)) {
-    return { repository: repositoryOrState.sodaRepository, record: repositoryOrState.sodaRecord };
-  }
-  if (isFileTreeElement(repositoryOrState)) {
-    return { repository: repositoryOrState.repository, record: repositoryOrState.record };
+  if (isSourceControlResourceGroup(target)) {
+    for (const repository of repositories) {
+      const cl = repository.ownsResourceGroup(target);
+      if (cl !== undefined) {
+        return { repository, cl };
+      }
+    }
   }
   return undefined;
 }
 
-function resolveRepository(value: SodaRepository | RepositoryTreeElement | undefined, repositories: readonly SodaRepository[]): SodaRepository | undefined {
+function resolveRepository(value: unknown, repositories: readonly SodaRepository[]): SodaRepository | undefined {
   if (value instanceof SodaRepository) {
     return value;
   }
   if (isRepositoryTreeElement(value)) {
     return value.repository;
   }
-  return repositories[0];
+  return repositories.find((candidate) => !candidate.isInactive) ?? repositories[0];
+}
+
+function isSourceControlResourceGroup(value: unknown): value is vscode.SourceControlResourceGroup {
+  return isRecord(value) && typeof value.id === "string" && typeof value.label === "string" && Array.isArray(value.resourceStates);
 }
 
 function isRepositoryTreeElement(value: unknown): value is RepositoryTreeElement {

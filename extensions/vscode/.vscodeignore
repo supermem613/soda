@@ -3,6 +3,7 @@ src/**
 scripts/**
 test/**
 *.vsix
+dist/*.vsix
 package-lock.json
 tsconfig.json
 dist/**/*.map

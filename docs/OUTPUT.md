@@ -305,7 +305,7 @@ same commit. Known in-repo consumers:
 | Consumer | Reads | On a shape change |
 | --- | --- | --- |
 | `extensions/oh-my-posh/sd-status.ps1` | `sd status` (`data.summary` stream, branch, defaultBranch, initialized) | update the field path |
-| `extensions/vscode/src/sodaCore.ts` | `sd diff` (flat), `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the extension contract helper and rerun the VS Code tests and typecheck |
+| `extensions/vscode/src/sodaCore.ts` | `sd status`, `sd chunks`, `sd schema -s`, `sd materialize`; pins `schemaVersion` | update the extension contract helper and rerun the VS Code tests and typecheck |
 | `windows` native viewer | the `sd diff` / merge bundle | keep the bundle flat (§6) |
 
 The VS Code extension owns its hand-maintained JSON contract helper in

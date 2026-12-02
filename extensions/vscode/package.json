@@ -22,12 +22,17 @@
     "onCommand:soda.refresh",
     "onCommand:soda.showOutput",
     "onCommand:soda.openDiff",
+    "onCommand:soda.openFile",
+    "onCommand:soda.copyRelativePath",
+    "onCommand:soda.openVdiff",
     "onCommand:soda.createChangelist",
+    "onCommand:soda.deleteChangelist",
     "onCommand:soda.submitChangelist",
     "onCommand:soda.moveFileToChangelist",
     "onCommand:soda.moveFileToDefault",
     "onCommand:soda.moveCurrentChunkToChangelist",
     "onCommand:soda.returnCurrentChunkToDefault",
+    "onCommand:soda.revertFile",
     "onCommand:soda.revertChangelist"
   ],
   "main": "./dist/extension.js",
@@ -52,6 +57,24 @@
         "icon": "$(diff)"
       },
       {
+        "command": "soda.openFile",
+        "title": "Open File",
+        "category": "Soda",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "soda.copyRelativePath",
+        "title": "Copy Relative Path",
+        "category": "Soda",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "soda.openVdiff",
+        "title": "Open in sd vdiff",
+        "category": "Soda",
+        "icon": "$(diff-multiple)"
+      },
+      {
         "command": "soda.submit",
         "title": "Submit Changelist",
         "category": "Soda",
@@ -64,8 +87,14 @@
         "icon": "$(add)"
       },
       {
+        "command": "soda.deleteChangelist",
+        "title": "Delete Changelist",
+        "category": "Soda",
+        "icon": "$(trash)"
+      },
+      {
         "command": "soda.submitChangelist",
-        "title": "Submit Selected Changelist",
+        "title": "Submit Changelist",
         "category": "Soda",
         "icon": "$(check)"
       },
@@ -94,10 +123,26 @@
         "icon": "$(debug-reverse-continue)"
       },
       {
+        "command": "soda.revertFile",
+        "title": "Revert File",
+        "category": "Soda",
+        "icon": "$(discard)"
+      },
+      {
         "command": "soda.revertChangelist",
         "title": "Revert Changelist",
         "category": "Soda",
         "icon": "$(discard)"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "soda.editorMenu",
+        "label": "Soda"
+      },
+      {
+        "id": "soda.explorerMenu",
+        "label": "Soda"
       }
     ],
     "configuration": {
@@ -140,90 +185,258 @@
     "menus": {
       "scm/title": [
         {
-          "command": "soda.refresh",
-          "group": "navigation"
+          "command": "soda.openVdiff",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "navigation@1"
         },
         {
           "command": "soda.createChangelist",
-          "group": "navigation"
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "navigation@2"
+        },
+        {
+          "command": "soda.refresh",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "navigation@3"
+        }
+      ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "soda.submitChangelist",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "soda.revertChangelist",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "inline@2"
+        },
+        {
+          "command": "soda.submitChangelist",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "1_submit@1"
+        },
+        {
+          "command": "soda.openVdiff",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "2_diff@1"
+        },
+        {
+          "command": "soda.revertChangelist",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "9_destructive@1"
+        },
+        {
+          "command": "soda.deleteChangelist",
+          "when": "scmProvider =~ /^soda\\./ && scmResourceGroup != soda.default",
+          "group": "9_destructive@2"
         }
       ],
       "scm/resourceState/context": [
         {
+          "command": "soda.openFile",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "soda.revertFile",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "inline@2"
+        },
+        {
           "command": "soda.openDiff",
-          "group": "inline"
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "1_open@1"
+        },
+        {
+          "command": "soda.openFile",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "1_open@2"
         },
         {
           "command": "soda.moveFileToChangelist",
-          "group": "1_modification"
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "2_changelist@1"
         },
         {
           "command": "soda.moveFileToDefault",
-          "group": "1_modification"
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "2_changelist@2"
         },
         {
-          "command": "soda.revertChangelist",
-          "group": "9_destructive"
+          "command": "soda.copyRelativePath",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "soda.revertFile",
+          "when": "scmProvider =~ /^soda\\./",
+          "group": "9_destructive@1"
         }
       ],
       "view/title": [
         {
-          "command": "soda.refresh",
-          "when": "view == soda.changelists || view == soda.repositories",
-          "group": "navigation"
+          "command": "soda.openVdiff",
+          "when": "view == soda.changelists",
+          "group": "navigation@1"
         },
         {
           "command": "soda.createChangelist",
           "when": "view == soda.changelists",
-          "group": "navigation"
+          "group": "navigation@2"
+        },
+        {
+          "command": "soda.refresh",
+          "when": "view == soda.changelists || view == soda.repositories",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
         {
           "command": "soda.createChangelist",
           "when": "view == soda.repositories && viewItem == soda.repository",
-          "group": "1_repository"
+          "group": "1_repository@1"
+        },
+        {
+          "command": "soda.openVdiff",
+          "when": "view == soda.repositories && viewItem == soda.repository",
+          "group": "1_repository@2"
         },
         {
           "command": "soda.submitChangelist",
-          "when": "view == soda.changelists && viewItem == soda.changelist",
-          "group": "inline"
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.changelist\\./",
+          "group": "inline@1"
         },
         {
           "command": "soda.revertChangelist",
-          "when": "view == soda.changelists && viewItem == soda.changelist",
-          "group": "inline"
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.changelist\\./",
+          "group": "inline@2"
+        },
+        {
+          "command": "soda.submitChangelist",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.changelist\\./",
+          "group": "1_submit@1"
+        },
+        {
+          "command": "soda.openVdiff",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.changelist\\./",
+          "group": "2_diff@1"
+        },
+        {
+          "command": "soda.revertChangelist",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.changelist\\./",
+          "group": "9_destructive@1"
+        },
+        {
+          "command": "soda.deleteChangelist",
+          "when": "view == soda.changelists && viewItem == soda.changelist.named",
+          "group": "9_destructive@2"
+        },
+        {
+          "command": "soda.openFile",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./ && viewItem != soda.file.delete",
+          "group": "inline@1"
+        },
+        {
+          "command": "soda.revertFile",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./",
+          "group": "inline@2"
         },
         {
           "command": "soda.openDiff",
-          "when": "view == soda.changelists && viewItem =~ /soda\\.file.*/",
-          "group": "inline"
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./",
+          "group": "1_open@1"
+        },
+        {
+          "command": "soda.openFile",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./ && viewItem != soda.file.delete",
+          "group": "1_open@2"
         },
         {
           "command": "soda.moveFileToChangelist",
-          "when": "view == soda.changelists && viewItem =~ /soda\\.file.*/",
-          "group": "1_modification"
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./",
+          "group": "2_changelist@1"
         },
         {
           "command": "soda.moveFileToDefault",
-          "when": "view == soda.changelists && viewItem =~ /soda\\.file.*/",
-          "group": "1_modification"
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./",
+          "group": "2_changelist@2"
+        },
+        {
+          "command": "soda.copyRelativePath",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "soda.revertFile",
+          "when": "view == soda.changelists && viewItem =~ /^soda\\.file\\./",
+          "group": "9_destructive@1"
         }
       ],
       "editor/context": [
         {
+          "submenu": "soda.editorMenu",
+          "when": "soda.hasWorkspace && resourceScheme == file",
+          "group": "7_modification@99"
+        }
+      ],
+      "soda.editorMenu": [
+        {
+          "command": "soda.openDiff",
+          "group": "1_open@1"
+        },
+        {
+          "command": "soda.moveFileToChangelist",
+          "group": "2_changelist@1"
+        },
+        {
+          "command": "soda.moveFileToDefault",
+          "group": "2_changelist@2"
+        },
+        {
           "command": "soda.moveCurrentChunkToChangelist",
-          "group": "soda"
+          "group": "3_chunk@1"
         },
         {
           "command": "soda.returnCurrentChunkToDefault",
-          "group": "soda"
+          "group": "3_chunk@2"
+        },
+        {
+          "command": "soda.revertFile",
+          "group": "9_destructive@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "submenu": "soda.explorerMenu",
+          "when": "soda.hasWorkspace && !explorerResourceIsFolder",
+          "group": "7_modification@99"
+        }
+      ],
+      "soda.explorerMenu": [
+        {
+          "command": "soda.openDiff",
+          "group": "1_open@1"
+        },
+        {
+          "command": "soda.moveFileToChangelist",
+          "group": "2_changelist@1"
+        },
+        {
+          "command": "soda.moveFileToDefault",
+          "group": "2_changelist@2"
+        },
+        {
+          "command": "soda.revertFile",
+          "group": "9_destructive@1"
         }
       ]
     }
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "build": "npm run compile",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "compile": "npm run clean && tsc -p ./",
     "dogfood": "node ./scripts/install-local.mjs",
     "package": "vsce package --out dist/soda.vsix --allow-missing-repository",
     "test": "node --test test/*.test.mjs",
