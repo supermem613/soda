@@ -36,6 +36,13 @@ What `sd doctor` checks and `sd doctor fix` repairs:
   inside-sidequest finish.
 - **Stale `.git/index.lock`**: flagged/removed only when older than
   `doctor.indexLockStaleHours` (default 24h).
+- **Reference locks**: reports private `HEAD.lock` and the current branch or
+  named-stream lock, including shared refs in linked worktrees. On Windows,
+  `doctor fix` can recover an empty regular reference lock older than
+  `doctor.indexLockStaleHours` only after exclusive-handle verification.
+  File identity and last-write time must remain unchanged. Live Soda owners,
+  other-host owners, open handles, recent locks, nonempty files, and redirected
+  paths prevent recovery. Anonymous locks remain intact on other platforms.
 - **Undo storage hygiene**: reclaims grace-expired unreachable undo snapshots
   and temp files under the reclamation lease (reports `reclaimedBytes`).
 - **Interlock bypasses**: reports when `sd dev git-interlock disable` is active.

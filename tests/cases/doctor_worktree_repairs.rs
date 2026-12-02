@@ -385,6 +385,163 @@ fn doctor_reports_private_head_reference_lock_with_malformed_stream_state() {
 }
 
 #[test]
+fn doctor_fix_recovers_stale_reference_locks_without_live_handles() {
+    let fixture = DoctorRepo::new();
+    let locks = [
+        fixture.main.join(".git").join("HEAD.lock"),
+        fixture.main.join(".git").join("refs/heads/main.lock"),
+    ];
+    for path in &locks {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("seed captured empty reference lock");
+        file.set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(48 * 60 * 60)),
+        )
+        .expect("reproduce the two-day-old captured reference locks");
+    }
+    let output = fixture.run_sd(&fixture.main, &["doctor", "fix"]);
+    let result = envelope(&output);
+    let records = result["data"].as_array().expect("doctor repair records");
+    let expected_type = if cfg!(windows) { "fix" } else { "issue" };
+    assert!(
+        locks.iter().all(|path| records.iter().any(|record| {
+            record["recordType"] == expected_type
+                && record["path"].as_str().is_some_and(|value| Path::new(value) == path)
+                && if cfg!(windows) {
+                    record["ok"] == true && record["fixStatus"] == "removed"
+                } else {
+                    record["action"].as_str().is_some_and(|action| action.contains("cannot verify"))
+                }
+        })),
+        "doctor fix must recover the stale locks with verified owner absence, or report why owner absence cannot be verified: {result}"
+    );
+    if cfg!(windows) {
+        require_ok(output);
+        let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+        assert_eq!(healthy["data"], json!([]));
+        fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
+            .expect("write content after recovery");
+        require_ok(fixture.run_sd(
+            &fixture.main,
+            &["submit", "-d", "Submit after lock recovery"],
+        ));
+    }
+}
+
+#[test]
+fn doctor_fix_preserves_reference_locks_without_safe_recovery_proof() {
+    for case in ["recent", "nonempty", "directory", "held", "configured"] {
+        let fixture = DoctorRepo::new();
+        let lock_path = fixture.main.join(".git").join("refs/heads/main.lock");
+        let contents: &[u8] = if case == "nonempty" {
+            b"pending ref\n"
+        } else {
+            b""
+        };
+        let held = if case == "directory" {
+            fs::create_dir(&lock_path).expect("seed nonregular reference lock");
+            None
+        } else {
+            fs::write(&lock_path, contents).expect("seed reference lock");
+            let file = OpenOptions::new()
+                .write(true)
+                .open(&lock_path)
+                .expect("open lock");
+            if case != "recent" {
+                file.set_times(
+                    FileTimes::new()
+                        .set_modified(SystemTime::now() - Duration::from_secs(48 * 60 * 60)),
+                )
+                .expect("age reference lock");
+            }
+            if case == "held" {
+                Some(file)
+            } else {
+                None
+            }
+        };
+        let args = if case == "configured" {
+            vec!["-g", "doctor.indexLockStaleHours=72", "doctor", "fix"]
+        } else {
+            vec!["doctor", "fix"]
+        };
+        let result = envelope(&fixture.run_sd(&fixture.main, &args));
+        assert!(
+            result["data"]
+                .as_array()
+                .expect("doctor records")
+                .iter()
+                .any(|record| {
+                    record["recordType"] == "issue"
+                        && record["ok"] == false
+                        && record["path"]
+                            .as_str()
+                            .is_some_and(|value| Path::new(value) == lock_path)
+                }),
+            "doctor must preserve and report the {case} reference lock: {result}"
+        );
+        if case == "directory" {
+            assert!(lock_path.is_dir());
+        } else {
+            assert_eq!(
+                fs::read(&lock_path).expect("reference lock retained"),
+                contents
+            );
+        }
+        drop(held);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn doctor_fix_preserves_reference_locks_below_redirected_directories() {
+    let fixture = DoctorRepo::new();
+    let heads = fixture.main.join(".git").join("refs").join("heads");
+    let redirected = fixture.root.join("redirected-heads");
+    fs::rename(&heads, &redirected).expect("move the reference directory");
+    let status = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&heads)
+        .arg(&redirected)
+        .status()
+        .expect("create a real Windows junction without symlink privileges");
+    if !status.success() {
+        panic!("could not create the junction fixture");
+    }
+    let lock_path = heads.join("main.lock");
+    fs::write(&lock_path, []).expect("seed redirected reference lock");
+    OpenOptions::new()
+        .write(true)
+        .open(&lock_path)
+        .expect("open redirected lock")
+        .set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(48 * 60 * 60)),
+        )
+        .expect("age redirected lock");
+    let result = envelope(&fixture.run_sd(&fixture.main, &["doctor", "fix"]));
+    assert!(
+        result["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["recordType"] == "issue"
+                    && record["path"]
+                        .as_str()
+                        .is_some_and(|value| Path::new(value) == lock_path)
+            }),
+        "doctor must preserve and report a reference lock below a redirected directory: {result}"
+    );
+    assert_eq!(
+        fs::read(redirected.join("main.lock")).expect("redirected lock retained"),
+        b""
+    );
+}
+
+#[test]
 fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
     let fixture = DoctorRepo::new();
     let git_dir = fixture.main.join(".git");

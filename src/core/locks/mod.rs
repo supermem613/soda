@@ -673,6 +673,23 @@ fn delete_git_lock_if_identity_matches(
     }
 }
 
+/// Captures reference-lock metadata and identity from the same Windows file handle.
+pub fn reference_lock_snapshot(lock_path: &Path) -> io::Result<(fs::Metadata, LockFileIdentity)> {
+    #[cfg(windows)]
+    {
+        let handle = soda_windows::file_id::open_reference_lock_no_follow(lock_path)?;
+        let file = handle.file();
+        Ok((file.metadata()?, lock_file_identity_from_file(file)?))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok((
+            fs::symlink_metadata(lock_path)?,
+            lock_file_identity(lock_path)?,
+        ))
+    }
+}
+
 pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     let owner_path = git_lock_owner_path(lock_path);
     let Some(owner) = read_owner_record(&owner_path) else {
@@ -681,9 +698,6 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     // Require positive proof that the live index.lock is the exact file instance
     // recorded by this sidecar. Missing or mismatched identity fails closed as
     // Foreign so a stale Soda sidecar can never unlink a raw Git lock.
-    let Some(expected_file_id) = owner.lock_file_id.as_ref() else {
-        return GitLockOwnership::Foreign;
-    };
     let Ok(metadata) = fs::symlink_metadata(lock_path) else {
         return GitLockOwnership::Foreign;
     };
@@ -693,7 +707,14 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
     let Ok(actual_file_id) = lock_file_identity(lock_path) else {
         return GitLockOwnership::Foreign;
     };
-    if &actual_file_id != expected_file_id {
+    classify_git_lock_owner_record(owner, &actual_file_id)
+}
+
+fn classify_git_lock_owner_record(
+    owner: LockOwnerRecord,
+    actual_file_id: &LockFileIdentity,
+) -> GitLockOwnership {
+    if owner.lock_file_id.as_ref() != Some(actual_file_id) {
         return GitLockOwnership::Foreign;
     }
 
@@ -717,6 +738,71 @@ pub fn classify_git_lock_owner(lock_path: &Path) -> GitLockOwnership {
         }
         Some(_) => GitLockOwnership::SodaLive(owner),
     }
+}
+
+/// Reclaims only an expired empty reference lock pinned without an open owner.
+#[cfg(windows)]
+pub fn reclaim_stale_reference_lock(
+    lock_path: &Path,
+    expected: &LockFileIdentity,
+    expected_modified: SystemTime,
+    stale_after: Duration,
+) -> io::Result<bool> {
+    let expected = soda_windows::file_id::WindowsFileIdentity {
+        volume_serial: expected.device_id,
+        file_id: expected.file_id.clone(),
+    };
+    let Some(handle) =
+        soda_windows::file_id::open_exclusive_if_identity_matches(lock_path, &expected)?
+    else {
+        return Ok(false);
+    };
+    let file = handle.file();
+    let metadata = file.metadata()?;
+    let modified = metadata.modified()?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() != 0
+        || modified != expected_modified
+        || !SystemTime::now()
+            .duration_since(modified)
+            .is_ok_and(|age| age >= stale_after)
+    {
+        return Ok(false);
+    }
+    let file_id = lock_file_identity_from_file(file)?;
+    let owner = read_owner_record(&git_lock_owner_path(lock_path));
+    let dead_owner = match owner.map(|owner| classify_git_lock_owner_record(owner, &file_id)) {
+        Some(GitLockOwnership::SodaLive(_) | GitLockOwnership::HostMismatch(_)) => {
+            return Ok(false)
+        }
+        Some(GitLockOwnership::SodaDead(owner)) => Some(owner),
+        Some(GitLockOwnership::Foreign) | None => None,
+    };
+    if !soda_windows::file_id::delete_open_file(file)? {
+        return Ok(false);
+    }
+    // INVARIANT: Keep the exclusive reference handle until its old owner metadata is removed.
+    if let Some(owner) = dead_owner {
+        let owner_path = git_lock_owner_path(lock_path);
+        if read_owner_record(&owner_path).is_some_and(|current| current.token == owner.token) {
+            fs::remove_file(owner_path)?;
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub fn reclaim_stale_reference_lock(
+    _lock_path: &Path,
+    _expected: &LockFileIdentity,
+    _expected_modified: SystemTime,
+    _stale_after: Duration,
+) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot verify that an anonymous reference lock has no open owner on this platform",
+    ))
 }
 
 fn write_git_lock_owner_with_identity(

@@ -4,7 +4,6 @@
 //! with sequence number + 64-bit volume serial) and falls back to
 //! `GetFileInformationByHandle` on filesystems that do not support `FileIdInfo`.
 
-#[cfg(not(windows))]
 use std::fs::File;
 #[cfg(not(windows))]
 use std::io;
@@ -17,14 +16,27 @@ pub struct WindowsFileIdentity {
     pub file_id: String,
 }
 
+/// Pins a reference lock and its non-redirected parent directories.
+pub struct ReferenceLockHandle {
+    file: File,
+    _parents: Vec<File>,
+}
+
+impl ReferenceLockHandle {
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::WindowsFileIdentity;
+    use super::{ReferenceLockHandle, WindowsFileIdentity};
     use std::fs::File;
     use std::io;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{
@@ -34,8 +46,9 @@ mod imp {
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FileDispositionInfo, FileIdInfo, GetFileInformationByHandle,
         GetFileInformationByHandleEx, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
 
     struct OwnedHandle(HANDLE);
@@ -145,15 +158,117 @@ mod imp {
             }
             return Err(error);
         }
-        let owned = OwnedHandle(handle);
-        let actual = identity_from_raw_handle(owned.0)?;
+        // SAFETY: CreateFileW returned a valid handle owned only by this scope.
+        let file = unsafe { File::from_raw_handle(handle as _) };
+        let actual = file_identity_from_file(&file)?;
         if &actual != expected {
             return Ok(false);
         }
+        delete_open_file(&file)
+    }
+
+    /// Opens the expected file instance only when no reader or writer holds it.
+    pub fn open_exclusive_if_identity_matches(
+        path: &Path,
+        expected: &WindowsFileIdentity,
+    ) -> io::Result<Option<ReferenceLockHandle>> {
+        let handle = match open_reference_lock(path, true) {
+            Ok(handle) => handle,
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_FILE_NOT_FOUND)
+                        | Some(ERROR_PATH_NOT_FOUND)
+                        | Some(ERROR_SHARING_VIOLATION)
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        if &file_identity_from_file(handle.file())? != expected {
+            return Ok(None);
+        }
+        Ok(Some(handle))
+    }
+
+    /// Opens one non-redirected file instance for metadata and identity inspection.
+    pub fn open_reference_lock_no_follow(path: &Path) -> io::Result<ReferenceLockHandle> {
+        open_reference_lock(path, false)
+    }
+
+    fn open_reference_lock(path: &Path, exclusive: bool) -> io::Result<ReferenceLockHandle> {
+        let absolute = std::path::absolute(path)?;
+        let parent = absolute.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "reference lock has no parent")
+        })?;
+        let mut ancestors = parent.ancestors().collect::<Vec<_>>();
+        ancestors.reverse();
+        let mut parents = Vec::new();
+        for path in ancestors {
+            // INVARIANT: Deny directory writes and renames until the final file handle closes.
+            let directory = open_reference_file(
+                path,
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ,
+            )?;
+            reject_reparse_point(&directory)?;
+            parents.push(directory);
+        }
+        let (access, share) = if exclusive {
+            (DELETE | FILE_READ_ATTRIBUTES, 0)
+        } else {
+            (
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            )
+        };
+        let file = open_reference_file(&absolute, access, share)?;
+        reject_reparse_point(&file)?;
+        Ok(ReferenceLockHandle {
+            file,
+            _parents: parents,
+        })
+    }
+
+    fn reject_reparse_point(file: &File) -> io::Result<()> {
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reference lock path contains a reparse point; preserved",
+            ));
+        }
+        Ok(())
+    }
+
+    fn open_reference_file(path: &Path, access: u32, share: u32) -> io::Result<File> {
+        let wide = encode_wide_null(path);
+        // SAFETY: wide is null-terminated and remains alive for this call.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                access,
+                share,
+                null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW returned a valid handle owned only by this scope.
+        Ok(unsafe { File::from_raw_handle(handle as _) })
+    }
+
+    /// Deletes the pinned file instance when its owning handle is closed.
+    pub fn delete_open_file(file: &File) -> io::Result<bool> {
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: file and disposition remain alive for the call with the exact buffer size.
         let ok = unsafe {
             SetFileInformationByHandle(
-                owned.0,
+                file.as_raw_handle() as HANDLE,
                 FileDispositionInfo,
                 (&disposition as *const FILE_DISPOSITION_INFO).cast(),
                 size_of::<FILE_DISPOSITION_INFO>() as u32,
@@ -174,10 +289,72 @@ mod imp {
         }
         Ok(true)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reference_ancestor_pin_blocks_competing_delete_access() -> io::Result<()> {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos();
+            let parent = std::env::temp_dir().join(format!(
+                "soda-reference-ancestor-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&parent)?;
+            let path = parent.join("main.lock");
+            std::fs::write(&path, [])?;
+            let handle = open_reference_lock_no_follow(&path)?;
+            let competing = open_reference_file(
+                &parent,
+                DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            );
+            let error = competing.as_ref().err().and_then(io::Error::raw_os_error);
+            drop(competing);
+            drop(handle);
+            std::fs::remove_dir_all(&parent)?;
+            assert_eq!(error, Some(ERROR_SHARING_VIOLATION as i32));
+            Ok(())
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{delete_if_identity_matches, file_identity_from_file, file_identity_no_follow};
+pub use imp::{
+    delete_if_identity_matches, delete_open_file, file_identity_from_file, file_identity_no_follow,
+    open_exclusive_if_identity_matches, open_reference_lock_no_follow,
+};
+
+#[cfg(not(windows))]
+pub fn open_reference_lock_no_follow(_path: &Path) -> io::Result<ReferenceLockHandle> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows reference lock handles are unavailable",
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn open_exclusive_if_identity_matches(
+    _path: &Path,
+    _expected: &WindowsFileIdentity,
+) -> io::Result<Option<ReferenceLockHandle>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "exclusive Windows file ownership verification is unavailable on this platform",
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn delete_open_file(_file: &File) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows handle-based deletion is unavailable on this platform",
+    ))
+}
 
 #[cfg(not(windows))]
 pub fn file_identity_from_file(_file: &File) -> io::Result<WindowsFileIdentity> {

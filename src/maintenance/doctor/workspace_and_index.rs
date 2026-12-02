@@ -561,16 +561,18 @@ pub(super) fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
     }
 }
 
-pub(super) fn git_reference_locks_check(repo_root: &Path) -> Vec<Check> {
+pub(super) fn git_reference_locks_check(repo_root: &Path, fix: bool) -> Vec<Check> {
     let context = match repo_context(repo_root) {
         Ok(context) => context,
         Err(_) => return Vec::new(),
     };
-    let mut checks = git_reference_lock_check(&context, "HEAD")
+    let mut checks = git_reference_lock_check(repo_root, &context, "HEAD", fix)
         .into_iter()
         .collect::<Vec<_>>();
     if let Some(reference) = &context.repository.info().head_name {
-        checks.extend(git_reference_lock_check(&context, reference));
+        checks.extend(git_reference_lock_check(
+            repo_root, &context, reference, fix,
+        ));
     } else {
         let diagnostic =
             match crate::workspace_init::resolve_diagnostic_repository_context_with_repository(
@@ -589,8 +591,10 @@ pub(super) fn git_reference_locks_check(repo_root: &Path) -> Vec<Check> {
                     .filter(|name| *name != "default")
                 {
                     checks.extend(git_reference_lock_check(
+                        repo_root,
                         &context,
                         &crate::stream::named_ref(name),
+                        fix,
                     ));
                 }
             }
@@ -601,7 +605,12 @@ pub(super) fn git_reference_locks_check(repo_root: &Path) -> Vec<Check> {
     checks
 }
 
-fn git_reference_lock_check(context: &RepoContext, reference: &str) -> Option<Check> {
+fn git_reference_lock_check(
+    repo_root: &Path,
+    context: &RepoContext,
+    reference: &str,
+    fix: bool,
+) -> Option<Check> {
     if !git2::Reference::is_valid_name(reference) {
         return Some(error_check(
             "git-reference-lock",
@@ -616,25 +625,122 @@ fn git_reference_lock_check(context: &RepoContext, reference: &str) -> Option<Ch
     };
     let lock_path = directory.join(format!("{reference}.lock"));
     match fs::symlink_metadata(&lock_path) {
-        Ok(_) => Some(Check::issue(
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(error_check("git-reference-lock", error)),
+    };
+    let issue = |detail: &str, action: &str| {
+        Some(Check::issue(
             "git-reference-lock",
             format!("Git reference {reference} is locked"),
-            "inspect `sd journal -t error` and the other Git writer before retrying",
+            action,
             CheckRecord::new(
                 "issue",
                 "git-reference-lock",
                 false,
                 Some("reference-lock"),
-                &format!("Git reference {reference} is blocked by an existing lock"),
-                "inspect `sd journal -t error`; wait for or stop the other Git writer; do not remove an unknown-owner reference lock",
+                detail,
+                action,
                 Some(&lock_path),
             ),
-        )),
+        ))
+    };
+    let (metadata, file_id) = match crate::locks::reference_lock_snapshot(&lock_path) {
+        Ok(snapshot) => snapshot,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            return issue(
+                &format!("could not safely inspect reference lock: {error}"),
+                "inspect `sd journal -t error`; leave the unverified reference lock intact",
+            )
+        }
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != 0 {
+        return issue(
+            "reference lock is not an empty, non-redirected regular file; preserved",
+            "inspect `sd journal -t error` and the lock content before manual recovery",
+        );
+    }
+    match crate::locks::classify_git_lock_owner(&lock_path) {
+        crate::locks::GitLockOwnership::SodaLive(owner) => {
+            return issue(
+                &format!("reference lock belongs to a live Soda owner ({})", owner.format_summary(crate::locks::current_unix_millis())),
+                "inspect `sd journal -t error`; wait for or stop the live owner; do not remove its lock",
+            );
+        }
+        crate::locks::GitLockOwnership::HostMismatch(owner) => {
+            return issue(
+                &format!(
+                    "reference lock belongs to another host ({})",
+                    owner.format_summary(crate::locks::current_unix_millis())
+                ),
+                "inspect the lock on its owning host; do not remove it from this host",
+            );
+        }
+        crate::locks::GitLockOwnership::SodaDead(_) | crate::locks::GitLockOwnership::Foreign => {}
+    }
+    let stale_after =
+        match ConfigResolver::from_platform(Some(repo_root.to_path_buf()), BTreeMap::new())
+            .and_then(|resolver| resolver.resolve(ConfigKey::DoctorIndexLockStaleHours))
+        {
+            Ok(Some(resolved)) => match parse_index_lock_stale_age(&resolved.value) {
+                Ok(age) => age,
+                Err(error) => return Some(error_check("git-reference-lock", error)),
+            },
+            Ok(None) => {
+                return Some(error_check(
+                    "git-reference-lock",
+                    "doctor.indexLockStaleHours has no effective value",
+                ))
+            }
+            Err(error) => return Some(error_check("git-reference-lock", error)),
+        };
+    let modified = match metadata.modified() {
+        Ok(modified) => modified,
+        Err(error) => return Some(error_check("git-reference-lock", error)),
+    };
+    let stale = SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= stale_after);
+    if !stale {
+        return issue(
+            &format!("Git reference {reference} is blocked by a recent lock"),
+            "inspect `sd journal -t error`; wait for or stop the other Git writer; do not remove an unknown-owner reference lock",
+        );
+    }
+    if !cfg!(windows) {
+        return issue(
+            "reference lock is stale, but owner absence cannot be verified on this platform",
+            "cannot verify the lock owner automatically; inspect `sd journal -t error` and leave the lock intact until ownership is established",
+        );
+    }
+    if !fix {
+        return issue(
+            "reference lock exceeds doctor.indexLockStaleHours; owner verification is required before recovery",
+            "run `sd doctor fix` to verify that no live owner holds this stale reference lock and recover it safely",
+        );
+    }
+    match crate::locks::reclaim_stale_reference_lock(&lock_path, &file_id, modified, stale_after) {
+        Ok(true) => Some(Check {
+            name: "git-reference-lock",
+            ok: true,
+            detail: format!("removed stale reference lock for {reference} after exclusive owner verification"),
+            hint: None,
+            records: vec![fixed_record(
+                "git-reference-lock",
+                Some("reference-lock"),
+                "removed stale empty reference lock after exclusive owner and file-instance verification",
+                "removed",
+                Some(&lock_path),
+                "removed",
+            )],
+        }),
+        Ok(false) => issue(
+            "stale reference lock has an open owner or changed during inspection; preserved",
+            "inspect `sd journal -t error`; wait for or stop the writer, then rerun `sd doctor fix`",
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => Some(error_check(
-            "git-reference-lock",
-            format!("could not inspect {}: {error}", lock_path.display()),
-        )),
+        Err(error) => Some(error_check("git-reference-lock", error)),
     }
 }
 

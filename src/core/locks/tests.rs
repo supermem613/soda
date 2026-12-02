@@ -406,6 +406,80 @@ fn git_lock_ownership_classifies_live_dead_reused_host_mismatch_and_foreign() {
 }
 
 #[test]
+fn reference_lock_recovery_preserves_live_owners_and_changed_files() {
+    for case in ["live", "other-host", "dead", "replaced", "modified"] {
+        let root = test_root(&format!("reference-recovery-{case}"));
+        let lock_path = root.join("main.lock");
+        let modified = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        let age_file = |path: &Path, modified| {
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .required("open lock for captured last-write time")
+                .set_times(std::fs::FileTimes::new().set_modified(modified))
+                .required("set captured last-write time");
+        };
+        fs::write(&lock_path, []).required("seed empty reference lock");
+        age_file(&lock_path, modified);
+        let (metadata, expected) = reference_lock_snapshot(&lock_path)
+            .required("capture lock metadata and identity together");
+        let modified = metadata.modified().required("read stored last-write time");
+        match case {
+            "live" | "other-host" | "dead" => {
+                let mut owner = write_git_lock_owner(&lock_path).required("record lock owner");
+                if case == "other-host" {
+                    owner.host = "other-host.invalid".to_owned();
+                } else if case == "dead" {
+                    owner.pid = 0;
+                }
+                fs::write(
+                    git_lock_owner_path(&lock_path),
+                    serde_json::to_vec(&owner).required("serialize owner"),
+                )
+                .required("persist owner");
+            }
+            "replaced" => {
+                fs::rename(&lock_path, root.join("original.lock")).required("retain original file");
+                fs::write(&lock_path, []).required("create a different lock instance");
+                age_file(&lock_path, modified);
+            }
+            "modified" => age_file(&lock_path, modified - Duration::from_secs(60)),
+            _ => {}
+        }
+        let retained = lock_file_identity(&lock_path).required("capture current file identity");
+        let result = reclaim_stale_reference_lock(
+            &lock_path,
+            &expected,
+            modified,
+            Duration::from_secs(24 * 60 * 60),
+        );
+        if cfg!(windows) && case == "dead" {
+            assert!(result.required("recover verified dead owner"));
+            assert!(!lock_path.exists());
+            assert!(!git_lock_owner_path(&lock_path).exists());
+        } else {
+            if cfg!(windows) {
+                assert!(
+                    !result.required("preserve live owner or changed file"),
+                    "{case}"
+                );
+            } else {
+                assert_eq!(
+                    result.required_err("unsupported owner proof").kind(),
+                    io::ErrorKind::Unsupported
+                );
+            }
+            assert_eq!(
+                lock_file_identity(&lock_path).required("lock retained"),
+                retained,
+                "{case}"
+            );
+        }
+        fs::remove_dir_all(root).required("cleanup reference lock test");
+    }
+}
+
+#[test]
 fn concurrent_git_index_reclaim_has_single_winner_and_preserves_live_lock() {
     use std::sync::{Arc, Barrier};
 
