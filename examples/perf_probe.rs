@@ -60,7 +60,8 @@ fn main() {
         // AFTER: skip unchanged stage-0 non-SKIP_WORKTREE regular entries
         let t_changed = Instant::now();
         let mut orig_map = std::collections::HashMap::with_capacity(original.len());
-        let mut lower_counts = std::collections::HashMap::<String, usize>::with_capacity(original.len());
+        let mut lower_counts =
+            std::collections::HashMap::<String, usize>::with_capacity(original.len());
         for e in original.iter() {
             if let Ok(p) = std::str::from_utf8(&e.path) {
                 *lower_counts.entry(p.to_ascii_lowercase()).or_insert(0) += 1;
@@ -273,7 +274,14 @@ if (mode === "clean") {{
             // Reset worktree to base_oid and skew index mtime to simulate a stale index stat cache.
             run_git(
                 &work,
-                &["-c", "core.hooksPath=no-hooks", "reset", "--hard", "-q", &base_oid],
+                &[
+                    "-c",
+                    "core.hooksPath=no-hooks",
+                    "reset",
+                    "--hard",
+                    "-q",
+                    &base_oid,
+                ],
             );
             {
                 let g = git2::Repository::open(&work).unwrap();
@@ -307,7 +315,10 @@ if (mode === "clean") {{
             samples.push(ms);
         }
         samples.sort();
-        println!("median sd pull -z = {} ms (samples={:?})", samples[1], samples);
+        println!(
+            "median sd pull -z = {} ms (samples={:?})",
+            samples[1], samples
+        );
         let _ = std::fs::remove_dir_all(&bench_root);
         return;
     }
@@ -369,9 +380,7 @@ if (mode === "clean") {{
 
         let t2c = Instant::now();
         let mut dopts2 = git2::DiffOptions::new();
-        dopts2
-            .include_untracked(false)
-            .disable_pathspec_match(true);
+        dopts2.include_untracked(false).disable_pathspec_match(true);
         for p in &cands {
             dopts2.pathspec(p);
         }
@@ -438,10 +447,8 @@ if (mode === "clean") {{
                     let mut local_reads = 0usize;
                     let mut local_skipped_size = 0usize;
                     let mut local_bytes = 0u64;
-                    for ((entry, &blob_sz), is_clean) in e_chunk
-                        .iter()
-                        .zip(sz_chunk.iter())
-                        .zip(f_chunk.iter_mut())
+                    for ((entry, &blob_sz), is_clean) in
+                        e_chunk.iter().zip(sz_chunk.iter()).zip(f_chunk.iter_mut())
                     {
                         if !matches!(entry.mode, 0o100644 | 0o100755)
                             || (entry.flags & 0x3000) != 0
@@ -561,7 +568,10 @@ if (mode === "clean") {{
             t_st.elapsed().as_millis(),
             statuses.len()
         );
-        println!("TOTAL fast-scan prototype: {} ms", t_total.elapsed().as_millis());
+        println!(
+            "TOTAL fast-scan prototype: {} ms",
+            t_total.elapsed().as_millis()
+        );
         return;
     }
 
@@ -603,29 +613,41 @@ if (mode === "clean") {{
                 .include_untracked(true)
                 .recurse_untracked_dirs(true);
         }),
-        ("show=Workdir + untracked + recurse + exclude_submodules", |o| {
-            o.show(git2::StatusShow::Workdir)
-                .include_untracked(true)
-                .recurse_untracked_dirs(true)
-                .exclude_submodules(true);
-        }),
-        ("show=IndexAndWorkdir + untracked + recurse (status.rs no wt-renames)", |o| {
-            o.include_untracked(true)
-                .recurse_untracked_dirs(true)
-                .renames_head_to_index(true);
-        }),
+        (
+            "show=Workdir + untracked + recurse + exclude_submodules",
+            |o| {
+                o.show(git2::StatusShow::Workdir)
+                    .include_untracked(true)
+                    .recurse_untracked_dirs(true)
+                    .exclude_submodules(true);
+            },
+        ),
+        (
+            "show=IndexAndWorkdir + untracked + recurse (status.rs no wt-renames)",
+            |o| {
+                o.include_untracked(true)
+                    .recurse_untracked_dirs(true)
+                    .renames_head_to_index(true);
+            },
+        ),
     ];
     for (label, configure) in cases {
         let mut opts = StatusOptions::new();
         configure(&mut opts);
         let t = Instant::now();
         let st = native.statuses(Some(&mut opts)).expect("statuses");
-        println!("statuses[{label}]: {} ms | count={}", t.elapsed().as_millis(), st.len());
+        println!(
+            "statuses[{label}]: {} ms | count={}",
+            t.elapsed().as_millis(),
+            st.len()
+        );
     }
 
     // Probe 2: Inspect WHY those 279 LFS files are WT_MODIFIED (index stat vs disk stat)
     let mut opts_wt = StatusOptions::new();
-    opts_wt.show(git2::StatusShow::Workdir).include_untracked(false);
+    opts_wt
+        .show(git2::StatusShow::Workdir)
+        .include_untracked(false);
     let wt_statuses = native.statuses(Some(&mut opts_wt)).expect("wt statuses");
     let mut wt_mod_paths = Vec::new();
     for entry in wt_statuses.iter() {
@@ -818,4 +840,3 @@ if (mode === "clean") {{
         ctime_diff
     );
 }
-

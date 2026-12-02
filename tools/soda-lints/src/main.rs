@@ -885,7 +885,7 @@ fn lint_syntax_at_path_with_test_context(
         .join("process_probe_fixture.rs");
     let mut visitor = LintVisitor {
         allow_process_spawn: path.ends_with(update_process_path)
-            || path.ends_with(owned_process_path)
+            || path.ends_with(&owned_process_path)
             || path.ends_with(native_vdiff_worker_path)
             || path.ends_with(&hook_protocol_path),
         allow_configured_credential_helper: path.ends_with(git_engine_remotes_path),
@@ -899,6 +899,9 @@ fn lint_syntax_at_path_with_test_context(
         } else if path.ends_with(&hook_protocol_path) {
             // Standard OS executable discovery contract for POSIX hook shell lookup.
             &["PATH"]
+        } else if path.ends_with(&owned_process_path) {
+            // Standard OS executable discovery contract for Windows direct-spawn resolution.
+            &["PATH", "PATHEXT"]
         } else {
             &[]
         },
@@ -1474,6 +1477,33 @@ mod tests {
         )
         .expect("configured owned command source parses");
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn owned_process_source_allows_os_executable_discovery_env_keys() {
+        let allowed = lint_source_at_path(
+            Path::new("src/core/owned_process.rs"),
+            r#"
+            fn resolve() -> (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
+                (std::env::var_os("PATH"), std::env::var_os("PATHEXT"))
+            }
+            "#,
+        )
+        .expect("owned process env lookup source parses");
+        assert!(allowed.is_empty(), "{allowed:?}");
+
+        let rejected = lint_source_at_path(
+            Path::new("src/core/owned_process.rs"),
+            r#"
+            fn read_config() -> Option<std::ffi::OsString> {
+                std::env::var_os("SODA_CUSTOM_CONFIG")
+            }
+            "#,
+        )
+        .expect("owned process config env source parses");
+        assert!(rejected
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "no-environment-config"));
     }
 
     #[test]

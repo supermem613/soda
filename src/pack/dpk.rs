@@ -326,9 +326,9 @@ pub fn encode_archive(manifest: &DpkManifest) -> Result<Vec<u8>, DpkError> {
     Ok(write_archive_to_writer(Cursor::new(Vec::new()), manifest)?.into_inner())
 }
 
-// Typical DPK archives in Soda and Sunshine range from a few KB to low tens of MB.
-// These ceilings stay well above normal multi-file binary changelists while stopping
-// deflate zip bombs before they exhaust host RAM.
+/// Typical DPK archives in Soda and Sunshine range from a few KB to low tens of MB.
+/// These ceilings stay well above normal multi-file binary changelists while stopping
+/// deflate zip bombs before they exhaust host RAM.
 #[derive(Clone, Copy, Debug)]
 struct ArchiveReadLimits {
     max_entries: usize,
@@ -600,7 +600,8 @@ fn verify_archive_reader_matches_manifest<R: Read + Seek>(
     expected: &DpkManifest,
 ) -> Result<bool, DpkError> {
     let mut archive = ZipArchive::new(reader)?;
-    let mut entry_indices = index_zip_entries(&mut archive, DEFAULT_ARCHIVE_READ_LIMITS.max_entries)?;
+    let mut entry_indices =
+        index_zip_entries(&mut archive, DEFAULT_ARCHIVE_READ_LIMITS.max_entries)?;
     let mut total_read = 0usize;
 
     let manifest_index = entry_indices

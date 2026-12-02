@@ -390,8 +390,9 @@ fn dpk_safe_relative_path_rejects_vcs_metadata_and_windows_aliases() {
         r"dir\..\evil.txt",
         "dir\0evil.txt",
     ] {
-        let err = safe_relative_path(unsafe_path)
-            .required_err(&format!("expected unsafe path {unsafe_path:?} to be rejected"));
+        let err = safe_relative_path(unsafe_path).required_err(&format!(
+            "expected unsafe path {unsafe_path:?} to be rejected"
+        ));
         assert!(
             err.to_string().contains("unsafe repository path"),
             "unexpected error for {unsafe_path:?}: {err}"
@@ -401,14 +402,10 @@ fn dpk_safe_relative_path_rejects_vcs_metadata_and_windows_aliases() {
 
 #[test]
 fn dpk_apply_rejects_symlinked_parent_directory_escape() {
-    let outside = std::env::temp_dir().join(format!(
-        "soda-dpk-symlink-outside-{}",
-        std::process::id()
-    ));
-    let repo_dir = std::env::temp_dir().join(format!(
-        "soda-dpk-symlink-repo-{}",
-        std::process::id()
-    ));
+    let outside =
+        std::env::temp_dir().join(format!("soda-dpk-symlink-outside-{}", std::process::id()));
+    let repo_dir =
+        std::env::temp_dir().join(format!("soda-dpk-symlink-repo-{}", std::process::id()));
     let _ = fs::remove_dir_all(&outside);
     let _ = fs::remove_dir_all(&repo_dir);
     fs::create_dir_all(&outside).required("create outside dir");
@@ -421,11 +418,9 @@ fn dpk_apply_rejects_symlinked_parent_directory_escape() {
     let link_created = std::os::windows::fs::symlink_dir(&outside, &link_path).is_ok();
 
     if link_created {
-        let err = crate::workspace_paths::ensure_no_symlink_ancestors(
-            &repo_dir,
-            "escape/pwned.txt",
-        )
-        .required_err("symlinked parent directory must be rejected");
+        let err =
+            crate::workspace_paths::ensure_no_symlink_ancestors(&repo_dir, "escape/pwned.txt")
+                .required_err("symlinked parent directory must be rejected");
         assert!(
             err.to_lowercase().contains("symlink") || err.to_lowercase().contains("escape"),
             "unexpected symlink guard error: {err}"

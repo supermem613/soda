@@ -752,8 +752,8 @@ fn is_valid_posix_shell_interpreter(path: &Path) -> bool {
     };
     #[cfg(windows)]
     {
-        // On Windows, `System32\bash.exe` and `WindowsApps\bash.exe` are WSL launchers that
-        // cannot execute native Windows hook paths. Accept only native `sh.exe` (Git/MSYS/Cygwin).
+        /* WHY: On Windows, `System32\bash.exe` and `WindowsApps\bash.exe` are WSL launchers that
+        cannot execute native Windows hook paths. Accept only native `sh.exe` (Git/MSYS/Cygwin). */
         name.eq_ignore_ascii_case("sh.exe")
     }
     #[cfg(not(windows))]
@@ -1253,13 +1253,11 @@ mod tests {
             fs::set_permissions(&fake_sh, perms).required("chmod fake sh");
         }
 
-        // 1. Explicit PATH discovery must locate sh without relying on fixed install roots.
         let path_env = std::env::join_paths([&fake_bin]).required("join fake PATH");
         let resolved = resolve_posix_shell_from(Some(&path_env), &[])
             .required("PATH lookup must find POSIX sh");
         assert_eq!(resolved, fake_sh);
 
-        // 2. Non-POSIX fallback (cmd.exe) must be rejected with an explicit error.
         let fake_cmd = root.join("cmd.exe");
         fs::write(&fake_cmd, b"not a posix shell").required("write fake cmd.exe");
         let missing_err = resolve_posix_shell_from(None, &[fake_cmd])
@@ -1269,7 +1267,6 @@ mod tests {
             "unexpected missing-shell error: {missing_err}"
         );
 
-        // 3. Git-root sibling discovery on Windows (`<git>/cmd/git.exe` -> `<git>/usr/bin/sh.exe`).
         #[cfg(windows)]
         {
             let git_root = root.join("portable-git");
@@ -1286,18 +1283,18 @@ mod tests {
             assert_eq!(from_git, sibling_sh);
         }
 
-        // 4. Relative PATH entries (such as "." or "bin") must be skipped to prevent
-        //    untrusted repo-local `sh.exe`/`sh` hijacking.
-        let rel_path_env =
-            std::env::join_paths([Path::new("."), Path::new("relative-bin"), fake_bin.as_path()])
-                .required("join relative + absolute PATH");
+        let rel_path_env = std::env::join_paths([
+            Path::new("."),
+            Path::new("relative-bin"),
+            fake_bin.as_path(),
+        ])
+        .required("join relative + absolute PATH");
         let resolved_skipping_relative = resolve_posix_shell_from(Some(&rel_path_env), &[])
             .required("PATH lookup must skip relative entries and use absolute entry");
         assert_eq!(resolved_skipping_relative, fake_sh);
 
-        let only_relative_path =
-            std::env::join_paths([Path::new("."), Path::new("relative-bin")])
-                .required("join relative-only PATH");
+        let only_relative_path = std::env::join_paths([Path::new("."), Path::new("relative-bin")])
+            .required("join relative-only PATH");
         let only_relative_err = resolve_posix_shell_from(Some(&only_relative_path), &[])
             .required_err("relative-only PATH must not resolve a shell");
         assert!(

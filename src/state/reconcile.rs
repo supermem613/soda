@@ -335,7 +335,13 @@ fn heal_phantom_dirty_paths(
 /// avoid a second full worktree status pass.
 pub(crate) fn repair_phantom_dirty_paths_and_status(
     repository: &GitRepository,
-) -> Result<(PhantomRepairReport, Option<Vec<crate::git_engine::WorktreeEntry>>), ReconcileError> {
+) -> Result<
+    (
+        PhantomRepairReport,
+        Option<Vec<crate::git_engine::WorktreeEntry>>,
+    ),
+    ReconcileError,
+> {
     let raw_entries = repository.raw_worktree_status_entries()?;
     if raw_entries.is_empty() {
         return Ok((PhantomRepairReport::default(), Some(Vec::new())));

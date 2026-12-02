@@ -68,8 +68,8 @@ pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
         if slash_path(left).eq_ignore_ascii_case(&slash_path(right)) {
             return true;
         }
-        // Windows runners and >8-char profiles can alias the same path via 8.3 short names
-        // (for example RUNNER~1 vs runneradmin). Resolve existing prefixes only on mismatch.
+        /* WHY: Windows runners and >8-char profiles can alias the same path via 8.3 short names
+        (for example RUNNER~1 vs runneradmin). Resolve existing prefixes only on mismatch. */
         let left_canonical = canonical_existing_path(left);
         let right_canonical = canonical_existing_path(right);
         slash_path(&left_canonical).eq_ignore_ascii_case(&slash_path(&right_canonical))
@@ -237,9 +237,7 @@ fn path_starts_with_root(candidate: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     {
         let cand = slash_path(candidate).to_ascii_lowercase();
-        let base = slash_path(root)
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
+        let base = slash_path(root).trim_end_matches('/').to_ascii_lowercase();
         cand == base
             || cand
                 .strip_prefix(&base)

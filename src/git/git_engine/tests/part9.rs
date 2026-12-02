@@ -25,7 +25,7 @@ fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident
         "$Id: 0123456789abcdef0123456789abcdef01234567 $\n",
     );
 
-    // Zero index stat cache via clear + read_tree to force stat misses on every tracked entry.
+    // WHY: Zero index stat cache via clear + read_tree to force stat misses on every tracked entry.
     let head_tree = repository
         .head()
         .required("head")
@@ -38,7 +38,6 @@ fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident
     drop(index);
     drop(head_tree);
 
-    // Create dirty states after zeroing stat cache.
     fs::write(test_repository.path().join("modified.txt"), "after\n").required("modify file");
     fs::remove_file(test_repository.path().join("deleted.txt")).required("delete file");
     fs::write(test_repository.path().join("untracked.txt"), "new\n").required("untracked file");
@@ -57,12 +56,12 @@ fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident
     let fast_repo = discovered
         .open_fast_clean_status_repository_with_thresholds(1, 1)
         .required("open fast clean repo")
-        .expect("fast clean repo should activate on stat-mismatched clean entries");
+        .required("fast clean repo should activate on stat-mismatched clean entries");
 
     let fast_index = fast_repo.index().required("open fast mem index");
     let clean_entry = fast_index
         .get_path(Path::new("clean.txt"), 0)
-        .expect("clean.txt in index");
+        .required("clean.txt in index");
     assert_ne!(
         clean_entry.flags & git2::IndexEntryFlag::VALID.bits(),
         0,
@@ -71,7 +70,7 @@ fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident
     for unguarded in ["crlf.txt", "ident.txt", "modified.txt", "deleted.txt"] {
         let entry = fast_index
             .get_path(Path::new(unguarded), 0)
-            .expect("entry in index");
+            .required("entry in index");
         assert_eq!(
             entry.flags & git2::IndexEntryFlag::VALID.bits(),
             0,
@@ -83,7 +82,9 @@ fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .no_refresh(true);
-    let statuses = fast_repo.statuses(Some(&mut opts)).required("fast statuses");
+    let statuses = fast_repo
+        .statuses(Some(&mut opts))
+        .required("fast statuses");
     let reported: BTreeMap<String, LibgitStatus> = statuses
         .iter()
         .map(|entry| {

@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::time::UNIX_EPOCH;
 
-// Below 256 tracked entries or 64 stat-mismatched entries, single-threaded
-// libgit2 status finishes in tens of milliseconds without thread/index setup.
+/// Below 256 tracked entries or 64 stat-mismatched entries, single-threaded
+/// libgit2 status finishes in tens of milliseconds without thread/index setup.
 const FAST_CLEAN_INDEX_MIN_ENTRIES: usize = 256;
 const FAST_CLEAN_INDEX_MIN_MISMATCHED: usize = 64;
-// Measured on sunshine (15,493 entries, 66.3 MB hashed): 8 threads finished in
-// 637 ms while 16 threads hit filesystem contention on Windows.
+/// Measured on sunshine (15,493 entries, 66.3 MB hashed): 8 threads finished in
+/// 637 ms while 16 threads hit filesystem contention on Windows.
 const FAST_CLEAN_INDEX_MAX_THREADS: usize = 8;
 const FAST_CLEAN_HASH_BUF_BYTES: usize = 64 * 1024;
 
@@ -31,15 +31,15 @@ impl<'a> WorktreeStatusNormalizer<'a> {
     }
 
     fn index(&mut self) -> Result<&git2::Index, GitRepositoryError> {
-        if self.index.is_none() {
-            let loaded = self
-                .repo
-                ._repository
-                .index()
-                .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
-            self.index = Some(loaded);
+        if let Some(ref index) = self.index {
+            return Ok(index);
         }
-        Ok(self.index.as_ref().expect("index initialized"))
+        let loaded = self
+            .repo
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        Ok(self.index.insert(loaded))
     }
 
     fn filemode_enabled(&mut self) -> Result<bool, GitRepositoryError> {
@@ -245,9 +245,7 @@ impl GitRepository {
         &self,
     ) -> Result<Vec<(String, LibgitStatus)>, GitRepositoryError> {
         let mut options = StatusOptions::new();
-        options
-            .include_untracked(true)
-            .recurse_untracked_dirs(true);
+        options.include_untracked(true).recurse_untracked_dirs(true);
         let fast_repo = self.open_fast_clean_status_repository()?;
         if fast_repo.is_some() {
             options.no_refresh(true);
@@ -387,8 +385,8 @@ impl GitRepository {
         let entries: Vec<git2::IndexEntry> = disk_index.iter().collect();
         drop(disk_index);
 
-        // Track case-folded path multiplicity so a case-insensitive index never
-        // overwrites one colliding spelling when updating VALID flags.
+        /* INVARIANT: Track case-folded path multiplicity so a case-insensitive index never
+        overwrites one colliding spelling when updating VALID flags. */
         let mut folded_counts: HashMap<String, usize> = HashMap::with_capacity(entries.len());
         for entry in &entries {
             if let Ok(path) = std::str::from_utf8(&entry.path) {
@@ -412,7 +410,6 @@ impl GitRepository {
             .clamp(1, FAST_CLEAN_INDEX_MAX_THREADS);
         let chunk_size = entries.len().div_ceil(n_threads).max(1);
 
-        // Phase 1: parallel stat check to find stat-mismatched regular tracked files.
         let mut mismatched: Vec<(usize, u64)> = Vec::new();
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
@@ -479,8 +476,7 @@ impl GitRepository {
             return Ok(None);
         }
 
-        // Phase 2: filter by ODB blob length so smudged LFS or size-changed
-        // files are never read or hashed.
+        /* WHY: Filter by ODB blob length so smudged LFS or size-changed files are never read or hashed. */
         let odb = self
             ._repository
             .odb()
@@ -501,9 +497,8 @@ impl GitRepository {
             return Ok(None);
         }
 
-        // Phase 3: parallel streaming raw Git blob SHA-1 verification.
-        // Only bytes containing neither `\r` nor `$Id:` are marked VALID,
-        // guaranteeing built-in CRLF and ident filters are the identity.
+        /* INVARIANT: Mark VALID only when bytes contain neither `\r` nor `$Id:`,
+        guaranteeing built-in CRLF and ident filters are the identity. */
         let hash_chunk = candidates.len().div_ceil(n_threads).max(1);
         let mut clean_mask = vec![false; entries.len()];
         let mut clean_count = 0usize;
@@ -584,8 +579,7 @@ impl GitRepository {
             return Ok(None);
         }
 
-        // Phase 4: open an independent read-only handle and mark verified-clean
-        // entries VALID in its in-memory index only (never written to disk).
+        /* INVARIANT: Mark verified-clean entries VALID only in an independent in-memory index, never written to disk. */
         let temp_repo = git2::Repository::open(self._repository.path())
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut temp_index = temp_repo

@@ -737,11 +737,22 @@ fn managed_hooks_block_raw_git_commit_and_push_with_command_guidance() {
         )
         .required("create raw git guard base commit");
 
+    let remote_name = format!(
+        "{}-remote",
+        repository
+            .root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("soda-interlock-raw-git")
+    );
     let remote_root = repository
         .root
         .parent()
         .required("find raw git test parent")
-        .join("soda-interlock-raw-git-remote");
+        .join(remote_name);
+    if remote_root.exists() {
+        fs::remove_dir_all(&remote_root).required("remove stale raw git remote");
+    }
     let remote = Repository::init_bare(&remote_root).required("initialize raw git remote");
     git_repository
         .remote(

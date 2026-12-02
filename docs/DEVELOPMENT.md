@@ -14,10 +14,23 @@ From the repository root:
 ```bash
 cargo build --release --locked
 cargo test --workspace --locked
+cargo xtask lint
 cargo xtask ci
 ```
 
-`cargo xtask ci` is the authoritative native gate. It checks formatting (`rustfmt`), Clippy (`-D warnings`), command and schema catalog parity, repository-specific semantic lints (`tools/soda-lints`), and the full workspace test suite.
+`cargo xtask lint` runs the fast static CI prefix (`check-test-targets`, `check-catalogs`, `rustfmt`, Clippy `-D warnings`, and all `tools/soda-lints` profiles) without executing the full test suite. Run it before every `sd submit`. `cargo xtask ci` is the authoritative native gate that adds the full workspace test suite on top of `cargo xtask lint`.
+
+### Local pre-commit hook guard
+
+`sd submit` executes `.git/hooks/pre-commit` when present. To block unformatted Rust changes automatically before every commit, write an executable `.git/hooks/pre-commit` script:
+
+```sh
+#!/bin/sh
+if ! cargo fmt --all -- --check; then
+  echo "pre-commit: Rust formatting failed. Run 'cargo fmt --all' and 'cargo xtask lint' before submitting." >&2
+  exit 1
+fi
+```
 
 ### Windows helper scripts
 
@@ -42,6 +55,7 @@ If none of these resolves a valid `soda-rs` checkout, `sd update` fails loudly a
 ## Native maintenance commands
 
 ```text
+cargo xtask lint
 cargo xtask ci
 cargo xtask check-catalogs
 ```

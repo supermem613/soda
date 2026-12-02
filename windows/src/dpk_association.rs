@@ -24,6 +24,19 @@ pub struct DpkAssociationStatus {
     pub hint: Option<String>,
 }
 
+fn is_windows_absolute_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let has_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let has_unc = bytes.len() >= 4
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/')
+        && !matches!(bytes[2], b'\\' | b'/');
+    has_drive || has_unc
+}
+
 /// Validates and normalizes the executable path written to HKCU shell open commands.
 /// Rejects relative paths and shell-template metacharacters so Explorer cannot resolve
 /// a binary from an untrusted directory or interpret embedded quotes or `%` substitutions.
@@ -38,7 +51,10 @@ pub fn validate_executable_path(executable: &Path) -> Result<PathBuf, String> {
         .strip_prefix(r"\\?\")
         .filter(|rest| {
             let bytes = rest.as_bytes();
-            bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+            bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && bytes[2] == b'\\'
         })
         .unwrap_or(raw);
     if normalized
@@ -49,11 +65,10 @@ pub fn validate_executable_path(executable: &Path) -> Result<PathBuf, String> {
             "executable path contains characters unsafe for Windows shell registration".to_owned(),
         );
     }
-    let path = PathBuf::from(normalized);
-    if !path.is_absolute() {
+    if !is_windows_absolute_path(normalized) {
         return Err("executable path must be absolute for Windows shell registration".to_owned());
     }
-    Ok(path)
+    Ok(PathBuf::from(normalized))
 }
 
 pub fn format_open_command(executable: &Path) -> String {
@@ -444,9 +459,16 @@ mod tests {
             validate_executable_path(Path::new(r"\\?\C:\tools\soda\sd.exe")).unwrap(),
             PathBuf::from(r"C:\tools\soda\sd.exe")
         );
+        assert_eq!(
+            validate_executable_path(Path::new(r"\\server\share\soda\sd.exe")).unwrap(),
+            PathBuf::from(r"\\server\share\soda\sd.exe")
+        );
         for bad in [
             r"sd.exe",
             r".\sd.exe",
+            r"C:sd.exe",
+            r"\sd.exe",
+            "/usr/bin/sd",
             r#"C:\tools\a"b\sd.exe"#,
             r"C:\tools\a%1\sd.exe",
             "C:\\tools\\bad\n\\sd.exe",

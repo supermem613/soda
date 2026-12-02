@@ -110,13 +110,14 @@ impl<'a> WorktreeCleanSession<'a> {
             return Err(malformed_checkout_attribute_bytes("diff", diff));
         }
 
-        let filter_name = match checkout_form_attribute(&self.repo._repository, path, "filter", flags)? {
-            AttrValue::String(name) => Some(name.to_owned()),
-            AttrValue::Bytes(filter) => {
-                return Err(malformed_checkout_attribute_bytes("filter", filter));
-            }
-            AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
-        };
+        let filter_name =
+            match checkout_form_attribute(&self.repo._repository, path, "filter", flags)? {
+                AttrValue::String(name) => Some(name.to_owned()),
+                AttrValue::Bytes(filter) => {
+                    return Err(malformed_checkout_attribute_bytes("filter", filter));
+                }
+                AttrValue::Unspecified | AttrValue::False | AttrValue::True => None,
+            };
 
         let eol = match checkout_form_attribute(&self.repo._repository, path, "eol", flags)? {
             AttrValue::Unspecified => CheckoutEolAttr::Unspecified,
@@ -125,7 +126,9 @@ impl<'a> WorktreeCleanSession<'a> {
             AttrValue::String(value) => {
                 CheckoutEolAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
             }
-            AttrValue::Bytes(value) => return Err(malformed_checkout_attribute_bytes("eol", value)),
+            AttrValue::Bytes(value) => {
+                return Err(malformed_checkout_attribute_bytes("eol", value))
+            }
         };
 
         let text = match checkout_form_attribute(&self.repo._repository, path, "text", flags)? {
@@ -135,7 +138,9 @@ impl<'a> WorktreeCleanSession<'a> {
             AttrValue::String(value) => {
                 CheckoutTextAttr::parse_value(value).map_err(GitRepositoryError::CheckoutForm)?
             }
-            AttrValue::Bytes(value) => return Err(malformed_checkout_attribute_bytes("text", value)),
+            AttrValue::Bytes(value) => {
+                return Err(malformed_checkout_attribute_bytes("text", value))
+            }
         };
 
         let (autocrlf, core_eol) = self.cached_local_eol_config()?;
@@ -157,7 +162,13 @@ impl<'a> WorktreeCleanSession<'a> {
                     .as_deref()
                     .unwrap_or(&self.repo.info.git_dir);
                 self.filter_pool
-                    .apply(&driver, root, path, bytes, gix_filter::driver::Operation::Clean)
+                    .apply(
+                        &driver,
+                        root,
+                        path,
+                        bytes,
+                        gix_filter::driver::Operation::Clean,
+                    )
                     .map_err(GitRepositoryError::CheckoutForm)?
             }
             None => bytes.to_vec(),
@@ -170,9 +181,8 @@ impl<'a> WorktreeCleanSession<'a> {
             bytes
         };
 
-        // `-text` disables Git EOL conversion; when `ident` is also unset, libgit2's
-        // blob_writer performs no clean transformation, so return the bytes directly
-        // without hashing or persisting a loose object.
+        /* WHY: `-text` disables Git EOL conversion; when `ident` is also unset, libgit2's
+        blob_writer performs no clean transformation, so return bytes without writing a loose object. */
         if text == CheckoutTextAttr::Unset
             && !matches!(
                 checkout_form_attribute(&self.repo._repository, path, "ident", flags)?,
@@ -183,7 +193,7 @@ impl<'a> WorktreeCleanSession<'a> {
         }
 
         if self.ephemeral_blob_writer {
-            // Read-only callers must not write loose blobs into `.git/objects/`.
+            // INVARIANT: Read-only callers must not write loose blobs into `.git/objects/`.
             let scratch = open_native_repository(&self.repo.info.git_dir)
                 .map_err(|error| GitRepositoryError::Discover(error_details(error)))?;
             let odb = scratch

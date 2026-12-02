@@ -29,6 +29,7 @@ fn run(args: Vec<String>) -> Result<i32> {
     match command.as_str() {
         "ci" if rest.is_empty() => ci(root, false),
         "ci" if rest.len() == 1 && rest[0] == "--github-actions" => ci(root, true),
+        "lint" if rest.is_empty() => lint(root),
         "check-catalogs" if rest.is_empty() => {
             let commands = catalogs::check(root)?;
             println!("Validated {commands} native command contracts.");
@@ -54,10 +55,12 @@ fn run(args: Vec<String>) -> Result<i32> {
     }
 }
 
+fn help_text() -> &'static str {
+    "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  lint    Run fmt, Clippy, catalogs, test-target checks, and soda-lints without tests\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
+}
+
 fn help() {
-    println!(
-        "Usage: cargo xtask <command>\n\n  ci    Run all native Rust CI checks\n  check-catalogs    Validate the native schema and command contracts\n  check-test-targets    Reject direct workspace integration-test targets\n  capture-cli-reference <reference-executable> --write [--reference-arg <arg>] [--output <json>]"
-    );
+    println!("{}", help_text());
 }
 
 fn validate_test_targets(metadata: &serde_json::Value) -> std::result::Result<(), String> {
@@ -801,11 +804,15 @@ fn ci_lane_skew_warning(non_gui_secs: f64, gui_secs: f64) -> Option<String> {
     ))
 }
 
-fn ci(root: &Path, github_actions: bool) -> Result<i32> {
+struct StaticCiGates {
+    target_dir: PathBuf,
+    binaries: Vec<CompiledTestBinary>,
+    build_secs: f64,
+}
+
+fn run_static_ci_gates(root: &Path) -> Result<StaticCiGates> {
     let target_dir = check_test_targets(root)?;
     catalogs::check(root)?;
-    // Run `cargo fmt --check` concurrently with the single-pass Clippy+test build because
-    // `rustfmt` does not contend on `target/`.
     let build_start = std::time::Instant::now();
     let lint_commands = ci_lint_commands();
     let (fmt_result, build_result) = std::thread::scope(|scope| {
@@ -822,8 +829,27 @@ fn ci(root: &Path, github_actions: bool) -> Result<i32> {
     let build_secs = build_start.elapsed().as_secs_f64();
     fmt_result.map_err(std::io::Error::other)?;
     let binaries = build_result.map_err(std::io::Error::other)?;
+    verify_expected_test_binaries(&binaries, cfg!(windows)).map_err(std::io::Error::other)?;
+    Ok(StaticCiGates {
+        target_dir,
+        binaries,
+        build_secs,
+    })
+}
+
+fn lint(root: &Path) -> Result<i32> {
+    let gates = run_static_ci_gates(root)?;
+    run_soda_lints(root, &gates.target_dir)?;
+    Ok(0)
+}
+
+fn ci(root: &Path, github_actions: bool) -> Result<i32> {
+    let StaticCiGates {
+        target_dir,
+        binaries,
+        build_secs,
+    } = run_static_ci_gates(root)?;
     let windows_dual_lane = cfg!(windows);
-    verify_expected_test_binaries(&binaries, windows_dual_lane).map_err(std::io::Error::other)?;
     if !windows_dual_lane {
         run_soda_lints(root, &target_dir)?;
     }
@@ -1833,5 +1859,22 @@ mod tests {
                 "{relative} must declare `#![cfg(windows)]` so Linux CI can compile workspace tests (guards run 46708998126)"
             );
         }
+    }
+
+    #[test]
+    fn lint_subcommand_is_documented_in_help_and_copilot_instructions() {
+        assert!(
+            super::help_text().contains("lint    "),
+            "xtask help must list the fast static lint subcommand"
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask has a repository parent");
+        let instructions = fs::read_to_string(root.join(".github").join("copilot-instructions.md"))
+            .expect("read .github/copilot-instructions.md");
+        assert!(
+            instructions.contains("cargo xtask lint") && instructions.contains("cargo xtask ci"),
+            ".github/copilot-instructions.md must require cargo xtask lint before submit and cargo xtask ci before push (guards run 46902620193)"
+        );
     }
 }
