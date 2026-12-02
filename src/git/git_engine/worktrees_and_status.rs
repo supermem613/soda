@@ -226,7 +226,6 @@ impl GitRepository {
         let mut options = StatusOptions::new();
         options
             .include_untracked(true)
-            .include_ignored(true)
             .recurse_untracked_dirs(true);
         let statuses = self
             ._repository
