@@ -1,4 +1,17 @@
 use super::*;
+use sha1::{Digest, Sha1};
+use std::collections::HashMap;
+use std::io::Read;
+use std::time::UNIX_EPOCH;
+
+// Below 256 tracked entries or 64 stat-mismatched entries, single-threaded
+// libgit2 status finishes in tens of milliseconds without thread/index setup.
+const FAST_CLEAN_INDEX_MIN_ENTRIES: usize = 256;
+const FAST_CLEAN_INDEX_MIN_MISMATCHED: usize = 64;
+// Measured on sunshine (15,493 entries, 66.3 MB hashed): 8 threads finished in
+// 637 ms while 16 threads hit filesystem contention on Windows.
+const FAST_CLEAN_INDEX_MAX_THREADS: usize = 8;
+const FAST_CLEAN_HASH_BUF_BYTES: usize = 64 * 1024;
 
 pub(crate) struct WorktreeStatusNormalizer<'a> {
     repo: &'a GitRepository,
@@ -33,14 +46,7 @@ impl<'a> WorktreeStatusNormalizer<'a> {
         if let Some(enabled) = self.filemode_enabled {
             return Ok(enabled);
         }
-        let enabled = match self.repo.local_config_value("core.filemode")? {
-            None => !cfg!(windows),
-            Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-                "" | "true" | "yes" | "on" | "1" => true,
-                "false" | "no" | "off" | "0" => false,
-                _ => return Err(malformed_checkout_config("core.filemode", &value)),
-            },
-        };
+        let enabled = self.repo.core_filemode_enabled()?;
         self.filemode_enabled = Some(enabled);
         Ok(enabled)
     }
@@ -227,8 +233,12 @@ impl GitRepository {
         options
             .include_untracked(true)
             .recurse_untracked_dirs(true);
-        let statuses = self
-            ._repository
+        let fast_repo = self.open_fast_clean_status_repository()?;
+        if fast_repo.is_some() {
+            options.no_refresh(true);
+        }
+        let status_repo = fast_repo.as_ref().unwrap_or(&self._repository);
+        let statuses = status_repo
             .statuses(Some(&mut options))
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
         let mut entries = Vec::new();
@@ -285,6 +295,269 @@ impl GitRepository {
 
     pub(crate) fn worktree_status_normalizer(&self) -> WorktreeStatusNormalizer<'_> {
         WorktreeStatusNormalizer::new(self)
+    }
+
+    pub(crate) fn core_filemode_enabled(&self) -> Result<bool, GitRepositoryError> {
+        match self.local_config_value("core.filemode")? {
+            None => Ok(!cfg!(windows)),
+            Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+                "" | "true" | "yes" | "on" | "1" => Ok(true),
+                "false" | "no" | "off" | "0" => Ok(false),
+                _ => Err(malformed_checkout_config("core.filemode", &value)),
+            },
+        }
+    }
+
+    /// Returns a fresh read-only `git2::Repository` whose in-memory index marks
+    /// provably unchanged tracked files `VALID` (assume-unchanged) without
+    /// writing `.git/index`. Callers must set `StatusOptions::no_refresh(true)`
+    /// or pass the returned repository's `index()` directly so libgit2 does not
+    /// reload `.git/index` from disk.
+    pub(crate) fn open_fast_clean_status_repository(
+        &self,
+    ) -> Result<Option<git2::Repository>, GitRepositoryError> {
+        self.open_fast_clean_status_repository_with_thresholds(
+            FAST_CLEAN_INDEX_MIN_ENTRIES,
+            FAST_CLEAN_INDEX_MIN_MISMATCHED,
+        )
+    }
+
+    pub(crate) fn open_fast_clean_status_repository_with_thresholds(
+        &self,
+        min_entries: usize,
+        min_mismatched: usize,
+    ) -> Result<Option<git2::Repository>, GitRepositoryError> {
+        let Some(worktree) = self.info.worktree.as_deref() else {
+            return Ok(None);
+        };
+        let disk_index = self
+            ._repository
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        if disk_index.len() < min_entries {
+            return Ok(None);
+        }
+        let filemode_enabled = self.core_filemode_enabled()?;
+        let entries: Vec<git2::IndexEntry> = disk_index.iter().collect();
+        drop(disk_index);
+
+        // Track case-folded path multiplicity so a case-insensitive index never
+        // overwrites one colliding spelling when updating VALID flags.
+        let mut folded_counts: HashMap<String, usize> = HashMap::with_capacity(entries.len());
+        for entry in &entries {
+            if let Ok(path) = std::str::from_utf8(&entry.path) {
+                *folded_counts.entry(path.to_lowercase()).or_insert(0) += 1;
+            }
+        }
+        let colliding: Vec<bool> = entries
+            .iter()
+            .map(|entry| {
+                std::str::from_utf8(&entry.path)
+                    .ok()
+                    .and_then(|path| folded_counts.get(&path.to_lowercase()).copied())
+                    .is_none_or(|count| count > 1)
+            })
+            .collect();
+        drop(folded_counts);
+
+        let n_threads = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(4)
+            .clamp(1, FAST_CLEAN_INDEX_MAX_THREADS);
+        let chunk_size = entries.len().div_ceil(n_threads).max(1);
+
+        // Phase 1: parallel stat check to find stat-mismatched regular tracked files.
+        let mut mismatched: Vec<(usize, u64)> = Vec::new();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (chunk_idx, (e_chunk, c_chunk)) in entries
+                .chunks(chunk_size)
+                .zip(colliding.chunks(chunk_size))
+                .enumerate()
+            {
+                let base_idx = chunk_idx * chunk_size;
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::new();
+                    for (offset, (entry, &is_colliding)) in
+                        e_chunk.iter().zip(c_chunk.iter()).enumerate()
+                    {
+                        if is_colliding
+                            || !matches!(entry.mode, 0o100644 | 0o100755)
+                            || (entry.flags & 0x3000) != 0
+                            || (entry.flags & git2::IndexEntryFlag::VALID.bits()) != 0
+                            || (entry.flags_extended
+                                & git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits())
+                                != 0
+                        {
+                            continue;
+                        }
+                        let Ok(rel) = std::str::from_utf8(&entry.path) else {
+                            continue;
+                        };
+                        let full = worktree.join(rel);
+                        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                            continue;
+                        };
+                        if !meta.file_type().is_file() {
+                            continue;
+                        }
+                        if filemode_enabled {
+                            #[cfg(unix)]
+                            let is_exec = {
+                                use std::os::unix::fs::PermissionsExt;
+                                meta.permissions().mode() & 0o111 != 0
+                            };
+                            #[cfg(not(unix))]
+                            let is_exec = false;
+                            if is_exec != (entry.mode == 0o100755) {
+                                continue;
+                            }
+                        }
+                        let disk_len = meta.len();
+                        if index_stat_matches_metadata(entry, &meta, disk_len) {
+                            continue;
+                        }
+                        local.push((base_idx + offset, disk_len));
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    mismatched.extend(local);
+                }
+            }
+        });
+
+        if mismatched.len() < min_mismatched {
+            return Ok(None);
+        }
+
+        // Phase 2: filter by ODB blob length so smudged LFS or size-changed
+        // files are never read or hashed.
+        let odb = self
+            ._repository
+            .odb()
+            .map_err(|error| GitRepositoryError::Reference(error_details(error)))?;
+        let candidates: Vec<(usize, u64)> = mismatched
+            .into_iter()
+            .filter(|&(idx, disk_len)| {
+                odb.read_header(entries[idx].id)
+                    .ok()
+                    .is_some_and(|(blob_len, kind)| {
+                        kind == git2::ObjectType::Blob && blob_len as u64 == disk_len
+                    })
+            })
+            .collect();
+        drop(odb);
+
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+
+        // Phase 3: parallel streaming raw Git blob SHA-1 verification.
+        // Only bytes containing neither `\r` nor `$Id:` are marked VALID,
+        // guaranteeing built-in CRLF and ident filters are the identity.
+        let hash_chunk = candidates.len().div_ceil(n_threads).max(1);
+        let mut clean_mask = vec![false; entries.len()];
+        let mut clean_count = 0usize;
+        std::thread::scope(|scope| {
+            let entries_ref = &entries;
+            let mut handles = Vec::new();
+            for chunk in candidates.chunks(hash_chunk) {
+                handles.push(scope.spawn(move || {
+                    let mut buf = vec![0u8; FAST_CLEAN_HASH_BUF_BYTES];
+                    let mut local_clean = Vec::new();
+                    for &(idx, disk_len) in chunk {
+                        let entry = &entries_ref[idx];
+                        let Ok(rel) = std::str::from_utf8(&entry.path) else {
+                            continue;
+                        };
+                        let Ok(mut file) = std::fs::File::open(worktree.join(rel)) else {
+                            continue;
+                        };
+                        let mut hasher = Sha1::new();
+                        hasher.update(format!("blob {disk_len}\0").as_bytes());
+                        let mut read_ok = true;
+                        let mut read_total = 0u64;
+                        let mut has_cr = false;
+                        let mut id_state: u8 = 0;
+                        let mut has_ident = false;
+                        loop {
+                            match file.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    let slice = &buf[..n];
+                                    hasher.update(slice);
+                                    if !has_cr && slice.contains(&b'\r') {
+                                        has_cr = true;
+                                    }
+                                    if !has_ident {
+                                        for &byte in slice {
+                                            id_state = match (id_state, byte) {
+                                                (_, b'$') => 1,
+                                                (1, b'I') => 2,
+                                                (2, b'd') => 3,
+                                                (3, b':') => {
+                                                    has_ident = true;
+                                                    0
+                                                }
+                                                _ => 0,
+                                            };
+                                        }
+                                    }
+                                    read_total += n as u64;
+                                }
+                                Err(_) => {
+                                    read_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if read_ok && read_total == disk_len && !has_cr && !has_ident {
+                            let digest = hasher.finalize();
+                            if digest.as_slice() == entry.id.as_bytes() {
+                                local_clean.push(idx);
+                            }
+                        }
+                    }
+                    local_clean
+                }));
+            }
+            for handle in handles {
+                if let Ok(local_clean) = handle.join() {
+                    for idx in local_clean {
+                        clean_mask[idx] = true;
+                        clean_count += 1;
+                    }
+                }
+            }
+        });
+
+        if clean_count == 0 {
+            return Ok(None);
+        }
+
+        // Phase 4: open an independent read-only handle and mark verified-clean
+        // entries VALID in its in-memory index only (never written to disk).
+        let temp_repo = git2::Repository::open(self._repository.path())
+            .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
+        let mut temp_index = temp_repo
+            .index()
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        for (mut entry, is_clean) in entries.into_iter().zip(clean_mask) {
+            if !is_clean {
+                continue;
+            }
+            entry.flags |= git2::IndexEntryFlag::VALID.bits();
+            temp_index
+                .add(&entry)
+                .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        }
+        temp_repo
+            .set_index(&mut temp_index)
+            .map_err(|error| GitRepositoryError::Index(error_details(error)))?;
+        Ok(Some(temp_repo))
     }
 
     pub(super) fn needs_checkout_form_normalization(
@@ -996,4 +1269,36 @@ impl GitRepository {
         )?;
         Ok(())
     }
+}
+
+fn index_stat_matches_metadata(
+    entry: &git2::IndexEntry,
+    meta: &std::fs::Metadata,
+    disk_len: u64,
+) -> bool {
+    if entry.mtime.seconds() == 0 || entry.file_size as u64 != disk_len {
+        return false;
+    }
+    let Some(mtime) = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+    else {
+        return false;
+    };
+    if mtime.as_secs() as i32 != entry.mtime.seconds() {
+        return false;
+    }
+    if entry.mtime.nanoseconds() != 0 && mtime.subsec_nanos() != entry.mtime.nanoseconds() {
+        return false;
+    }
+    let Some(ctime) = meta
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+    else {
+        return false;
+    };
+    ctime.as_secs() as i32 == entry.ctime.seconds()
+        && (entry.ctime.nanoseconds() == 0 || ctime.subsec_nanos() == entry.ctime.nanoseconds())
 }

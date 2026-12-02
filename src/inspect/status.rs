@@ -520,7 +520,14 @@ fn read_native_files(
         .recurse_untracked_dirs(true)
         .renames_head_to_index(true)
         .renames_index_to_workdir(true);
-    let statuses = repository
+    let fast_repo = git_repository
+        .open_fast_clean_status_repository()
+        .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
+    if fast_repo.is_some() {
+        options.no_refresh(true);
+    }
+    let status_repository = fast_repo.as_ref().unwrap_or(repository);
+    let statuses = status_repository
         .statuses(Some(&mut options))
         .map_err(|error| StatusError::Failed(format!("could not read worktree status: {error}")))?;
     let mut files = Vec::new();

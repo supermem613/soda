@@ -904,9 +904,19 @@ impl GitRepository {
         let _memory = odb
             .add_new_mempack_backend(3)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
-        let diff = admission
-            ._repository
-            .diff_index_to_workdir(None, None)
+        let fast_repo = admission.open_fast_clean_status_repository()?;
+        let diff_repo = fast_repo.as_ref().unwrap_or(&admission._repository);
+        let diff_index = if fast_repo.is_some() {
+            Some(
+                diff_repo
+                    .index()
+                    .map_err(|error| GitRepositoryError::Head(error_details(error)))?,
+            )
+        } else {
+            None
+        };
+        let diff = diff_repo
+            .diff_index_to_workdir(diff_index.as_ref(), None)
             .map_err(|error| GitRepositoryError::Head(error_details(error)))?;
         let mut clean_session = trees_and_blobs::WorktreeCleanSession::new(&admission);
         for delta in diff.deltas() {

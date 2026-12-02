@@ -23,9 +23,21 @@ pub(crate) fn reconcile_auto_discovered_submit_files_forced(
     let repository = context.repository.native_repository();
     let mut options = StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
-    let statuses = repository.statuses(Some(&mut options)).map_err(|error| {
-        CliCommandError::Failed(format!("could not read worktree status: {error}"))
-    })?;
+    let fast_repo = context
+        .repository
+        .open_fast_clean_status_repository()
+        .map_err(|error| {
+            CliCommandError::Failed(format!("could not read worktree status: {error}"))
+        })?;
+    if fast_repo.is_some() {
+        options.no_refresh(true);
+    }
+    let status_repository = fast_repo.as_ref().unwrap_or(repository);
+    let statuses = status_repository
+        .statuses(Some(&mut options))
+        .map_err(|error| {
+            CliCommandError::Failed(format!("could not read worktree status: {error}"))
+        })?;
     let head_tree = repository.head().and_then(|head| head.peel_to_tree()).ok();
     let mut moved_from_paths = BTreeSet::new();
     let mut untrack_paths = BTreeSet::new();

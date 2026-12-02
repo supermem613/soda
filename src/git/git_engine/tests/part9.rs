@@ -13,6 +13,115 @@ fn clean_committed_repository_has_empty_worktree_status() {
 }
 
 #[test]
+fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident_and_index() {
+    let (test_repository, repository) = committed_test_repository("fast-clean-status");
+    commit_file(&repository, "clean.txt", "clean lf line\n");
+    commit_file(&repository, "modified.txt", "before\n");
+    commit_file(&repository, "deleted.txt", "gone\n");
+    commit_file(&repository, "crlf.txt", "line\r\n");
+    commit_file(
+        &repository,
+        "ident.txt",
+        "$Id: 0123456789abcdef0123456789abcdef01234567 $\n",
+    );
+
+    // Zero index stat cache via clear + read_tree to force stat misses on every tracked entry.
+    let head_tree = repository
+        .head()
+        .required("head")
+        .peel_to_tree()
+        .required("head tree");
+    let mut index = repository.index().required("open index");
+    index.clear().required("clear index");
+    index.read_tree(&head_tree).required("read head tree");
+    index.write().required("write zeroed stat index");
+    drop(index);
+    drop(head_tree);
+
+    // Create dirty states after zeroing stat cache.
+    fs::write(test_repository.path().join("modified.txt"), "after\n").required("modify file");
+    fs::remove_file(test_repository.path().join("deleted.txt")).required("delete file");
+    fs::write(test_repository.path().join("untracked.txt"), "new\n").required("untracked file");
+    fs::write(test_repository.path().join("staged.txt"), "staged\n").required("staged file");
+    let mut index = repository.index().required("reopen index");
+    index
+        .add_path(Path::new("staged.txt"))
+        .required("stage new file");
+    index.write().required("write index with staged file");
+    drop(index);
+
+    let index_path = repository.path().join("index");
+    let index_bytes_before = fs::read(&index_path).required("read index before");
+
+    let discovered = GitRepository::discover(test_repository.path()).required("discover");
+    let fast_repo = discovered
+        .open_fast_clean_status_repository_with_thresholds(1, 1)
+        .required("open fast clean repo")
+        .expect("fast clean repo should activate on stat-mismatched clean entries");
+
+    let fast_index = fast_repo.index().required("open fast mem index");
+    let clean_entry = fast_index
+        .get_path(Path::new("clean.txt"), 0)
+        .expect("clean.txt in index");
+    assert_ne!(
+        clean_entry.flags & git2::IndexEntryFlag::VALID.bits(),
+        0,
+        "clean LF entry without $Id: must be marked VALID in memory"
+    );
+    for unguarded in ["crlf.txt", "ident.txt", "modified.txt", "deleted.txt"] {
+        let entry = fast_index
+            .get_path(Path::new(unguarded), 0)
+            .expect("entry in index");
+        assert_eq!(
+            entry.flags & git2::IndexEntryFlag::VALID.bits(),
+            0,
+            "{unguarded} must NOT be marked VALID"
+        );
+    }
+
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .no_refresh(true);
+    let statuses = fast_repo.statuses(Some(&mut opts)).required("fast statuses");
+    let reported: BTreeMap<String, LibgitStatus> = statuses
+        .iter()
+        .map(|entry| {
+            (
+                std::str::from_utf8(entry.path_bytes())
+                    .required("utf8 path")
+                    .to_owned(),
+                entry.status(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported.get("modified.txt").copied(),
+        Some(LibgitStatus::WT_MODIFIED)
+    );
+    assert_eq!(
+        reported.get("deleted.txt").copied(),
+        Some(LibgitStatus::WT_DELETED)
+    );
+    assert_eq!(
+        reported.get("untracked.txt").copied(),
+        Some(LibgitStatus::WT_NEW)
+    );
+    assert_eq!(
+        reported.get("staged.txt").copied(),
+        Some(LibgitStatus::INDEX_NEW)
+    );
+    assert!(!reported.contains_key("clean.txt"));
+
+    assert_eq!(
+        fs::read(&index_path).required("read index after"),
+        index_bytes_before,
+        "fast clean status must never modify .git/index on disk"
+    );
+    drop(repository);
+}
+
+#[test]
 fn tracked_file_modification_is_reported_as_worktree_modified() {
     let (test_repository, repository) = committed_test_repository("status-modified");
     commit_file(&repository, "tracked.txt", "before");
