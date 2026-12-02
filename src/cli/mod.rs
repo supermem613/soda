@@ -73,7 +73,7 @@ sd v0.1.0 (soda-rs)
 Usage: sd <command> [options]
 
 Options:
-  -h, --help  Show this help text
+  -h          Show this help text
   -V          Show the version
 
 Commands:

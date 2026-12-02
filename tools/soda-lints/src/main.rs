@@ -128,7 +128,7 @@ impl LintVisitor {
         );
     }
     fn check_long_cli_flag(&mut self, value: &str, span: proc_macro2::Span) {
-        if self.in_test || !is_long_cli_flag_literal(value) {
+        if self.in_test || !is_disallowed_cli_flag_literal(value) {
             return;
         }
         if self.allowed_legacy_long_cli_flags.contains(&value) {
@@ -194,22 +194,39 @@ impl LintVisitor {
     }
 }
 
-fn is_long_cli_flag_literal(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("--") else {
+fn is_disallowed_cli_flag_literal(value: &str) -> bool {
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix("--") {
+        // Internal worker flags use `--__*`, and diff headers use `---`; only `--<alpha>...` switches are checked here.
+        return rest
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic());
+    }
+    let Some(rest) = value.strip_prefix('-') else {
         return false;
     };
-    let Some(first) = rest.chars().next() else {
-        return false;
-    };
-    // Internal worker flags use `--__*`, and diff headers use `---`; only `--<alpha>...` switches are checked here.
-    first.is_ascii_alphabetic() && !value.chars().any(char::is_whitespace)
+    rest.len() > 1
+        && rest
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+        && rest
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '='))
 }
 
 fn legacy_long_cli_flags_for_path(path: &Path) -> &'static [&'static str] {
     // INVARIANT: Closed set of pre-existing internal parser arms already blocked at the public
-    // boundary by `preprocess_public_args_inner`. Remove entries as they are retired; do not add new ones.
+    // boundary by `preprocess_public_args_inner`, plus non-CLI `.gitattributes` attribute negations.
+    // Remove legacy CLI entries as they are retired; do not add new CLI switch exceptions.
     let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.ends_with("src/inspect/diff.rs") {
+    if normalized.ends_with("src/git/parallel_checkout.rs") {
+        // `.gitattributes` attribute negations, not CLI switches.
+        &["-binary", "-crlf"]
+    } else if normalized.ends_with("src/inspect/diff.rs") {
         &["--changelist", "--stream", "--from-dpk", "--from", "--to"]
     } else if normalized.ends_with("src/workflows/dpk_ops/mod.rs") {
         &[
@@ -507,6 +524,19 @@ impl<'ast> Visit<'ast> for LintVisitor {
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        if !self.in_test {
+            let method = node.method.to_string();
+            if matches!(method.as_str(), "strip_prefix" | "starts_with") {
+                if let Some(arg) = node.args.first() {
+                    self.check_compared_cli_flag_expr(arg);
+                }
+            } else if method == "contains" {
+                self.check_compared_cli_flag_expr(&node.receiver);
+                if let Some(arg) = node.args.first() {
+                    self.check_compared_cli_flag_expr(arg);
+                }
+            }
+        }
         if !self.allow_configured_credential_helper && node.method == "credential_helper" {
             self.diagnostics.push(diagnostic(
                 "credential-helper-scope",

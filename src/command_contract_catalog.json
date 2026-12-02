@@ -1064,7 +1064,7 @@
       "path": [
         "hooks"
       ],
-      "help": "Usage: sd hooks [options] [command]\n\nInspect managed hooks or explicitly rebind authenticated copied provenance.\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  status          Report live managed-hooks state without auto-reconcile\n  rebind -o <backup>  Back up and rebind valid copied provenance\n  help [command]  display help for command\n",
+      "help": "Usage: sd hooks [options] [command]\n\nInspect managed hooks or explicitly rebind authenticated copied provenance.\n\nOptions:\n  -h              display help for command\n\nCommands:\n  status          Report live managed-hooks state without auto-reconcile\n  rebind -o <backup>  Back up and rebind valid copied provenance\n  help [command]  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1073,7 +1073,7 @@
         "hooks",
         "status"
       ],
-      "help": "Usage: sd hooks status [options]\n\nReport live managed-hooks state without auto-reconcile\n\nOptions:\n  -h, --help  display help for command\n",
+      "help": "Usage: sd hooks status [options]\n\nReport live managed-hooks state without auto-reconcile\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1092,7 +1092,7 @@
       "path": [
         "dev"
       ],
-      "help": "Usage: sd dev [options] [command]\n\nDeveloper-only commands\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  git-interlock   Manage the local git interlock bypass marker\n  perf            Manage the sd performance-breakdown toggle\n  help [command]  display help for command\n",
+      "help": "Usage: sd dev [options] [command]\n\nDeveloper-only commands\n\nOptions:\n  -h              display help for command\n\nCommands:\n  git-interlock   Manage the local git interlock bypass marker\n  perf            Manage the sd performance-breakdown toggle\n  help [command]  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1101,7 +1101,7 @@
         "dev",
         "git-interlock"
       ],
-      "help": "Usage: sd dev git-interlock [options] [command]\n\nManage the local git interlock bypass marker\n\nOptions:\n  -h, --help         display help for command\n\nCommands:\n  disable [options]  Disable raw git interlock hooks locally for this repo\n  enable             Enable raw git interlock hooks for this repo\n  status             Report the local git interlock bypass state\n  help [command]     display help for command\n",
+      "help": "Usage: sd dev git-interlock [options] [command]\n\nManage the local git interlock bypass marker\n\nOptions:\n  -h                 display help for command\n\nCommands:\n  disable [options]  Disable raw git interlock hooks locally for this repo\n  enable             Enable raw git interlock hooks for this repo\n  status             Report the local git interlock bypass state\n  help [command]     display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1111,7 +1111,7 @@
         "git-interlock",
         "disable"
       ],
-      "help": "Usage: sd dev git-interlock disable [options]\n\nDisable raw git interlock hooks locally for this repo\n\nOptions:\n  -d <reason>  reason for the bypass\n  -h, --help   display help for command\n",
+      "help": "Usage: sd dev git-interlock disable [options]\n\nDisable raw git interlock hooks locally for this repo\n\nOptions:\n  -d <reason>  reason for the bypass\n  -h           display help for command\n",
       "arguments": [],
       "valueFlags": [
         "-d"
@@ -1123,7 +1123,7 @@
         "git-interlock",
         "enable"
       ],
-      "help": "Usage: sd dev git-interlock enable [options]\n\nEnable raw git interlock hooks for this repo\n\nOptions:\n  -h, --help  display help for command\n",
+      "help": "Usage: sd dev git-interlock enable [options]\n\nEnable raw git interlock hooks for this repo\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1133,7 +1133,7 @@
         "git-interlock",
         "status"
       ],
-      "help": "Usage: sd dev git-interlock status [options]\n\nReport the local git interlock bypass state\n\nOptions:\n  -h, --help  display help for command\n",
+      "help": "Usage: sd dev git-interlock status [options]\n\nReport the local git interlock bypass state\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1142,7 +1142,7 @@
         "dev",
         "perf"
       ],
-      "help": "Usage: sd dev perf [options] [command]\n\nManage the sd performance-breakdown toggle\n\nOptions:\n  -h, --help      display help for command\n\nCommands:\n  on              Enable perf breakdown capture for every sd command in this\n                  repo\n  off             Disable perf breakdown capture in this repo\n  status          Report whether perf breakdown capture is enabled\n  help [command]  display help for command\n",
+      "help": "Usage: sd dev perf [options] [command]\n\nManage the sd performance-breakdown toggle\n\nOptions:\n  -h              display help for command\n\nCommands:\n  on              Enable perf breakdown capture for every sd command in this\n                  repo\n  off             Disable perf breakdown capture in this repo\n  status          Report whether perf breakdown capture is enabled\n  help [command]  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1152,7 +1152,7 @@
         "perf",
         "on"
       ],
-      "help": "Usage: sd dev perf on [options]\n\nEnable perf breakdown capture for every sd command in this repo\n\nOptions:\n  -h, --help  display help for command\n",
+      "help": "Usage: sd dev perf on [options]\n\nEnable perf breakdown capture for every sd command in this repo\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1162,7 +1162,7 @@
         "perf",
         "off"
       ],
-      "help": "Usage: sd dev perf off [options]\n\nDisable perf breakdown capture in this repo\n\nOptions:\n  -h, --help  display help for command\n",
+      "help": "Usage: sd dev perf off [options]\n\nDisable perf breakdown capture in this repo\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": []
     },
@@ -1172,7 +1172,7 @@
         "perf",
         "status"
       ],
-      "help": "Usage: sd dev perf status [options]\n\nReport whether perf breakdown capture is enabled\n\nOptions:\n  -h, --help  display help for command\n",
+      "help": "Usage: sd dev perf status [options]\n\nReport whether perf breakdown capture is enabled\n\nOptions:\n  -h  display help for command\n",
       "arguments": [],
       "valueFlags": []
     }

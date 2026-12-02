@@ -384,7 +384,7 @@ pub(super) fn parse_args(args: &[String]) -> Result<ParsedConfigArgs, ConfigComm
             argument if argument.starts_with('-') => {
                 return Err(invalid(
                     &format!("unknown config option \"{argument}\"."),
-                    "Run 'sd --help' for usage.",
+                    "Run 'sd help' for usage.",
                 ));
             }
             argument if operation.is_none() => operation = Some(argument.to_owned()),
@@ -968,7 +968,7 @@ pub(super) fn invalid(message: &str, hint: &str) -> ConfigCommandError {
 }
 
 pub(super) fn invalid_usage(message: &str) -> ConfigCommandError {
-    invalid(message, "Run 'sd --help' for usage.")
+    invalid(message, "Run 'sd help' for usage.")
 }
 
 pub(super) fn config_failure(error: ConfigError) -> ConfigCommandError {
