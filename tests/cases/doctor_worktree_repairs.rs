@@ -182,6 +182,209 @@ fn doctor_fix_repairs_retired_unsubmit_guard_layout() {
 }
 
 #[test]
+fn doctor_reports_reference_lock_that_blocks_submit() {
+    let fixture = DoctorRepo::new();
+    fs::write(fixture.main.join(TRACKED), b"{\"setting\": false}\n")
+        .expect("write pending submit content");
+    let lock_path = fixture.main.join(".git").join("refs/heads/main.lock");
+    fs::write(&lock_path, []).expect("seed captured zero-byte reference lock");
+    OpenOptions::new()
+        .write(true)
+        .open(&lock_path)
+        .expect("open captured reference lock")
+        .set_times(
+            FileTimes::new()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(1_796_063_677_035)),
+        )
+        .expect("restore captured reference lock modification time");
+
+    let submit_output = fixture.run_sd(&fixture.main, &["submit", "-d", "por"]);
+    let submit = envelope(&submit_output);
+    let error = submit["error"].as_str().expect("submit error message");
+    if submit_output.status.code() != Some(1)
+        || !error.contains("reference-transaction CAS update failed")
+        || !error.contains("main.lock")
+        || !error.contains("Locked")
+    {
+        panic!("fixture did not reproduce the captured submit failure: {submit}");
+    }
+    eprintln!("captured submit failure reproduced: {submit}");
+
+    let diagnosis = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    let records = diagnosis["data"]
+        .as_array()
+        .expect("doctor records must be an array");
+    assert!(
+        records.iter().any(|record| {
+            record["ok"] == false
+                && record["path"]
+                    .as_str()
+                    .is_some_and(|path| Path::new(path) == lock_path)
+                && record["action"]
+                    .as_str()
+                    .is_some_and(|action| !action.trim().is_empty())
+        }),
+        "doctor must report the reference lock that blocks submit, with its path and an inspection action: {diagnosis}"
+    );
+}
+
+#[test]
+fn doctor_preserves_live_reference_locks_in_both_modes() {
+    let fixture = DoctorRepo::new();
+    let repository = Repository::open(&fixture.main).expect("open locked repository");
+    let lock_path = repository.path().join("refs/heads/main.lock");
+    let mut transaction = repository
+        .transaction()
+        .expect("start reference transaction");
+    transaction
+        .lock_ref("refs/heads/main")
+        .expect("hold main lock");
+
+    for args in [vec!["doctor"], vec!["doctor", "fix"]] {
+        let output = fixture.run_sd(&fixture.main, &args);
+        let result = envelope(&output);
+        assert!(
+            result["data"]
+                .as_array()
+                .expect("doctor records")
+                .iter()
+                .any(|record| {
+                    record["ok"] == false
+                        && record["path"]
+                            .as_str()
+                            .is_some_and(|path| Path::new(path) == lock_path)
+                }),
+            "doctor must report a reference lock held by a live writer: {result}"
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(fs::read(&lock_path).expect("live lock remains"), b"");
+        let mut competing = repository
+            .transaction()
+            .expect("start competing transaction");
+        let error = competing
+            .lock_ref("refs/heads/main")
+            .expect_err("doctor must preserve the live writer's lock");
+        assert_eq!(error.code(), git2::ErrorCode::Locked);
+    }
+
+    drop(transaction);
+    let healthy = require_ok(fixture.run_sd(&fixture.main, &["doctor"]));
+    assert_eq!(healthy["data"], json!([]));
+}
+
+#[test]
+fn doctor_reports_shared_reference_lock_in_linked_worktree() {
+    let fixture = DoctorRepo::new();
+    let linked = fixture.linked_worktree();
+    let repository = Repository::open(&linked).expect("open linked repository");
+    let commit = repository
+        .find_commit(head(&linked))
+        .expect("linked HEAD commit");
+    repository
+        .branch("linked", &commit, false)
+        .expect("create linked branch");
+    repository
+        .set_head("refs/heads/linked")
+        .expect("attach linked HEAD");
+    let lock_path = fixture.main.join(".git").join("refs/heads/linked.lock");
+    let mut transaction = repository.transaction().expect("start linked transaction");
+    transaction
+        .lock_ref("refs/heads/linked")
+        .expect("hold shared branch lock");
+
+    let result = envelope(&fixture.run_sd(&linked, &["doctor"]));
+    assert!(
+        result["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .any(|record| {
+                record["ok"] == false
+                    && record["path"]
+                        .as_str()
+                        .is_some_and(|path| Path::new(path) == lock_path)
+            }),
+        "doctor must locate a linked worktree's branch lock in the common Git directory: {result}"
+    );
+}
+
+#[test]
+fn doctor_reports_named_reference_locks_and_private_head_locks() {
+    let fixture = DoctorRepo::new();
+    let linked = fixture.linked_worktree();
+    require_ok(fixture.run_sd(&linked, &["stream", "create", "diagnostic"]));
+    let repository = Repository::open(&linked).expect("open named stream repository");
+    let named_ref = "refs/sd/streams/diagnostic";
+    let shared_lock = fixture.main.join(".git").join(format!("{named_ref}.lock"));
+    let private_lock = repository.path().join("HEAD.lock");
+    let mut transaction = repository.transaction().expect("start named transaction");
+    transaction
+        .lock_ref(named_ref)
+        .expect("hold named stream lock");
+    transaction
+        .lock_ref("HEAD")
+        .expect("hold private HEAD lock");
+
+    for args in [vec!["doctor"], vec!["doctor", "fix"]] {
+        let result = envelope(&fixture.run_sd(&linked, &args));
+        let paths = result["data"]
+            .as_array()
+            .expect("doctor records")
+            .iter()
+            .filter(|record| record["ok"] == false)
+            .filter_map(|record| record["path"].as_str().map(PathBuf::from))
+            .collect::<Vec<_>>();
+        assert!(
+            paths.contains(&shared_lock) && paths.contains(&private_lock),
+            "doctor must report both shared named-stream and worktree-private HEAD locks: {result}"
+        );
+        assert_eq!(fs::read(&shared_lock).expect("shared lock remains"), b"");
+        assert_eq!(fs::read(&private_lock).expect("private lock remains"), b"");
+    }
+
+    let other_worktree = envelope(&fixture.run_sd(&fixture.main, &["doctor"]));
+    assert!(
+        other_worktree["data"]
+            .as_array()
+            .expect("other worktree records")
+            .iter()
+            .all(|record| record["name"] != "git-reference-lock"),
+        "another worktree must not inherit unrelated reference locks: {other_worktree}"
+    );
+}
+
+#[test]
+fn doctor_reports_private_head_reference_lock_with_malformed_stream_state() {
+    let fixture = DoctorRepo::new();
+    let linked = fixture.linked_worktree();
+    let repository = Repository::open(&linked).expect("open detached repository");
+    let lock_path = repository.path().join("HEAD.lock");
+    fs::write(&lock_path, []).expect("seed private HEAD lock");
+    fs::write(fixture.main.join(".sd").join("streams.json"), b"{")
+        .expect("seed malformed shared stream metadata");
+
+    for args in [vec!["doctor"], vec!["doctor", "fix"]] {
+        let result = envelope(&fixture.run_sd(&linked, &args));
+        assert!(
+            result["data"]
+                .as_array()
+                .expect("doctor records")
+                .iter()
+                .any(|record| {
+                    record["ok"] == false
+                        && record["path"].as_str().is_some_and(|path| Path::new(path) == lock_path)
+                        && record["action"].as_str().is_some_and(|action| action.contains("sd journal"))
+                }),
+            "malformed stream metadata must not hide the private HEAD lock or its inspection action: {result}"
+        );
+        assert_eq!(
+            fs::read(&lock_path).expect("private HEAD lock remains"),
+            b""
+        );
+    }
+}
+
+#[test]
 fn doctor_fix_reclaims_safe_stale_lock_and_temp_residue() {
     let fixture = DoctorRepo::new();
     let git_dir = fixture.main.join(".git");

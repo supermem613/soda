@@ -154,6 +154,7 @@ pub fn run(args: &[String], repo_root: &Path) -> Result<DoctorResult, DoctorErro
     };
     let inspect_contents = git_index.ok && stat_cache.ok;
     let mut checks = vec![git_index, stat_cache];
+    checks.extend(git_reference_locks_check(repo_root));
     crate::progress::phase("Checking repository health");
     for check in stream_diagnostics(repo_root, fix) {
         checks.push(record_step(check));
