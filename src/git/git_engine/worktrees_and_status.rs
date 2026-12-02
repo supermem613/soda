@@ -54,7 +54,16 @@ impl<'a> WorktreeStatusNormalizer<'a> {
     pub(crate) fn normalize(
         &mut self,
         path: &Path,
+        status: LibgitStatus,
+    ) -> Result<LibgitStatus, GitRepositoryError> {
+        self.normalize_with_admission(path, status, false)
+    }
+
+    pub(crate) fn normalize_with_admission(
+        &mut self,
+        path: &Path,
         mut status: LibgitStatus,
+        enforce_clean_admission: bool,
     ) -> Result<LibgitStatus, GitRepositoryError> {
         if status.contains(LibgitStatus::WT_DELETED) && !status.contains(LibgitStatus::CONFLICTED) {
             let index = self.index()?;
@@ -77,7 +86,8 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
-        if !self.repo.needs_checkout_form_normalization(path)? {
+        let needs_normalization = self.repo.needs_checkout_form_normalization(path)?;
+        if !needs_normalization && !enforce_clean_admission {
             return Ok(status);
         }
 
@@ -106,7 +116,7 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             return Ok(status);
         }
 
-        if self.filemode_enabled()? {
+        let filemode_changed = if self.filemode_enabled()? {
             #[cfg(unix)]
             let worktree_executable = {
                 use std::os::unix::fs::PermissionsExt;
@@ -114,9 +124,12 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             };
             #[cfg(not(unix))]
             let worktree_executable = false;
-            if worktree_executable != index_executable {
-                return Ok(status);
-            }
+            worktree_executable != index_executable
+        } else {
+            false
+        };
+        if filemode_changed && !enforce_clean_admission {
+            return Ok(status);
         }
 
         let bytes = match std::fs::read(&worktree_path) {
@@ -125,6 +138,9 @@ impl<'a> WorktreeStatusNormalizer<'a> {
             Err(error) => return Err(worktree_file_error(&worktree_path, error)),
         };
         let clean = self.clean.clean_worktree_form(path, &bytes)?;
+        if filemode_changed || !needs_normalization {
+            return Ok(status);
+        }
         let blob = self
             .repo
             ._repository
@@ -225,10 +241,9 @@ impl GitRepository {
         })
     }
 
-    pub(super) fn worktree_status_with_normalization(
+    pub(crate) fn raw_worktree_status_entries(
         &self,
-        normalize: bool,
-    ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+    ) -> Result<Vec<(String, LibgitStatus)>, GitRepositoryError> {
         let mut options = StatusOptions::new();
         options
             .include_untracked(true)
@@ -241,16 +256,32 @@ impl GitRepository {
         let statuses = status_repo
             .statuses(Some(&mut options))
             .map_err(|error| GitRepositoryError::Status(error_details(error)))?;
-        let mut entries = Vec::new();
-        let mut normalizer = self.worktree_status_normalizer();
-
+        let mut raw_entries = Vec::with_capacity(statuses.len());
         for status_entry in statuses.iter() {
-            let raw_status = status_entry.status();
             let path = std::str::from_utf8(status_entry.path_bytes())
                 .map_err(|_| GitRepositoryError::NonUtf8Path)?
                 .to_owned();
+            raw_entries.push((path, status_entry.status()));
+        }
+        Ok(raw_entries)
+    }
+
+    pub(crate) fn normalize_raw_worktree_status(
+        &self,
+        raw_entries: Vec<(String, LibgitStatus)>,
+        normalize: bool,
+        enforce_clean_admission: bool,
+    ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+        let mut entries = Vec::new();
+        let mut normalizer = self.worktree_status_normalizer();
+
+        for (path, raw_status) in raw_entries {
             let status = if normalize {
-                normalizer.normalize(Path::new(&path), raw_status)?
+                normalizer.normalize_with_admission(
+                    Path::new(&path),
+                    raw_status,
+                    enforce_clean_admission,
+                )?
             } else {
                 raw_status
             };
@@ -291,6 +322,21 @@ impl GitRepository {
 
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
+    }
+
+    pub(super) fn worktree_status_with_normalization(
+        &self,
+        normalize: bool,
+    ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+        let raw_entries = self.raw_worktree_status_entries()?;
+        self.normalize_raw_worktree_status(raw_entries, normalize, false)
+    }
+
+    pub(super) fn worktree_status_for_checkout_admission(
+        &self,
+    ) -> Result<Vec<WorktreeEntry>, GitRepositoryError> {
+        let raw_entries = self.raw_worktree_status_entries()?;
+        self.normalize_raw_worktree_status(raw_entries, true, true)
     }
 
     pub(crate) fn worktree_status_normalizer(&self) -> WorktreeStatusNormalizer<'_> {

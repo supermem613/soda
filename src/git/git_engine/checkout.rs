@@ -944,7 +944,7 @@ impl GitRepository {
 
     pub(crate) fn ensure_clean_worktree_for_checkout(&self) -> Result<(), GitRepositoryError> {
         let dirty = self
-            .worktree_status()?
+            .worktree_status_for_checkout_admission()?
             .into_iter()
             .filter(|entry| {
                 !entry.ignored
@@ -1537,7 +1537,7 @@ impl GitRepository {
 
         let mut materialized_worktree = false;
         let index_publish = self.with_index_transaction(|| {
-            self.checkout_clean_admission()?;
+            // ensure_clean_worktree_for_checkout validates clean-filter admission and dirty worktree state in one pass.
             self.ensure_clean_worktree_for_checkout()?;
             self.materialize_checkout(target, Path::new(""), Some(target))?;
             materialized_worktree = true;

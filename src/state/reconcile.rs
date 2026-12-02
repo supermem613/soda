@@ -294,6 +294,7 @@ fn observe_worktree(
     })
 }
 
+#[cfg(test)]
 fn heal_phantom_dirty_paths(
     repository: &GitRepository,
     head: Option<&str>,
@@ -302,10 +303,46 @@ fn heal_phantom_dirty_paths(
     Ok(heal_phantom_dirty_path_candidates(repository, head, &paths))
 }
 
-pub(crate) fn repair_phantom_dirty_paths(
+/// Repairs phantom dirty paths and, when the index was not modified, returns
+/// the normalized worktree status computed from the same raw scan so callers
+/// avoid a second full worktree status pass.
+pub(crate) fn repair_phantom_dirty_paths_and_status(
     repository: &GitRepository,
-) -> Result<PhantomRepairReport, ReconcileError> {
-    heal_phantom_dirty_paths(repository, repository.info().head.as_deref())
+) -> Result<(PhantomRepairReport, Option<Vec<crate::git_engine::WorktreeEntry>>), ReconcileError> {
+    let raw_entries = repository.raw_worktree_status_entries()?;
+    if raw_entries.is_empty() {
+        return Ok((PhantomRepairReport::default(), Some(Vec::new())));
+    }
+    let staged_mask = git2::Status::INDEX_NEW
+        | git2::Status::INDEX_MODIFIED
+        | git2::Status::INDEX_DELETED
+        | git2::Status::INDEX_RENAMED
+        | git2::Status::INDEX_TYPECHANGE;
+    let non_modified_wt_mask = git2::Status::WT_NEW
+        | git2::Status::WT_DELETED
+        | git2::Status::WT_RENAMED
+        | git2::Status::WT_TYPECHANGE;
+    let candidate_paths = raw_entries
+        .iter()
+        .filter(|(_, status)| {
+            !status.intersects(staged_mask)
+                && status.contains(git2::Status::WT_MODIFIED)
+                && !status.intersects(non_modified_wt_mask)
+        })
+        .map(|(path, _)| path.as_str())
+        .collect::<Vec<_>>();
+    let phantom_paths = phantom_dirty_paths_for_candidates(repository, &candidate_paths)?;
+    let report = heal_phantom_dirty_path_candidates(
+        repository,
+        repository.info().head.as_deref(),
+        &phantom_paths,
+    );
+    if report.healed.is_empty() && report.unresolved.is_empty() {
+        let normalized = repository.normalize_raw_worktree_status(raw_entries, true, false)?;
+        Ok((report, Some(normalized)))
+    } else {
+        Ok((report, None))
+    }
 }
 
 fn heal_phantom_dirty_path_candidates(

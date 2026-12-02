@@ -1252,8 +1252,9 @@ pub(super) fn commit_count_from_root(
 }
 
 pub(super) fn refuse_dirty_worktree(context: &WorkspaceContext) -> Result<(), RemoteSyncError> {
-    let phantom_repair = crate::reconcile::repair_phantom_dirty_paths(&context.repository)
-        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
+    let (phantom_repair, precomputed_status) =
+        crate::reconcile::repair_phantom_dirty_paths_and_status(&context.repository)
+            .map_err(|error| RemoteSyncError::Failed(error.to_string()))?;
     if !phantom_repair.unresolved.is_empty() {
         let unresolved = phantom_repair
             .unresolved
@@ -1265,18 +1266,22 @@ pub(super) fn refuse_dirty_worktree(context: &WorkspaceContext) -> Result<(), Re
             "Git index metadata could not be refreshed for {unresolved}; run `sd doctor fix`"
         )));
     }
-    let refreshed_repository = if phantom_repair.healed.is_empty() {
-        None
-    } else {
-        Some(
-            GitRepository::discover(&context.repo_root)
-                .map_err(|error| RemoteSyncError::Failed(error.to_string()))?,
-        )
+    let worktree_entries = match precomputed_status {
+        Some(entries) => entries,
+        None => {
+            let refreshed_repository = if phantom_repair.healed.is_empty() {
+                None
+            } else {
+                Some(
+                    GitRepository::discover(&context.repo_root)
+                        .map_err(|error| RemoteSyncError::Failed(error.to_string()))?,
+                )
+            };
+            let repository = refreshed_repository.as_ref().unwrap_or(&context.repository);
+            repository.worktree_status().map_err(git_error)?
+        }
     };
-    let repository = refreshed_repository.as_ref().unwrap_or(&context.repository);
-    let dirty = repository
-        .worktree_status()
-        .map_err(git_error)?
+    let dirty = worktree_entries
         .into_iter()
         .filter(|entry| {
             entry.path != ".sd"
