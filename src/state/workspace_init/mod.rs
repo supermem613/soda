@@ -680,8 +680,10 @@ pub(crate) fn cli_workspace_from_repository(
         .merge_transaction_path(&worktree)
         .exists()
     {
+        // cli_workspace_from_repository discards the returned report, so skip
+        // the unused worktree_status() observation pass here.
         store
-            .reconcile(&repository, &timestamp)
+            .reconcile_state_only(&repository, &timestamp)
             .map_err(|error| WorkspaceInitError::Reconcile(error.to_string()))?;
     }
     crate::interlock::ensure_git_interlock_with_repository(&repository, &repo_root).map_err(

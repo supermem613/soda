@@ -101,9 +101,36 @@ pub fn reconcile(
     state: &mut WorkspaceState,
     timestamp: &str,
 ) -> Result<ReconcileReport, ReconcileError> {
+    reconcile_inner(repository, pending, state, timestamp, true)
+}
+
+pub(crate) fn reconcile_state_only(
+    repository: &GitRepository,
+    pending: &mut PendingState,
+    state: &mut WorkspaceState,
+    timestamp: &str,
+) -> Result<ReconcileReport, ReconcileError> {
+    reconcile_inner(repository, pending, state, timestamp, false)
+}
+
+fn reconcile_inner(
+    repository: &GitRepository,
+    pending: &mut PendingState,
+    state: &mut WorkspaceState,
+    timestamp: &str,
+    observe: bool,
+) -> Result<ReconcileReport, ReconcileError> {
     let stale_checkout_refreshed = refresh_stale_checkout(repository, state)?;
     let (drift, before, after, message) = reconcile_head(repository, state, timestamp)?;
-    let observation = observe_worktree(repository, false)?;
+    let observation = if observe {
+        observe_worktree(repository, false)?
+    } else {
+        WorktreeObservation {
+            staged_paths: Vec::new(),
+            worktree_paths: Vec::new(),
+            phantom_paths: Vec::new(),
+        }
+    };
     let (missing_workspace_opened, _) =
         workspace_repair::reconcile_state(pending, repository, timestamp)?;
     let consumed_opened = retire_consumed_opened(pending, repository, after.as_deref(), timestamp)?;

@@ -138,6 +138,30 @@ impl WorkspaceStore {
         )
     }
 
+    pub(crate) fn reconcile_state_only(
+        &self,
+        repository: &crate::git_engine::GitRepository,
+        timestamp: &str,
+    ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError> {
+        let pending_fallback = default_pending_state(timestamp.to_owned());
+        let state_fallback = WorkspaceState {
+            version: STATE_VERSION,
+            last_known_head: None,
+            last_reconcile_at: None,
+            stale_checkout: None,
+        };
+
+        self.reconcile_with_writers_inner(
+            repository,
+            timestamp,
+            pending_fallback,
+            state_fallback,
+            sidecar::write_pending,
+            sidecar::write_state,
+            false,
+        )
+    }
+
     pub(super) fn reconcile_with_writers<FP, FS>(
         &self,
         repository: &crate::git_engine::GitRepository,
@@ -146,6 +170,32 @@ impl WorkspaceStore {
         state_fallback: WorkspaceState,
         write_pending: FP,
         write_state: FS,
+    ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError>
+    where
+        FP: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
+        FS: FnOnce(&Path, &WorkspaceState) -> Result<(), SidecarError>,
+    {
+        self.reconcile_with_writers_inner(
+            repository,
+            timestamp,
+            pending_fallback,
+            state_fallback,
+            write_pending,
+            write_state,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_with_writers_inner<FP, FS>(
+        &self,
+        repository: &crate::git_engine::GitRepository,
+        timestamp: &str,
+        pending_fallback: PendingState,
+        state_fallback: WorkspaceState,
+        write_pending: FP,
+        write_state: FS,
+        observe_worktree: bool,
     ) -> Result<crate::reconcile::ReconcileReport, WorkspaceStoreError>
     where
         FP: FnOnce(&Path, &PendingState) -> Result<(), SidecarError>,
@@ -167,12 +217,21 @@ impl WorkspaceStore {
 
                 let mut next_pending = pending.clone();
                 let mut next_state = state_before.clone();
-                let report = crate::reconcile::reconcile(
-                    repository,
-                    &mut next_pending,
-                    &mut next_state,
-                    timestamp,
-                )
+                let report = if observe_worktree {
+                    crate::reconcile::reconcile(
+                        repository,
+                        &mut next_pending,
+                        &mut next_state,
+                        timestamp,
+                    )
+                } else {
+                    crate::reconcile::reconcile_state_only(
+                        repository,
+                        &mut next_pending,
+                        &mut next_state,
+                        timestamp,
+                    )
+                }
                 .map_err(|error| MutationError::Reconcile(error.to_string()))?;
 
                 if next_pending != pending {
