@@ -62,8 +62,23 @@ pub(crate) fn parse_request(args: &[String]) -> Result<ReviewTdiffRequest, Revie
     let mut options = ReviewSourceOptions::default();
     let mut target = None;
     let mut index = 0;
+    let mut after_double_dash = false;
     while index < args.len() {
+        if after_double_dash {
+            if target.is_none() {
+                target = Some(args[index].clone());
+                index += 1;
+                continue;
+            }
+            return Err(ReviewTdiffError::Invalid(format!(
+                "soda: tdiff source '{}' is not yet supported by the Rust renderer.",
+                args[index]
+            )));
+        }
         match args[index].as_str() {
+            "--" => {
+                after_double_dash = true;
+            }
             "-i" => options.stdin = true,
             "-p" => {
                 index += 1;

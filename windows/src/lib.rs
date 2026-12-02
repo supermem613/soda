@@ -1,5 +1,6 @@
 //! Private Windows binding boundary. No platform handles cross its public API.
 pub mod cow;
+pub mod dpk_association;
 pub mod file_id;
 pub mod process;
 

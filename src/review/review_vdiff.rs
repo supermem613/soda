@@ -47,7 +47,9 @@ impl std::error::Error for ReviewVdiffError {}
 const STATIC_EXPORT_REMOVED_ERROR: &str = "soda: vdiff -o static HTML export has been removed. Remove -o <file> to open the viewer; captured JSON (-p/-i) and DPK inputs remain supported. Use sd diff for JSON capture.";
 
 pub fn is_static_export_request(args: &[String]) -> bool {
-    args.iter().any(|argument| argument == "-o")
+    args.iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .any(|argument| argument == "-o")
 }
 
 pub fn native_requires_windows(_context: &str) -> bool {
@@ -1100,6 +1102,45 @@ fn launch_native_captured(records: &[serde_json::Value], no_window: bool) -> Res
 fn launch_native_live(working_dir: &Path, args: &[String]) -> Result<Value, String> {
     spawn_native_live_worker(working_dir, args)
 }
+#[cfg(windows)]
+fn association_status_json(status: soda_windows::dpk_association::DpkAssociationStatus) -> Value {
+    serde_json::json!({
+        "action": status.action,
+        "registered": status.registered,
+        "extension": status.extension,
+        "progId": status.prog_id,
+        "command": status.command,
+        "icon": status.icon,
+        "userChoiceProgId": status.user_choice_prog_id,
+        "userChoiceConflict": status.user_choice_conflict,
+        "hint": status.hint,
+    })
+}
+
+fn run_dpk_association(register: bool) -> Result<Value, ReviewVdiffError> {
+    #[cfg(windows)]
+    {
+        let status = if register {
+            let executable = std::env::current_exe().map_err(|error| {
+                ReviewVdiffError::Invalid(format!("soda: cannot locate sd executable: {error}"))
+            })?;
+            soda_windows::dpk_association::register_dpk(&executable)
+                .map_err(|error| ReviewVdiffError::Invalid(format!("soda: {error}")))?
+        } else {
+            soda_windows::dpk_association::unregister_dpk()
+                .map_err(|error| ReviewVdiffError::Invalid(format!("soda: {error}")))?
+        };
+        Ok(association_status_json(status))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = register;
+        Err(ReviewVdiffError::Invalid(
+            "soda: vdiff .dpk file association requires Windows.".to_owned(),
+        ))
+    }
+}
+
 pub fn run(
     args: &[String],
     working_dir: &Path,
@@ -1110,10 +1151,30 @@ pub fn run(
             STATIC_EXPORT_REMOVED_ERROR.to_owned(),
         ));
     }
+    let mut register_dpk = false;
+    let mut unregister_dpk = false;
     let mut no_window = false;
     let mut live_args = Vec::new();
+    let mut after_double_dash = false;
     for argument in args {
-        if argument == "-w" {
+        if !after_double_dash && argument == "--" {
+            after_double_dash = true;
+            live_args.push(argument.clone());
+        } else if !after_double_dash && argument == "-r" {
+            if register_dpk {
+                return Err(ReviewVdiffError::Invalid(
+                    "soda: vdiff -r may be specified only once.".to_owned(),
+                ));
+            }
+            register_dpk = true;
+        } else if !after_double_dash && argument == "-u" {
+            if unregister_dpk {
+                return Err(ReviewVdiffError::Invalid(
+                    "soda: vdiff -u may be specified only once.".to_owned(),
+                ));
+            }
+            unregister_dpk = true;
+        } else if !after_double_dash && argument == "-w" {
             if no_window {
                 return Err(ReviewVdiffError::Invalid(
                     "soda: vdiff -w may be specified only once.".to_owned(),
@@ -1123,6 +1184,20 @@ pub fn run(
         } else {
             live_args.push(argument.clone());
         }
+    }
+    if register_dpk && unregister_dpk {
+        return Err(ReviewVdiffError::Invalid(
+            "soda: vdiff -r and -u cannot be combined.".to_owned(),
+        ));
+    }
+    if register_dpk || unregister_dpk {
+        if no_window || !live_args.is_empty() {
+            let flag = if register_dpk { "-r" } else { "-u" };
+            return Err(ReviewVdiffError::Invalid(format!(
+                "soda: vdiff {flag} cannot be combined with other options or targets."
+            )));
+        }
+        return run_dpk_association(register_dpk);
     }
 
     let request = crate::review_tdiff::parse_request(&live_args).map_err(|error| {

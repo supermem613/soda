@@ -2332,6 +2332,16 @@
             "name": "-w",
             "type": "boolean",
             "summary": "Return live source metadata without opening a native viewer."
+          },
+          {
+            "name": "-r",
+            "type": "boolean",
+            "summary": "Register sd vdiff as the per-user Windows handler for .dpk files."
+          },
+          {
+            "name": "-u",
+            "type": "boolean",
+            "summary": "Unregister the per-user Windows .dpk file handler."
           }
         ]
       },
@@ -2344,7 +2354,9 @@
         "vdiff -w",
         "vdiff -p diff.json",
         "vdiff change.dpk",
-        "diff | sd vdiff -i"
+        "diff | sd vdiff -i",
+        "vdiff -r",
+        "vdiff -u"
       ],
       "arguments": [
         {
@@ -2377,7 +2389,8 @@
       "criticalCases": [
         "A positional target cannot be combined with -s, -c, -i, or -p; -s cannot be combined with -c.",
         "Bare vdiff presents the working set before optional history enumeration and preserves its selection when the catalogue arrives.",
-        "Explicit source selectors, including ... and ., remain supported deep links rather than redundant aliases."
+        "Explicit source selectors, including ... and ., remain supported deep links rather than redundant aliases.",
+        "Windows .dpk registration flags -r and -u are mutually exclusive and cannot be combined with other options or targets."
       ],
       "pitfalls": [
         "Bare names prefer an existing stream. Use -c to force commit-ish or pending-changelist interpretation."

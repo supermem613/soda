@@ -15,7 +15,7 @@
     },
     {
       "before": "  -w           serve the live visual diff without opening an app window\n",
-      "after": "  -w           return source metadata without opening a native viewer\n"
+      "after": "  -w           return source metadata without opening a native viewer\n  -r           register sd vdiff as the Windows handler for .dpk files\n  -u           unregister the Windows .dpk file handler\n"
     },
     {
       "before": "Open, serve, or write the standalone visual diff surface. Use `sd vdiff ...` for the commit-history pane.",
@@ -31,15 +31,15 @@
     },
     {
       "before": "\"examples\":[\"vdiff\",\"vdiff .\",\"vdiff feature-x\",\"vdiff HEAD\",\"vdiff -s feature-x\",\"vdiff ...\",\"vdiff ... -m 50\",\"vdiff -w\",\"vdiff -o vdiff.html\",\"vdiff -p diff.json -o vdiff.html\",\"sd diff | sd vdiff -i\"],",
-      "after": "\"examples\":[\"vdiff\",\"vdiff -w\",\"vdiff -p diff.json\",\"vdiff change.dpk\",\"diff | sd vdiff -i\"],"
+      "after": "\"examples\":[\"vdiff\",\"vdiff -w\",\"vdiff -p diff.json\",\"vdiff change.dpk\",\"diff | sd vdiff -i\",\"vdiff -r\",\"vdiff -u\"],"
     },
     {
       "before": "\"summary\":\"Max submitted commits to list in the history pane; default 25.\"",
       "after": "\"summary\":\"Max submitted commits to list for the `...` history deep link; default 25.\""
     },
     {
-      "before": "\"summary\":\"Serve the live visual diff without opening an app window.\"",
-      "after": "\"summary\":\"Return live source metadata without opening a native viewer.\""
+      "before": "{\"name\":\"-w\",\"type\":\"boolean\",\"summary\":\"Serve the live visual diff without opening an app window.\"}",
+      "after": "{\"name\":\"-w\",\"type\":\"boolean\",\"summary\":\"Return live source metadata without opening a native viewer.\"},{\"name\":\"-r\",\"type\":\"boolean\",\"summary\":\"Register sd vdiff as the per-user Windows handler for .dpk files.\"},{\"name\":\"-u\",\"type\":\"boolean\",\"summary\":\"Unregister the per-user Windows .dpk file handler.\"}"
     },
     {
       "before": "\"summary\":\"Optional source target. Use . for the current stream; bare targets try stream first, then commit-ish or pending changelist; ... shows the working tree with the commit-history pane.\"",
@@ -59,7 +59,7 @@
     },
     {
       "before": "The commit-history pane is opened by the ... alias and is live-serve only, so it never appears in an -o snapshot. The ... alias forces the diff pane to the working tree and cannot be combined with -o.",
-      "after": "Bare vdiff presents the working set before optional history enumeration and preserves its selection when the catalogue arrives.\",\"Explicit source selectors, including ... and ., remain supported deep links rather than redundant aliases."
+      "after": "Bare vdiff presents the working set before optional history enumeration and preserves its selection when the catalogue arrives.\",\"Explicit source selectors, including ... and ., remain supported deep links rather than redundant aliases.\",\"Windows .dpk registration flags -r and -u are mutually exclusive and cannot be combined with other options or targets."
     },
     {
       "before": "{\"path\":[\"doctor\"],\"summary\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\",\"effect\":\"read\",\"input\":{\"positionals\":[{\"name\":\"fix\",\"required\":false}],\"flags\":[]},\"output\":{\"documented\":true,\"schema\":\"HealthCheckResult[]\"},\"examples\":[\"doctor\",\"doctor fix\"],\"usage\":\"doctor [fix]\",\"arguments\":[{\"name\":\"fix\",\"summary\":\"Apply conservative repairs for doctor findings, including stream migrations, stale metadata, and stray sidequest worktree dirs.\"}],\"aliases\":[],\"description\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\",\"labeledExamples\":[{\"label\":\"Run\",\"command\":\"doctor\",\"explanation\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\"},{\"label\":\"Example 2\",\"command\":\"doctor fix\",\"explanation\":\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\"}],\"criticalCases\":[\"Verify environment, configuration, streams, and recovery semantics; with doctor fix, repair safe doctor issues.\"],\"pitfalls\":[\"Use `sd help` for command-specific guidance.\"],\"seeAlso\":[{\"label\":\"help\",\"command\":\"sd help\"}],\"exitCodes\":[{\"code\":0,\"summary\":\"Command completed successfully.\"},{\"code\":1,\"summary\":\"The command failed.\"}]}",

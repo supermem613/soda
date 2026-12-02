@@ -26,7 +26,18 @@ Extract the archive into a writable directory. From that directory:
 .\sd.exe schema
 .\sd.exe vdiff -p 'C:\reviews\captured-diff.json'
 .\sd.exe vdiff 'C:\reviews\change.dpk'
+.\sd.exe vdiff -r
+.\sd.exe vdiff -u
 ```
+
+On Windows, `sd vdiff -r` registers per-user `.dpk` double-click association
+under `HKCU\Software\Classes` (`Soda.Dpk` with `"<sd.exe>" vdiff -- "%1"` and
+the embedded executable icon resource) and notifies Explorer with
+`SHChangeNotify`. When Windows `UserChoice` already binds `.dpk` to another
+program, the command reports `userChoiceConflict: true` and returns the
+`Open with > Choose another app > Soda vdiff > Always` step. `sd vdiff -u`
+removes the `Soda.Dpk` registration while preserving any unrelated `.dpk`
+default.
 
 For a live review, run the executable by its full path from an adopted Soda
 workspace, for example `& 'C:\reviews\native\sd.exe' vdiff`. Use `review list`

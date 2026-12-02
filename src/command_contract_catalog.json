@@ -386,7 +386,7 @@
       "path": [
         "vdiff"
       ],
-      "help": "Usage: sd vdiff [options] [target]\n\nBare `sd vdiff` presents the current working set first, then lazily populates\nthe picker with recent history. Explicit source and offline inputs remain supported.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max history entries for the `...` deep link (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -w           return source metadata without opening a native viewer\n  -h           display help for command\n",
+      "help": "Usage: sd vdiff [options] [target]\n\nBare `sd vdiff` presents the current working set first, then lazily populates\nthe picker with recent history. Explicit source and offline inputs remain supported.\n\nOptions:\n  -c <commit>  show a committed change as a read-only bundle\n  -m <count>   max history entries for the `...` deep link (default 25)\n  -s <name>    show the aggregate stream base-to-tip bundle as a read-only\n               preview (. = current stream)\n  -p <file>    render captured sd diff JSON output\n  -i           read captured sd diff JSON output from stdin\n  -w           return source metadata without opening a native viewer\n  -r           register sd vdiff as the Windows handler for .dpk files\n  -u           unregister the Windows .dpk file handler\n  -h           display help for command\n",
       "arguments": [
         {
           "name": "target",

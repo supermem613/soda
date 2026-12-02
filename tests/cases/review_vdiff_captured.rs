@@ -287,3 +287,96 @@ fn malformed_captured_file_fails_before_worker_handoff() {
     };
     fs::remove_dir_all(root).expect("remove malformed captured fixture");
 }
+
+#[test]
+fn vdiff_accepts_dash_prefixed_dpk_after_end_of_options() {
+    let root = std::env::temp_dir().join(format!("soda-vdiff-end-of-options-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create end-of-options DPK fixture");
+    let archive = DpkManifest::new(
+        "soda",
+        "review",
+        "client",
+        1_757_000_000,
+        vec!["end of options review".to_owned()],
+        vec![DpkRecord::new(
+            1,
+            DpkAction::Edit,
+            DpkFileType::Text,
+            "//depot/tracked.txt",
+            1,
+            "tracked.txt",
+            Some(b"before\n".to_vec()),
+            Some(b"after\n".to_vec()),
+            None,
+        )],
+    );
+    dpk::write_archive(&root.join("-dash.dpk"), &archive).expect("write dash-prefixed DPK fixture");
+
+    let run = crate::support::native_cli::run_in_process_output(
+        &root,
+        &root,
+        ["vdiff", "-w", "--", "-dash.dpk"],
+    );
+    fs::remove_dir_all(&root).expect("remove end-of-options DPK fixture");
+
+    if cfg!(windows) {
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "expected success after --: {}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        let envelope: Value = serde_json::from_slice(&run.stdout).expect("parse vdiff envelope");
+        assert_eq!(envelope["command"], "vdiff");
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["data"][0]["window"], "native");
+        assert_eq!(envelope["data"][0]["source"], "captured");
+    } else {
+        assert_eq!(run.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&run.stdout).contains("native vdiff requires Windows"));
+    }
+}
+
+#[test]
+fn vdiff_register_and_unregister_reject_invalid_combinations() {
+    let cwd = std::env::current_dir().expect("current directory");
+    let cases: &[(&[&str], &str)] = &[
+        (&["vdiff", "-r", "-u"], "cannot be combined"),
+        (&["vdiff", "-r", "-r"], "may be specified only once"),
+        (&["vdiff", "-u", "-u"], "may be specified only once"),
+        (&["vdiff", "-r", "review.dpk"], "cannot be combined"),
+        (&["vdiff", "-u", "-w"], "cannot be combined"),
+        (&["vdiff", "-r", "--", "review.dpk"], "cannot be combined"),
+    ];
+    for (args, expected_error) in cases {
+        let run = crate::support::native_cli::run_in_process_output(&cwd, &cwd, *args);
+        assert_eq!(
+            run.status.code(),
+            Some(1),
+            "expected failure for {args:?}: {}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        let envelope: Value =
+            serde_json::from_slice(&run.stdout).expect("parse vdiff invalid-combination envelope");
+        assert_eq!(envelope["command"], "vdiff");
+        assert_eq!(envelope["ok"], false);
+        let error = envelope["error"].as_str().expect("error text");
+        assert!(
+            error.contains(expected_error),
+            "for {args:?}, expected '{expected_error}' in '{error}'"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn sd_executable_embeds_windows_icon_resource() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_sd"));
+    let has_icon = soda_windows::dpk_association::executable_has_embedded_icon(exe)
+        .expect("query embedded Windows icon count on sd.exe");
+    assert!(
+        has_icon,
+        "expected sd.exe ({}) to embed a Windows icon resource for DefaultIcon",
+        exe.display()
+    );
+}

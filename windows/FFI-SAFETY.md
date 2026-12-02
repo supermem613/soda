@@ -347,3 +347,14 @@ Windows binding features, native control discovery, COM/UIA admission and a
 DirectWrite/Direct2D smoke check are prerequisites only. They do not establish
 exact Unicode selection, hit testing, accessibility text ranges, DPI
 transitions, renderer recovery, or application close/action races.
+
+## Windows `.dpk` shell association
+
+`src/dpk_association.rs` owns the per-user Win32 registry and shell-notification
+FFI for `sd vdiff -r` and `sd vdiff -u`. Every `HKEY` opened or created is
+wrapped in an RAII `OwnedRegKey` that closes the handle on drop, all UTF-16
+string inputs are NUL-terminated for the duration of each call, `RegQueryValueExW`
+uses two-step buffer sizing, `ExtractIconExW` uses index `-1` with null icon
+pointers to count resources without allocating `HICON` handles, and
+`SHChangeNotify` passes null pointers for `SHCNE_ASSOCCHANGED`. No `HKEY` or
+Win32 pointer crosses the `soda-windows` boundary.

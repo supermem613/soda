@@ -85,6 +85,8 @@ sd vdiff                         # canonical entry: working diff now, history af
 sd vdiff -w                      # return source metadata without opening a window
 sd vdiff -p diff.json            # open a captured bundle read-only
 sd vdiff foo.dpk                 # open a portable pack read-only
+sd vdiff -r                      # register sd vdiff as the Windows .dpk handler
+sd vdiff -u                      # unregister the Windows .dpk handler
 sd vdiff .                       # exact-source deep link: current stream
 sd vdiff ...                     # compatibility deep link: preload history
 sd vdiff ... -m 50               # preload up to 50 history entries (default 25)
@@ -116,7 +118,11 @@ and no History pane. DPK input opens in the native viewer.
 End-of-line-only differences (CRLF versus LF) are ignored, matching git's
 `--ignore-cr-at-eol`, so a pack differing only in line endings renders as no
 change. The launch command returns after native readiness; closing the viewer
-ends its worker process.
+ends its worker process. On Windows, `sd vdiff -r` registers per-user `.dpk`
+shell association under `HKCU\Software\Classes` (`"<sd.exe>" vdiff -- "%1"` and
+embedded `DefaultIcon`) and reports any conflicting Windows `UserChoice`
+override; `sd vdiff -u` removes that registration. Use `--` before a positional
+path that starts with `-`.
 
 The `sd vdiff ...` compatibility deep link starts on the working tree with a
 preloaded history catalogue. Bare `sd vdiff` reaches the same picker after
