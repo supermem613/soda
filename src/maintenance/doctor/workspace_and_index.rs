@@ -561,6 +561,83 @@ pub(super) fn case_collision_check(repo_root: &Path, _fix: bool) -> Check {
     }
 }
 
+pub(super) fn git_reference_locks_check(repo_root: &Path) -> Vec<Check> {
+    let context = match repo_context(repo_root) {
+        Ok(context) => context,
+        Err(_) => return Vec::new(),
+    };
+    let mut checks = git_reference_lock_check(&context, "HEAD")
+        .into_iter()
+        .collect::<Vec<_>>();
+    if let Some(reference) = &context.repository.info().head_name {
+        checks.extend(git_reference_lock_check(&context, reference));
+    } else {
+        let diagnostic =
+            match crate::workspace_init::resolve_diagnostic_repository_context_with_repository(
+                &context.repository,
+            ) {
+                Ok(diagnostic) => diagnostic,
+                Err(error) => {
+                    checks.push(error_check("git-reference-lock", error));
+                    return checks;
+                }
+            };
+        match read_json(&diagnostic.paths.streams_path()) {
+            Ok(Some(state)) => {
+                if let Some(name) = state["current"][&diagnostic.worktree]
+                    .as_str()
+                    .filter(|name| *name != "default")
+                {
+                    checks.extend(git_reference_lock_check(
+                        &context,
+                        &crate::stream::named_ref(name),
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => checks.push(error_check("git-reference-lock", error)),
+        }
+    }
+    checks
+}
+
+fn git_reference_lock_check(context: &RepoContext, reference: &str) -> Option<Check> {
+    if !git2::Reference::is_valid_name(reference) {
+        return Some(error_check(
+            "git-reference-lock",
+            format!("cannot inspect an invalid Git reference: {reference}"),
+        ));
+    }
+    let info = context.repository.info();
+    let directory = if reference == "HEAD" {
+        &info.git_dir
+    } else {
+        &info.common_git_dir
+    };
+    let lock_path = directory.join(format!("{reference}.lock"));
+    match fs::symlink_metadata(&lock_path) {
+        Ok(_) => Some(Check::issue(
+            "git-reference-lock",
+            format!("Git reference {reference} is locked"),
+            "inspect `sd journal -t error` and the other Git writer before retrying",
+            CheckRecord::new(
+                "issue",
+                "git-reference-lock",
+                false,
+                Some("reference-lock"),
+                &format!("Git reference {reference} is blocked by an existing lock"),
+                "inspect `sd journal -t error`; wait for or stop the other Git writer; do not remove an unknown-owner reference lock",
+                Some(&lock_path),
+            ),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => Some(error_check(
+            "git-reference-lock",
+            format!("could not inspect {}: {error}", lock_path.display()),
+        )),
+    }
+}
+
 pub(super) fn git_index_check(repo_root: &Path, fix: bool) -> Check {
     let context = match repo_context(repo_root) {
         Ok(context) => context,
