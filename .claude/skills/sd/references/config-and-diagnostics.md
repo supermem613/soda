@@ -48,7 +48,7 @@ Rules:
 - `profile.home=<dir>` sets the profile home directory (`~/.sd`) for that
   invocation (replacing the removed `--home` flag).
 - Rejects repository policy locks (`push.blocked`, `commit.blocked`) and
-  profile-only keys (`grits.enabled`, `update.sourceRoot`).
+  the profile-only key (`update.sourceRoot`).
 
 ### Repo-defaults (`sd config repo-defaults`)
 
@@ -62,7 +62,7 @@ sd config repo-defaults unset -p <match> <key>
 sd config repo-defaults remove -p <match>
 ```
 
-### All 22 configuration keys
+### All 21 configuration keys
 
 | Key | Scope / Default | Meaning |
 | --- | --- | --- |
@@ -86,7 +86,6 @@ sd config repo-defaults remove -p <match>
 | `doctor.indexLockStaleHours` | `24` | Min age in hours before `doctor` flags/removes a stale `.git/index.lock` |
 | `remote.trace.enabled` | `false` | Enable remote transport tracing |
 | `remote.trace.path` | unset | Output path for remote transport trace logs |
-| `grits.enabled` | Profile-only / `false` | Historical `@supermem613/grits` PAL flag (rejected in workspace scope) |
 | `update.sourceRoot` | Profile-only / unset | Explicit absolute Soda source checkout path for `sd update` outside a checkout (rejected in workspace scope) |
 
 ## Managed hooks and raw-Git interlock (`sd hooks`, `sd dev git-interlock`)

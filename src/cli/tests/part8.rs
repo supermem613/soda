@@ -631,19 +631,18 @@ fn render_at_global_config_rejects_policy_locks_and_malformed_overrides() {
         );
     }
 
-    for profile_only_pair in ["grits.enabled=true", "update.sourceRoot=/tmp/soda"] {
-        let output = render_at(root, ["-g", profile_only_pair, "status"]);
-        assert_eq!(
-            output.exit_code, INVALID_INPUT_EXIT_CODE,
-            "profile-only key {profile_only_pair} must be rejected: {}",
-            output.stdout
-        );
-        assert!(
-            output.stdout.contains("profile-only"),
-            "expected profile-only error for {profile_only_pair}, got: {}",
-            output.stdout
-        );
-    }
+    let profile_only_pair = "update.sourceRoot=/tmp/soda";
+    let output = render_at(root, ["-g", profile_only_pair, "status"]);
+    assert_eq!(
+        output.exit_code, INVALID_INPUT_EXIT_CODE,
+        "profile-only key {profile_only_pair} must be rejected: {}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("profile-only"),
+        "expected profile-only error for {profile_only_pair}, got: {}",
+        output.stdout
+    );
 
     for bad_args in [
         vec!["-g"],

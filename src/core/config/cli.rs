@@ -449,8 +449,7 @@ pub(super) fn validate_set(
     }
     if matches!(
         key,
-        ConfigKey::GritsEnabled
-            | ConfigKey::SidequestEnabled
+        ConfigKey::SidequestEnabled
             | ConfigKey::PushBlocked
             | ConfigKey::CommitBlocked
             | ConfigKey::RemoteTraceEnabled
@@ -482,7 +481,6 @@ pub(super) fn list_scope(
             pack: None,
             push: None,
             commit: None,
-            grits: None,
             sidequest: None,
             journal: None,
             lifecycle_hooks: None,
@@ -736,9 +734,6 @@ impl ConfigFile {
                     .get_or_insert_with(CommitConfig::default)
                     .blocked = Some(value.to_owned())
             }
-            ConfigKey::GritsEnabled => {
-                self.grits.get_or_insert_with(GritsConfig::default).enabled = Some(value.to_owned())
-            }
             ConfigKey::SidequestEnabled => {
                 self.sidequest
                     .get_or_insert_with(SidequestConfig::default)
@@ -839,7 +834,6 @@ impl ConfigFile {
             ConfigKey::PackClient => self.pack.as_mut().map(|value| value.client = None),
             ConfigKey::PushBlocked => self.push.as_mut().map(|value| value.blocked = None),
             ConfigKey::CommitBlocked => self.commit.as_mut().map(|value| value.blocked = None),
-            ConfigKey::GritsEnabled => self.grits.as_mut().map(|value| value.enabled = None),
             ConfigKey::SidequestEnabled => {
                 self.sidequest.as_mut().map(|value| value.enabled = None)
             }
@@ -914,9 +908,6 @@ impl ConfigFile {
             .is_some_and(|value| value.blocked.is_none())
         {
             self.commit = None;
-        }
-        if self.grits.as_ref().is_some_and(GritsConfig::is_empty) {
-            self.grits = None;
         }
         if self
             .sidequest

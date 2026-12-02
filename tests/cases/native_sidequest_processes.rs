@@ -602,7 +602,6 @@ fn run_finish_spec(name: &str) {
             fixture.profile_path(),
             serde_json::to_vec_pretty(&json!({
                 "version": 1,
-                "grits": {"enabled": "false"},
                 "sidequest": {"finishCheck": spec.check},
             }))
             .expect("serialize finish profile"),

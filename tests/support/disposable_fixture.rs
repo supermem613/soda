@@ -154,7 +154,6 @@ impl DisposableFixture {
             home,
             empty_git_config,
         };
-        fixture.write_disabled_grits_profile();
         if seed_repo {
             fixture.seed_main_repo();
         }
@@ -167,17 +166,6 @@ impl DisposableFixture {
 
     pub fn registry_path(&self) -> PathBuf {
         self.home.join(".sd").join("sidequests.json")
-    }
-
-    fn write_disabled_grits_profile(&self) {
-        let profile = self.profile_path();
-        fs::create_dir_all(profile.parent().expect("profile has parent"))
-            .expect("create owned Soda profile directory");
-        fs::write(
-            profile,
-            b"{\"version\":1,\"grits\":{\"enabled\":\"false\"}}\n",
-        )
-        .expect("write explicit grits-disabled profile");
     }
 
     fn seed_main_repo(&self) {

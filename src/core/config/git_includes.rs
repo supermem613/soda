@@ -699,7 +699,6 @@ pub(super) fn default_value(key: ConfigKey) -> Option<&'static str> {
         ConfigKey::PackClient => Some("SODA-CLIENT"),
         ConfigKey::PushBlocked => Some("false"),
         ConfigKey::CommitBlocked => Some("false"),
-        ConfigKey::GritsEnabled => Some("false"),
         ConfigKey::SidequestEnabled => Some("true"),
         ConfigKey::SidequestSetup => Some("auto"),
         ConfigKey::LifecycleHooksEnabled => Some("true"),
@@ -765,13 +764,6 @@ pub(super) fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(
                 .commit
                 .as_ref()
                 .and_then(|value| value.blocked.as_deref()),
-        ),
-        (
-            ConfigKey::GritsEnabled,
-            config
-                .grits
-                .as_ref()
-                .and_then(|value| value.enabled.as_deref()),
         ),
         (
             ConfigKey::SidequestEnabled,
@@ -920,8 +912,7 @@ pub(super) fn validate_config_file(config: &ConfigFile, path: &Path) -> Result<(
             }
             if matches!(
                 key,
-                ConfigKey::GritsEnabled
-                    | ConfigKey::SidequestEnabled
+                ConfigKey::SidequestEnabled
                     | ConfigKey::PushBlocked
                     | ConfigKey::CommitBlocked
                     | ConfigKey::RemoteTraceEnabled

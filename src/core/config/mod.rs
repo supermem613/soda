@@ -31,7 +31,6 @@ pub enum ConfigKey {
     PackClient,
     PushBlocked,
     CommitBlocked,
-    GritsEnabled,
     SidequestEnabled,
     SidequestRoot,
     SidequestSetup,
@@ -51,13 +50,12 @@ pub enum ConfigKey {
 }
 
 impl ConfigKey {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 21] = [
         Self::UserName,
         Self::UserEmail,
         Self::PackClient,
         Self::PushBlocked,
         Self::CommitBlocked,
-        Self::GritsEnabled,
         Self::SidequestEnabled,
         Self::SidequestRoot,
         Self::SidequestSetup,
@@ -83,7 +81,6 @@ impl ConfigKey {
             Self::PackClient => "pack.client",
             Self::PushBlocked => "push.blocked",
             Self::CommitBlocked => "commit.blocked",
-            Self::GritsEnabled => "grits.enabled",
             Self::SidequestEnabled => "sidequest.enabled",
             Self::SidequestRoot => "sidequest.root",
             Self::SidequestSetup => "sidequest.setup",
@@ -111,7 +108,7 @@ impl ConfigKey {
     }
 
     fn is_profile_only(self) -> bool {
-        matches!(self, Self::GritsEnabled | Self::UpdateSourceRoot)
+        matches!(self, Self::UpdateSourceRoot)
     }
 }
 
@@ -292,8 +289,6 @@ pub struct ConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<CommitConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grits: Option<GritsConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidequest: Option<SidequestConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<JournalConfig>,
@@ -370,13 +365,6 @@ pub struct PushConfig {
 pub struct CommitConfig {
     #[serde(default)]
     pub blocked: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct GritsConfig {
-    #[serde(default)]
-    pub enabled: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -499,7 +487,6 @@ impl ConfigFile {
             ConfigKey::PackClient => self.pack.as_ref()?.client.as_deref(),
             ConfigKey::PushBlocked => self.push.as_ref()?.blocked.as_deref(),
             ConfigKey::CommitBlocked => self.commit.as_ref()?.blocked.as_deref(),
-            ConfigKey::GritsEnabled => self.grits.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestEnabled => self.sidequest.as_ref()?.enabled.as_deref(),
             ConfigKey::SidequestRoot => self.sidequest.as_ref()?.root.as_deref(),
             ConfigKey::SidequestSetup => self.sidequest.as_ref()?.setup.as_deref(),
@@ -549,12 +536,6 @@ impl PackConfig {
 impl PushConfig {
     fn is_empty(&self) -> bool {
         self.blocked.is_none()
-    }
-}
-
-impl GritsConfig {
-    fn is_empty(&self) -> bool {
-        self.enabled.is_none()
     }
 }
 
@@ -709,8 +690,7 @@ fn validate_cli_override_value(key: ConfigKey, value: &str) -> Result<(), String
     }
     if matches!(
         key,
-        ConfigKey::GritsEnabled
-            | ConfigKey::SidequestEnabled
+        ConfigKey::SidequestEnabled
             | ConfigKey::PushBlocked
             | ConfigKey::CommitBlocked
             | ConfigKey::RemoteTraceEnabled

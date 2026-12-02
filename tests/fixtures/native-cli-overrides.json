@@ -90,8 +90,8 @@
       "after": "\"criticalCases\":[\"The update uses the current checkout and requires network access to the configured remote.\",\"Runs cargo install --path . --locked --bin sd --force. Installation uses Cargo's configured install root.\",\"Success reports repoRoot, synced: true, built: true, and installed: true. Build or installation failure returns an error.\"]"
     },
     {
-      "before": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"grits.enabled\"",
-      "after": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"push.blocked\",\"value\":\"false\"},{\"key\":\"commit.blocked\",\"value\":\"false\"},{\"key\":\"grits.enabled\""
+      "before": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"sidequest.enabled\"",
+      "after": "{\"key\":\"pack.client\",\"value\":\"SODA-CLIENT\"},{\"key\":\"push.blocked\",\"value\":\"false\"},{\"key\":\"commit.blocked\",\"value\":\"false\"},{\"key\":\"sidequest.enabled\""
     },
     {
       "before": "{\"key\":\"lifecycleHooks.enabled\",\"value\":\"true\"}]",

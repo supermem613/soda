@@ -599,7 +599,7 @@ fn config_service_contract() {
                 "setup": "profile-setup",
                 "sparse": "profile-sparse"
             },
-            "grits": {"enabled": "true"}
+            "update": {"sourceRoot": "/profile/soda"}
         }"#,
     );
     write_config(
@@ -608,14 +608,14 @@ fn config_service_contract() {
             "version": 1,
             "user": {"name": "workspace-name"},
             "sidequest": {"root": "workspace-root"},
-            "grits": {"enabled": "false"}
+            "update": {"sourceRoot": "/workspace/soda"}
         }"#,
     );
 
     let mut cli_overrides = BTreeMap::new();
     cli_overrides.insert(ConfigKey::UserName, "cli-name".to_owned());
     cli_overrides.insert(ConfigKey::SidequestSetup, "cli-setup".to_owned());
-    cli_overrides.insert(ConfigKey::GritsEnabled, "false".to_owned());
+    cli_overrides.insert(ConfigKey::UpdateSourceRoot, "/cli/soda".to_owned());
     let resolver = ConfigResolver::new(
         home_dir.clone(),
         Some(workspace_root.clone()),
@@ -657,12 +657,12 @@ fn config_service_contract() {
     assert_eq!(pack_client.value, "SODA-CLIENT");
     assert_eq!(pack_client.source, ConfigSource::Default);
 
-    let grits = resolver
-        .resolve(ConfigKey::GritsEnabled)
-        .required("grits.enabled")
-        .required("grits.enabled value");
-    assert_eq!(grits.value, "true");
-    assert_eq!(grits.source, ConfigSource::Profile);
+    let update_source_root = resolver
+        .resolve(ConfigKey::UpdateSourceRoot)
+        .required("update.sourceRoot")
+        .required("update.sourceRoot value");
+    assert_eq!(update_source_root.value, "/profile/soda");
+    assert_eq!(update_source_root.source, ConfigSource::Profile);
 
     let invalid_profile = root.join("invalid-profile");
     let invalid_profile_path = invalid_profile.join(".sd").join("config.json");
@@ -695,8 +695,8 @@ fn config_service_contract() {
     let profile_only_resolver =
         ConfigResolver::new(home_dir, Some(invalid_workspace), BTreeMap::new());
     let error = profile_only_resolver
-        .resolve(ConfigKey::GritsEnabled)
-        .required_err("unsupported workspace version must fail for grits");
+        .resolve(ConfigKey::UpdateSourceRoot)
+        .required_err("unsupported workspace version must fail for profile-only key");
     assert_unsupported_version(error, &invalid_workspace_path, 3);
 
     fs::remove_dir_all(root).required("remove config test directory");
@@ -1070,12 +1070,11 @@ fn config_cli_contract() {
     let profile = run(&["get", "user.name", "-p", "-g"]).required("get profile user");
     assert_eq!(profile[0]["value"], "Profile User");
 
-    let grits = run(&["get", "grits.enabled"]).required("get default grits");
-    assert_eq!(grits[0]["value"], "false");
-    let grits_error = run(&["set", "grits.enabled", "true"]).required_err("reject workspace grits");
-    match grits_error {
+    let profile_only_error = run(&["set", "update.sourceRoot", "/tmp/soda"])
+        .required_err("reject workspace update.sourceRoot");
+    match profile_only_error {
         ConfigCommandError::Invalid { message, .. } => {
-            assert!(message.contains("grits.enabled is profile-only"));
+            assert!(message.contains("update.sourceRoot is profile-only"));
         }
         other => panic!("expected profile-only error, got {other:?}"),
     }
