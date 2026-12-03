@@ -476,7 +476,13 @@ impl GitRepository {
             return Ok(None);
         }
 
-        /* WHY: Filter by ODB blob length so smudged LFS or size-changed files are never read or hashed. */
+        /* WHY: Never mark staged-new or staged-modified entries VALID because libgit2's
+        diff_delta__from_one suppresses GIT_INDEX_ENTRY_VALID entries from tree-to-index status. */
+        let Ok(head_tree) = self._repository.head().and_then(|head| head.peel_to_tree()) else {
+            return Ok(None);
+        };
+
+        /* WHY: Filter by HEAD parity and ODB blob length so staged entries and smudged LFS or size-changed files are never hashed or marked VALID. */
         let odb = self
             ._repository
             .odb()
@@ -484,13 +490,23 @@ impl GitRepository {
         let candidates: Vec<(usize, u64)> = mismatched
             .into_iter()
             .filter(|&(idx, disk_len)| {
-                odb.read_header(entries[idx].id)
+                let entry = &entries[idx];
+                let matches_head = std::str::from_utf8(&entry.path)
                     .ok()
-                    .is_some_and(|(blob_len, kind)| {
-                        kind == git2::ObjectType::Blob && blob_len as u64 == disk_len
-                    })
+                    .and_then(|rel| head_tree.get_path(Path::new(rel)).ok())
+                    .is_some_and(|tree_entry| {
+                        tree_entry.id() == entry.id && tree_entry.filemode() as u32 == entry.mode
+                    });
+                matches_head
+                    && odb
+                        .read_header(entry.id)
+                        .ok()
+                        .is_some_and(|(blob_len, kind)| {
+                            kind == git2::ObjectType::Blob && blob_len as u64 == disk_len
+                        })
             })
             .collect();
+        drop(head_tree);
         drop(odb);
 
         if candidates.is_empty() {
@@ -1337,13 +1353,23 @@ fn index_stat_matches_metadata(
     if entry.mtime.nanoseconds() != 0 && mtime.subsec_nanos() != entry.mtime.nanoseconds() {
         return false;
     }
-    let Some(ctime) = meta
-        .created()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-    else {
-        return false;
-    };
-    ctime.as_secs() as i32 == entry.ctime.seconds()
-        && (entry.ctime.nanoseconds() == 0 || ctime.subsec_nanos() == entry.ctime.nanoseconds())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.ctime() as i32 == entry.ctime.seconds()
+            && (entry.ctime.nanoseconds() == 0
+                || meta.ctime_nsec() as u32 == entry.ctime.nanoseconds())
+    }
+    #[cfg(not(unix))]
+    {
+        let Some(ctime) = meta
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        else {
+            return false;
+        };
+        ctime.as_secs() as i32 == entry.ctime.seconds()
+            && (entry.ctime.nanoseconds() == 0 || ctime.subsec_nanos() == entry.ctime.nanoseconds())
+    }
 }

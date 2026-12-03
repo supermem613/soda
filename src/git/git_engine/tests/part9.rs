@@ -123,6 +123,93 @@ fn fast_clean_status_repository_marks_clean_entries_and_preserves_dirty_cr_ident
 }
 
 #[test]
+fn fast_clean_status_repository_preserves_stat_mismatched_staged_entries() {
+    let (test_repository, repository) = committed_test_repository("fast-clean-staged-stat-miss");
+    commit_file(&repository, "clean.txt", "clean lf line\n");
+    commit_file(&repository, "staged_mod.txt", "before\n");
+
+    fs::write(test_repository.path().join("staged_new.txt"), "staged\n")
+        .required("write staged_new");
+    fs::write(test_repository.path().join("staged_mod.txt"), "after\n")
+        .required("write staged_mod");
+
+    let mut index = repository.index().required("open index");
+    index
+        .add_path(Path::new("staged_new.txt"))
+        .required("stage new");
+    index
+        .add_path(Path::new("staged_mod.txt"))
+        .required("stage mod");
+    // WHY: Force stat misses on every index entry (matching Linux where btime != st_ctime or
+    // Windows after mtime touch) so fast clean status inspects staged entries as well as clean ones.
+    let zeroed_entries: Vec<git2::IndexEntry> = index
+        .iter()
+        .map(|mut entry| {
+            entry.ctime = git2::IndexTime::new(0, 0);
+            entry.mtime = git2::IndexTime::new(0, 0);
+            entry
+        })
+        .collect();
+    index.clear().required("clear index");
+    for entry in &zeroed_entries {
+        index.add(entry).required("re-add zeroed entry");
+    }
+    index.write().required("write zeroed staged index");
+    drop(index);
+
+    let discovered = GitRepository::discover(test_repository.path()).required("discover");
+    let fast_repo = discovered
+        .open_fast_clean_status_repository_with_thresholds(1, 1)
+        .required("open fast clean repo")
+        .required("fast clean repo should activate on clean.txt");
+
+    let fast_index = fast_repo.index().required("open fast index");
+    let clean_entry = fast_index
+        .get_path(Path::new("clean.txt"), 0)
+        .required("clean.txt");
+    assert_ne!(clean_entry.flags & git2::IndexEntryFlag::VALID.bits(), 0);
+    for staged in ["staged_new.txt", "staged_mod.txt"] {
+        let entry = fast_index
+            .get_path(Path::new(staged), 0)
+            .required("staged entry");
+        assert_eq!(
+            entry.flags & git2::IndexEntryFlag::VALID.bits(),
+            0,
+            "{staged} differs from HEAD and must not be marked VALID"
+        );
+    }
+
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .no_refresh(true);
+    let statuses = fast_repo
+        .statuses(Some(&mut opts))
+        .required("fast statuses");
+    let reported: BTreeMap<String, LibgitStatus> = statuses
+        .iter()
+        .map(|entry| {
+            (
+                std::str::from_utf8(entry.path_bytes())
+                    .required("utf8 path")
+                    .to_owned(),
+                entry.status(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported.get("staged_new.txt").copied(),
+        Some(LibgitStatus::INDEX_NEW)
+    );
+    assert_eq!(
+        reported.get("staged_mod.txt").copied(),
+        Some(LibgitStatus::INDEX_MODIFIED)
+    );
+    assert!(!reported.contains_key("clean.txt"));
+    drop(repository);
+}
+
+#[test]
 fn tracked_file_modification_is_reported_as_worktree_modified() {
     let (test_repository, repository) = committed_test_repository("status-modified");
     commit_file(&repository, "tracked.txt", "before");

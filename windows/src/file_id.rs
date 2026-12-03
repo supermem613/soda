@@ -40,15 +40,18 @@ mod imp {
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, HANDLE,
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+        ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, HANDLE,
         INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FileDispositionInfo, FileIdInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+        FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
 
     struct OwnedHandle(HANDLE);
@@ -262,8 +265,41 @@ mod imp {
         Ok(unsafe { File::from_raw_handle(handle as _) })
     }
 
-    /// Deletes the pinned file instance when its owning handle is closed.
+    /// Deletes the pinned file instance, preferring POSIX unlink semantics so
+    /// concurrent attribute-reader handles cannot leave the path delete-pending.
     pub fn delete_open_file(file: &File) -> io::Result<bool> {
+        let posix = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        // SAFETY: file and posix remain alive for the call with the exact buffer size.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle() as HANDLE,
+                FileDispositionInfoEx,
+                (&posix as *const FILE_DISPOSITION_INFO_EX).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        };
+        if ok != 0 {
+            return Ok(true);
+        }
+        let posix_error = io::Error::last_os_error();
+        let posix_raw = posix_error.raw_os_error().map(|code| code as u32);
+        if matches!(
+            posix_raw,
+            Some(ERROR_FILE_NOT_FOUND) | Some(ERROR_PATH_NOT_FOUND) | Some(ERROR_SHARING_VIOLATION)
+        ) {
+            return Ok(false);
+        }
+        if !matches!(
+            posix_raw,
+            Some(ERROR_INVALID_FUNCTION)
+                | Some(ERROR_INVALID_PARAMETER)
+                | Some(ERROR_NOT_SUPPORTED)
+        ) {
+            return Err(posix_error);
+        }
+
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: file and disposition remain alive for the call with the exact buffer size.
         let ok = unsafe {
@@ -318,6 +354,44 @@ mod imp {
             drop(handle);
             std::fs::remove_dir_all(&parent)?;
             assert_eq!(error, Some(ERROR_SHARING_VIOLATION as i32));
+            Ok(())
+        }
+
+        #[test]
+        fn delete_if_identity_matches_unlinks_name_while_reader_handle_is_open() -> io::Result<()> {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos();
+            let parent = std::env::temp_dir().join(format!(
+                "soda-posix-delete-reclaim-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&parent)?;
+            let path = parent.join("index.lock");
+            std::fs::write(&path, b"dead soda lock")?;
+            let expected = file_identity_no_follow(&path)?;
+
+            // WHY: Simulate a losing thread inspecting index.lock via file_identity_no_follow
+            // at the exact instant the winning reclaimer deletes and recreates index.lock.
+            let reader = open_reference_file(
+                &path,
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            )?;
+
+            let deleted = delete_if_identity_matches(&path, &expected)?;
+            assert!(deleted);
+
+            let recreated = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path);
+
+            drop(reader);
+            let recreated = recreated?;
+            drop(recreated);
+            std::fs::remove_dir_all(&parent)?;
             Ok(())
         }
     }
