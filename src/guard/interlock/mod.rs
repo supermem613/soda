@@ -554,26 +554,55 @@ pub(crate) fn migrate_legacy_interlock_for_doctor(
                 GitInterlockError::Invalid("invalid legacy managed hook path".to_owned())
             })?;
             let owner_managed = absolute_path(&owner_hooks_dir)?;
-            let configured_points_to_owner = repository
+            let configured_hooks_path = repository
                 .local_config_value("core.hooksPath")?
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-                .is_some_and(|value| {
+                .filter(|value| !value.trim().is_empty());
+            let configured_points_to_owner =
+                configured_hooks_path.as_deref().is_some_and(|value| {
                     is_managed_hooks_path_for(
                         &normalize_configured_path(&root, value),
                         &owner_managed,
                     )
                 });
+            let (prior_hooks_path, resolved_prior_pointer) = if configured_points_to_owner {
+                (String::new(), None)
+            } else {
+                match configured_hooks_path.as_deref() {
+                    Some(value) if !is_null_hooks_path(value) => {
+                        let adopted = resolve_adopted_prior_hooks_path(&owner_root, value)?;
+                        let resolved = resolve_legacy_path(&owner_root, &adopted);
+                        // WHY: Owner-resolved absolute path keeps shared_baseline_protection identical across worktrees.
+                        (slash_path(&resolved), Some(resolved))
+                    }
+                    _ => (String::new(), None),
+                }
+            };
             let mut inheriting_worktrees = Vec::new();
             for worktree in repository.list_worktrees()? {
                 let candidate_root = normalize_path(&worktree.path);
                 if paths_equal(&candidate_root, &owner_root) {
                     continue;
                 }
-                if let Some(candidate_owner_hooks) =
-                    legacy_hooks_dir_with_repository(&repository, &candidate_root)?
-                {
-                    if paths_equal(&candidate_owner_hooks, &owner_hooks_dir) {
+                if configured_points_to_owner {
+                    if let Some(candidate_owner_hooks) =
+                        legacy_hooks_dir_with_repository(&repository, &candidate_root)?
+                    {
+                        if paths_equal(&candidate_owner_hooks, &owner_hooks_dir) {
+                            inheriting_worktrees.push(candidate_root);
+                        }
+                    }
+                } else if non_redirected_directory(&candidate_root, false)? {
+                    let candidate_workspace = WorkspacePaths::from_repo_root(&candidate_root);
+                    if non_redirected_directory(candidate_workspace.root(), true)?
+                        && provenance_record_missing(
+                            &candidate_workspace.git_interlock_meta_path(),
+                        )?
+                        && legacy_hook_directory_healthy(
+                            &candidate_workspace.git_interlock_hooks_dir(),
+                            LegacyHookDirExpectation::Optional,
+                        )?
+                        .unwrap_or(true)
+                    {
                         inheriting_worktrees.push(candidate_root);
                     }
                 }
@@ -589,20 +618,20 @@ pub(crate) fn migrate_legacy_interlock_for_doctor(
             publish_hook_generation(
                 &owner_root,
                 GenerationPublishSpec {
-                    prior_hooks_path: "",
-                    resolved_prior_pointer: None,
+                    prior_hooks_path: &prior_hooks_path,
+                    resolved_prior_pointer: resolved_prior_pointer.as_deref(),
                     scope,
                     generation: 1,
                     captured_at: None,
-                    update_config: configured_points_to_owner,
+                    update_config: true,
                 },
             )?;
             for candidate_root in &inheriting_worktrees {
                 publish_hook_generation(
                     candidate_root,
                     GenerationPublishSpec {
-                        prior_hooks_path: "",
-                        resolved_prior_pointer: None,
+                        prior_hooks_path: &prior_hooks_path,
+                        resolved_prior_pointer: resolved_prior_pointer.as_deref(),
                         scope,
                         generation: 1,
                         captured_at: None,
@@ -618,6 +647,14 @@ pub(crate) fn migrate_legacy_interlock_for_doctor(
 
         Ok(actions)
     })
+}
+
+fn is_null_hooks_path(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty()
+        || trimmed == "/dev/null"
+        || trimmed.eq_ignore_ascii_case("nul")
+        || trimmed.eq_ignore_ascii_case(r"\\.\nul")
 }
 
 pub(crate) fn legacy_hooks_dir_for_doctor(
@@ -640,13 +677,6 @@ fn legacy_hooks_dir_with_repository(
         return Ok(None);
     }
 
-    let Some(configured) = repository
-        .local_config_value("core.hooksPath")?
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return Ok(None);
-    };
-    let configured_path = normalize_configured_path(current_root, &configured);
     let worktrees = repository.list_worktrees()?;
     if !worktrees
         .iter()
@@ -654,63 +684,91 @@ fn legacy_hooks_dir_with_repository(
     {
         return Ok(None);
     }
-    let owners = worktrees
-        .iter()
-        .filter(|worktree| {
-            is_managed_hooks_path_for(
-                &configured_path,
-                &normalize_path(
-                    &WorkspacePaths::from_repo_root(&worktree.path).git_interlock_hooks_dir(),
-                ),
-            )
-        })
-        .collect::<Vec<_>>();
-    let [owner] = owners.as_slice() else {
-        return Ok(None);
-    };
-    let owner_root = normalize_path(&owner.path);
-    let owner_repository = GitRepository::discover(&owner_root)?;
-    let owner_repository_root = owner_repository
-        .info()
-        .worktree
-        .as_deref()
-        .map(normalize_path)
-        .ok_or_else(|| GitInterlockError::Invalid("repository has no worktree".to_owned()))?;
-    if !paths_equal(&owner_repository_root, &owner_root)
-        || !paths_equal(
-            &normalize_path(&repository.info().common_git_dir),
-            &normalize_path(&owner_repository.info().common_git_dir),
-        )
-    {
-        return Ok(None);
-    }
 
-    let owner_workspace = WorkspacePaths::from_repo_root(&owner_root);
-    if !non_redirected_directory(&owner_root, false)? {
-        return Ok(None);
-    }
-    if !non_redirected_directory(owner_workspace.root(), true)? {
-        return Ok(None);
-    }
-    if !provenance_record_missing(&owner_workspace.git_interlock_meta_path())? {
-        return Ok(None);
-    }
-    let owner_hooks_dir = owner_workspace.git_interlock_hooks_dir();
-    let active_gen = (!paths_equal(&configured_path, &normalize_path(&owner_hooks_dir)))
-        .then_some(configured_path.as_path());
-    if !legacy_hook_directory_healthy(&owner_hooks_dir, active_gen.is_none(), active_gen)?
-        .unwrap_or(false)
-    {
-        return Ok(None);
-    }
+    let configured = repository
+        .local_config_value("core.hooksPath")?
+        .filter(|value| !value.trim().is_empty());
 
-    if !paths_equal(&owner_root, current_root) {
-        let current_hooks_dir = current_workspace.git_interlock_hooks_dir();
-        if !legacy_hook_directory_healthy(&current_hooks_dir, false, None)?.unwrap_or(true) {
+    if let Some(configured_value) = configured.as_deref() {
+        let configured_path = normalize_configured_path(current_root, configured_value);
+        let owners = worktrees
+            .iter()
+            .filter(|worktree| {
+                is_managed_hooks_path_for(
+                    &configured_path,
+                    &normalize_path(
+                        &WorkspacePaths::from_repo_root(&worktree.path).git_interlock_hooks_dir(),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let [owner] = owners.as_slice() {
+            let owner_root = normalize_path(&owner.path);
+            let owner_repository = GitRepository::discover(&owner_root)?;
+            let owner_repository_root = owner_repository
+                .info()
+                .worktree
+                .as_deref()
+                .map(normalize_path)
+                .ok_or_else(|| {
+                    GitInterlockError::Invalid("repository has no worktree".to_owned())
+                })?;
+            if !paths_equal(&owner_repository_root, &owner_root)
+                || !paths_equal(
+                    &normalize_path(&repository.info().common_git_dir),
+                    &normalize_path(&owner_repository.info().common_git_dir),
+                )
+            {
+                return Ok(None);
+            }
+
+            let owner_workspace = WorkspacePaths::from_repo_root(&owner_root);
+            if !non_redirected_directory(&owner_root, false)? {
+                return Ok(None);
+            }
+            if !non_redirected_directory(owner_workspace.root(), true)? {
+                return Ok(None);
+            }
+            if !provenance_record_missing(&owner_workspace.git_interlock_meta_path())? {
+                return Ok(None);
+            }
+            let owner_hooks_dir = owner_workspace.git_interlock_hooks_dir();
+            let expectation = if paths_equal(&configured_path, &normalize_path(&owner_hooks_dir)) {
+                LegacyHookDirExpectation::FlatOwner
+            } else {
+                LegacyHookDirExpectation::ActiveGeneration(configured_path.as_path())
+            };
+            if !legacy_hook_directory_healthy(&owner_hooks_dir, expectation)?.unwrap_or(false) {
+                return Ok(None);
+            }
+
+            if !paths_equal(&owner_root, current_root) {
+                let current_hooks_dir = current_workspace.git_interlock_hooks_dir();
+                if !legacy_hook_directory_healthy(
+                    &current_hooks_dir,
+                    LegacyHookDirExpectation::Optional,
+                )?
+                .unwrap_or(true)
+                {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(owner_hooks_dir));
+        }
+        if !owners.is_empty() || managed_hooks_owner(&configured_path).is_some() {
             return Ok(None);
         }
     }
-    Ok(Some(owner_hooks_dir))
+
+    /* WHY: When core.hooksPath is unset, a null device sentinel, or a non-managed user hooks
+    directory, a verified local no-prior managed hook set can still be migrated by `sd doctor fix`. */
+    let current_hooks_dir = current_workspace.git_interlock_hooks_dir();
+    if legacy_hook_directory_healthy(&current_hooks_dir, LegacyHookDirExpectation::DetachedOwner)?
+        .unwrap_or(false)
+    {
+        return Ok(Some(current_hooks_dir));
+    }
+    Ok(None)
 }
 
 fn install_git_interlock_unlocked(
