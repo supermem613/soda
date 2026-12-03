@@ -152,6 +152,7 @@ the selected roots. Only files named `nextest.toml` receive configuration checks
 | `no-direct-test-sleep` | Preserve the sleep rule and reviewed symbol boundaries above. |
 | `no-recorder-busy-poll` | Reject a loop that observes known local recorder state and calls a recognized sleep or yield. Blocking completion receives remain allowed. |
 | `no-flake-masking` | Reject known retry/timeout attributes, recognized assertion retry loops, and positive nextest retry counts. |
+| `no-tight-wall-clock-test-budget` | Reject sub-200ms wall-clock `Instant::elapsed()` assertions in test code. Assert deterministic work bounds or completion signals instead. |
 | `no-prose-comments` | Reject ordinary comments without an explicit rationale or legal marker. Preserve Rust documentation and literal text. |
 | `colocated-test-modules` | Reject absolute or lexically escaping literal `#[path]` values on external test-only modules. Preserve inline modules and Cargo integration tests. |
 | `rust-test-file-names` | Require lowercase ASCII snake_case test-source stems. Digits are allowed after the first character. Preserve `main.rs` and `mod.rs`. |

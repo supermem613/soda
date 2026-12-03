@@ -9,7 +9,14 @@ pub(super) enum Role {
     Recorder,
     Endpoint,
     Datagram,
+    Instant,
+    Elapsed,
 }
+
+/// Measured on GitHub Actions `windows-latest` (4-vCPU dual-lane `cargo xtask ci`, run 46997276080):
+/// an unoptimized debug test completing in ~10 ms on a 24-core dev box took 71.6 ms under CI CPU
+/// contention. Sub-200 ms wall-clock assertions pass locally and flake on CI.
+const MIN_WALL_CLOCK_TEST_BUDGET_NANOS: u128 = 200_000_000;
 
 fn call_path(call: &syn::ExprCall, scope: &Scope) -> Option<Vec<String>> {
     let syn::Expr::Path(path) = call.func.as_ref() else {
@@ -163,6 +170,9 @@ pub(super) fn role(expression: &syn::Expr, scope: &Scope) -> Option<Role> {
                 _ => None,
             }
         }
+        syn::Expr::MethodCall(call) if call.method == "elapsed" => {
+            (role(&call.receiver, scope) == Some(Role::Instant)).then_some(Role::Elapsed)
+        }
         syn::Expr::MethodCall(call)
             if matches!(
                 call.method.to_string().as_str(),
@@ -173,7 +183,9 @@ pub(super) fn role(expression: &syn::Expr, scope: &Scope) -> Option<Role> {
         }
         syn::Expr::Call(call) => {
             let path = call_path(call, scope)?;
-            if matches!(
+            if matches!(parts(&path).as_slice(), ["std", "time", "Instant", "now"]) {
+                Some(Role::Instant)
+            } else if matches!(
                 parts(&path).as_slice(),
                 [
                     "std",
@@ -319,7 +331,155 @@ pub(super) fn attribute(
     matched.map(|(rule, message)| diagnostic(rule, message, attribute.span()))
 }
 
+struct AssertCondition(syn::Expr);
+
+impl syn::parse::Parse for AssertCondition {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let condition: syn::Expr = input.parse()?;
+        let _ = input.parse::<proc_macro2::TokenStream>();
+        Ok(Self(condition))
+    }
+}
+
+fn unwrap_parens(mut expression: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Paren(paren) = expression {
+        expression = &paren.expr;
+    }
+    expression
+}
+
+fn int_literal(expression: &syn::Expr) -> Option<u128> {
+    let syn::Expr::Lit(literal) = unwrap_parens(expression) else {
+        return None;
+    };
+    let syn::Lit::Int(value) = &literal.lit else {
+        return None;
+    };
+    value.base10_parse::<u128>().ok()
+}
+
+fn float_literal(expression: &syn::Expr) -> Option<f64> {
+    let syn::Expr::Lit(literal) = unwrap_parens(expression) else {
+        return None;
+    };
+    match &literal.lit {
+        syn::Lit::Float(value) => value.base10_parse::<f64>().ok(),
+        syn::Lit::Int(value) => value.base10_parse::<u128>().ok().map(|v| v as f64),
+        _ => None,
+    }
+}
+
+fn duration_literal_nanos(expression: &syn::Expr, scope: &Scope) -> Option<u128> {
+    let syn::Expr::Call(call) = unwrap_parens(expression) else {
+        return None;
+    };
+    let path = call_path(call, scope)?;
+    let arg = call.args.first()?;
+    match parts(&path).as_slice() {
+        ["std" | "core", "time", "Duration", "from_nanos"] => int_literal(arg),
+        ["std" | "core", "time", "Duration", "from_micros"] => {
+            int_literal(arg).map(|value| value.saturating_mul(1_000))
+        }
+        ["std" | "core", "time", "Duration", "from_millis"] => {
+            int_literal(arg).map(|value| value.saturating_mul(1_000_000))
+        }
+        ["std" | "core", "time", "Duration", "from_secs"] => {
+            int_literal(arg).map(|value| value.saturating_mul(1_000_000_000))
+        }
+        ["std" | "core", "time", "Duration", "from_secs_f32" | "from_secs_f64"] => {
+            let seconds = float_literal(arg)?;
+            (seconds >= 0.0 && seconds.is_finite()).then_some((seconds * 1_000_000_000.0) as u128)
+        }
+        _ => None,
+    }
+}
+
+fn is_tight_wall_clock_bound(measured: &syn::Expr, bound: &syn::Expr, scope: &Scope) -> bool {
+    let measured = unwrap_parens(measured);
+    if role(measured, scope) == Some(Role::Elapsed) {
+        return duration_literal_nanos(bound, scope)
+            .is_some_and(|nanos| nanos < MIN_WALL_CLOCK_TEST_BUDGET_NANOS);
+    }
+    let syn::Expr::MethodCall(call) = measured else {
+        return false;
+    };
+    if role(&call.receiver, scope) != Some(Role::Elapsed) {
+        return false;
+    }
+    match call.method.to_string().as_str() {
+        "as_nanos" => int_literal(bound).is_some_and(|n| n < MIN_WALL_CLOCK_TEST_BUDGET_NANOS),
+        "as_micros" => {
+            int_literal(bound).is_some_and(|n| n < MIN_WALL_CLOCK_TEST_BUDGET_NANOS / 1_000)
+        }
+        "as_millis" => {
+            int_literal(bound).is_some_and(|n| n < MIN_WALL_CLOCK_TEST_BUDGET_NANOS / 1_000_000)
+        }
+        "as_secs_f32" | "as_secs_f64" => {
+            float_literal(bound).is_some_and(|seconds| (0.0..0.2).contains(&seconds))
+        }
+        _ => false,
+    }
+}
+
+fn is_assert_macro(path: &syn::Path, scope: &Scope) -> bool {
+    if path.is_ident("assert") || path.is_ident("debug_assert") {
+        return true;
+    }
+    scope.resolve(path).is_some_and(|resolved| {
+        matches!(
+            parts(&resolved).as_slice(),
+            ["std" | "core", "assert" | "debug_assert"]
+        )
+    })
+}
+
+fn tight_wall_clock_assert(node: &syn::Macro, scope: &Scope) -> Option<Diagnostic> {
+    if !is_assert_macro(&node.path, scope) {
+        return None;
+    }
+    let AssertCondition(condition) = syn::parse2(node.tokens.clone()).ok()?;
+    struct TightBudget<'a> {
+        scope: &'a Scope,
+        matched: bool,
+    }
+    impl<'ast> Visit<'ast> for TightBudget<'_> {
+        fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+            if !self.matched {
+                let tight = match node.op {
+                    syn::BinOp::Lt(_) | syn::BinOp::Le(_) => {
+                        is_tight_wall_clock_bound(&node.left, &node.right, self.scope)
+                    }
+                    syn::BinOp::Gt(_) | syn::BinOp::Ge(_) => {
+                        is_tight_wall_clock_bound(&node.right, &node.left, self.scope)
+                    }
+                    _ => false,
+                };
+                if tight {
+                    self.matched = true;
+                    return;
+                }
+            }
+            syn::visit::visit_expr_binary(self, node);
+        }
+    }
+    let mut visitor = TightBudget {
+        scope,
+        matched: false,
+    };
+    visitor.visit_expr(&condition);
+    visitor.matched.then(|| {
+        diagnostic(
+            "no-tight-wall-clock-test-budget",
+            "assert a deterministic work bound or completion signal instead of a sub-200ms wall-clock Instant::elapsed() budget",
+            node.span(),
+        )
+    })
+}
+
 pub(super) fn macro_call(node: &syn::Macro, scope: &Scope) -> Option<Diagnostic> {
+    if let Some(finding) = tight_wall_clock_assert(node, scope) {
+        return Some(finding);
+    }
     let path = scope.resolve(&node.path)?;
     matches!(
         parts(&path).as_slice(),
