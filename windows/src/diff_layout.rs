@@ -232,22 +232,47 @@ pub(crate) fn fold_label(range: &Range<usize>) -> String {
     )
 }
 
-fn word_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    let mut previous = None;
-    for (offset, character) in text.char_indices() {
-        let category = (
-            character.is_whitespace(),
-            character.is_alphanumeric() || character == '_' || !character.is_ascii(),
-        );
-        if previous == Some(category) && (category.0 || category.1) {
-            ranges.last_mut().expect("previous word").end = offset + character.len_utf8();
-        } else {
-            ranges.push(offset..offset + character.len_utf8());
+fn word_char_category(character: char) -> (bool, bool) {
+    (
+        character.is_whitespace(),
+        character.is_alphanumeric() || character == '_' || !character.is_ascii(),
+    )
+}
+
+fn next_word_range(text: &str, start: usize, end_bound: usize) -> Option<Range<usize>> {
+    let slice = text.get(start..end_bound)?;
+    let mut chars = slice.char_indices();
+    let (_, first) = chars.next()?;
+    let category = word_char_category(first);
+    let mut end = start + first.len_utf8();
+    if category.0 || category.1 {
+        for (offset, character) in chars {
+            if word_char_category(character) == category {
+                end = start + offset + character.len_utf8();
+            } else {
+                break;
+            }
         }
-        previous = Some(category);
     }
-    ranges
+    Some(start..end)
+}
+
+fn prev_word_range(text: &str, start_bound: usize, end: usize) -> Option<Range<usize>> {
+    let slice = text.get(start_bound..end)?;
+    let mut chars = slice.char_indices().rev();
+    let (last_offset, last) = chars.next()?;
+    let category = word_char_category(last);
+    let mut start = start_bound + last_offset;
+    if category.0 || category.1 {
+        for (offset, character) in chars {
+            if word_char_category(character) == category {
+                start = start_bound + offset;
+            } else {
+                break;
+            }
+        }
+    }
+    Some(start..end)
 }
 
 fn lcs_lengths<'a>(old: impl Iterator<Item = &'a str>, new: &[&str]) -> Vec<usize> {
@@ -308,37 +333,115 @@ fn common_words(
 /// lines within a 16 ms frame budget via prefix/suffix fallback.
 const MAX_WORD_LCS_CELLS: usize = 262_144;
 
-fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    let old_ranges = word_ranges(old);
-    let new_ranges = word_ranges(new);
-    let old_words: Vec<_> = old_ranges.iter().map(|range| &old[range.clone()]).collect();
-    let new_words: Vec<_> = new_ranges.iter().map(|range| &new[range.clone()]).collect();
-    let prefix = old_words
-        .iter()
-        .zip(&new_words)
-        .take_while(|(old, new)| old == new)
-        .count();
-    let suffix = old_words[prefix..]
-        .iter()
-        .rev()
-        .zip(new_words[prefix..].iter().rev())
-        .take_while(|(old, new)| old == new)
-        .count();
-    let old_mid = &old_words[prefix..old_words.len() - suffix];
-    let new_mid = &new_words[prefix..new_words.len() - suffix];
-    let mut common = Vec::new();
-    if old_mid.len().saturating_mul(new_mid.len()) <= MAX_WORD_LCS_CELLS {
-        common_words(old_mid, new_mid, (prefix, prefix), &mut common);
+type WordChanges = (Vec<Range<usize>>, Vec<Range<usize>>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WordDiffStats {
+    middle_tokens_scanned: usize,
+    lcs_ran: bool,
+}
+
+fn changed_words(old: &str, new: &str) -> WordChanges {
+    changed_words_measured(old, new).0
+}
+
+fn changed_words_measured(old: &str, new: &str) -> (WordChanges, WordDiffStats) {
+    let mut old_start = 0;
+    let mut new_start = 0;
+    while let (Some(old_range), Some(new_range)) = (
+        next_word_range(old, old_start, old.len()),
+        next_word_range(new, new_start, new.len()),
+    ) {
+        if old[old_range.clone()] != new[new_range.clone()] {
+            break;
+        }
+        old_start = old_range.end;
+        new_start = new_range.end;
     }
-    let mut old_changed = vec![true; old_ranges.len()];
-    let mut new_changed = vec![true; new_ranges.len()];
-    old_changed[..prefix].fill(false);
-    new_changed[..prefix].fill(false);
-    old_changed[old_ranges.len() - suffix..].fill(false);
-    new_changed[new_ranges.len() - suffix..].fill(false);
-    for (old, new) in common {
-        old_changed[old] = false;
-        new_changed[new] = false;
+
+    let mut old_end = old.len();
+    let mut new_end = new.len();
+    while let (Some(old_range), Some(new_range)) = (
+        prev_word_range(old, old_start, old_end),
+        prev_word_range(new, new_start, new_end),
+    ) {
+        if old[old_range.clone()] != new[new_range.clone()] {
+            break;
+        }
+        old_end = old_range.start;
+        new_end = new_range.start;
+    }
+
+    if old_start == old_end || new_start == new_end {
+        let left = (old_start < old_end)
+            .then_some(old_start..old_end)
+            .into_iter()
+            .collect();
+        let right = (new_start < new_end)
+            .then_some(new_start..new_end)
+            .into_iter()
+            .collect();
+        return (
+            (left, right),
+            WordDiffStats {
+                middle_tokens_scanned: 0,
+                lcs_ran: false,
+            },
+        );
+    }
+
+    // WHY: Tokenize both middle slices in lockstep and abort as soon as the cell
+    // product passes MAX_WORD_LCS_CELLS so minified lines avoid scanning and
+    // allocating tens of thousands of tokens only to discard them.
+    let mut old_mid_ranges = Vec::new();
+    let mut new_mid_ranges = Vec::new();
+    let mut old_cursor = old_start;
+    let mut new_cursor = new_start;
+    let capped_result = |scanned: usize| {
+        (
+            (
+                std::iter::once(old_start..old_end).collect(),
+                std::iter::once(new_start..new_end).collect(),
+            ),
+            WordDiffStats {
+                middle_tokens_scanned: scanned,
+                lcs_ran: false,
+            },
+        )
+    };
+    while old_cursor < old_end || new_cursor < new_end {
+        if let Some(range) = next_word_range(old, old_cursor, old_end) {
+            old_cursor = range.end;
+            old_mid_ranges.push(range);
+            if old_mid_ranges.len().saturating_mul(new_mid_ranges.len()) > MAX_WORD_LCS_CELLS {
+                return capped_result(old_mid_ranges.len() + new_mid_ranges.len());
+            }
+        }
+        if let Some(range) = next_word_range(new, new_cursor, new_end) {
+            new_cursor = range.end;
+            new_mid_ranges.push(range);
+            if old_mid_ranges.len().saturating_mul(new_mid_ranges.len()) > MAX_WORD_LCS_CELLS {
+                return capped_result(old_mid_ranges.len() + new_mid_ranges.len());
+            }
+        }
+    }
+
+    let middle_tokens_scanned = old_mid_ranges.len() + new_mid_ranges.len();
+    let old_mid: Vec<_> = old_mid_ranges
+        .iter()
+        .map(|range| &old[range.clone()])
+        .collect();
+    let new_mid: Vec<_> = new_mid_ranges
+        .iter()
+        .map(|range| &new[range.clone()])
+        .collect();
+    let mut common = Vec::new();
+    common_words(&old_mid, &new_mid, (0, 0), &mut common);
+    let mut old_changed = vec![true; old_mid_ranges.len()];
+    let mut new_changed = vec![true; new_mid_ranges.len()];
+    for (old_index, new_index) in common {
+        old_changed[old_index] = false;
+        new_changed[new_index] = false;
     }
     let changes = |ranges: Vec<Range<usize>>, changed: Vec<bool>| {
         let mut result: Vec<Range<usize>> = Vec::new();
@@ -354,8 +457,14 @@ fn changed_words(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
         result
     };
     (
-        changes(old_ranges, old_changed),
-        changes(new_ranges, new_changed),
+        (
+            changes(old_mid_ranges, old_changed),
+            changes(new_mid_ranges, new_changed),
+        ),
+        WordDiffStats {
+            middle_tokens_scanned,
+            lcs_ran: true,
+        },
     )
 }
 
@@ -945,15 +1054,21 @@ mod tests {
             out
         };
 
-        // 20,000 tokens (10,000 words + 10,000 spaces) on each side.
+        // WHY: Guards against Windows CI run 46997276080, where full-line tokenization of
+        // 20,000-token lines passed a 50 ms wall-clock test on fast local CPUs (~10 ms)
+        // but took 71.6 ms under contended 4-vCPU CI load. Assert the deterministic work
+        // bound directly so unbounded tokenization fails on every machine.
         let old = make_line("keep_head ", 10_000, "a", "keep_tail");
         let new = make_line("keep_head ", 10_000, "b", "keep_tail");
-        let started = std::time::Instant::now();
-        let (left, right) = changed_words(&old, &new);
-        let elapsed = started.elapsed();
+        let ((left, right), stats) = changed_words_measured(&old, &new);
         assert!(
-            elapsed < std::time::Duration::from_millis(50),
-            "20,000-token word diff exceeded interactive budget: {elapsed:?}"
+            !stats.lcs_ran,
+            "20,000-token middle must skip quadratic word LCS"
+        );
+        assert!(
+            stats.middle_tokens_scanned <= 2 * 513,
+            "20,000-token word diff must stop scanning at the cell cap, scanned {} tokens",
+            stats.middle_tokens_scanned
         );
         assert_eq!(left.len(), 1);
         assert_eq!(right.len(), 1);
@@ -961,5 +1076,117 @@ mod tests {
         assert_eq!(&old[left[0].end..], " keep_tail");
         assert_eq!(&new[..right[0].start], "keep_head ");
         assert_eq!(&new[right[0].end..], " keep_tail");
+    }
+
+    #[test]
+    fn bounded_word_diff_matches_full_tokenization_and_cap_boundary() {
+        let reference = |old: &str, new: &str| {
+            let tokenize = |text: &str| {
+                let mut ranges: Vec<Range<usize>> = Vec::new();
+                let mut previous = None;
+                for (offset, character) in text.char_indices() {
+                    let category = word_char_category(character);
+                    if previous == Some(category) && (category.0 || category.1) {
+                        if let Some(last) = ranges.last_mut() {
+                            last.end = offset + character.len_utf8();
+                        }
+                    } else {
+                        ranges.push(offset..offset + character.len_utf8());
+                    }
+                    previous = Some(category);
+                }
+                ranges
+            };
+            let old_ranges = tokenize(old);
+            let new_ranges = tokenize(new);
+            let old_words: Vec<_> = old_ranges.iter().map(|r| &old[r.clone()]).collect();
+            let new_words: Vec<_> = new_ranges.iter().map(|r| &new[r.clone()]).collect();
+            let prefix = old_words
+                .iter()
+                .zip(&new_words)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suffix = old_words[prefix..]
+                .iter()
+                .rev()
+                .zip(new_words[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let old_mid = &old_words[prefix..old_words.len() - suffix];
+            let new_mid = &new_words[prefix..new_words.len() - suffix];
+            let mut common = Vec::new();
+            if old_mid.len().saturating_mul(new_mid.len()) <= MAX_WORD_LCS_CELLS {
+                common_words(old_mid, new_mid, (prefix, prefix), &mut common);
+            }
+            let mut old_changed = vec![true; old_ranges.len()];
+            let mut new_changed = vec![true; new_ranges.len()];
+            old_changed[..prefix].fill(false);
+            new_changed[..prefix].fill(false);
+            old_changed[old_ranges.len() - suffix..].fill(false);
+            new_changed[new_ranges.len() - suffix..].fill(false);
+            for (o, n) in common {
+                old_changed[o] = false;
+                new_changed[n] = false;
+            }
+            let coalesce = |ranges: Vec<Range<usize>>, changed: Vec<bool>| {
+                let mut out: Vec<Range<usize>> = Vec::new();
+                for (range, is_changed) in ranges.into_iter().zip(changed) {
+                    if is_changed {
+                        if let Some(prev) = out.last_mut().filter(|last| last.end == range.start) {
+                            prev.end = range.end;
+                        } else {
+                            out.push(range);
+                        }
+                    }
+                }
+                out
+            };
+            (
+                coalesce(old_ranges, old_changed),
+                coalesce(new_ranges, new_changed),
+            )
+        };
+
+        let cases = [
+            ("", ""),
+            ("same line", "same line"),
+            ("foo bar", "foo baz bar"),
+            ("foo baz bar", "foo bar"),
+            ("a b a", "a a"),
+            ("x x x", "x x"),
+            ("a++b--c", "a+-b==c"),
+            ("αβγ  \u{00A0}δ", "αβ\t \u{00A0}ε"),
+            (
+                "fn alpha(x: usize) -> bool {",
+                "fn beta(y: usize) -> Result<()> {",
+            ),
+        ];
+        for (old, new) in cases {
+            assert_eq!(
+                changed_words(old, new),
+                reference(old, new),
+                "mismatch for {old:?} vs {new:?}"
+            );
+        }
+
+        let make_tokens = |count: usize, tag: &str, sep: char| {
+            let mut out = String::new();
+            for index in 0..count {
+                out.push_str(&format!("{tag}{index}{sep}"));
+            }
+            out
+        };
+        let exact_old = make_tokens(256, "a", '+');
+        let exact_new = make_tokens(256, "b", '-');
+        let (exact_diff, exact_stats) = changed_words_measured(&exact_old, &exact_new);
+        assert!(exact_stats.lcs_ran);
+        assert_eq!(exact_stats.middle_tokens_scanned, 1024);
+        assert_eq!(exact_diff, reference(&exact_old, &exact_new));
+
+        let over_old = format!("{exact_old}extra");
+        let (over_diff, over_stats) = changed_words_measured(&over_old, &exact_new);
+        assert!(!over_stats.lcs_ran);
+        assert_eq!(over_stats.middle_tokens_scanned, 1025);
+        assert_eq!(over_diff, reference(&over_old, &exact_new));
     }
 }

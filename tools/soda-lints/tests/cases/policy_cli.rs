@@ -466,3 +466,30 @@ fn policy_cli_enforces_max_prose_comments_ratchet() {
         "failing ratchet must report prose findings: {stdout}"
     );
 }
+
+#[test]
+fn testing_tight_wall_clock_elapsed_budgets_are_rejected() {
+    Fixture::new(
+        r#"use std::time::{Duration, Instant};
+#[test]
+fn checks_timing() {
+    let started = Instant::now();
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(50));
+    assert!(Duration::from_micros(900) > started.elapsed());
+    assert!(elapsed.as_millis() < 100);
+    assert!(elapsed < Duration::from_secs_f64(0.05));
+    assert!(elapsed < Duration::from_millis(200));
+    assert!(elapsed < Duration::from_secs(3));
+    let simulated = started + Duration::from_millis(50);
+    assert!(simulated.duration_since(started) <= Duration::from_millis(50));
+}
+"#,
+    )
+    .assert_findings(&[
+        ("src/lib.rs", 6, 5, "no-tight-wall-clock-test-budget"),
+        ("src/lib.rs", 7, 5, "no-tight-wall-clock-test-budget"),
+        ("src/lib.rs", 8, 5, "no-tight-wall-clock-test-budget"),
+        ("src/lib.rs", 9, 5, "no-tight-wall-clock-test-budget"),
+    ]);
+}
